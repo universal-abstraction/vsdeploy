@@ -1,0 +1,176 @@
+//! One command's connection to one Target (D33). A command opens one
+//! [`Link`] and does everything through it: it resolves what a person wrote
+//! in one batch, asks its queries, and sends its mutations down the one
+//! path of `crate::operations`. The session behind it is opened once and
+//! pings while a person answers a question.
+use crate::{
+    error::Result,
+    operations::OperationObserver,
+    remote::{Remote, Remotes, StoreEntry},
+    target::Target,
+    ticket::Tickets,
+};
+use serde::Serialize;
+use std::{path::PathBuf, sync::Arc};
+use vsdeploy_client::{session::Session, transport::Connection};
+use vsdeploy_domain::{ProjectId, StoreId, Version};
+use vsdeploy_protocol::{
+    Query,
+    selector::{Found, Lookup},
+};
+
+/// An answer and the Target it came from.
+#[derive(Debug, Serialize)]
+pub struct Answer<T> {
+    pub target: Target,
+    #[serde(flatten)]
+    pub value: T,
+}
+
+/// A command's answer once its session is closed.
+#[derive(Debug)]
+pub struct Closed<T> {
+    pub answer: Answer<T>,
+    /// Why the session did not end cleanly, if it did not. Everything the
+    /// command asked had been answered by then.
+    pub unclean: Option<crate::WorkspaceError>,
+}
+
+/// One Store on one Remote, as its profile describes it: where a command
+/// acts and how the server is reached.
+#[derive(Clone, Debug)]
+pub struct Endpoint {
+    target: Target,
+    store: StoreEntry,
+    remote: Remote,
+    profile: PathBuf,
+}
+impl Endpoint {
+    /// The Remote profile of `target` must exist and list its Store; this
+    /// reads local files only and never contacts the host.
+    pub fn of(remotes: &Remotes, target: Target) -> Result<Self> {
+        let (profile, remote) = remotes.load(target.remote())?;
+        let store = remote.store(target.store())?;
+        Ok(Self {
+            target,
+            store,
+            remote,
+            profile,
+        })
+    }
+    /// `REMOTE/STORE`, shown with every answer of a server command.
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+    /// The Store ID the handshake must confirm.
+    pub fn store(&self) -> StoreId {
+        self.store.id
+    }
+    /// Whether the profile marks the Store protected (D31).
+    pub fn protected(&self) -> bool {
+        self.store.protected
+    }
+    pub fn remote(&self) -> &Remote {
+        &self.remote
+    }
+    /// The profile file the endpoint was read from.
+    pub fn profile(&self) -> &std::path::Path {
+        &self.profile
+    }
+}
+
+/// An open session with a Target's Store for one Project, with what the
+/// mutation path needs around it.
+pub struct Link {
+    pub(crate) session: Session,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) project: ProjectId,
+    pub(crate) tickets: Tickets,
+    pub(crate) observer: Option<Arc<dyn OperationObserver>>,
+}
+impl Link {
+    /// Reach the endpoint's server and open the session with its Store.
+    /// `project` is the Project every request of the command expects.
+    pub async fn open(endpoint: Endpoint, project: ProjectId, tickets: Tickets) -> Result<Self> {
+        let ssh = endpoint.remote().ssh();
+        let session = Session::open(&ssh, endpoint.target().store(), endpoint.store()).await?;
+        Ok(Self::over(session, endpoint, project, tickets))
+    }
+
+    /// A link over a connection that is already there: another transport,
+    /// or a server in the same process in a test.
+    pub async fn start(
+        connection: Connection,
+        endpoint: Endpoint,
+        project: ProjectId,
+        tickets: Tickets,
+    ) -> Result<Self> {
+        let session = Session::start(connection, endpoint.store()).await?;
+        Ok(Self::over(session, endpoint, project, tickets))
+    }
+
+    fn over(session: Session, endpoint: Endpoint, project: ProjectId, tickets: Tickets) -> Self {
+        Self {
+            session,
+            endpoint,
+            project,
+            tickets,
+            observer: None,
+        }
+    }
+
+    /// Report the operations this command waits for to `observer`.
+    #[must_use]
+    pub fn observed(mut self, observer: Arc<dyn OperationObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+    pub fn target(&self) -> &Target {
+        self.endpoint.target()
+    }
+    pub fn project(&self) -> ProjectId {
+        self.project
+    }
+    pub fn tickets(&self) -> &Tickets {
+        &self.tickets
+    }
+    pub fn server_version(&self) -> &Version {
+        self.session.server_version()
+    }
+    pub(crate) fn observer(&self) -> Option<&dyn OperationObserver> {
+        self.observer.as_deref()
+    }
+
+    /// Everything a command names, found in one read snapshot (D27a, D35):
+    /// each lookup's full reference with the label a person knows it by, so
+    /// what is shown and confirmed is what the command then runs with.
+    pub async fn resolve<const N: usize>(&mut self, lookups: [Lookup; N]) -> Result<[Found; N]> {
+        Ok(self.session.resolve(self.project, lookups).await?)
+    }
+
+    /// Ask a query; the answer is its declared type, with a download's
+    /// bytes (empty otherwise).
+    pub(crate) async fn ask<Q: Query>(
+        &mut self,
+        query: Q,
+    ) -> Result<(<Q as vsdeploy_protocol::Answer>::Output, Vec<u8>)> {
+        Ok(self.session.ask(self.project, query).await?)
+    }
+
+    /// End the command: name the Target with its answer and close the
+    /// session. The answer is the command's whatever the closing says: what
+    /// the server answered is known, and a session that did not end cleanly
+    /// afterwards is reported next to it, never instead of it.
+    pub async fn close<T>(self, value: T) -> Closed<T> {
+        let target = self.endpoint.target().clone();
+        let unclean = self.session.close().await.err().map(Into::into);
+        Closed {
+            answer: Answer { target, value },
+            unclean,
+        }
+    }
+}

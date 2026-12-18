@@ -1,0 +1,7 @@
+{
+  "schema": 12,
+  "error": {
+    "code": "unpushed_changes",
+    "message": "the local copy of compat has changes that were not pushed (settings.json); push them with `vsd config push`, or pass --allow-unpushed to deploy the newest Revision without them"
+  }
+}

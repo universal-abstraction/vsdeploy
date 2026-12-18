@@ -1,0 +1,348 @@
+//! The deploy family: Prepare, Check and Promote
+//! as separate operations, start, stop, restart and bounded logs, and the
+//! chains of them that a person runs as one command (D11): `deploy`, and
+//! `rollback`, which deploys a copy of an earlier Revision (D36). A chain
+//! takes one confirmation callback, asked between Check and Promote, so the
+//! CLI's question and a later TUI's dialog are the same step (D33).
+use crate::{
+    error::{Result, WorkspaceError},
+    link::Link,
+    operations::{OperationAnswer, into_outcome},
+};
+use serde::Serialize;
+use std::collections::BTreeSet;
+use vsdeploy_domain::{
+    InstallationId, LogicalName, PlanId, RevisionId, RevisionNumber,
+    logs::{LogCursor, LogFilter},
+    operation::{
+        OperationRequest, OperationResult, OperationState,
+        command::{Check, Prepare, Promote, Restart, RevisionCopy, Start, Stop},
+    },
+    plan::Strategy,
+};
+use vsdeploy_protocol::{InstallationLogs, LogLines, LogsDownload, OperationDetail, PlanView};
+
+/// Choices of a Promote and of the chains.
+#[derive(Clone, Debug, Default)]
+pub struct PromoteOptions {
+    /// Allow a Release older than the Installation's baseline (D36).
+    pub allow_downgrade: bool,
+    /// Services with `on_change = "confirm"` the deploy may stop (D23).
+    pub restart: BTreeSet<LogicalName>,
+}
+
+/// A command the workspace runs as several operations, each waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chain {
+    /// Prepare, Check, Promote.
+    Deploy,
+    /// Copy an earlier Revision, then deploy the copy (D36).
+    Rollback,
+}
+impl std::fmt::Display for Chain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Deploy => "deploy",
+            Self::Rollback => "rollback",
+        })
+    }
+}
+
+/// Asked once the Plan is prepared and checked and nothing runs differently
+/// yet: go on to the Promote, or stop the chain with an error
+/// (`NotConfirmed`). The Plan says what the Promote does to each service.
+pub type Consent<'a> = &'a mut dyn FnMut(&PlanView) -> Result<()>;
+
+fn prepare_request(
+    installation: InstallationId,
+    revision: RevisionId,
+    restart: &BTreeSet<LogicalName>,
+) -> OperationRequest {
+    Prepare {
+        installation,
+        revision,
+        strategy: Strategy::replace(restart.clone()),
+    }
+    .into()
+}
+
+/// Render a Plan for a Revision and make it the prepared one.
+pub async fn prepare(
+    link: &mut Link,
+    installation: InstallationId,
+    revision: RevisionId,
+    restart: &BTreeSet<LogicalName>,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(prepare_request(installation, revision, restart), wait)
+        .await
+}
+
+/// Run the Release's checks against a Plan.
+pub async fn check(
+    link: &mut Link,
+    installation: InstallationId,
+    plan: PlanId,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(Check { installation, plan }, wait).await
+}
+
+/// Activate a checked Plan.
+pub async fn promote(
+    link: &mut Link,
+    installation: InstallationId,
+    plan: PlanId,
+    options: PromoteOptions,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    let request = Promote {
+        installation,
+        plan,
+        allow_downgrade: options.allow_downgrade,
+        restart: options.restart,
+    };
+    link.run(request, wait).await
+}
+
+/// The Revision a copy repeats, with the newest Revision number of its
+/// Installation the caller saw: a Revision created since refuses the copy
+/// (D29, D36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyOf {
+    pub revision: RevisionId,
+    pub newest: RevisionNumber,
+}
+impl CopyOf {
+    fn request(self, installation: InstallationId) -> RevisionCopy {
+        RevisionCopy {
+            installation,
+            from: self.revision,
+            newest: self.newest,
+        }
+    }
+}
+
+/// Copy a Revision as the Installation's newest without deploying it: the
+/// first step of `rollback` on its own (D36).
+pub async fn revision_copy(
+    link: &mut Link,
+    installation: InstallationId,
+    source: CopyOf,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(source.request(installation), wait).await
+}
+
+/// Start the active Plan again and wait for readiness.
+pub async fn start(
+    link: &mut Link,
+    installation: InstallationId,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(Start { installation }, wait).await
+}
+
+/// Stop every service; the Installation stays down after a reboot too.
+pub async fn stop(
+    link: &mut Link,
+    installation: InstallationId,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(Stop { installation }, wait).await
+}
+
+/// Stop and start the active Plan again and wait for readiness.
+pub async fn restart(
+    link: &mut Link,
+    installation: InstallationId,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    link.run(Restart { installation }, wait).await
+}
+
+/// What a chain ran, in order; it stops at the first step that does not
+/// succeed, which is then also an error.
+#[derive(Debug, Serialize)]
+pub struct DeployView {
+    pub installation: InstallationId,
+    pub steps: Vec<OperationAnswer>,
+}
+
+/// Prepare a Revision, check the Plan and, once `consent` agrees, promote
+/// it; each step is waited for.
+pub async fn deploy(
+    link: &mut Link,
+    installation: InstallationId,
+    revision: RevisionId,
+    options: PromoteOptions,
+    consent: Consent<'_>,
+) -> Result<DeployView> {
+    let mut view = DeployView {
+        installation,
+        steps: Vec::new(),
+    };
+    let result = view.run(link, revision, options, consent).await;
+    view.finish(Chain::Deploy, result)
+}
+
+/// Go back to an earlier Revision (D36): it is copied as the Installation's
+/// newest Revision and the copy is prepared, checked and promoted, so what
+/// runs afterwards is the newest Revision and a plain `deploy` continues
+/// from it. The Promote allows a downgrade: going back is what was asked
+/// for.
+pub async fn rollback(
+    link: &mut Link,
+    installation: InstallationId,
+    source: CopyOf,
+    restart: BTreeSet<LogicalName>,
+    consent: Consent<'_>,
+) -> Result<DeployView> {
+    let mut view = DeployView {
+        installation,
+        steps: Vec::new(),
+    };
+    let options = PromoteOptions {
+        allow_downgrade: true,
+        restart,
+    };
+    let result = view.roll_back(link, source, options, consent).await;
+    view.finish(Chain::Rollback, result)
+}
+
+impl DeployView {
+    /// A step that did not succeed is the chain's last step and its error.
+    fn finish(mut self, chain: Chain, result: Result<()>) -> Result<Self> {
+        let Err(error) = result else {
+            return Ok(self);
+        };
+        if let Some(view) = error.operation() {
+            self.steps.push(OperationAnswer {
+                operation: view.clone(),
+            });
+        }
+        Err(WorkspaceError::ChainStopped {
+            chain,
+            steps: self.steps,
+            source: Box::new(error),
+        })
+    }
+
+    /// One waited-for step; a step that does not succeed ends the chain.
+    async fn step(
+        &mut self,
+        link: &mut Link,
+        request: impl Into<OperationRequest>,
+    ) -> Result<&OperationAnswer> {
+        let answer = link.run(request.into(), true).await?;
+        let answer = into_outcome(link.target(), answer)?;
+        self.steps.push(answer);
+        self.steps
+            .last()
+            .ok_or_else(|| WorkspaceError::Transport("a step left no answer".into()))
+    }
+
+    /// Copy the Revision, then deploy the copy.
+    async fn roll_back(
+        &mut self,
+        link: &mut Link,
+        source: CopyOf,
+        options: PromoteOptions,
+        consent: Consent<'_>,
+    ) -> Result<()> {
+        let copy = source.request(self.installation);
+        let copied = self.step(link, copy).await?;
+        let OperationState::Succeeded {
+            result: OperationResult::Revision(revision),
+        } = copied.operation.state
+        else {
+            return Err(WorkspaceError::Transport(
+                "the copy answered without a Revision".into(),
+            ));
+        };
+        self.run(link, revision, options, consent).await
+    }
+
+    async fn run(
+        &mut self,
+        link: &mut Link,
+        revision: RevisionId,
+        options: PromoteOptions,
+        consent: Consent<'_>,
+    ) -> Result<()> {
+        let installation = self.installation;
+        let request = prepare_request(installation, revision, &options.restart);
+        let prepared = self.step(link, request).await?;
+        let Some(OperationDetail::Prepared(plan)) = prepared.operation.detail.as_deref() else {
+            return Err(WorkspaceError::Transport(
+                "Prepare answered without a Plan".into(),
+            ));
+        };
+        let plan = plan.clone();
+        let check = Check {
+            installation,
+            plan: plan.plan,
+        };
+        self.step(link, check).await?;
+        // Nothing runs differently yet, and the Plan says what will.
+        consent(&plan)?;
+        let promote = Promote {
+            installation,
+            plan: plan.plan,
+            allow_downgrade: options.allow_downgrade,
+            restart: options.restart,
+        };
+        self.step(link, promote).await?;
+        Ok(())
+    }
+}
+
+/// Bounded logs of the active Plan.
+#[derive(Debug, Serialize)]
+pub struct LogsView {
+    pub installation: InstallationId,
+    pub plan: PlanId,
+    /// Older lines were dropped to keep the newest 1 MiB.
+    pub truncated: bool,
+    /// Where the read ended: what the next read of `logs --follow` names.
+    pub cursor: Option<LogCursor>,
+    /// Lines since the cursor given may be missing.
+    pub lost: bool,
+    pub text: String,
+}
+
+/// What a log read selects: the services (none: every service), the
+/// newest lines of a first read, and the filter.
+#[derive(Clone, Debug)]
+pub struct LogSelection {
+    pub services: BTreeSet<LogicalName>,
+    pub lines: LogLines,
+    pub filter: LogFilter,
+}
+
+/// The newest `lines` the selection names, or with `after` every line
+/// since that cursor of an earlier read (D21); the server's backend
+/// selects them.
+pub async fn logs(
+    link: &mut Link,
+    installation: InstallationId,
+    selection: &LogSelection,
+    after: Option<LogCursor>,
+) -> Result<LogsView> {
+    let query = InstallationLogs {
+        installation,
+        services: selection.services.clone(),
+        lines: selection.lines,
+        filter: selection.filter.clone(),
+        after,
+    };
+    let (download, bytes): (LogsDownload, _) = link.ask(query).await?;
+    Ok(LogsView {
+        installation: download.installation,
+        plan: download.plan,
+        truncated: download.truncated,
+        cursor: download.cursor,
+        lost: download.lost,
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}

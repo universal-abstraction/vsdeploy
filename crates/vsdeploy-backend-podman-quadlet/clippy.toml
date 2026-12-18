@@ -1,0 +1,29 @@
+# Limits that keep functions and constructors small (see docs/server.md).
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Untyped data must not enter the core; decode into domain types at the boundary.
+disallowed-types = [
+    { path = "serde_json::Value", reason = "decode into a typed model at the boundary (D3)" },
+    { path = "std::process::Command", reason = "processes run through Work (B6)" },
+    { path = "std::net::TcpStream", reason = "sockets join Work when needed (B6)" },
+    { path = "std::net::TcpListener", reason = "sockets join Work when needed (B6)" },
+    { path = "std::net::UdpSocket", reason = "sockets join Work when needed (B6)" },
+    { path = "std::os::unix::net::UnixStream", reason = "sockets join Work when needed (B6)" },
+    { path = "std::os::unix::net::UnixListener", reason = "sockets join Work when needed (B6)" },
+    { path = "std::os::unix::net::UnixDatagram", reason = "sockets join Work when needed (B6)" },
+]
+
+# Backend crates reach the host only through the core's Work: anything with its
+# own duration (processes, waits, sockets) and the process environment are
+# forbidden here (docs/server.md, B6).
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "waits go through Work (B6)" },
+    { path = "std::env::var", reason = "the core passes the RuntimeAccount (D18, B6)" },
+    { path = "std::env::var_os", reason = "the core passes the RuntimeAccount (D18, B6)" },
+    { path = "std::env::vars", reason = "the core passes the RuntimeAccount (D18, B6)" },
+    { path = "std::env::home_dir", reason = "the core passes the RuntimeAccount (D18, B6)" },
+]

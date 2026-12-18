@@ -1,0 +1,54 @@
+# static-site: a static site served by nginx, built in two stages.
+#
+# Shows: a [prepare] step that generates files on the client while bundling,
+# a multi-stage Containerfile from a pinned image, a configuration file of
+# another program (nginx) per Installation, an image that already runs as a
+# non-root user, sources excluded from publication, a backend option, and a
+# check that validates the server configuration. The guide explains each
+# part: docs/guide/projects.md; the reference is docs/contracts/project.md.
+#
+# Behind a domain with TLS: publish the port on 127.0.0.1 and put a reverse
+# proxy on the host in front of it (docs/guide/recipes.md).
+schema = 4
+
+[project]
+name = "static-site"
+version = "1.0.0"
+
+[artifacts.web]
+kind = "oci-image"
+build = { context = ".", file = "deploy/Containerfile", pull = "pinned", memory = "256m", cpus = 1 }
+
+[configs."site.conf"]
+example = "config/site.conf.example"
+
+[services.web]
+artifact = "web"
+user = "101:101"   # the image's own non-root user, written out because a config is mounted
+configs = { "site.conf" = "/etc/nginx/conf.d/default.conf" }
+ports = { http = 8080 }   # an unprivileged port inside; the host side is a setting
+healthcheck = { test = ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"], interval = "5s", start_period = "5s" }
+stop_grace_period = "15s"
+limits = { memory = "64m", cpus = 0.5, pids = 64 }
+
+# nginx finishes open requests on SIGQUIT; the image sets this signal too,
+# the line makes it explicit.
+[deployments.podman-quadlet]
+schema = 2
+services.web.container = { StopSignal = "SIGQUIT" }
+
+# Run on the client at `vsd project bundle` and `vsd release publish`, in a
+# temporary copy of the selected sources. Outputs are taken from
+# $VSDEPLOY_OUTPUT and may not replace selected files or anything in deploy/.
+[prepare]
+command = ["sh", "deploy/build-site.sh"]
+outputs = ["public"]
+timeout = "1m"
+
+[sources]
+include = ["site/**", "config/*.example", "deploy/**"]
+exclude = ["site/drafts/**"]
+
+[[checks]]
+service = "web"
+command = ["nginx", "-t"]

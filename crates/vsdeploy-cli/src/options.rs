@@ -1,0 +1,309 @@
+//! The options a command takes besides its own, each declared once (D34):
+//! where it acts (`-t`, `-i`), that a person agrees in advance (`--yes`),
+//! and how it prints (docs/contracts/cli-output.md). They belong to the
+//! commands they change and are written after the command; only `-C DIR` is
+//! global, because it changes the directory every path is read from.
+#![allow(
+    clippy::doc_markdown,
+    reason = "the doc comments of clap types are help text, printed as written"
+)]
+use crate::output::Format;
+use clap::{
+    Arg, ArgAction, ArgMatches, Command, ValueHint,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
+use std::{path::PathBuf, str::FromStr};
+use vsdeploy_protocol::InstallationSelector;
+use vsdeploy_workspace::target::Target;
+
+/// An `@` form: a value taken from the context journal (D31).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    /// `@`: the newest entry that fits what the command names.
+    Smart,
+    /// `@0`: the top entry.
+    Top,
+    /// `@N`: the entry with serial N.
+    Serial(u32),
+}
+
+/// What a person wrote for a value the context can also give.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Written<T> {
+    Value(T),
+    At(At),
+}
+impl<T> Written<T> {
+    pub(crate) fn at(&self) -> Option<At> {
+        match self {
+            Self::At(at) => Some(*at),
+            Self::Value(_) => None,
+        }
+    }
+}
+impl<T: FromStr> FromStr for Written<T>
+where
+    T::Err: std::fmt::Display,
+{
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let Some(serial) = text.strip_prefix('@') else {
+            return text.parse().map(Self::Value).map_err(|e| e.to_string());
+        };
+        match serial {
+            "" => Ok(Self::At(At::Smart)),
+            "0" => Ok(Self::At(At::Top)),
+            digits => digits
+                .parse()
+                .map(|serial| Self::At(At::Serial(serial)))
+                .map_err(|_| format!("{text}: write @, @0 or @N with the number of an entry")),
+        }
+    }
+}
+
+/// The Target a command acts on.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct OnTarget {
+    /// The Target: one Store of a Remote profile [context; VSD_TARGET]
+    #[arg(
+        short = 't',
+        long,
+        value_name = "REMOTE/STORE",
+        help_heading = "Scope",
+        display_order = 900
+    )]
+    pub(crate) target: Option<Written<Target>>,
+}
+
+/// The Installation a command acts on, with its Target.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct OnInstallation {
+    #[command(flatten)]
+    pub(crate) on: OnTarget,
+    /// The Installation, by name, ID or ID prefix [context; VSD_INSTALLATION]
+    #[arg(
+        short = 'i',
+        long,
+        value_name = "INSTALLATION",
+        help_heading = "Scope",
+        display_order = 910
+    )]
+    pub(crate) installation: Option<Written<InstallationSelector>>,
+}
+
+/// A person's agreement given in advance.
+#[derive(clap::Args, Clone, Copy, Debug, Default)]
+pub(crate) struct Agreed {
+    /// Do not ask; needed where no terminal can ask
+    #[arg(short = 'y', long, display_order = 950)]
+    pub(crate) yes: bool,
+}
+
+/// Whether a command that started an operation waits for its outcome.
+#[derive(clap::Args, Clone, Copy, Debug, Default)]
+pub(crate) struct Waiting {
+    /// Return once the server accepted the operation, and print its ID
+    #[arg(long, display_order = 940)]
+    pub(crate) no_wait: bool,
+}
+
+/// What the shared output options of the command that runs say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shared {
+    /// `-C DIR`: the directory the command runs in.
+    pub(crate) directory: Option<PathBuf>,
+    pub(crate) format: Option<Format>,
+    pub(crate) json: bool,
+    pub(crate) quiet: bool,
+    pub(crate) columns: Option<Vec<String>>,
+    pub(crate) whole: bool,
+}
+
+impl Shared {
+    /// The shared options of the innermost command of `matches`; an option
+    /// that command does not take reads as not given.
+    pub(crate) fn of(matches: &ArgMatches) -> Self {
+        let directory = matches.get_one::<PathBuf>("directory").cloned();
+        let mut leaf = matches;
+        while let Some((_, inner)) = leaf.subcommand() {
+            leaf = inner;
+        }
+        let flag = |id: &str| {
+            leaf.try_get_one::<bool>(id)
+                .ok()
+                .flatten()
+                .copied()
+                .unwrap_or(false)
+        };
+        Self {
+            directory,
+            format: leaf.try_get_one::<Format>("output").ok().flatten().copied(),
+            json: flag("json"),
+            quiet: flag("quiet"),
+            columns: leaf
+                .try_get_many::<String>("columns")
+                .ok()
+                .flatten()
+                .map(|values| values.cloned().collect()),
+            whole: flag("no_trunc"),
+        }
+    }
+
+    /// The output format: `-o`, or its aliases `--json` and `-q`.
+    pub(crate) fn format(&self) -> Format {
+        if self.json {
+            Format::Json
+        } else if self.quiet {
+            Format::Id
+        } else {
+            self.format.unwrap_or(Format::Text)
+        }
+    }
+}
+
+/// `-C DIR`, the one global option: change into `DIR` before anything is
+/// read, as `git -C`.
+pub(crate) fn directory() -> Arg {
+    Arg::new("directory")
+        .short('C')
+        .value_name("DIR")
+        .value_parser(clap::value_parser!(PathBuf))
+        .value_hint(ValueHint::DirPath)
+        .global(true)
+        .help("Run as if vsd was started in DIR")
+        .help_heading("Global options")
+        .display_order(2000)
+}
+
+/// `command` at `path` (`"release list"`) with the output options it takes;
+/// a group and `vsd` itself take none.
+pub(crate) fn add(command: Command, path: &str) -> Command {
+    if command.has_subcommands() || path.is_empty() || !answers(path) {
+        return command;
+    }
+    let ids = prints_ids(path);
+    let mut args = formats(ids);
+    if is_list(path) {
+        args.push(
+            Arg::new("columns")
+                .long("columns")
+                .value_name("NAME,…")
+                .value_delimiter(',')
+                .help("These columns, by the names -o wide shows, in this order")
+                .display_order(1130),
+        );
+    }
+    if shows_ids(path) {
+        args.push(
+            Arg::new("no_trunc")
+                .long("no-trunc")
+                .action(ArgAction::SetTrue)
+                .help("Show whole IDs also in text")
+                .display_order(1140),
+        );
+    }
+    command.args(
+        args.into_iter()
+            .map(|arg| arg.help_heading("Output options")),
+    )
+}
+
+/// `-o` and its aliases; `ids` adds the format a command without an ID to
+/// print does not take.
+fn formats(ids: bool) -> Vec<Arg> {
+    let formats: &[&str] = if ids {
+        &["text", "wide", "json", "id"]
+    } else {
+        &["text", "wide", "json"]
+    };
+    let mut args = vec![
+        Arg::new("output")
+            .short('o')
+            .long("output")
+            .value_name("FORMAT")
+            .value_parser(
+                PossibleValuesParser::new(formats)
+                    .try_map(|value| <Format as clap::ValueEnum>::from_str(&value, false)),
+            )
+            .help("The answer's format: text by default; json is CLI JSON schema 12")
+            .display_order(1100),
+        Arg::new("json")
+            .long("json")
+            .action(ArgAction::SetTrue)
+            .conflicts_with("output")
+            .help("Same as -o json")
+            .display_order(1110),
+    ];
+    if ids {
+        args.push(
+            Arg::new("quiet")
+                .short('q')
+                .long("quiet")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["output", "json"])
+                .help("Same as -o id: only the IDs, one per line")
+                .display_order(1120),
+        );
+    }
+    args
+}
+
+/// Whether a command prints an answer that has formats. `completions`
+/// prints a script in the one form its shell reads.
+pub(crate) fn answers(path: &str) -> bool {
+    path != "completions"
+}
+
+/// Commands whose answer is a table (`--columns`).
+fn is_list(path: &str) -> bool {
+    matches!(
+        path,
+        "release list" | "installation list" | "revision list" | "operation list" | "context list"
+    )
+}
+
+/// Commands that may print the IDs they created, chose or listed (`-q`,
+/// `-o id`); the interface tests check this against `Command::prints_id`.
+pub(crate) fn prints_ids(path: &str) -> bool {
+    let group = path.split(' ').next().unwrap_or_default();
+    match group {
+        "release" | "installation" | "revision" | "prepare" | "check" | "promote" | "deploy"
+        | "rollback" | "start" | "stop" | "restart" | "store" => true,
+        "project" => matches!(path, "project init" | "project scaffold"),
+        "config" => matches!(path, "config push" | "config edit"),
+        "operation" => path != "operation log",
+        _ => false,
+    }
+}
+
+/// Commands whose text names objects by an abbreviated ID (`--no-trunc`).
+fn shows_ids(path: &str) -> bool {
+    prints_ids(path)
+        || matches!(
+            path,
+            "config init" | "config pull" | "context show" | "context list"
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_at_form_is_never_a_value_and_a_value_never_an_at_form() {
+        let parse = |text: &str| text.parse::<Written<Target>>();
+        assert_eq!(parse("@").unwrap(), Written::At(At::Smart));
+        assert_eq!(parse("@0").unwrap(), Written::At(At::Top));
+        assert_eq!(parse("@17").unwrap(), Written::At(At::Serial(17)));
+        assert_eq!(
+            parse("box/main").unwrap(),
+            Written::Value("box/main".parse().unwrap())
+        );
+        for bad in ["@x", "@-1", "@1.5", "box", "@box/main"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // A name has the grammar of D35, so it never starts with `@`.
+        let name = "@web".parse::<Written<InstallationSelector>>();
+        assert!(name.is_err());
+    }
+}

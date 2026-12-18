@@ -1,0 +1,82 @@
+//! A Target: one Store on one Remote, written `REMOTE/STORE`. Every server
+//! command addresses exactly one Target (docs/contracts/transport.md).
+use crate::remote::RemoteName;
+use serde::{Deserialize, Serialize};
+use std::{fmt, str::FromStr};
+use vsdeploy_domain::StoreName;
+
+/// Both parts are always given; a Store is never implied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    remote: RemoteName,
+    store: StoreName,
+}
+impl Target {
+    pub fn new(remote: RemoteName, store: StoreName) -> Self {
+        Self { remote, store }
+    }
+    pub fn remote(&self) -> &RemoteName {
+        &self.remote
+    }
+    pub fn store(&self) -> &StoreName {
+        &self.store
+    }
+}
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.remote, self.store)
+    }
+}
+/// A text that is no Target.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("invalid Target {0:?}: expected REMOTE/STORE, such as box/main")]
+pub struct InvalidTarget(pub String);
+
+impl FromStr for Target {
+    type Err = InvalidTarget;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidTarget(value.into());
+        let (remote, store) = value.split_once('/').ok_or_else(invalid)?;
+        Ok(Self {
+            remote: remote.parse().map_err(|_| invalid())?,
+            store: StoreName::new(store).map_err(|_| invalid())?,
+        })
+    }
+}
+impl Serialize for Target {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_names_a_remote_and_a_store_and_shows_both() {
+        let target: Target = "box/main".parse().unwrap();
+        assert_eq!(target.remote().to_string(), "box");
+        assert_eq!(target.store().as_str(), "main");
+        assert_eq!(target.to_string(), "box/main");
+        for invalid in [
+            "box",
+            "box/",
+            "/main",
+            "box/main/x",
+            "box/Main",
+            "b x/main",
+            "./box.toml",
+        ] {
+            let error = invalid.parse::<Target>().unwrap_err();
+            assert_eq!(error, InvalidTarget(invalid.to_owned()));
+        }
+    }
+}

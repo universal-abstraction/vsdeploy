@@ -1,0 +1,122 @@
+//! What a `vsd` command can fail with: what the Project directory says
+//! (`vsdeploy-project`), what local state or the server say
+//! (`vsdeploy-workspace`), where the command acts when that cannot be told
+//! (`crate::scope`), and a command line that asks for something that cannot
+//! be done as written.
+use crate::scope::ScopeError;
+use vsdeploy_project::ProjectError;
+use vsdeploy_protocol::{OperationView, selector::Candidate};
+use vsdeploy_workspace::{WorkspaceError, operations::OperationAnswer};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CliError {
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    #[error(transparent)]
+    Scope(#[from] ScopeError),
+    /// The server did not find what the command names, and the command
+    /// took some of it from the context or the environment (D31): `taken`
+    /// says what came from where.
+    #[error("{source}")]
+    Unresolved {
+        #[source]
+        source: WorkspaceError,
+        taken: Vec<String>,
+    },
+    /// Arguments that clap accepted and that still make no command.
+    #[error("invalid input: {0}")]
+    Usage(String),
+    #[error("local I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    /// A report the command printed found problems (`doctor`): the exit
+    /// status says so, the report says which.
+    #[error("{problems} of {checks} checks found a problem")]
+    Problems { problems: usize, checks: usize },
+}
+
+pub(crate) type Result<T> = std::result::Result<T, CliError>;
+
+/// Errors of local state that reach the CLI outside a workspace command.
+macro_rules! through_workspace {
+    ($($error:ty),+ $(,)?) => {
+        $(impl From<$error> for CliError {
+            fn from(error: $error) -> Self {
+                Self::Workspace(error.into())
+            }
+        })+
+    };
+}
+through_workspace!(
+    vsdeploy_domain::ValueError,
+    vsdeploy_domain::InvalidId,
+    vsdeploy_workspace::home::HomeError,
+    vsdeploy_workspace::user::UserConfigError,
+    vsdeploy_workspace::workdir::PrivateError,
+    vsdeploy_workspace::workdir::context::ContextError,
+    vsdeploy_workspace::workdir::copy::CopyError,
+    vsdeploy_workspace::remote::RemoteLoadError,
+    vsdeploy_workspace::remote::RemoteError,
+);
+
+impl CliError {
+    /// The error's code in the JSON document and after `Error [`.
+    pub(crate) fn code(&self) -> &str {
+        match self {
+            Self::Project(error) => error.code(),
+            Self::Workspace(error) | Self::Unresolved { source: error, .. } => error.code(),
+            Self::Scope(error) => error.code(),
+            Self::Usage(_) => "invalid_input",
+            Self::Io(_) => "local_io",
+            Self::Problems { .. } => "host_problems",
+        }
+    }
+
+    /// The workspace's error, which alone carries operations and steps.
+    fn workspace(&self) -> Option<&WorkspaceError> {
+        match self {
+            Self::Workspace(error) | Self::Unresolved { source: error, .. } => Some(error),
+            Self::Project(_)
+            | Self::Scope(_)
+            | Self::Usage(_)
+            | Self::Io(_)
+            | Self::Problems { .. } => None,
+        }
+    }
+
+    /// The cause of a stopped chain with the steps that ran, or the
+    /// workspace's error itself; `None` for an error of another kind.
+    pub(crate) fn cause(&self) -> Option<(&WorkspaceError, &[OperationAnswer])> {
+        self.workspace().map(WorkspaceError::parts)
+    }
+
+    /// The steps of a chain that stopped.
+    pub(crate) fn steps(&self) -> &[OperationAnswer] {
+        self.cause().map_or(&[], |(_, steps)| steps)
+    }
+
+    /// What an ambiguous prefix matched.
+    pub(crate) fn candidates(&self) -> &[Candidate] {
+        self.workspace().map_or(&[], WorkspaceError::candidates)
+    }
+
+    /// The operation the error is about, when it carries its state.
+    pub(crate) fn operation(&self) -> Option<&OperationView> {
+        self.workspace().and_then(WorkspaceError::operation)
+    }
+
+    /// The values the command took from the context or the environment,
+    /// when the server did not find what it names.
+    pub(crate) fn taken(&self) -> &[String] {
+        match self {
+            Self::Unresolved { taken, .. } => taken,
+            Self::Project(_)
+            | Self::Workspace(_)
+            | Self::Scope(_)
+            | Self::Usage(_)
+            | Self::Io(_)
+            | Self::Problems { .. } => &[],
+        }
+    }
+}

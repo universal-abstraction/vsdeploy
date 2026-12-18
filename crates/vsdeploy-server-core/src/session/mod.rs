@@ -1,0 +1,478 @@
+//! One client session over the byte stream SSH gives the server
+//! (docs/contracts/protocol.md): the handshake, then requests answered in the
+//! order they arrive. Content a command consumes is put and stored by its
+//! digest first (D28); a submission is then accepted through the pipeline and
+//! its worker started through the launcher. Operations never belong to the
+//! session: closing it, or losing it, stops nothing that was accepted
+//! (invariant 11).
+//!
+//! The session is synchronous: requests are short Store reads and writes, and
+//! one reader thread lets an idle deadline end a silent session. Async I/O
+//! joins with log streams (`logs --follow`), where several streams share one session.
+mod connection;
+
+use crate::{
+    pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, WorkFor},
+    queries,
+    store::{
+        Store, StoreError, changes, content, content::IncomingWriter, operations as journal, scoped,
+    },
+};
+use connection::Connection;
+use std::{
+    collections::{HashMap, HashSet},
+    io::{Read, Write},
+};
+use vsdeploy_backend::Launcher;
+use vsdeploy_domain::{OperationId, ProjectId, Reference, Version, payload::Content};
+use vsdeploy_protocol::{
+    ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
+    MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, Submission, decode,
+};
+
+/// Why a session ended other than by the client closing it.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("session I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Codec(#[from] CodecError),
+    #[error("protocol violation: {0}")]
+    Protocol(String),
+    #[error("no input for {} s", connection::IDLE.as_secs())]
+    Idle,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What one session serves with.
+pub struct Session<'a> {
+    pub store: &'a mut Store,
+    pub clock: &'a dyn Clock,
+    /// This server's version, recorded with every accepted operation.
+    pub version: Version,
+    pub launcher: &'a dyn Launcher,
+    pub work_for: WorkFor<'a>,
+    /// Why this host cannot run operations (no linger, no user manager), if
+    /// it cannot: submissions are then refused with the remedy; reads work.
+    pub mutations: Result<(), String>,
+    /// Observation and logs of the backend, with a `Work` that writes no
+    /// operation log (B8); without it reads report the runtime unavailable.
+    pub probe: Option<queries::Probe<'a>>,
+}
+
+/// A `Put` in progress: received into its own file, or read and dropped
+/// after a refusal. Dropping a receiving `Put` removes its file.
+enum Upload {
+    Receiving {
+        writer: Box<IncomingWriter>,
+        remaining: u64,
+    },
+    Discarding {
+        remaining: u64,
+    },
+}
+
+/// Serve one session until the client closes its side.
+pub fn serve(
+    session: Session<'_>,
+    input: impl Read + Send + 'static,
+    output: impl Write,
+) -> Result<(), SessionError> {
+    let mut server = Server {
+        session,
+        connection: Connection::new(input, output),
+        uploads: HashMap::new(),
+        stored: HashSet::new(),
+    };
+    // Uploads still open when the session ends go with their files.
+    server.run()
+}
+
+struct Server<'a, W> {
+    session: Session<'a>,
+    connection: Connection<W>,
+    uploads: HashMap<RequestId, Upload>,
+    /// The content this session put: a submission may refer only to it, so
+    /// acceptance never tells whether the Store had some content (D28).
+    stored: HashSet<Content>,
+}
+
+impl<W: Write> Server<'_, W> {
+    fn run(&mut self) -> Result<(), SessionError> {
+        if !self.handshake()? {
+            return Ok(());
+        }
+        self.recover();
+        while let Some(frame) = self.connection.next_frame()? {
+            match frame {
+                Frame::Message(body) => match decode::<ClientMessage>(&body)? {
+                    ClientMessage::Ping(number) => {
+                        self.connection.send(&ServerMessage::Pong(number))?;
+                    }
+                    ClientMessage::Request { id, body } => self.request(id, body)?,
+                },
+                Frame::Chunk { stream, data } => self.chunk(stream, &data)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Answer `Hello`; `false` if the session is refused.
+    fn handshake(&mut self) -> Result<bool, SessionError> {
+        let Some(Frame::Message(body)) = self.connection.next_frame()? else {
+            return Err(SessionError::Protocol(
+                "the session must start with Hello".to_owned(),
+            ));
+        };
+        let hello: Hello = decode(&body)?;
+        let store = self.session.store.info().id;
+        let refused = if hello.protocol == PROTOCOL {
+            hello
+                .expected_store
+                .filter(|expected| *expected != store)
+                .map(|expected| format!("this is Store {store}, not the expected {expected}"))
+        } else {
+            Some(format!(
+                "this server speaks protocol {PROTOCOL}, the client {}; install the client's version on the server",
+                hello.protocol
+            ))
+        };
+        let accepted = refused.is_none();
+        self.connection.send(&HelloReply {
+            protocol: PROTOCOL,
+            server_version: self.session.version.clone(),
+            store: Some(store),
+            refused,
+        })?;
+        Ok(accepted)
+    }
+
+    /// Interrupt abandoned operations before serving; a failure keeps reads
+    /// available and refuses submissions with the reason. Then collect the
+    /// content nothing refers to (D28); a failed collection leaves files for
+    /// the next session and blocks nothing.
+    fn recover(&mut self) {
+        if self.session.mutations.is_err() {
+            return;
+        }
+        let session = &mut self.session;
+        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
+        if let Err(error) = pipeline.recover(session.launcher, &mut *session.work_for) {
+            session.mutations = Err(format!("recovery of abandoned operations failed: {error}"));
+            return;
+        }
+        let _ = content::collect(session.store, std::time::SystemTime::now());
+    }
+
+    fn request(&mut self, id: RequestId, body: ClientRequest) -> Result<(), SessionError> {
+        let reply = match body {
+            ClientRequest::Put { project, content } => match self.put(id, project, content) {
+                Some(reply) => reply,
+                None => return Ok(()),
+            },
+            ClientRequest::Submit(submission) => self.submit(&submission),
+            ClientRequest::Status { operation } => self
+                .operation_view(operation)
+                .map_or_else(|error| failure(&error), Reply::Status),
+            ClientRequest::Changes {
+                project,
+                since,
+                limit,
+            } => self
+                .session
+                .store
+                .read()
+                .and_then(|db| changes::page(&db, project, since, limit))
+                .map_or_else(
+                    |error| failure(&PipelineError::Store(error)),
+                    Reply::Changes,
+                ),
+            ClientRequest::Query { project, query } => {
+                match queries::answer(
+                    self.session.store,
+                    project,
+                    &query,
+                    self.session.probe.as_mut(),
+                ) {
+                    Ok(answered) => return self.answer(id, answered),
+                    Err(error) => failure(&error),
+                }
+            }
+        };
+        self.reply(id, reply)
+    }
+
+    /// Send an answer, and the bytes of a download as the request's chunks
+    /// right after it, before anything else of the session.
+    fn answer(&mut self, id: RequestId, answered: queries::Answered) -> Result<(), SessionError> {
+        let announced = answered.result.download();
+        let expected = announced.map_or(0, |payload| payload.size());
+        if expected != answered.download.len() as u64 {
+            return self.reply(
+                id,
+                error(
+                    ErrorCode::Internal,
+                    "a download does not match its announcement".to_owned(),
+                ),
+            );
+        }
+        self.reply(id, Reply::Query(answered.result))?;
+        for chunk in answered.download.chunks(MAX_CHUNK) {
+            self.connection.send_chunk(id, chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Start receiving the content of a `Put` (`None`: the answer follows the
+    /// last chunk), or refuse it and drop its chunks.
+    fn put(&mut self, id: RequestId, project: ProjectId, content: Content) -> Option<Reply> {
+        let size = content.payload().size();
+        let writer = match self.put_refusal(project, &content) {
+            Some(refusal) => Err(refusal),
+            None => IncomingWriter::create(self.session.store.root(), content)
+                .map_err(|error| failure(&PipelineError::Store(error))),
+        };
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(reply) => {
+                if size > 0 {
+                    let discarding = Upload::Discarding { remaining: size };
+                    self.uploads.insert(id, discarding);
+                }
+                return Some(reply);
+            }
+        };
+        if size == 0 {
+            return Some(self.store(writer));
+        }
+        let receiving = Upload::Receiving {
+            writer: Box::new(writer),
+            remaining: size,
+        };
+        self.uploads.insert(id, receiving);
+        None
+    }
+
+    /// Why a `Put` is refused before its bytes are read, if it is.
+    fn put_refusal(&self, project: ProjectId, content: &Content) -> Option<Reply> {
+        if let Err(reason) = &self.session.mutations {
+            return Some(error(ErrorCode::Refused, reason.clone()));
+        }
+        let size = content.payload().size();
+        if size > content.max_bytes() {
+            return Some(error(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "the content has {size} bytes; a {} is at most {}",
+                    kind(content),
+                    content.max_bytes()
+                ),
+            ));
+        }
+        if let Content::ConfigSet { installation, .. } = content {
+            let store = &self.session.store;
+            let reference = Reference::Installation(*installation);
+            let found = store
+                .read()
+                .and_then(|db| scoped::exists(&db, store.info().id, project, reference));
+            match found {
+                Ok(true) => {}
+                Ok(false) => {
+                    let missing = PipelineError::NotFound(Missing::Reference(reference));
+                    return Some(failure(&missing));
+                }
+                Err(error) => return Some(failure(&PipelineError::Store(error))),
+            }
+        }
+        None
+    }
+
+    /// The bytes of a `Put` arrived: store them under their digest.
+    fn store(&mut self, writer: IncomingWriter) -> Reply {
+        let content = writer.content();
+        match writer.store(self.session.store) {
+            Ok(()) => {
+                self.stored.insert(content);
+                Reply::Stored(content)
+            }
+            Err(failed) => put_failed(failed),
+        }
+    }
+
+    /// Accept a submission, which carries no bytes: its content, if any, must
+    /// have been put in this session.
+    /// A repeated submission goes straight to acceptance, which answers it
+    /// with the stored operation: it needs neither its content nor a host
+    /// that allows mutations. Only a new operation is checked for both.
+    fn submit(&mut self, submission: &Submission) -> Reply {
+        // A store that cannot be read is an error, not an absent operation.
+        match self.known(submission.operation) {
+            Ok(true) => return self.accept(submission),
+            Ok(false) => {}
+            Err(error) => return failure(&error),
+        }
+        if let Err(reason) = &self.session.mutations {
+            return not_accepted(ErrorCode::Refused, reason.clone());
+        }
+        if let Some(content) = submission.request.info().content()
+            && !self.stored.contains(&content)
+        {
+            return not_accepted(
+                ErrorCode::NotFound,
+                format!(
+                    "the {} was not put in this session; put it before the command",
+                    content.describe()
+                ),
+            );
+        }
+        self.accept(submission)
+    }
+
+    /// Whether an operation with this ID is stored.
+    fn known(&self, operation: OperationId) -> Result<bool, PipelineError> {
+        let store = &self.session.store;
+        let db = store.read()?;
+        Ok(journal::get(&db, store.info().id, operation)?.is_some())
+    }
+
+    fn chunk(&mut self, stream: RequestId, data: &[u8]) -> Result<(), SessionError> {
+        let Some(upload) = self.uploads.remove(&stream) else {
+            return Err(SessionError::Protocol(format!(
+                "a chunk for request {} that has no open upload",
+                stream.get()
+            )));
+        };
+        let length = data.len() as u64;
+        match upload {
+            Upload::Discarding { remaining } => {
+                let remaining = remaining.checked_sub(length).ok_or_else(too_many)?;
+                if remaining > 0 {
+                    self.uploads
+                        .insert(stream, Upload::Discarding { remaining });
+                }
+                Ok(())
+            }
+            Upload::Receiving {
+                mut writer,
+                remaining,
+            } => {
+                let remaining = remaining.checked_sub(length).ok_or_else(too_many)?;
+                if let Err(failed) = writer.write(data) {
+                    let reply = put_failed(failed);
+                    if remaining > 0 {
+                        self.uploads
+                            .insert(stream, Upload::Discarding { remaining });
+                    }
+                    return self.reply(stream, reply);
+                }
+                if remaining > 0 {
+                    let upload = Upload::Receiving { writer, remaining };
+                    self.uploads.insert(stream, upload);
+                    return Ok(());
+                }
+                let reply = self.store(*writer);
+                self.reply(stream, reply)
+            }
+        }
+    }
+
+    /// Accept through the pipeline and start the worker while the operation's
+    /// lock is held.
+    fn accept(&mut self, submission: &Submission) -> Reply {
+        let session = &mut self.session;
+        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
+        match pipeline.accept(submission) {
+            Err(crate::pipeline::NotAccepted::Refused(refusal)) => {
+                return Reply::NotAccepted(refusal.error().reply());
+            }
+            Err(crate::pipeline::NotAccepted::Failed(error)) => return failure(&error),
+            Ok(Accepted::Existing(_) | Accepted::Done(_)) => {}
+            Ok(Accepted::Launch { operation, lock }) => {
+                if let Err(error) = launch(
+                    &mut pipeline,
+                    session.launcher,
+                    &mut *session.work_for,
+                    operation.id(),
+                ) {
+                    return failure(&error);
+                }
+                drop(lock);
+            }
+        }
+        self.operation_view(submission.operation)
+            .map_or_else(|error| failure(&error), Reply::Accepted)
+    }
+
+    /// Read the state and its detail in one snapshot, including on replay.
+    fn operation_view(&self, id: OperationId) -> Result<OperationView, PipelineError> {
+        let store = &self.session.store;
+        let db = store.read()?;
+        let store_id = store.info().id;
+        let operation = journal::get(&db, store_id, id)?.ok_or(PipelineError::NotFound(
+            crate::pipeline::Missing::Operation(id),
+        ))?;
+        crate::queries::operation_view(&db, store_id, &operation, true)
+    }
+
+    fn reply(&mut self, id: RequestId, body: Reply) -> Result<(), SessionError> {
+        self.connection.send(&ServerMessage::Reply { id, body })
+    }
+}
+
+/// Start the worker of an accepted operation; if it cannot start, the
+/// operation fails with the reason.
+fn launch(
+    pipeline: &mut Pipeline<'_>,
+    launcher: &dyn Launcher,
+    work_for: WorkFor<'_>,
+    id: OperationId,
+) -> Result<(), PipelineError> {
+    let mut work = work_for(id)?;
+    if let Err(error) = launcher.launch(id, work.as_mut()) {
+        let reason = format!("cannot start the worker: {error}");
+        pipeline.fail_unlaunched(id, &reason, work.as_mut())?;
+    }
+    Ok(())
+}
+
+fn too_many() -> SessionError {
+    SessionError::Protocol("more upload bytes than the request announced".to_owned())
+}
+
+fn failure(error: &PipelineError) -> Reply {
+    Reply::Error(error.reply())
+}
+
+/// A submission refused before acceptance, when nothing was recorded.
+fn not_accepted(code: ErrorCode, message: String) -> Reply {
+    Reply::NotAccepted(ErrorReply::new(code, message))
+}
+
+fn error(code: ErrorCode, message: String) -> Reply {
+    Reply::Error(ErrorReply::new(code, message))
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Bytes that differ from their announcement are the client's error; any
+/// other failure is the server's.
+fn put_failed(failed: StoreError) -> Reply {
+    if let StoreError::PayloadMismatch(reason) = failed {
+        error(
+            ErrorCode::InvalidRequest,
+            format!("the content differs from its announcement: {reason}"),
+        )
+    } else {
+        failure(&PipelineError::Store(failed))
+    }
+}
+
+/// The kind of content, for people.
+fn kind(content: &Content) -> &'static str {
+    match content {
+        Content::SourceArchive(_) => "source archive",
+        Content::ConfigSet { .. } => "configuration set",
+    }
+}

@@ -1,0 +1,212 @@
+# Recipes
+
+Short answers to common setups. Each points to an example you can scaffold.
+
+## Postgres
+
+Full example: [web-postgres](../../examples/web-postgres/deploy/project.toml).
+
+```toml
+[artifacts.postgres]
+kind = "oci-image"
+image = "docker.io/library/postgres:17.9-alpine@sha256:c7526c0f…"   # the full digest
+
+[resources.pgdata]
+storage = { type = "volume" }
+
+[services.db]
+on_change = "confirm"                           # a deploy restarts it only with --restart db
+artifact = "postgres"
+user = "70:70"                                  # postgres in the alpine image (999:999 in the Debian image)
+environment = { POSTGRES_USER = "app", POSTGRES_DB = "app", POSTGRES_PASSWORD_FILE = "/config/db-password" }
+configs = { "db-password" = "/config/db-password" }
+volumes = { pgdata = "/var/lib/postgresql/data" }   # the image's VOLUME in Postgres 17 and older
+tmpfs = { "/var/run/postgresql" = "8m" }
+healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", retries = 5, start_period = "60s" }
+stop_grace_period = "60s"
+limits = { memory = "512m" }
+```
+
+- **Data path.** Postgres 18 images declare `VOLUME /var/lib/postgresql` and
+  keep data in a version directory under it; mount the volume at
+  `/var/lib/postgresql` for them. Prepare tells you when a `VOLUME` is not
+  covered.
+- **The password** is read from the file only when the database is created.
+  To change it later: set it inside the database first (`ALTER ROLE app
+  PASSWORD '…'` through [psql](operations.md#a-shell-or-a-one-off-command)),
+  then put the same value into `db-password`, push and `vsd deploy
+  --restart db` (the database mounts the file, so it restarts, and the API
+  that depends on it with it).
+- **Migrations** belong to the application, at start, under a lock
+  (`pg_advisory_lock`), as in the example's `app.py`.
+- **Backups**: `pg_dump` ([operations](operations.md#backups)).
+
+## Redis
+
+Full example: [worker-queue](../../examples/worker-queue/deploy/project.toml).
+
+```toml
+[artifacts.redis]
+kind = "oci-image"
+image = "docker.io/library/redis:7.4.5-alpine@sha256:bb186d08…"   # the full digest
+
+[services.redis]
+on_change = "confirm"
+artifact = "redis"
+user = "999:1000"                             # redis in the alpine image
+command = ["redis-server", "--appendonly", "yes", "--protected-mode", "no"]
+volumes = { queue-data = "/data" }            # the image declares VOLUME /data
+healthcheck = { test = ["redis-cli", "ping"], interval = "5s" }
+limits = { memory = "128m" }
+```
+
+Protected mode can be off because only services of the same Installation
+reach Redis. Without `appendonly` (or `save`), queued data is lost when Redis
+restarts.
+
+## nginx and other images that write to their file system
+
+The root file system is read-only. Podman gives writable tmpfs on `/run`,
+`/tmp`, `/var/tmp` and `/dev/shm`; anything else needs a `tmpfs`:
+
+```toml
+tmpfs = { "/var/cache/nginx" = "16m" }
+```
+
+The official `nginx` image also starts as root and switches users, which
+needs capabilities vsd drops. `nginxinc/nginx-unprivileged` runs as user 101
+and writes only to `/tmp`: use it
+([static-site](../../examples/static-site/deploy/project.toml)). When a
+program fails at Promote with "read-only file system", add a tmpfs for the
+path it names: the Promote's error ends with the service's last log lines,
+and `vsd logs` has the rest.
+
+To find both before a deploy, on any machine with Podman or Docker:
+
+```sh
+podman image inspect IMAGE --format '{{.Config.Volumes}}'   # VOLUMEs Prepare will ask you to mount
+podman run --rm --read-only --tmpfs /tmp IMAGE              # fails where the program writes
+```
+
+Each `VOLUME` needs a volume, a tmpfs or a config at that path; Prepare
+refuses one that nothing covers, after the build.
+
+## A domain with TLS
+
+vsd has no ingress yet. Publish the service on the host's loopback and put a
+reverse proxy in front of it, installed and run by the administrator, for
+example Caddy, which gets certificates by itself:
+
+```toml
+# settings of the Installation
+[ports.web]
+http = "127.0.0.1:8081"
+```
+
+```caddyfile
+# /etc/caddy/Caddyfile
+shop.example.org {
+    reverse_proxy 127.0.0.1:8081
+}
+```
+
+During a Promote the service is briefly down; the proxy answers 502 for that
+time. Two Installations (staging and production) use two ports and two site
+blocks.
+
+## Ports below 1024
+
+Rootless Podman cannot bind them. Either use a reverse proxy (above), or let
+the administrator lower the limit host-wide:
+`sysctl net.ipv4.ip_unprivileged_port_start=80` (and persist it in
+`/etc/sysctl.d/`).
+
+## Staging and production
+
+One Release, two Installations with their own configuration and ports:
+
+```sh
+vsd installation create staging
+vsd installation create production
+vsd config init -i staging
+vsd config init -i production
+# edit each copy (vsd config edit -i NAME); different ports, passwords, hostnames
+vsd config push -i staging && vsd deploy -i staging
+# after testing staging, the same Release to production:
+vsd config push -i production && vsd deploy -i production
+```
+
+While you work on one of them for a while, make it the context instead of
+writing `-i` each time: `vsd context use -i staging`, and `vsd context use
+-` to return to the one before. A shell that must stay on one Installation
+whatever the context says sets `VSD_INSTALLATION=production`.
+
+Where to put them:
+
+| Layout | Isolation | Cost |
+| --- | --- | --- |
+| one Store, two Installations | none between them: the same runtime account runs both | a Release is built once |
+| two Stores on one Remote | none: Stores of one runtime account can read each other | each Store builds its own Releases |
+| two Remotes (two runtime accounts, or two servers) | separate accounts or hosts | each builds its own Releases; publish to each Target |
+
+Mark the Store of production `protected = true` in its
+[Remote profile](install.md#5-create-a-store): every command that changes
+something there then asks, and a command of one Installation asks you to
+type its name ([confirmation](operations.md#confirmation)). With a separate
+Target for production, `-t prod/main` alone never reaches the Installation
+the context holds for staging.
+
+## Scripts and CI
+
+- `-o id` (or `-q`) prints only IDs, one per line: the Release a publish
+  created, the Revision a push created, the Plan a Prepare created, the
+  operation of a command that creates nothing (or of any `--no-wait`), the
+  operations of a deploy, the rows of a list, the objects a prune removes.
+  A command without one (`logs`, `project files`, …) refuses `-o id` before
+  it runs (exit 2).
+- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 12, "result": …}`
+  or `{"schema": 12, "error": {"code": …, "message": …}}`. Exit 0 means success,
+  1 an error and 2 a usage error. A completed Check that reports a failed test
+  exits 3 (`check_failed`). A stopped deploy includes every accepted step in
+  `.error.steps`, in submission order. Reading a ticket with `operation show`
+  exits 0 on a successful read. Add `--wait` to return the outcome's exit code.
+- Long-running phases appear on stderr after two seconds. A terminal animates
+  the current phase. A pipe or `NO_COLOR` gives one line per phase. Ctrl-C
+  ends the local wait with exit 130. Use the printed `vsd operation show ID
+  --wait` from any directory to continue following the ticket (in the
+  working copy, `vsd operation show --wait` is enough). Ctrl-C while
+  the archive or configuration is still uploading (`upload_interrupted`)
+  submits nothing: run the command again. Ctrl-C in the moment the command
+  itself is sent (`submission_interrupted`) leaves it open whether the server
+  received it; the same `operation show` tells.
+- Useful paths (with `-o json`): the new Release of a publish,
+  `.result.operation.state.Succeeded.result.Release`; the new Revision of a
+  push, `.result.operation.state.Succeeded.result.Revision`; the running
+  Revision, `.result.summary.active.revision` of `installation show`; the
+  Revisions, `.result.revisions[].revision.id` of `revision list`.
+- ssh runs non-interactively (`BatchMode=yes`): give CI a key and a
+  `known_hosts` entry; in sudo mode the narrow sudo rule is all it needs.
+- `--no-wait` returns once the operation is accepted; `vsd operation log ID
+  --follow` streams its log until it ends, from any machine with the Project.
+
+A CI checkout keeps no configuration copy and no context (both live in
+`.vsd/`, which is not committed), so the job names its scope in the
+environment, pulls the newest Revision's files, pushes them with the new
+Release and deploys. No command of the job creates a context journal, and
+nothing is asked: without a terminal a command that would ask fails, so the
+ones that change what runs or remove take `--yes`. The Installation was
+configured once before from a workstation (`config init`, edit, `config
+push`); a `config init` in CI would start from the examples and be refused
+as stale from the second run on.
+
+```sh
+export VSD_TARGET=box/main VSD_INSTALLATION=staging
+release=$(vsd release publish -q)
+vsd config pull
+vsd config push --release "$release"
+vsd deploy --yes
+vsd revision prune --keep 5 --yes && vsd release prune --keep 3 --yes
+```
+
+The pulled files are private (mode 0600 in `.vsd/`); the job's workspace
+should be discarded after it, as CI runners do.

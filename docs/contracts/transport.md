@@ -1,0 +1,160 @@
+# Transports and server access
+
+Status: **current**. The transport trait with its SSH implementation (D38),
+Remote profiles, Targets and both access modes (D18) are implemented; SSH and
+both modes passed their native checks. The session protocol is
+`vsdeploy-protocol` (D17, [protocol](protocol.md)).
+
+## Transport and launch
+
+**T0.** Two things reach a server, and they are separate (D38):
+
+| | What it is | In the code | In the profile |
+| --- | --- | --- | --- |
+| **transport** | carries the session's bytes to a host: it starts `vsd-server ARGUMENTS…` and gives its standard input and output | the trait `Transport` (`crates/vsdeploy-client/src/transport/`), one method; OpenSSH is `transport::ssh::Ssh` | `[connection]` |
+| **launch** | the words that start the server binary as the runtime account: `BINARY ARGUMENTS…`, or `sudo -n -u RUNTIME -- BINARY ARGUMENTS…` | the value `Launch`, which every transport runs | `[access]`, `[server]` |
+
+The session (`Session::open`) takes any transport and knows no SSH. A
+connection is the two byte streams and a classified reason when the far end
+goes away (`Failure`: a fixed message, and whether the server command ever
+started); what a transport printed is never shown. Uploading the server
+binary (T5) is not part of the trait: it is a shell command as the login
+user, which only the SSH transport offers.
+
+## Accounts and authorization (kept)
+
+- The client connects with OpenSSH. The server runs as a separate non-root runtime
+  account, reached either through an administrator account and `sudo -n -u
+  RUNTIME` or by SSH straight to the runtime account (D18, T2).
+- The host administrator owns the accounts, sudo policy, Podman and the user
+  manager. vsd installation and Store initialization never change host policy.
+- No password is stored. The password-prompt bridge is deferred
+  ([extensions](../extensions.md#password-prompt-sudo)).
+
+## Remotes, Stores and Targets
+
+| Term | What it is | Where |
+| --- | --- | --- |
+| **Remote** | How the client reaches one vsd server, that is one host and one runtime account, and which Stores that account holds. Two runtime accounts on one machine are two Remotes. | `$XDG_CONFIG_HOME/vsdeploy/remotes/NAME.toml` |
+| **Store** | Where that account keeps Releases, Installations and operations ([store](store.md)) | `stores/NAME/` under the runtime account |
+| **Target** | One Store on one Remote, written `REMOTE/STORE` (`box/main`); every server command addresses exactly one | `-t`, `VSD_TARGET`, or the working copy's context |
+
+The domain's `Subject` (what a command acts on: a Project, Release, Installation
+or operation) is a different thing ([domain](../domain.md)).
+
+## Remote profile
+
+Status: **current**; the workspace reads it (`crates/vsdeploy-workspace/src/remote.rs`)
+and gives the client its transport and launch.
+Profiles of schema 1 are refused with a message, not read (D1).
+
+```toml
+schema = 2
+
+[connection]                    # each field is one ssh option
+host = "deploy-host"            # destination: a Host of the OpenSSH config, a name or an address
+# user = "operator"             # -l
+# port = 22                     # -p
+# identity_file = "/abs/key"    # -i
+# ssh_config = "/abs/config"    # -F, instead of ~/.ssh/config
+
+[access]
+mode = "sudo"                   # SSH as the administrator, then sudo -n -u RUNTIME
+runtime_user = "vsd"            # or: mode = "direct" (SSH as the runtime account)
+
+[server]
+binary = "/usr/local/bin/vsd-server"   # absolute: the sudo rule names exactly it
+
+[stores.main]                   # one table per Store of this runtime account
+id = "STORE_UUID"               # printed by `vsd store init` and `vsd store show`
+# protected = true              # every mutating command on this Target asks first
+```
+
+- **T1. The connection mirrors `ssh`.** Every `[connection]` field maps to one
+  `ssh` option; a field left out is taken from the OpenSSH configuration as `ssh`
+  itself would. A profile can therefore name a `Host` of `~/.ssh/config` and
+  nothing else, or give user, port and key explicitly; both are the same code
+  path. The client adds `-T`, `BatchMode=yes`, `ClearAllForwardings=yes`,
+  `ConnectTimeout=10`, then the field options, then `--` and the host. The host
+  is never `user@host` and never starts with `-`.
+- **T1a. Account names.** `connection.user` and `access.runtime_user` have 1–32
+  bytes of ASCII letters, digits, `_`, `.` and `-`, starting with a letter or `_`,
+  so no name can become an option; `runtime_user` is never `root`. The host has
+  1–255 bytes of ASCII letters, digits, `.`, `-`, `_` and `:`, never starts with
+  `-` or `.` and never holds `user@`.
+- **T2. Access is a tagged choice of two modes** (D18). `mode = "sudo"` with
+  `runtime_user`: SSH logs in as an administrator and the remote command is
+  `sudo -n -u RUNTIME -- BINARY ARGS…`; it needs the narrow NOPASSWD rule.
+  `mode = "direct"` (no other field): SSH logs in with a key as the runtime account
+  itself (`connection.user` or the OpenSSH configuration; never `root`) and the
+  remote command is `BINARY ARGS…`; no sudo rule is needed. Every word is
+  single-quoted. A password-prompting sudo mode is deferred
+  ([extensions](../extensions.md#password-prompt-sudo)).
+- **T3. A Remote lists its Stores by name.** `[stores.NAME] id` names a Store of
+  the runtime account ([store](store.md), S1) and the ID the handshake must
+  confirm. There is no Store root and no expected backend: the server resolves the
+  root from the name, and the backend is fixed when the Store is created.
+  `protected = true` (default `false`) makes the client ask before every
+  mutation on that Target, and for the Installation's name in a command of one
+  (D31); it guards a person against a mistake and authorizes nothing (D13). A
+  profile without `[stores]` allows only the bootstrap commands. **Stores of one Remote are
+  not isolated from each other**; separate trust domains are separate Remotes with
+  separate runtime accounts.
+- **T4. vsd never rewrites the profile.** `vsd store init` and `vsd store show`
+  print the Store ID and the operator adds it as `[stores.NAME]`. A Remote wizard
+  in vsd is an open question and would revisit this rule.
+- **T5. `vsd server install` and `vsd server upgrade`** upload a `vsd-server` of
+  the client's own version (`--server-binary`, default: next to `vsd`) over SSH
+  as the login user into `~/.cache/vsdeploy/vsd-server-VERSION`, check its
+  SHA-256 and `--version` there, and print the commands an administrator runs
+  once: `sudo install -o root -g root -m 0755` into the profile's `server.binary`
+  (owned by root, so the runtime account cannot replace what sudo runs), in sudo
+  mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
+  `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and `loginctl
+  enable-linger RUNTIME` (D5). vsd itself never changes host policy. `upgrade`
+  also reports the version installed before.
+
+## Choosing a Target
+
+Every server command addresses one Target and shows it, `REMOTE/STORE`, with every
+answer. It comes from `-t REMOTE/STORE`, else from `VSD_TARGET`, else from the
+context of the working copy (`vsd context use REMOTE/STORE`, kept in
+`.vsd/context.toml`): the [CLI arguments](cli-arguments.md) contract. Both parts
+are always given: a Store is never implied, not even when the Remote lists one. A
+Remote is named by its profile name, never by a file path. The Remote profile
+must exist and list the Store when the context is chosen and again whenever a
+Target is used; a journal entry recorded for another Store ID than the profile
+names now is not used. Only the setup commands work for a Store the profile does not list yet:
+`vsd store init REMOTE/STORE` creates one, and `vsd store show`, `vsd
+version` and `vsd doctor` read one that exists, so that a second client can
+learn and check its ID before adding it; every other command is refused. Outside a Project, `operation show`, `operation log`
+and `operation cancel` find an operation this machine started through its ticket
+and need no Target; in a Project they and `operation list` ask the command's
+Target, so they see every client's operations. `vsd version` asks a Remote for
+its server's version without a session, so it answers also when the versions
+differ.
+
+## Current client code
+
+`crates/vsdeploy-client/src/transport/ssh.rs` starts `ssh` as described in T1
+and T2 and exposes the child's standard input and output as raw byte streams.
+SSH stderr is reduced to an 8 KiB tail and classified (host key,
+authentication, DNS, refusal, timeout); raw stderr never enters public errors. An upload
+that `ssh` ends (`server install`, `upgrade`) is reported by that
+classification with the destination, the SSH configuration in use (the
+profile's `ssh_config` or OpenSSH's default with `HOME`) and what arrived: a
+failure before the remote command started sent nothing, any other may have
+left a partial copy in `~/.cache/vsdeploy`. A missing `ssh` is named as such.
+`session.rs` speaks the session protocol over it (a reply waits at most 2
+minutes); `operations.rs` holds the server commands, each answering with its
+Target; `bootstrap.rs` installs the server and creates or shows Stores. Server
+errors keep the protocol's code (`not_found`, `busy`, `refused`, … in the CLI's
+JSON). A command that waits for an operation polls `Status` every second and
+fails with `operation_failed` when the outcome is not a success; that error
+carries the Target and the operation's state. Every command prints exactly one
+document: its result or its error.
+
+## Host platform
+
+The 0.7 line was qualified on Debian 13 with Podman 5.4.x and user systemd; the
+disposable-VM base ([development](../development.md)) uses the same profile.

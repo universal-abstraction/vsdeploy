@@ -1,0 +1,1119 @@
+use super::*;
+use crate::store::plans;
+use crate::{
+    store::testing::{Fixture, PROJECT},
+    testing::{FakeArtifacts, FakeDeploy, run_command_with, source_archive_with},
+};
+use std::collections::BTreeSet;
+use vsdeploy_domain::operation::{
+    Prepared, Promoted, RemovedInstallation, RemovedRelease, RemovedRevision,
+};
+use vsdeploy_domain::{
+    InstallationId, LogicalName, ReleaseId, RevisionId,
+    config_set::ConfigSet,
+    effect::{Action, Cause, Difference, ServiceEffect},
+    installation::{Lifecycle, RunIntent},
+    operation::{
+        OperationRequest, OperationResult, OperationState,
+        command::{InstallationCreate, InstallationRemove, ReleasePublish, RevisionCreate},
+    },
+    payload::Payload,
+    plan::Strategy,
+    settings::{HostBinding, InstallationSettings},
+};
+use vsdeploy_domain::{
+    PlanId,
+    installation::{Installation, Selection},
+    operation::{
+        CheckOutcome, Phase, PromotePhase,
+        command::{Check as CheckCommand, Prepare, Promote, Restart, Start, Stop},
+    },
+};
+
+fn none() -> BTreeSet<LogicalName> {
+    BTreeSet::new()
+}
+
+fn db() -> BTreeSet<LogicalName> {
+    [LogicalName::new("db").unwrap()].into()
+}
+
+const MANIFEST: &str = r#"schema = 4
+
+[project]
+name = "fixture"
+version = "1.0.0"
+
+[sources]
+include = ["deploy/**"]
+
+[artifacts.app]
+kind = "oci-image"
+
+[artifacts.app.build]
+pull = "pinned"
+memory = "1G"
+cpus = 0.5
+
+[services.app]
+artifact = "app"
+configs = { "settings.json" = "/config/settings.json" }
+volumes = { data = "/data" }
+ports = { http = 8080 }
+depends_on = ["db"]
+limits = { memory = "64m" }
+
+[services.db]
+on_change = "confirm"
+artifact = "app"
+limits = { memory = "64m" }
+
+[configs."settings.json"]
+example = "deploy/settings.json.example"
+
+[resources.data]
+storage = { type = "volume" }
+"#;
+
+struct Deploying {
+    fixture: Fixture,
+    artifacts: FakeArtifacts,
+    backend: FakeDeploy,
+    /// The operation run last.
+    last: Option<vsdeploy_domain::OperationId>,
+}
+impl Deploying {
+    fn new() -> Self {
+        Self {
+            fixture: Fixture::new(),
+            artifacts: FakeArtifacts::default(),
+            backend: FakeDeploy::default(),
+            last: None,
+        }
+    }
+    /// The view of the operation run last, as `Status` answers it.
+    fn view(&self) -> vsdeploy_protocol::OperationView {
+        let db = self.fixture.store.read().unwrap();
+        let store = self.fixture.store.info().id;
+        let id = self.last.unwrap();
+        let operation = crate::store::operations::get(&db, store, id)
+            .unwrap()
+            .unwrap();
+        crate::queries::operation_view(&db, store, &operation, true).unwrap()
+    }
+    fn detail(&self) -> vsdeploy_protocol::OperationDetail {
+        *self
+            .view()
+            .detail
+            .expect("a succeeded operation has a detail")
+    }
+    fn run(
+        &mut self,
+        request: impl Into<OperationRequest>,
+        upload: Option<&[u8]>,
+    ) -> OperationState {
+        let (id, state) = run_command_with(
+            &mut self.fixture.store,
+            request.into(),
+            upload,
+            &self.artifacts,
+            Some(&self.backend),
+        );
+        self.last = Some(id);
+        state
+    }
+    fn publish(&mut self) -> ReleaseId {
+        let archive = source_archive_with(
+            PROJECT,
+            MANIFEST,
+            &[("deploy/settings.json.example", b"{}")],
+        );
+        let request = ReleasePublish {
+            project_name: "fixture".parse().unwrap(),
+            package: Payload::of(&archive).unwrap(),
+            no_cache: false,
+        };
+        output(&self.run(request, Some(&archive)))
+    }
+    fn installation(&mut self, name: &str) -> InstallationId {
+        output(&self.run(
+            InstallationCreate {
+                name: name.parse().unwrap(),
+            },
+            None,
+        ))
+    }
+    fn push(
+        &mut self,
+        installation: InstallationId,
+        release: ReleaseId,
+        port: Option<&str>,
+    ) -> RevisionId {
+        let files = [(
+            "settings.json".parse().unwrap(),
+            b"{\"token\": \"secret\"}".to_vec(),
+        )]
+        .into();
+        let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
+        let name = |text: &str| LogicalName::new(text).unwrap();
+        let settings = port.map_or_else(InstallationSettings::default, |binding| {
+            InstallationSettings::new(
+                [(
+                    name("app"),
+                    [(name("http"), binding.parse::<HostBinding>().unwrap())].into(),
+                )]
+                .into(),
+            )
+        });
+        let request = RevisionCreate {
+            installation,
+            release,
+            configs: Payload::of(&bytes).unwrap(),
+            settings,
+            base: self.get(installation).newest_number(),
+            allow_stale: true,
+        };
+        output(&self.run(request, Some(&bytes)))
+    }
+    fn prepare(
+        &mut self,
+        installation: InstallationId,
+        revision: RevisionId,
+        restart: BTreeSet<LogicalName>,
+    ) -> OperationState {
+        let strategy = Strategy::replace(restart);
+        self.run(
+            Prepare {
+                installation,
+                revision,
+                strategy,
+            },
+            None,
+        )
+    }
+    fn check(&mut self, installation: InstallationId, plan: PlanId) -> OperationState {
+        self.run(CheckCommand { installation, plan }, None)
+    }
+    fn promote(
+        &mut self,
+        installation: InstallationId,
+        plan: PlanId,
+        restart: BTreeSet<LogicalName>,
+    ) -> OperationState {
+        self.run(
+            Promote {
+                installation,
+                plan,
+                allow_downgrade: false,
+                restart,
+            },
+            None,
+        )
+    }
+    /// Prepare, Check and Promote one Revision; returns its Plan.
+    fn deploy(&mut self, installation: InstallationId, revision: RevisionId) -> PlanId {
+        let plan = prepared(&self.prepare(installation, revision, none()));
+        let checked: CheckOutcome = output(&self.check(installation, plan));
+        assert!(checked.passed);
+        let _: Promoted = output(&self.promote(installation, plan, none()));
+        plan
+    }
+    fn get(&self, id: InstallationId) -> Installation {
+        installations::get(&self.fixture.store.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+    }
+    fn calls(&self) -> Vec<String> {
+        self.backend.calls.borrow_mut().drain(..).collect()
+    }
+}
+
+fn output<T>(state: &OperationState) -> T
+where
+    T: TryFrom<OperationResult, Error = OperationResult>,
+{
+    let OperationState::Succeeded { result } = state else {
+        panic!("expected a success, got {state:?}");
+    };
+    T::try_from(result.clone()).unwrap()
+}
+
+fn prepared(state: &OperationState) -> PlanId {
+    let prepared: Prepared = output(state);
+    prepared.plan
+}
+
+fn refusal(state: &OperationState) -> String {
+    let OperationState::Failed { error, .. } = state else {
+        panic!("expected a failure, got {state:?}");
+    };
+    error.as_str().to_owned()
+}
+
+#[test]
+fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, Some("8080"));
+    let plan = prepared(&deploying.prepare(id, revision, none()));
+    assert_eq!(deploying.calls(), ["render", "create data"]);
+    let installation = deploying.get(id);
+    assert_eq!(installation.prepared().unwrap().plan(), plan);
+    assert!(
+        installation
+            .resources()
+            .values()
+            .all(vsdeploy_domain::resource::Resource::is_created)
+    );
+    let stored = plans::get(&deploying.fixture.store.read().unwrap(), plan)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.published().len(), 1);
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    assert_eq!(deploying.calls(), ["verify 1", "check with 1 configs"]);
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    assert_eq!(
+        deploying.calls(),
+        [
+            "verify 1".to_owned(),
+            "autostart false".to_owned(),
+            format!("start {plan}"),
+            format!("ready {plan}"),
+            "autostart true".to_owned(),
+        ]
+    );
+    let installation = deploying.get(id);
+    assert_eq!(installation.active().unwrap().plan(), plan);
+    assert_eq!(installation.run_intent(), RunIntent::Started);
+    assert!(installation.attention().is_none());
+    // A second deploy that changes only the application stops it first and
+    // keeps the database (D23).
+    let unchanged = deploying.push(id, release, Some("8080"));
+    let same = deploying.deploy(id, unchanged);
+    assert!(
+        deploying.calls().contains(&format!("stop {plan} []")),
+        "nothing changed"
+    );
+    *deploying.backend.application_image.borrow_mut() = b" 2".to_vec();
+    let next = deploying.push(id, release, Some("8080"));
+    let second = deploying.deploy(id, next);
+    let calls = deploying.calls();
+    let stop = calls
+        .iter()
+        .position(|c| c == &format!("stop {same} [app]"))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c == &format!("start {second}"))
+        .unwrap();
+    assert!(
+        stop < start,
+        "old code stops before new code starts: {calls:?}"
+    );
+}
+
+#[test]
+fn a_changed_confirm_service_must_be_named_and_takes_its_dependents_along() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let first = deploying.deploy(id, revision);
+    *deploying.backend.dependency_image.borrow_mut() = b"postgres 18".to_vec();
+    let refused = refusal(&deploying.prepare(id, revision, none()));
+    assert!(
+        refused.contains("service db would be replaced (image) and its on_change is confirm"),
+        "{refused}"
+    );
+    let plan = prepared(&deploying.prepare(id, revision, db()));
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    let mismatch = refusal(&deploying.promote(id, plan, none()));
+    assert!(
+        mismatch.contains("prepared with other --restart services"),
+        "{mismatch}"
+    );
+    deploying.calls();
+    let _: Promoted = output(&deploying.promote(id, plan, db()));
+    assert!(
+        deploying
+            .calls()
+            .contains(&format!("stop {first} [app db]"))
+    );
+}
+
+#[test]
+fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, revision, none()));
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    deploying.backend.not_ready.set(true);
+    let failed = refusal(&deploying.promote(id, plan, none()));
+    assert!(failed.contains("not ready"), "{failed}");
+    let installation = deploying.get(id);
+    assert_eq!(
+        installation.active().unwrap().plan(),
+        plan,
+        "the Store names what is installed"
+    );
+    assert_eq!(installation.run_intent(), RunIntent::Started);
+    let attention = installation.attention().unwrap();
+    assert_eq!(
+        attention.phase(),
+        Phase::Promote(PromotePhase::WaitingForReadiness)
+    );
+    assert!(attention.reason().as_str().contains("not ready"));
+    assert!(!deploying.calls().contains(&"autostart true".to_owned()));
+    // Fixed: a start brings the new version up and clears the attention.
+    deploying.backend.not_ready.set(false);
+    let started = deploying.run(Start { installation: id }, None);
+    assert!(
+        matches!(started, OperationState::Succeeded { .. }),
+        "{started:?}"
+    );
+    assert!(deploying.get(id).attention().is_none());
+}
+
+#[test]
+fn a_failed_check_or_a_missing_volume_blocks_promote() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, revision, none()));
+    deploying.backend.check_fails.set(true);
+    let failed: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(!failed.passed);
+    assert!(refusal(&deploying.promote(id, plan, none())).contains("did not pass"));
+    deploying.backend.check_fails.set(false);
+    deploying.backend.missing_volumes.set(true);
+    assert!(refusal(&deploying.check(id, plan)).contains("missing"));
+    assert!(refusal(&deploying.promote(id, plan, none())).contains("missing"));
+    assert!(deploying.get(id).attention().is_none(), "nothing stopped");
+}
+
+#[test]
+fn start_and_stop_follow_the_active_plan_and_the_run_intent() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    assert!(refusal(&deploying.run(Start { installation: id }, None)).contains("no active"));
+    let revision = deploying.push(id, release, None);
+    let plan = deploying.deploy(id, revision);
+    deploying.calls();
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    assert_eq!(
+        deploying.calls(),
+        [
+            "autostart false".to_owned(),
+            format!("stop {plan} [app db]")
+        ]
+    );
+    assert_eq!(deploying.get(id).run_intent(), RunIntent::Stopped);
+    let _: Selection = output(&deploying.run(Start { installation: id }, None));
+    assert_eq!(
+        deploying.calls(),
+        [
+            "verify 1".to_owned(),
+            format!("start {plan}"),
+            format!("ready {plan}"),
+            "autostart true".to_owned()
+        ]
+    );
+    assert_eq!(deploying.get(id).run_intent(), RunIntent::Started);
+}
+
+#[test]
+fn restart_stops_then_starts_the_active_plan_and_waits_for_readiness() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    assert!(refusal(&deploying.run(Restart { installation: id }, None)).contains("no active"));
+    let revision = deploying.push(id, release, None);
+    let plan = deploying.deploy(id, revision);
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    deploying.calls();
+    let _: Selection = output(&deploying.run(Restart { installation: id }, None));
+    assert_eq!(
+        deploying.calls(),
+        [
+            "verify 1".to_owned(),
+            format!("stop {plan} [app db]"),
+            format!("start {plan}"),
+            format!("ready {plan}"),
+            "autostart true".to_owned()
+        ]
+    );
+    assert_eq!(deploying.get(id).run_intent(), RunIntent::Started);
+}
+
+#[test]
+fn removal_takes_the_runtime_then_the_volumes_and_keeps_a_removed_row() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    deploying.deploy(id, revision);
+    deploying.calls();
+    let removed: RemovedInstallation =
+        output(&deploying.run(InstallationRemove { installation: id }, None));
+    assert_eq!(
+        (removed.name.as_str(), removed.revisions, removed.resources),
+        ("main", 1, 1),
+        "what went is recorded with the outcome"
+    );
+    assert_eq!(deploying.calls(), ["remove runtime", "remove 1 volumes"]);
+    assert!(matches!(
+        deploying.get(id).lifecycle(),
+        Lifecycle::Removed { .. }
+    ));
+    let removed: RemovedRelease = output(&deploying.run(ReleaseRemoveOf(release).command(), None));
+    assert_eq!((removed.release, removed.images), (release, 1));
+}
+
+#[test]
+fn a_host_binding_of_another_installation_is_refused_at_prepare() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let staging = deploying.installation("staging");
+    let production = deploying.installation("production");
+    let first = deploying.push(staging, release, Some("8080"));
+    deploying.deploy(staging, first);
+    let second = deploying.push(production, release, Some("127.0.0.1:8080"));
+    let refused = refusal(&deploying.prepare(production, second, none()));
+    assert!(
+        refused.contains("127.0.0.1:8080 is already published by Installation"),
+        "{refused}"
+    );
+    let other = deploying.push(production, release, Some("8081"));
+    let _ = prepared(&deploying.prepare(production, other, none()));
+}
+
+/// A Release removal, to show the removed Installation no longer holds it.
+struct ReleaseRemoveOf(ReleaseId);
+impl ReleaseRemoveOf {
+    fn command(self) -> vsdeploy_domain::operation::command::ReleaseRemove {
+        vsdeploy_domain::operation::command::ReleaseRemove { release: self.0 }
+    }
+}
+
+#[test]
+fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
+    use crate::queries::{Probe, answer};
+    use vsdeploy_protocol::{InstallationSelector, InstallationShow, QueryResult, RuntimeView};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let show = InstallationShow {
+        installation: InstallationSelector::Id(id),
+        observe: true,
+    };
+    let store = |d: &Deploying| answer(&d.fixture.store, PROJECT, &show.clone().into(), None);
+    let QueryResult::Installation(detail) = store(&deploying).unwrap().result else {
+        panic!("expected a detail");
+    };
+    assert_eq!(detail.runtime, Some(RuntimeView::NothingActive));
+    let revision = deploying.push(id, release, None);
+    deploying.deploy(id, revision);
+    let mut work = crate::testing::FakeWork::default();
+    let mut probe = Probe {
+        observation: &deploying.backend,
+        logs: &deploying.backend,
+        work: &mut work,
+    };
+    let shown = answer(
+        &deploying.fixture.store,
+        PROJECT,
+        &show.clone().into(),
+        Some(&mut probe),
+    );
+    let QueryResult::Installation(detail) = shown.unwrap().result else {
+        panic!("expected a detail");
+    };
+    let Some(RuntimeView::Observed {
+        autostart,
+        services,
+    }) = &detail.runtime
+    else {
+        panic!("expected an observation, got {:?}", detail.runtime);
+    };
+    assert!(*autostart);
+    assert!(services.values().all(|s| s.current == Some(true)));
+    logs_need_the_backend(&deploying, id, &mut probe);
+}
+
+fn logs_need_the_backend(
+    deploying: &Deploying,
+    id: InstallationId,
+    probe: &mut crate::queries::Probe<'_>,
+) {
+    use crate::queries::answer;
+    use vsdeploy_protocol::{InstallationLogs, LogLines, QueryResult};
+    let logs = InstallationLogs {
+        installation: id,
+        services: std::collections::BTreeSet::new(),
+        lines: LogLines::new(5).unwrap(),
+        filter: vsdeploy_domain::logs::LogFilter::default(),
+        after: None,
+    };
+    let answered = answer(
+        &deploying.fixture.store,
+        PROJECT,
+        &logs.clone().into(),
+        Some(probe),
+    )
+    .unwrap();
+    assert_eq!(answered.download, b"2026-11-16T12:00:00.000Z app 5 lines\n");
+    let QueryResult::Logs(download) = answered.result else {
+        panic!("expected logs");
+    };
+    assert_eq!(download.payload.size(), 37);
+    // The cursor of the answer, carried back, reads what came after it.
+    let cursor = download.cursor.unwrap();
+    assert_eq!(cursor.as_str(), "c1");
+    let next = InstallationLogs {
+        after: Some(cursor),
+        ..logs.clone()
+    };
+    let answered = answer(&deploying.fixture.store, PROJECT, &next.into(), Some(probe)).unwrap();
+    assert_eq!(
+        answered.download,
+        b"2026-11-16T12:00:01.000Z app after c1\n"
+    );
+    let without = answer(&deploying.fixture.store, PROJECT, &logs.into(), None);
+    assert!(without.is_err(), "logs need the backend");
+}
+
+#[test]
+fn revisions_come_newest_first_with_their_place_in_the_installation() {
+    use crate::queries::answer;
+    use vsdeploy_protocol::{PageLimit, QueryRequest, QueryResult, RevisionList, RevisionShow};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    let second = deploying.push(id, release, None);
+    let ask = |query: QueryRequest| {
+        answer(&deploying.fixture.store, PROJECT, &query, None)
+            .unwrap()
+            .result
+    };
+    let limit = |n| PageLimit::new(n).unwrap();
+    let QueryResult::Revisions(page) = ask(RevisionList {
+        installation: id,
+        limit: limit(1),
+        before: None,
+    }
+    .into()) else {
+        panic!("expected Revisions");
+    };
+    let newest = &page.revisions[0];
+    assert_eq!(newest.revision.id, second);
+    assert!(newest.latest && !newest.active && !newest.prepared);
+    assert_eq!(page.next, Some(second));
+    let QueryResult::Revisions(rest) = ask(RevisionList {
+        installation: id,
+        limit: limit(10),
+        before: page.next,
+    }
+    .into()) else {
+        panic!("expected Revisions");
+    };
+    let ids: Vec<_> = rest
+        .revisions
+        .iter()
+        .map(|entry| entry.revision.id)
+        .collect();
+    assert_eq!(ids, [first]);
+    assert!(rest.revisions[0].active && !rest.revisions[0].latest);
+    assert!(rest.revisions[0].has_run && !newest.has_run);
+    assert_eq!(rest.next, None);
+    let QueryResult::Revision(shown) = ask(RevisionShow {
+        installation: id,
+        revision: first,
+    }
+    .into()) else {
+        panic!("expected a Revision");
+    };
+    assert_eq!(shown.revision.release, release);
+    assert_eq!(shown.release_version.as_str(), "1.0.0");
+}
+
+#[test]
+fn operations_come_newest_first_and_logs_after_an_offset() {
+    use crate::queries::answer;
+    use vsdeploy_domain::operation::OperationKind;
+    use vsdeploy_protocol::{OperationList, PageLimit, QueryRequest, QueryResult};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    deploying.push(id, release, None);
+    let ask = |query: QueryRequest| {
+        answer(&deploying.fixture.store, PROJECT, &query, None)
+            .unwrap()
+            .result
+    };
+    let limit = |n| PageLimit::new(n).unwrap();
+    let QueryResult::Operations(operations) = ask(OperationList {
+        installation: Some(id),
+        limit: limit(500),
+        before: None,
+    }
+    .into()) else {
+        panic!("expected operations");
+    };
+    let kinds: Vec<_> = operations.operations.iter().map(|o| o.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            OperationKind::RevisionCreate,
+            OperationKind::Promote,
+            OperationKind::Check,
+            OperationKind::Prepare,
+            OperationKind::RevisionCreate,
+        ]
+    );
+    let QueryResult::Operations(all) = ask(OperationList {
+        installation: None,
+        limit: limit(500),
+        before: None,
+    }
+    .into()) else {
+        panic!("expected operations");
+    };
+    assert_eq!(
+        all.operations.last().unwrap().kind,
+        OperationKind::ReleasePublish
+    );
+    let prepare = operations.operations[3].operation;
+    log_parts_follow_the_offset(&deploying, prepare);
+}
+
+/// An operation's log comes in parts from an offset, completes once the
+/// operation has finished, and an offset past the end answers nothing.
+fn log_parts_follow_the_offset(deploying: &Deploying, prepare: vsdeploy_domain::OperationId) {
+    use crate::queries::answer;
+    use vsdeploy_protocol::{OperationLog, QueryResult};
+    let mut log =
+        crate::store::logs::OperationLog::open(deploying.fixture.store.root(), prepare).unwrap();
+    log.line("rendered the plan");
+    log.line("created a volume");
+    drop(log);
+    let read = |offset| {
+        answer(
+            &deploying.fixture.store,
+            PROJECT,
+            &OperationLog {
+                operation: prepare,
+                offset,
+            }
+            .into(),
+            None,
+        )
+        .unwrap()
+    };
+    let whole = read(0);
+    let QueryResult::OperationLogPart(part) = &whole.result else {
+        panic!("expected a log part");
+    };
+    assert!(part.complete, "a finished operation's log is complete");
+    assert_eq!(part.next, whole.download.len() as u64);
+    let text = String::from_utf8(whole.download.clone()).unwrap();
+    assert!(
+        text.contains(" rendered the plan\n") && text.ends_with(" created a volume\n"),
+        "{text}"
+    );
+    let tail = read(part.next - 1);
+    assert_eq!(tail.download, whole.download[whole.download.len() - 1..]);
+    let QueryResult::OperationLogPart(beyond) = read(part.next + 100).result else {
+        panic!("expected a log part");
+    };
+    assert_eq!((beyond.offset, beyond.next), (part.next, part.next));
+}
+
+#[test]
+fn a_revision_that_neither_runs_nor_is_prepared_goes_with_its_plans_checks_and_files() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let remove = |deploying: &mut Deploying, revision| {
+        deploying.run(
+            RevisionRemove {
+                installation: id,
+                revision,
+            },
+            None,
+        )
+    };
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    assert!(refusal(&remove(&mut deploying, first)).contains("is active"));
+    let second = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, second, none()));
+    assert!(refusal(&remove(&mut deploying, second)).contains("is prepared"));
+    // The newest Revision, never prepared, may go; the newest of the others replaces it.
+    let third = deploying.push(id, release, None);
+    let stale = deploying
+        .fixture
+        .store
+        .root()
+        .config(id, vsdeploy_domain::Digest::of(b"old"));
+    std::fs::write(&stale, b"old").unwrap();
+    deploying.calls();
+    let removed: RemovedRevision = output(&remove(&mut deploying, third));
+    assert_eq!((removed.revision, removed.configs), (third, 1));
+    assert_eq!(removed.release_version.as_str(), "1.0.0");
+    assert_eq!(deploying.get(id).latest_revision(), Some(second));
+    assert!(!stale.exists(), "a payload no Revision uses goes");
+    assert_eq!(deploying.calls(), ["retain 1 configs"]);
+    // Once the second runs, the first goes with its Plan and the Check that
+    // named it as what ran when the second was checked.
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    let _: RemovedRevision = output(&remove(&mut deploying, first));
+    let db = deploying.fixture.store.read().unwrap();
+    assert!(revisions::get(&db, first).unwrap().is_none());
+    assert_eq!(
+        crate::store::checks::of_plan(&db, plan).unwrap().len(),
+        0,
+        "the Check of the second named the first as running"
+    );
+    drop(db);
+    assert_eq!(deploying.get(id).active().unwrap().revision(), second);
+    let again = crate::testing::refused(
+        &mut deploying.fixture.store,
+        RevisionRemove {
+            installation: id,
+            revision: first,
+        }
+        .into(),
+        None,
+    );
+    assert_eq!(
+        again.to_string(),
+        format!("Revision {first} of Installation {id} not found")
+    );
+}
+
+/// D25: an operation answers with what it did, built from the records: the
+/// Release with who made each image, the pushed Revision with its changes,
+/// the Plan with what it will do to each service, each check with its output.
+#[test]
+fn publish_push_prepare_and_check_answer_with_their_objects() {
+    use vsdeploy_protocol::OperationDetail;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let publish = deploying.last.unwrap();
+    let OperationDetail::Published(published) = deploying.detail() else {
+        panic!("a publish shows its Release");
+    };
+    assert_eq!(published.summary.id, release);
+    assert!(published.artifacts.values().all(|a| a.made_by == publish));
+    let id = deploying.installation("main");
+    let OperationDetail::InstallationCreated(created) = deploying.detail() else {
+        panic!("a create shows the Installation");
+    };
+    assert_eq!(created.name.as_str(), "main");
+    let first = deploying.push(id, release, Some("8080"));
+    let second = deploying.push(id, release, Some("8081"));
+    let OperationDetail::RevisionCreated(pushed) = deploying.detail() else {
+        panic!("a push shows its Revision");
+    };
+    let changes = pushed.changes.unwrap();
+    assert_eq!(changes.base, first);
+    assert!(changes.settings_changed && changes.changed.is_empty());
+    let plan = prepared(&deploying.prepare(id, second, none()));
+    let OperationDetail::Prepared(view) = deploying.detail() else {
+        panic!("a prepare shows its Plan");
+    };
+    assert_eq!(view.plan, plan);
+    assert!(view.effects.values().all(|effect| *effect == NEW));
+    assert_eq!(view.created, [LogicalName::new("data").unwrap()]);
+    deploying.backend.check_fails.set(true);
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    let OperationDetail::Checked(check) = deploying.detail() else {
+        panic!("a check shows its runs");
+    };
+    assert!(!check.passed);
+    assert!(
+        check.runs[0].output.contains("example password"),
+        "{check:?}"
+    );
+    assert_eq!(deploying.view().installation_name.unwrap().as_str(), "main");
+}
+
+/// What a first deploy does to every service.
+const NEW: ServiceEffect = ServiceEffect {
+    action: Action::Start,
+    cause: Cause::Difference(Difference::New),
+};
+
+/// D25: a Promote answers with what runs and what happened to each service;
+/// the Release records its start; a stop answers with the stopped Installation.
+#[test]
+fn promote_and_stop_answer_with_what_runs() {
+    use vsdeploy_protocol::OperationDetail;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8081"));
+    deploying.deploy(id, first);
+    let OperationDetail::Started {
+        installation,
+        effects,
+    } = deploying.detail()
+    else {
+        panic!("a promote shows what runs");
+    };
+    assert_eq!(installation.active.unwrap().selection.revision(), first);
+    assert!(installation.since.is_some());
+    assert!(effects.values().all(|effect| *effect == NEW));
+    let db = deploying.fixture.store.read().unwrap();
+    let started = crate::store::releases::last_start(&db, release).unwrap();
+    assert!(started.is_some(), "the Release records its start");
+    drop(db);
+    // Only the application changes: the database keeps running.
+    *deploying.backend.application_image.borrow_mut() = b" 2".to_vec();
+    let second = deploying.push(id, release, Some("8081"));
+    deploying.deploy(id, second);
+    let OperationDetail::Started { effects, .. } = deploying.detail() else {
+        panic!("a promote shows what runs");
+    };
+    let app = effects[&LogicalName::new("app").unwrap()];
+    let image = Difference::Changed {
+        image: true,
+        configuration: false,
+        definition: false,
+    };
+    assert_eq!(
+        (app.action, app.cause),
+        (Action::Replace, Cause::Difference(image))
+    );
+    let db = effects[&LogicalName::new("db").unwrap()];
+    assert_eq!(db.action, Action::Keep);
+    // A restart does to every service what was asked.
+    let _: Selection = output(&deploying.run(Restart { installation: id }, None));
+    let OperationDetail::Started { effects, .. } = deploying.detail() else {
+        panic!("a restart shows what runs");
+    };
+    let asked = ServiceEffect::requested(Action::Restart);
+    assert!(effects.len() == 2 && effects.values().all(|effect| *effect == asked));
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    let OperationDetail::Stopped(stopped) = deploying.detail() else {
+        panic!("a stop shows the Installation");
+    };
+    assert_eq!(stopped.run_intent, RunIntent::Stopped);
+}
+
+/// A list observes every listed Installation in one look at the backend, and
+/// a show that only needs the records observes
+/// nothing.
+#[test]
+fn a_list_observes_its_installations_together_and_records_alone_observe_nothing() {
+    use crate::queries::{Probe, answer};
+    use vsdeploy_protocol::{
+        InstallationList, InstallationSelector, InstallationShow, PageLimit, QueryResult,
+    };
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    for name in ["main", "second"] {
+        let id = deploying.installation(name);
+        let revision = deploying.push(id, release, None);
+        deploying.deploy(id, revision);
+    }
+    let idle = deploying.installation("idle");
+    deploying.calls();
+    let mut work = crate::testing::FakeWork::default();
+    let mut probe = Probe {
+        observation: &deploying.backend,
+        logs: &deploying.backend,
+        work: &mut work,
+    };
+    let list = InstallationList {
+        limit: PageLimit::new(20).unwrap(),
+        after: None,
+    };
+    let listed = answer(
+        &deploying.fixture.store,
+        PROJECT,
+        &list.into(),
+        Some(&mut probe),
+    );
+    let QueryResult::Installations(page) = listed.unwrap().result else {
+        panic!("a list answers with a page");
+    };
+    assert_eq!(page.installations.len(), 3);
+    assert_eq!(deploying.calls(), ["observe 2 plans"]);
+    let records = InstallationShow {
+        installation: InstallationSelector::Id(idle),
+        observe: false,
+    };
+    let mut probe = Probe {
+        observation: &deploying.backend,
+        logs: &deploying.backend,
+        work: &mut work,
+    };
+    let shown = answer(
+        &deploying.fixture.store,
+        PROJECT,
+        &records.into(),
+        Some(&mut probe),
+    );
+    let QueryResult::Installation(detail) = shown.unwrap().result else {
+        panic!("a show answers with a detail");
+    };
+    assert_eq!(detail.runtime, None);
+    assert!(deploying.calls().is_empty());
+}
+
+/// D37: what a Prepare and a Promote say they do is their own record, so it
+/// stays the same when the Revision they were compared with is removed.
+#[test]
+fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    use vsdeploy_protocol::OperationDetail;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    *deploying.backend.application_image.borrow_mut() = b" 2".to_vec();
+    let second = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, second, none()));
+    let prepare = deploying.last;
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    let promote = deploying.last;
+    let effects = |deploying: &mut Deploying, operation| {
+        deploying.last = operation;
+        match deploying.detail() {
+            OperationDetail::Prepared(view) => view.effects,
+            OperationDetail::Started { effects, .. } => effects,
+            other @ (OperationDetail::Published(_)
+            | OperationDetail::InstallationCreated(_)
+            | OperationDetail::RevisionCreated(_)
+            | OperationDetail::Checked(_)
+            | OperationDetail::Stopped(_)
+            | OperationDetail::Cancelled(_)
+            | OperationDetail::Gone) => panic!("neither a Plan nor what runs: {other:?}"),
+        }
+    };
+    let before = [prepare, promote].map(|operation| effects(&mut deploying, operation));
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    assert_eq!(before[0], before[1], "a Promote does what its Plan said");
+    assert_eq!(before[0][&name("app")].action, Action::Replace);
+    assert_eq!(before[0][&name("db")].action, Action::Keep);
+    let removal = RevisionRemove {
+        installation: id,
+        revision: first,
+    };
+    let removed = deploying.run(removal, None);
+    assert!(
+        matches!(removed, OperationState::Succeeded { .. }),
+        "{removed:?}"
+    );
+    let after = [prepare, promote].map(|operation| effects(&mut deploying, operation));
+    assert_eq!(after, before);
+}
+
+/// The Revision that ran before the active one, as `rollback` asks for it.
+fn previous_revision(deploying: &Deploying, id: InstallationId) -> RevisionId {
+    use vsdeploy_protocol::{
+        InstallationSelector, QueryResult,
+        selector::{Lookup, Resolve, RevisionLookup},
+    };
+    let previous = Resolve {
+        lookups: vec![Lookup::Revision {
+            installation: InstallationSelector::Id(id),
+            revision: RevisionLookup::Previous,
+        }],
+    };
+    let answered =
+        crate::queries::answer(&deploying.fixture.store, PROJECT, &previous.into(), None);
+    let QueryResult::Resolved(resolved) = answered.unwrap().result else {
+        panic!("a resolution answers with what it found");
+    };
+    let vsdeploy_domain::Reference::Revision { revision, .. } = resolved.found[0].reference else {
+        panic!("a Revision lookup finds a Revision");
+    };
+    revision
+}
+
+/// D36: going back deploys a copy of the earlier Revision as the newest. Its
+/// Promote must allow the downgrade, which becomes the baseline, so the next
+/// deploy forward needs no override; "the previous Revision" is then the one
+/// that ran before the copy.
+#[test]
+fn a_rollback_deploys_a_copy_and_moves_the_baseline() {
+    use vsdeploy_domain::{ReleaseSequence, RevisionNumber, operation::command::RevisionCopy};
+    use vsdeploy_protocol::OperationDetail;
+    let mut deploying = Deploying::new();
+    let (old, new) = (deploying.publish(), deploying.publish());
+    let id = deploying.installation("main");
+    let first = deploying.push(id, old, None);
+    deploying.deploy(id, first);
+    let second = deploying.push(id, new, None);
+    deploying.deploy(id, second);
+    assert_eq!(deploying.get(id).baseline(), Some(ReleaseSequence::new(2)));
+
+    let copy = RevisionCopy {
+        installation: id,
+        from: first,
+        newest: RevisionNumber::new(2),
+    };
+    let copied: RevisionId = output(&deploying.run(copy, None));
+    let OperationDetail::RevisionCreated(entry) = deploying.detail() else {
+        panic!("a copy shows its Revision");
+    };
+    let source = entry.revision.copied_from.unwrap();
+    assert_eq!((source.revision, source.number.get()), (first, 1));
+    assert!(entry.latest && !entry.has_run);
+
+    let plan = prepared(&deploying.prepare(id, copied, none()));
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    let refused = refusal(&deploying.promote(id, plan, none()));
+    assert!(
+        refused.contains("Release 1 is older than Release 2, the Installation's baseline"),
+        "{refused}"
+    );
+    let allowed = Promote {
+        installation: id,
+        plan,
+        allow_downgrade: true,
+        restart: none(),
+    };
+    // A downgrade that does not become ready leaves the baseline: the old
+    // version is not the line to compare with until it runs.
+    deploying.backend.not_ready.set(true);
+    let failed = deploying.run(allowed.clone(), None);
+    assert!(
+        matches!(failed, OperationState::Failed { .. }),
+        "{failed:?}"
+    );
+    assert_eq!(deploying.get(id).baseline(), Some(ReleaseSequence::new(2)));
+    deploying.backend.not_ready.set(false);
+    let plan = prepared(&deploying.prepare(id, copied, none()));
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    let allowed = Promote { plan, ..allowed };
+    let _: Promoted = output(&deploying.run(allowed, None));
+    let installation = deploying.get(id);
+    assert_eq!(installation.baseline(), Some(ReleaseSequence::FIRST));
+    assert_eq!(installation.active().map(|s| s.revision()), Some(copied));
+    assert_eq!(installation.latest_revision(), Some(copied));
+
+    assert_eq!(previous_revision(&deploying, id), second);
+
+    let third = deploying.push(id, new, None);
+    deploying.deploy(id, third);
+    assert_eq!(deploying.get(id).baseline(), Some(ReleaseSequence::new(2)));
+}

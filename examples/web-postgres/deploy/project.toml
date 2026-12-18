@@ -1,0 +1,97 @@
+# web-postgres: an HTTP API with a Postgres database.
+#
+# Shows: two artifacts (an image built from the sources and a registry image
+# pinned by digest), a database that a deploy restarts only on request, a volume, a secret file shared by two services,
+# an env_file, depends_on with health checks, a tmpfs, stop_grace_period,
+# limits and an offline release check. The guide explains each part:
+# docs/guide/projects.md; the reference is docs/contracts/project.md.
+schema = 4
+
+[project]
+name = "web-postgres"
+version = "1.0.0"   # display only; Releases are ordered by publication
+
+# --- Artifacts: images made on the server at `vsd release publish` -------
+
+[artifacts.api]
+kind = "oci-image"
+# context and file are Project-relative and independent of each other.
+build = { context = ".", file = "deploy/Containerfile", pull = "refresh", memory = "512m", cpus = 1, timeout = "15m" }
+
+[artifacts.postgres]
+kind = "oci-image"
+# A registry image, pulled once by its digest: every Release that names it
+# shares one image, so publishing the API again leaves the database alone.
+# Postgres 17 keeps its data in /var/lib/postgresql/data, the path of the
+# volume below; Postgres 18 images use another path.
+image = "docker.io/library/postgres:17.9-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609"
+
+# --- Configs: files each Installation fills in (vsd config init/edit/push) --
+
+[configs."db-password"]
+example = "config/db-password.example"
+secret = true          # a hint for operators; every config is stored privately
+
+[configs."app.env"]
+example = "config/app.env.example"
+
+# --- Resources: data that outlives Releases; removed only with the Installation
+
+[resources.pgdata]
+storage = { type = "volume" }
+
+# --- Services --------------------------------------------------------------
+
+# A deploy replaces only the services whose definition changed, and the
+# services that depend on them. A change to the database (its image, the
+# configs it mounts, its environment) is downtime for every client, so
+# `on_change = "confirm"` makes the deploy refuse it until you name it:
+# `vsd deploy --restart db`.
+[services.db]
+on_change = "confirm"
+artifact = "postgres"
+user = "70:70"         # the postgres user of the alpine image; files and volume are readable as it
+environment = { POSTGRES_USER = "app", POSTGRES_DB = "app", POSTGRES_PASSWORD_FILE = "/config/db-password" }
+configs = { "db-password" = "/config/db-password" }
+# The image declares VOLUME /var/lib/postgresql/data; a volume must cover it,
+# or Prepare refuses (an uncovered VOLUME would lose its data at every stop).
+volumes = { pgdata = "/var/lib/postgresql/data" }
+# The root file system is read-only; Podman adds tmpfs on /run, /tmp, /var/tmp
+# and /dev/shm. The socket directory gets its own small tmpfs.
+tmpfs = { "/var/run/postgresql" = "8m" }
+healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", timeout = "5s", retries = 5, start_period = "60s" }
+stop_grace_period = "60s"   # let Postgres finish a checkpoint before it is killed
+limits = { memory = "512m", cpus = 1, pids = 256 }
+
+[services.api]
+artifact = "api"
+user = "1000:1000"
+environment = { DB_HOST = "db", DB_NAME = "app", DB_USER = "app" }   # services reach each other by name
+env_file = ["app.env"]
+configs = { "db-password" = "/config/db-password" }
+ports = { http = 8080 }   # the host side is a setting of each Installation
+depends_on = ["db"]       # every start waits until db is healthy
+healthcheck = { test = ["python", "/app/app.py", "ready"], interval = "5s", start_period = "30s" }
+limits = { memory = "256m", cpus = 1 }
+
+# --- Backend options: extra Quadlet keys from a short allowlist -------------
+# Postgres uses shared memory for parallel queries; Podman's default is 64m.
+
+[deployments.podman-quadlet]
+schema = 2
+services.db.container = { ShmSize = "256m" }
+
+# --- Sources: what `vsd release publish` sends ------------------------------
+
+[sources]
+include = ["app.py", "requirements.txt", "config/*.example", "deploy/**"]
+exclude = []
+
+# --- Checks: run against the prepared Plan before Promote stops anything ---
+# A check runs as a one-off container of the service, with its user,
+# environment and configs, without volumes and without network.
+
+[[checks]]
+service = "api"
+command = ["python", "/app/app.py", "check"]
+timeout = "30s"

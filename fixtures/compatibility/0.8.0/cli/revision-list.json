@@ -1,0 +1,82 @@
+{
+  "schema": 12,
+  "result": {
+    "target": "vm-sudo/main",
+    "revisions": [
+      {
+        "revision": {
+          "id": "396cd31a-92ce-4943-a565-31cefde8ce3f",
+          "number": 2,
+          "release": "4428eabf-5be4-42f7-95d1-3ba84cd78c55",
+          "configs": [
+            "settings.json"
+          ],
+          "bindings": {
+            "audit": "67527042-ddd9-49cc-b178-aa996476947c",
+            "primary": "03ce029f-0162-4deb-a267-7f2886577b33"
+          },
+          "settings": {
+            "ports": {
+              "app": {
+                "http": "127.0.0.1:18308"
+              }
+            }
+          },
+          "derived_from": "1960c6fa-a428-4182-8944-2858c4ce9e90",
+          "copied_from": null,
+          "created_at": 1796072561367,
+          "created_by": "1344016d-7881-479f-a2a6-2b215adcf0f4"
+        },
+        "release_sequence": 2,
+        "release_version": "1.0.0",
+        "active": false,
+        "prepared": true,
+        "latest": true,
+        "has_run": false,
+        "changes": {
+          "base": "1960c6fa-a428-4182-8944-2858c4ce9e90",
+          "release_changed": true,
+          "added": [],
+          "changed": [
+            "settings.json"
+          ],
+          "removed": [],
+          "settings_changed": false
+        }
+      },
+      {
+        "revision": {
+          "id": "1960c6fa-a428-4182-8944-2858c4ce9e90",
+          "number": 1,
+          "release": "a8935528-95a3-416f-aef2-53d42ac10570",
+          "configs": [
+            "settings.json"
+          ],
+          "bindings": {
+            "audit": "67527042-ddd9-49cc-b178-aa996476947c",
+            "primary": "03ce029f-0162-4deb-a267-7f2886577b33"
+          },
+          "settings": {
+            "ports": {
+              "app": {
+                "http": "127.0.0.1:18308"
+              }
+            }
+          },
+          "derived_from": null,
+          "copied_from": null,
+          "created_at": 1796072549877,
+          "created_by": "0801f761-0a45-4be6-84e5-7d562793c2e8"
+        },
+        "release_sequence": 1,
+        "release_version": "1.0.0",
+        "active": true,
+        "prepared": false,
+        "latest": false,
+        "has_run": true,
+        "changes": null
+      }
+    ],
+    "next": null
+  }
+}

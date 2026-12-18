@@ -1,0 +1,228 @@
+//! The deploy capabilities of the port (docs/server.md, B8): plans, resources,
+//! lifecycle, observation and bounded logs. Strategies live in the core and
+//! use these as steps; every call is safe to repeat.
+use crate::{BackendError, Work};
+use std::collections::{BTreeMap, BTreeSet};
+use vsdeploy_domain::{
+    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, PlanId, ResourceId,
+    check::CheckResult,
+    logs::{LogCursor, LogFilter},
+    manifest::ProjectDefinition,
+    plan::{BackendPlan, DigestParts, Plan, PublishedPort},
+    release::ArtifactIdentity,
+    resource::NativeIdentity,
+    status::{RunState, ServiceFacts},
+};
+
+/// A configuration file a service may see: its name, the keyed digest of its
+/// content the core computed (its native file name) and its bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct ConfigFile<'a> {
+    pub name: &'a ConfigName,
+    pub keyed: Digest,
+    pub bytes: &'a [u8],
+}
+
+/// Everything a Plan is rendered from, resolved by the core.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanInput<'a> {
+    pub installation: InstallationId,
+    pub instance: InstanceIndex,
+    pub definition: &'a ProjectDefinition,
+    pub artifacts: &'a BTreeMap<LogicalName, ArtifactIdentity>,
+    /// The Revision's configuration files without their bytes: the digests
+    /// of the files a service sees enter its definition digest.
+    pub configs: &'a BTreeMap<ConfigName, Digest>,
+    /// The Installation's resources the Revision binds.
+    pub volumes: &'a BTreeMap<LogicalName, ResourceId>,
+    pub published: &'a [PublishedPort],
+    /// A private, empty directory for checking the rendered files; the core
+    /// removes it afterwards.
+    pub scratch: &'a std::path::Path,
+}
+
+/// A rendered Plan: the backend's own text and each service's digest parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rendered {
+    pub backend: BackendPlan,
+    pub services: BTreeMap<LogicalName, DigestParts>,
+}
+
+pub trait Plans {
+    /// Render the native files of a Plan and check them (for Podman/Quadlet
+    /// with the Quadlet generator); creates nothing on the host.
+    fn render(&self, input: &PlanInput<'_>, work: &mut dyn Work) -> Result<Rendered, BackendError>;
+    /// Run the Release's declared checks against `plan`, each as a one-off
+    /// container of its service without volumes. A check command that fails
+    /// is a failed Check; a native failure is an error.
+    fn check(
+        &self,
+        plan: &Plan,
+        configs: &[ConfigFile<'_>],
+        work: &mut dyn Work,
+    ) -> Result<CheckResult, BackendError>;
+}
+
+/// One recorded volume of an Installation.
+#[derive(Clone, Copy, Debug)]
+pub struct VolumeRef<'a> {
+    pub resource: ResourceId,
+    pub name: &'a LogicalName,
+    /// `None` while only its creation intent is recorded.
+    pub native: Option<&'a NativeIdentity>,
+}
+
+pub trait Resources {
+    /// Create the volume of `resource`, or adopt one that carries this
+    /// Store's, Installation's and Resource's labels; refuse a foreign one.
+    fn create(
+        &self,
+        installation: InstallationId,
+        volume: VolumeRef<'_>,
+        work: &mut dyn Work,
+    ) -> Result<NativeIdentity, BackendError>;
+    /// Refuse, naming them, volumes that are missing or not owned (invariant 6).
+    fn verify(
+        &self,
+        installation: InstallationId,
+        volumes: &[VolumeRef<'_>],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+    /// Remove every listed volume after checking its labels; already absent
+    /// counts as done (invariant 7).
+    fn remove(
+        &self,
+        installation: InstallationId,
+        volumes: &[VolumeRef<'_>],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+}
+
+pub trait Lifecycle {
+    /// Make the instance's installed units exactly the Plan's and start every
+    /// service of it; one that runs keeps running. Never stops anything:
+    /// refuses if a unit it would change or remove is running.
+    fn start(
+        &self,
+        plan: &Plan,
+        configs: &[ConfigFile<'_>],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+    /// Stop these services of the Plan's instance; the strategy in the core
+    /// decides which (D23).
+    fn stop(
+        &self,
+        plan: &Plan,
+        services: &BTreeSet<LogicalName>,
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+    /// Wait until the services without a health check have run 10 s without a
+    /// restart (those with one were healthy when `start` returned).
+    fn ready(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError>;
+    /// Whether the instance comes back after a host reboot.
+    fn autostart(
+        &self,
+        installation: InstallationId,
+        instance: InstanceIndex,
+        on: bool,
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+    /// Stop and remove everything the Installation runs: units of every
+    /// instance, labelled containers, targets, the network and the
+    /// configuration files. Volumes stay (`Resources::remove`).
+    fn remove(&self, installation: InstallationId, work: &mut dyn Work)
+    -> Result<(), BackendError>;
+    /// Remove the Installation's configuration files whose keyed names are
+    /// not in `keep` (the files of the Revisions it still has); a later check
+    /// or start writes a missing file again.
+    fn retain_configs(
+        &self,
+        installation: InstallationId,
+        keep: &BTreeSet<Digest>,
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
+}
+
+/// What a backend observed of one service (D26): the state is required;
+/// every other fact is optional, filled when the backend can read it from
+/// a structured source, and never inferred.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    pub state: RunState,
+    /// The definition digest the running container carries, if it reported one.
+    pub digest: Option<Digest>,
+    pub facts: ServiceFacts,
+}
+
+/// The observed state of one instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceStatus {
+    pub services: BTreeMap<LogicalName, Observed>,
+    pub autostart: bool,
+}
+
+/// What runs, observed for many Plans at once: a Store is
+/// one runtime account on one host, so one look at the backend answers for
+/// every Plan, a few native commands however many there are.
+pub trait Observation {
+    /// The state of every service of each Plan's instance, by Plan; a Plan
+    /// whose instance has nothing running gets its services as the backend
+    /// reports them (stopped, absent). Never waits long.
+    fn observe(
+        &self,
+        plans: &[&Plan],
+        work: &mut dyn Work,
+    ) -> Result<BTreeMap<PlanId, InstanceStatus>, BackendError>;
+}
+
+/// What a bounded log read asks for (server.md, B8 "Logs"; D32). The core
+/// passes it as the client sent it; the backend selects with it in its own
+/// log store, so `lines` counts the lines it answers, never lines it read
+/// and left out.
+#[derive(Clone, Copy, Debug)]
+pub struct LogRequest<'a> {
+    /// These services of the Plan; empty: every service. A name the Plan
+    /// does not have is refused.
+    pub services: &'a BTreeSet<LogicalName>,
+    /// The newest lines the filter selects, 1 … 10 000; a read after a
+    /// cursor answers every line since, within the bound of [`LogText`].
+    pub lines: u32,
+    pub filter: &'a LogFilter,
+    /// Only what came after the line this cursor of an earlier answer
+    /// names (D21, `logs --follow`).
+    pub after: Option<&'a LogCursor>,
+}
+
+/// The answer of a bounded log read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogText {
+    /// UTF-8 lines `TIME SERVICE MESSAGE\n`, oldest first, at most 1 MiB:
+    /// `TIME` RFC 3339 UTC with milliseconds, `SERVICE` the logical name or
+    /// `-`, `MESSAGE` one line. The application's output is as it wrote it;
+    /// any other line starts its message with its source's name and `: `.
+    pub text: Vec<u8>,
+    /// Older lines were dropped to stay within the bound.
+    pub truncated: bool,
+    /// Where this answer ended, for the next read; `None` when nothing was
+    /// read and no cursor was given.
+    pub cursor: Option<LogCursor>,
+    /// Lines between the given cursor and this answer may be missing: the
+    /// line it named is gone (the log was rotated) or the cursor could not
+    /// be used, so the answer starts from what the backend still has.
+    pub lost: bool,
+}
+
+/// Reading what the services of a Plan logged. How a backend collects the
+/// logs is its own; this is what every backend answers.
+pub trait Logs {
+    /// The newest lines of `request` from the Plan's services, in all their
+    /// instances and generations of containers. Refuses (nothing read) a
+    /// service the Plan does not have, a filter the backend cannot honour
+    /// exactly, and a host that keeps no logs the runtime account can read.
+    fn read(
+        &self,
+        plan: &Plan,
+        request: &LogRequest<'_>,
+        work: &mut dyn Work,
+    ) -> Result<LogText, BackendError>;
+}

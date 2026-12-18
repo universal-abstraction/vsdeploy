@@ -1,0 +1,14 @@
+schema = 2
+
+[connection]
+host = "vsdeploy-test-f814780cfcd84155ae0b4be4ab000aed.invalid"
+ssh_config = "@RUN@/ssh_config"
+
+[access]
+mode = "direct"
+
+[server]
+binary = "/usr/local/bin/vsd-server"
+
+[stores.main]
+id = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"

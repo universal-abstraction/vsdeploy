@@ -1,0 +1,43 @@
+# cargo-deny: licenses, sources and bans of the dependencies (`make deny`,
+# part of `make check`) and their advisories (`make advisories`, which
+# fetches the RustSec database). docs/development.md says how to install it.
+
+[graph]
+# vsd and vsd-server run on Linux only.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+]
+
+[licenses]
+# Licenses that allow distributing vsd under MIT; a dependency with another
+# one fails the check until someone decides about it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[advisories]
+# Every advisory fails the check; an exception names the advisory and why.
+# cargo-deny checks unmaintained and unsound crates of the workspace only
+# unless told otherwise; these are for every dependency, transitive ones too.
+unmaintained = "all"
+unsound = "all"
+ignore = []

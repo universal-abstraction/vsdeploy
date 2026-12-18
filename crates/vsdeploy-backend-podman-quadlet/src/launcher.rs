@@ -1,0 +1,386 @@
+//! The `user-manager` launcher (D5, B7): each operation's worker runs as a
+//! transient unit of the runtime account's user manager, so it survives the
+//! SSH session in every logind setting tried (A1, A1b), and stopping or losing
+//! the unit stops every process of the worker. Needs linger and a running
+//! user manager, which [`check_host`] reports.
+use std::path::{Path, PathBuf};
+use vsdeploy_backend::{BackendError, Launcher, NativeCommand, RuntimeAccount, Work};
+use vsdeploy_domain::{
+    OperationId, StoreId, StoreName,
+    host::{Finding, HostFact},
+};
+
+/// How long the user manager gets to start or answer.
+const SYSTEMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Starts `vsd-server worker --store NAME OPERATION` as
+/// `vsdeploy-STORE_ID-op-OPERATION.service`.
+#[derive(Clone, Debug)]
+pub struct UserManagerLauncher {
+    binary: PathBuf,
+    store: StoreId,
+    store_name: StoreName,
+    env: [(String, String); 2],
+}
+impl UserManagerLauncher {
+    /// `binary` is the absolute path of the running `vsd-server`.
+    pub fn new(
+        account: &RuntimeAccount,
+        binary: PathBuf,
+        store: StoreId,
+        store_name: StoreName,
+    ) -> Self {
+        Self {
+            binary,
+            store,
+            store_name,
+            env: user_manager_env(account),
+        }
+    }
+
+    /// The unit of an operation's worker; it names only IDs (D14, D19).
+    pub fn unit(&self, operation: OperationId) -> String {
+        format!("vsdeploy-{}-op-{operation}.service", self.store)
+    }
+
+    fn command(&self, program: &str) -> NativeCommand {
+        self.env
+            .iter()
+            .fold(NativeCommand::new(program), |command, (key, value)| {
+                command.env(key, value)
+            })
+            .timeout(SYSTEMD_TIMEOUT)
+    }
+}
+
+impl Launcher for UserManagerLauncher {
+    fn launch(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError> {
+        let command = self
+            .command("systemd-run")
+            .args(["--user", "--quiet", "--collect", "--unit"])
+            .arg(self.unit(operation))
+            .args([
+                "--property=KillMode=control-group",
+                "--property=TimeoutStopSec=30s",
+                "--",
+            ])
+            .arg(self.binary.to_string_lossy())
+            .args(["worker", "--store", self.store_name.as_str()])
+            .arg(operation.to_string());
+        let completed = work
+            .run(&command)
+            .map_err(|error| BackendError::failed(format!("systemd-run: {error}")))?;
+        if !completed.success() {
+            return Err(BackendError::failed("systemd-run"));
+        }
+        Ok(())
+    }
+
+    fn running(&self, operation: OperationId, work: &mut dyn Work) -> Result<bool, BackendError> {
+        let command = self
+            .command("systemctl")
+            .args(["--user", "show", "--property=ActiveState", "--value"])
+            .arg(self.unit(operation))
+            .capture_output();
+        let completed = work
+            .run(&command)
+            .map_err(|error| BackendError::failed(format!("systemctl show: {error}")))?;
+        if !completed.success() {
+            return Err(BackendError::failed("systemctl show"));
+        }
+        let state = String::from_utf8_lossy(&completed.output);
+        // An unknown or collected unit reports `inactive`.
+        Ok(!matches!(state.trim(), "inactive" | "failed"))
+    }
+}
+
+/// The variables a command needs to reach the runtime account's user manager
+/// and rootless Podman (D18).
+pub(crate) fn user_manager_env(account: &RuntimeAccount) -> [(String, String); 2] {
+    let runtime = format!("/run/user/{}", account.uid);
+    [
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={runtime}/bus"),
+        ),
+        ("XDG_RUNTIME_DIR".into(), runtime),
+    ]
+}
+
+/// Linger and a running user manager, which rootless Podman, Quadlet and the
+/// launcher need (D5): without them no operation is accepted.
+pub fn check_host(account: &RuntimeAccount) -> Result<(), BackendError> {
+    check_host_at(
+        account,
+        Path::new("/var/lib/systemd/linger"),
+        Path::new("/run/user"),
+    )
+}
+
+fn check_host_at(
+    account: &RuntimeAccount,
+    linger: &Path,
+    runtime: &Path,
+) -> Result<(), BackendError> {
+    linger_at(account, linger)?;
+    user_manager_at(account, runtime)
+}
+
+fn linger_at(account: &RuntimeAccount, linger: &Path) -> Result<(), BackendError> {
+    if linger.join(&account.name).exists() {
+        return Ok(());
+    }
+    Err(BackendError::refused(format!(
+        "linger is not enabled for {name}; an administrator runs `loginctl enable-linger {name}`",
+        name = account.name
+    )))
+}
+
+fn user_manager_at(account: &RuntimeAccount, runtime: &Path) -> Result<(), BackendError> {
+    let bus = runtime.join(account.uid.to_string()).join("bus");
+    if bus.exists() {
+        return Ok(());
+    }
+    Err(BackendError::refused(format!(
+        "the user manager of {} is not running ({} is missing)",
+        account.name,
+        bus.display()
+    )))
+}
+
+/// The host facts of this backend for `vsd doctor`.
+pub struct PodmanHost {
+    account: RuntimeAccount,
+}
+impl PodmanHost {
+    pub fn new(account: &RuntimeAccount) -> Self {
+        Self {
+            account: account.clone(),
+        }
+    }
+}
+impl vsdeploy_backend::Host for PodmanHost {
+    fn findings(&self, work: &mut dyn Work) -> Vec<Finding> {
+        host_findings_at(
+            &self.account,
+            Path::new("/var/lib/systemd/linger"),
+            Path::new("/run/user"),
+            Path::new("/var/log/journal"),
+            work,
+        )
+    }
+}
+
+fn host_findings_at(
+    account: &RuntimeAccount,
+    linger: &Path,
+    runtime: &Path,
+    journal: &Path,
+    work: &mut dyn Work,
+) -> Vec<Finding> {
+    let found = |fact, result: Result<String, BackendError>| match result {
+        Ok(detail) => Finding::ok(fact, detail),
+        Err(error) => Finding::problem(fact, error.to_string()),
+    };
+    let name = &account.name;
+    let podman = user_manager_env(account)
+        .into_iter()
+        .fold(NativeCommand::new("podman"), |command, (key, value)| {
+            command.env(key, value)
+        });
+    let journal_found = if journal.is_dir() {
+        Ok(format!("{} keeps the journal", journal.display()))
+    } else {
+        Err(BackendError::refused(format!(
+            "no persistent journal, so `vsd logs` refuses; an administrator creates {} and \
+             restarts systemd-journald",
+            journal.display()
+        )))
+    };
+    vec![
+        found(
+            HostFact::Linger,
+            linger_at(account, linger).map(|()| format!("enabled for {name}")),
+        ),
+        found(
+            HostFact::UserManager,
+            user_manager_at(account, runtime).map(|()| format!("runs for {name}")),
+        ),
+        found(
+            HostFact::Podman,
+            crate::inspect::podman_version(podman, work).map(|version| format!("Podman {version}")),
+        ),
+        found(HostFact::Journal, journal_found),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsdeploy_backend::{Completed, RunError};
+
+    struct Recorder {
+        commands: Vec<NativeCommand>,
+        answer: Vec<u8>,
+    }
+    impl Work for Recorder {
+        fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError> {
+            self.commands.push(command.clone());
+            Ok(Completed::new(Some(0), self.answer.clone()))
+        }
+        fn note(&mut self, _: &str) {}
+        fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
+            Ok(())
+        }
+    }
+
+    fn account() -> RuntimeAccount {
+        RuntimeAccount {
+            name: "vsd".into(),
+            uid: 1001,
+            home: "/srv/vsd".into(),
+        }
+    }
+
+    fn launcher() -> UserManagerLauncher {
+        UserManagerLauncher::new(
+            &account(),
+            "/usr/local/bin/vsd-server".into(),
+            StoreId::generate(),
+            StoreName::new("main").unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_worker_runs_as_a_transient_unit_named_by_ids() {
+        let launcher = launcher();
+        let operation = OperationId::generate();
+        let mut work = Recorder {
+            commands: Vec::new(),
+            answer: Vec::new(),
+        };
+        launcher.launch(operation, &mut work).unwrap();
+        let command = &work.commands[0];
+        assert_eq!(command.program(), "systemd-run");
+        let unit = launcher.unit(operation);
+        assert!(
+            unit.starts_with("vsdeploy-") && unit.ends_with(&format!("-op-{operation}.service"))
+        );
+        let words = command.arguments();
+        let tail = &words[words.len() - 5..];
+        assert_eq!(
+            tail,
+            [
+                "/usr/local/bin/vsd-server",
+                "worker",
+                "--store",
+                "main",
+                &operation.to_string()
+            ]
+        );
+        assert!(words.contains(&unit));
+        assert!(
+            command
+                .environment()
+                .contains(&("XDG_RUNTIME_DIR".into(), "/run/user/1001".into()))
+        );
+    }
+
+    #[test]
+    fn only_an_inactive_or_failed_unit_is_not_running() {
+        let launcher = launcher();
+        for (state, running) in [
+            ("active\n", true),
+            ("activating\n", true),
+            ("deactivating\n", true),
+            ("inactive\n", false),
+            ("failed\n", false),
+        ] {
+            let mut work = Recorder {
+                commands: Vec::new(),
+                answer: state.as_bytes().to_vec(),
+            };
+            assert_eq!(
+                launcher
+                    .running(OperationId::generate(), &mut work)
+                    .unwrap(),
+                running,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_needs_linger_and_a_user_bus() {
+        let root = tempfile::tempdir().unwrap();
+        let (linger, runtime) = (root.path().join("linger"), root.path().join("run"));
+        std::fs::create_dir_all(&linger).unwrap();
+        std::fs::create_dir_all(runtime.join("1001")).unwrap();
+        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        assert!(
+            error.to_string().contains("loginctl enable-linger vsd"),
+            "{error}"
+        );
+        std::fs::write(linger.join("vsd"), "").unwrap();
+        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        assert!(error.to_string().contains("user manager"), "{error}");
+        std::fs::write(runtime.join("1001/bus"), "").unwrap();
+        assert!(check_host_at(&account(), &linger, &runtime).is_ok());
+    }
+
+    /// `vsd doctor`'s facts of this backend: each one found or not, with
+    /// what to do; Podman asked through the runtime account's user manager.
+    #[test]
+    fn doctor_reads_linger_the_user_manager_podman_and_the_journal() {
+        let root = tempfile::tempdir().unwrap();
+        let (linger, runtime) = (root.path().join("linger"), root.path().join("run"));
+        let journal = root.path().join("journal");
+        std::fs::create_dir_all(&linger).unwrap();
+        std::fs::create_dir_all(runtime.join("1001")).unwrap();
+        let mut old = Recorder {
+            commands: Vec::new(),
+            answer: b"4.9.3\n".to_vec(),
+        };
+        let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut old);
+        let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact).collect();
+        assert_eq!(
+            facts,
+            [
+                HostFact::Linger,
+                HostFact::UserManager,
+                HostFact::Podman,
+                HostFact::Journal
+            ]
+        );
+        assert!(found.iter().all(|finding| !finding.ok), "{found:?}");
+        assert!(
+            found[2]
+                .detail
+                .as_str()
+                .contains("Podman 5.0 or later is needed")
+        );
+        assert!(
+            found[3]
+                .detail
+                .as_str()
+                .contains("restarts systemd-journald")
+        );
+        let podman = &old.commands[0];
+        assert!(
+            podman
+                .environment()
+                .iter()
+                .any(|(key, _)| key == "XDG_RUNTIME_DIR")
+        );
+        std::fs::write(linger.join("vsd"), "").unwrap();
+        std::fs::write(runtime.join("1001/bus"), "").unwrap();
+        std::fs::create_dir_all(&journal).unwrap();
+        let mut current = Recorder {
+            commands: Vec::new(),
+            answer: b"5.4.2\n".to_vec(),
+        };
+        let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut current);
+        assert!(found.iter().all(|finding| finding.ok), "{found:?}");
+        assert_eq!(found[2].detail.as_str(), "Podman 5.4.2");
+    }
+}

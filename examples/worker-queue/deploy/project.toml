@@ -1,0 +1,98 @@
+# worker-queue: an API, a worker and a scheduler around a Redis queue.
+#
+# Shows: one artifact for several services (each with its own `command`),
+# services without ports or health checks, graceful stop with
+# stop_grace_period, an env_file shared by two services, Redis as a registry
+# image pinned by digest with a volume, a backend option, and one release check per
+# process. The guide explains each part: docs/guide/projects.md; the reference
+# is docs/contracts/project.md.
+schema = 4
+
+[project]
+name = "worker-queue"
+version = "1.0.0"
+
+[artifacts.app]
+kind = "oci-image"
+build = { context = ".", file = "deploy/Containerfile", pull = "refresh", memory = "256m", cpus = 1 }
+
+[artifacts.redis]
+kind = "oci-image"
+# A registry image, pulled once by its digest. It declares VOLUME /data; the
+# service mounts a volume there.
+image = "docker.io/library/redis:7.4.5-alpine@sha256:bb186d083732f669da90be8b0f975a37812b15e913465bb14d845db72a4e3e08"
+
+[configs."queue.env"]
+example = "config/queue.env.example"
+
+[resources.queue-data]
+storage = { type = "volume" }
+
+# A deploy replaces only what changed; a change to the queue itself waits for
+# `vsd deploy --restart redis` (queued jobs survive it on the volume).
+[services.redis]
+on_change = "confirm"
+artifact = "redis"
+user = "999:1000"   # the redis user of the alpine image
+# appendonly keeps queued jobs across restarts; the network is private to
+# this Installation, so protected mode is not needed.
+command = ["redis-server", "--appendonly", "yes", "--protected-mode", "no"]
+volumes = { queue-data = "/data" }
+healthcheck = { test = ["redis-cli", "ping"], interval = "5s" }
+limits = { memory = "128m" }
+
+# The three application services share the artifact `app` and differ only in
+# their command, settings and limits. Every field is written out per service:
+# the manifest has no shared blocks.
+[services.api]
+artifact = "app"
+command = ["python", "/app/queue_app.py", "api"]
+environment = { REDIS_HOST = "redis" }
+ports = { http = 8080 }
+depends_on = ["redis"]
+healthcheck = { test = ["python", "/app/queue_app.py", "ready"], interval = "5s", start_period = "10s" }
+limits = { memory = "128m", cpus = 0.5 }
+
+# No ports and no health check: the worker counts as ready once it has run
+# for 10 s without a restart.
+[services.worker]
+artifact = "app"
+command = ["python", "/app/queue_app.py", "worker"]
+environment = { REDIS_HOST = "redis" }
+env_file = ["queue.env"]
+depends_on = ["redis"]
+stop_grace_period = "30s"   # SIGTERM, then 30 s to finish the job in hand, then SIGKILL
+limits = { memory = "128m", cpus = 1, pids = 64 }
+
+[services.scheduler]
+artifact = "app"
+command = ["python", "/app/queue_app.py", "scheduler"]
+environment = { REDIS_HOST = "redis" }
+env_file = ["queue.env"]
+depends_on = ["redis"]
+limits = { memory = "64m" }
+
+# Backend options: a short allowlist of extra Quadlet [Container] keys per
+# service, written as Quadlet expects them (ShmSize, Ulimit, RunInit,
+# Entrypoint, WorkingDir, StopSignal). Here: a limit on open files.
+[deployments.podman-quadlet]
+schema = 2
+services.worker.container = { Ulimit = "nofile=1024:2048" }
+
+[sources]
+include = ["queue_app.py", "config/*.example", "deploy/**"]
+exclude = []
+
+# One check per process: Check is the last gate before Promote stops the
+# running version, and a process nobody checked can fail only after that.
+[[checks]]
+service = "api"
+command = ["python", "/app/queue_app.py", "check", "api"]
+
+[[checks]]
+service = "worker"
+command = ["python", "/app/queue_app.py", "check", "worker"]
+
+[[checks]]
+service = "scheduler"
+command = ["python", "/app/queue_app.py", "check", "scheduler"]

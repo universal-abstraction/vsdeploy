@@ -1,0 +1,161 @@
+//! The view of an operation, with what it did once it succeeded (D25),
+//! built from the records when the server answers.
+use super::views;
+use crate::{
+    pipeline::PipelineError,
+    store::{checks, installations, operations, plans, releases, revisions},
+};
+use rusqlite::Connection;
+use vsdeploy_domain::{
+    PlanId, StoreId,
+    effect::Effects,
+    operation::{Operation, OperationRequest, OperationResult, OperationState},
+};
+use vsdeploy_protocol::{OperationDetail, OperationView};
+
+/// The view of `operation` with the name of its Installation and, when
+/// `detailed` and it succeeded, its detail.
+pub(crate) fn operation_view(
+    db: &Connection,
+    store: StoreId,
+    operation: &Operation,
+    detailed: bool,
+) -> Result<OperationView, PipelineError> {
+    let mut view = OperationView::from(operation);
+    if let Some(id) = operation.scope().installation_id() {
+        view.installation_name = installations::get(db, id)?.map(|found| found.name().clone());
+    }
+    if detailed && let OperationState::Succeeded { result } = operation.state() {
+        view.detail = detail(db, store, operation, result)?.map(Box::new);
+    }
+    Ok(view)
+}
+
+fn detail(
+    db: &Connection,
+    store: StoreId,
+    operation: &Operation,
+    result: &OperationResult,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let gone = || Ok(Some(OperationDetail::Gone));
+    match result {
+        OperationResult::Release(id) => match releases::get(db, *id)? {
+            Some(release) => Ok(Some(OperationDetail::Published(views::release_detail(
+                db, &release,
+            )?))),
+            None => gone(),
+        },
+        OperationResult::Installation(id) => match installations::get(db, *id)? {
+            Some(installation) => Ok(Some(OperationDetail::InstallationCreated(
+                views::installation_summary(db, &installation)?,
+            ))),
+            None => gone(),
+        },
+        OperationResult::Revision(id) => {
+            let Some(revision) = revisions::get(db, *id)? else {
+                return gone();
+            };
+            let Some(installation) = installations::get(db, revision.installation_id())? else {
+                return gone();
+            };
+            let ran = operations::revisions_that_ran(db, installation.id())?;
+            let entry = views::revision_entry(db, &installation, &ran, *id)?;
+            Ok(Some(OperationDetail::RevisionCreated(entry)))
+        }
+        OperationResult::Prepared(prepared) => match plans::get(db, prepared.plan)? {
+            Some(plan) => Ok(Some(OperationDetail::Prepared(views::plan_view(
+                db,
+                &plan,
+                prepared.created.clone(),
+            )?))),
+            None => gone(),
+        },
+        OperationResult::Check(outcome) => checked(db, operation, outcome.check),
+        OperationResult::Selection(selection) => requested(db, operation, selection.plan()),
+        // The effects are the Promote's own record: they stay as they were
+        // when its Plan, or the Plan it was compared with, is removed.
+        OperationResult::Promoted(promoted) => started(db, operation, promoted.effects.clone()),
+        OperationResult::Done => done(db, store, operation),
+        OperationResult::ReleaseRemoved(_)
+        | OperationResult::RevisionRemoved(_)
+        | OperationResult::InstallationRemoved(_) => Ok(None),
+    }
+}
+
+/// The Check a Check operation recorded.
+fn checked(
+    db: &Connection,
+    operation: &Operation,
+    id: vsdeploy_domain::id::CheckId,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let OperationRequest::Check(command) = operation.request() else {
+        return Ok(None);
+    };
+    let found = checks::of_plan(db, command.plan)?
+        .into_iter()
+        .find(|check| check.id() == id);
+    Ok(Some(found.map_or(OperationDetail::Gone, |check| {
+        OperationDetail::Checked(views::check_view(&check))
+    })))
+}
+
+/// What runs after a Promote, start or restart, with what it did to each
+/// service (D37).
+fn started(
+    db: &Connection,
+    operation: &Operation,
+    effects: Effects,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let Some(id) = operation.scope().installation_id() else {
+        return Ok(None);
+    };
+    Ok(Some(match installations::get(db, id)? {
+        Some(installation) => OperationDetail::Started {
+            installation: views::installation_summary(db, &installation)?,
+            effects,
+        },
+        None => OperationDetail::Gone,
+    }))
+}
+
+/// A start or restart does what was asked to every service of its Plan.
+fn requested(
+    db: &Connection,
+    operation: &Operation,
+    plan: PlanId,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let Some(action) = operation.request().info().kind().requested() else {
+        return Ok(None);
+    };
+    match plans::get(db, plan)? {
+        Some(plan) => started(db, operation, plan.requested(action)),
+        None => Ok(Some(OperationDetail::Gone)),
+    }
+}
+
+/// A stop shows the stopped Installation; a cancel the operation it was
+/// recorded on.
+fn done(
+    db: &Connection,
+    store: StoreId,
+    operation: &Operation,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    if let OperationRequest::Cancel(cancel) = operation.request() {
+        return Ok(match operations::get(db, store, cancel.operation)? {
+            Some(target) => Some(OperationDetail::Cancelled(Box::new(operation_view(
+                db, store, &target, false,
+            )?))),
+            None => Some(OperationDetail::Gone),
+        });
+    }
+    if let OperationRequest::Stop(stop) = operation.request() {
+        return Ok(match installations::get(db, stop.installation)? {
+            Some(installation) => Some(OperationDetail::Stopped(views::installation_summary(
+                db,
+                &installation,
+            )?)),
+            None => Some(OperationDetail::Gone),
+        });
+    }
+    Ok(None)
+}

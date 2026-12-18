@@ -1,0 +1,358 @@
+//! `store backup` and `store restore` (docs/contracts/store.md, "Backup"): one
+//! tar archive holding an online copy of the database (`SQLite`'s backup API,
+//! consistent under WAL), the source payloads the Releases reference, the
+//! configuration payloads the Revisions reference, the operation logs and a manifest with the SHA-256 of every member. Restore
+//! refuses an existing name, checks every digest and the database, and moves
+//! the Store into place only when all of it is right.
+use super::{
+    Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info, revisions,
+    schema,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use vsdeploy_domain::{Digest, Hasher, StoreName};
+
+const MANIFEST: &str = "manifest.json";
+const DATABASE: &str = "store.sqlite3";
+const FORMAT: u32 = 1;
+
+/// The manifest of a backup archive.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    format: u32,
+    schema: i64,
+    store: vsdeploy_domain::StoreId,
+    /// Archive path → SHA-256 of every other member.
+    files: BTreeMap<String, Digest>,
+}
+
+/// What a backup holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupSummary {
+    pub store: vsdeploy_domain::StoreId,
+    pub members: usize,
+}
+
+impl Store {
+    /// Write a backup to `target`, which must not exist; it appears complete
+    /// or not at all.
+    pub fn backup(&self, target: &Path) -> Result<BackupSummary, StoreError> {
+        let scratch = self
+            .root
+            .tmp()
+            .join(format!("backup-{}", uuid::Uuid::new_v4()));
+        files::create_private_dir(&scratch)?;
+        let result = self.write_backup(&scratch, target);
+        let _ = fs::remove_dir_all(&scratch);
+        result
+    }
+
+    fn write_backup(&self, scratch: &Path, target: &Path) -> Result<BackupSummary, StoreError> {
+        let copy = scratch.join(DATABASE);
+        files::create_private_file(&copy)?;
+        let mut destination = Connection::open(&copy)?;
+        rusqlite::backup::Backup::new(&self.db, &mut destination)?.run_to_completion(
+            256,
+            std::time::Duration::ZERO,
+            None,
+        )?;
+        let packages = referenced_sources(&destination)?;
+        let configs = revisions::config_payloads(&destination)?;
+        drop(destination);
+        let mut members = vec![(DATABASE.to_owned(), copy)];
+        for digest in packages {
+            members.push((
+                format!("payloads/sources/{digest}"),
+                self.root.source(digest),
+            ));
+        }
+        for (installation, digest) in configs {
+            members.push((
+                format!("payloads/configs/{installation}/{digest}"),
+                self.root.config(installation, digest),
+            ));
+        }
+        for log in log_files(&self.root)? {
+            members.push(log);
+        }
+        let manifest = Manifest {
+            format: FORMAT,
+            schema: schema::SCHEMA,
+            store: self.info.id,
+            files: members
+                .iter()
+                .map(|(name, path)| Ok((name.clone(), digest_of(path)?)))
+                .collect::<Result<_, StoreError>>()?,
+        };
+        let partial = PathBuf::from(format!("{}.partial", target.display()));
+        write_archive(&partial, &manifest, &members)?;
+        files::rename_new(&partial, target).map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            files::io("cannot create", target)(error)
+        })?;
+        Ok(BackupSummary {
+            store: self.info.id,
+            members: members.len(),
+        })
+    }
+
+    /// Restore the backup `source` as the new Store `name`.
+    pub fn restore(
+        stores: &StoresDir,
+        name: &StoreName,
+        source: &Path,
+    ) -> Result<StoreInfo, StoreError> {
+        let root = stores.root(name);
+        if root.path().exists() {
+            return Err(StoreError::Exists(name.clone()));
+        }
+        files::create_private_dirs(stores.path())?;
+        let staging = StoreRoot(
+            stores
+                .path()
+                .join(format!(".restore-{name}-{}", uuid::Uuid::new_v4())),
+        );
+        let result = unpack(&staging, source).and_then(|()| {
+            let info = check_restored(&staging)?;
+            files::rename_new(staging.path(), root.path()).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    StoreError::Exists(name.clone())
+                } else {
+                    files::io("cannot rename to", root.path())(error)
+                }
+            })?;
+            Ok(info)
+        });
+        if result.is_err() {
+            let _ = fs::remove_dir_all(staging.path());
+        }
+        let info = result?;
+        files::sync_dir(stores.path())?;
+        Ok(info)
+    }
+}
+
+fn referenced_sources(db: &Connection) -> Result<Vec<Digest>, StoreError> {
+    let mut statement = db.prepare("SELECT DISTINCT package FROM releases ORDER BY package")?;
+    let rows = statement.query_map((), |row| row.get::<_, String>(0))?;
+    rows.map(|row| encoding::parse("release", &row?)).collect()
+}
+
+fn log_files(root: &StoreRoot) -> Result<Vec<(String, PathBuf)>, StoreError> {
+    let directory = root.logs();
+    let mut logs = Vec::new();
+    for entry in fs::read_dir(&directory).map_err(files::io("cannot read", &directory))? {
+        let entry = entry.map_err(files::io("cannot read", &directory))?;
+        if let Some(name) = entry.file_name().to_str().filter(|n| log_name(n)) {
+            logs.push((format!("logs/{name}"), entry.path()));
+        }
+    }
+    logs.sort();
+    Ok(logs)
+}
+
+fn log_name(name: &str) -> bool {
+    name.strip_suffix(".log")
+        .is_some_and(|id| id.parse::<vsdeploy_domain::OperationId>().is_ok())
+}
+
+fn digest_of(path: &Path) -> Result<Digest, StoreError> {
+    let mut file = File::open(path).map_err(files::io("cannot read", path))?;
+    let mut hasher = Hasher::default();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(files::io("cannot read", path))?;
+        if read == 0 {
+            return Ok(hasher.finish());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+fn write_archive(
+    partial: &Path,
+    manifest: &Manifest,
+    members: &[(String, PathBuf)],
+) -> Result<(), StoreError> {
+    let io = |error| files::io("cannot write", partial)(error);
+    let file = files::create_private_file(partial)?;
+    let mut archive = tar::Builder::new(file);
+    let manifest = encoding::to_json("backup", manifest)?.into_bytes();
+    append(
+        &mut archive,
+        MANIFEST,
+        &mut manifest.as_slice(),
+        manifest.len() as u64,
+    )
+    .map_err(io)?;
+    for (name, path) in members {
+        let mut member = File::open(path).map_err(files::io("cannot read", path))?;
+        let size = member
+            .metadata()
+            .map_err(files::io("cannot read", path))?
+            .len();
+        append(&mut archive, name, &mut member, size).map_err(io)?;
+    }
+    let mut file = archive.into_inner().map_err(io)?;
+    file.flush().map_err(io)?;
+    file.sync_all().map_err(io)
+}
+
+fn append(
+    archive: &mut tar::Builder<File>,
+    name: &str,
+    content: &mut impl Read,
+    size: u64,
+) -> std::io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(size);
+    header.set_mode(0o600);
+    header.set_mtime(0);
+    header.set_cksum();
+    archive.append_data(&mut header, name, content)
+}
+
+/// Extract a backup into `staging` (a new Store layout) and check every
+/// member against the manifest.
+fn unpack(staging: &StoreRoot, source: &Path) -> Result<(), StoreError> {
+    files::create_private_dir(staging.path())?;
+    for dir in staging.private_dirs() {
+        files::create_private_dir(&dir)?;
+    }
+    let archive = File::open(source).map_err(files::io("cannot read", source))?;
+    let invalid = |reason: String| encoding::invalid("backup", reason);
+    let mut manifest = None;
+    let mut written = BTreeMap::new();
+    let mut archive = tar::Archive::new(archive);
+    for entry in archive
+        .entries()
+        .map_err(files::io("cannot read", source))?
+    {
+        let mut entry = entry.map_err(files::io("cannot read", source))?;
+        if entry.header().entry_type() != tar::EntryType::Regular {
+            return Err(invalid("a member is not a regular file".to_owned()));
+        }
+        let name = String::from_utf8(entry.path_bytes().into_owned())
+            .map_err(|_| invalid("a member path is not UTF-8".to_owned()))?;
+        if name == MANIFEST {
+            let mut text = String::new();
+            entry
+                .read_to_string(&mut text)
+                .map_err(files::io("cannot read", source))?;
+            manifest = Some(encoding::from_json::<Manifest>("backup", &text)?);
+            continue;
+        }
+        let path = member_path(staging, &name)
+            .ok_or_else(|| invalid(format!("unexpected member {name}")))?;
+        if written.contains_key(&name) {
+            return Err(invalid(format!("{name} appears twice")));
+        }
+        if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
+            files::create_private_dir(directory)?;
+        }
+        let digest = copy_member(&mut entry, &path)?;
+        written.insert(name, digest);
+    }
+    let manifest = manifest.ok_or_else(|| invalid(format!("{MANIFEST} is missing")))?;
+    if manifest.format != FORMAT || manifest.schema != schema::SCHEMA {
+        return Err(invalid(format!(
+            "backup format {} of Store schema {}; this server reads format {FORMAT} of schema {}",
+            manifest.format,
+            manifest.schema,
+            schema::SCHEMA
+        )));
+    }
+    if written != manifest.files {
+        return Err(invalid("the members differ from the manifest".to_owned()));
+    }
+    Ok(())
+}
+
+/// Where an archive member goes; `None` for a name a backup never holds.
+fn member_path(root: &StoreRoot, name: &str) -> Option<PathBuf> {
+    if name == DATABASE {
+        return Some(root.database());
+    }
+    if let Some(digest) = name.strip_prefix("payloads/sources/") {
+        return digest
+            .parse::<Digest>()
+            .ok()
+            .map(|digest| root.source(digest));
+    }
+    if let Some(config) = name.strip_prefix("payloads/configs/") {
+        let (installation, digest) = config.split_once('/')?;
+        return Some(root.config(installation.parse().ok()?, digest.parse().ok()?));
+    }
+    let log = name.strip_prefix("logs/")?;
+    log_name(log).then(|| root.logs().join(log))
+}
+
+fn copy_member(content: &mut impl Read, path: &Path) -> Result<Digest, StoreError> {
+    let mut file = files::create_private_file(path)?;
+    let mut hasher = Hasher::default();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = content
+            .read(&mut buffer)
+            .map_err(files::io("cannot read", path))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        file.write_all(&buffer[..read])
+            .map_err(files::io("cannot write", path))?;
+    }
+    file.sync_all().map_err(files::io("cannot sync", path))?;
+    Ok(hasher.finish())
+}
+
+/// The restored database must open as a Store of this schema, every source
+/// payload must carry its own digest, and every Release's package must be
+/// present.
+fn check_restored(root: &StoreRoot) -> Result<StoreInfo, StoreError> {
+    let db = Connection::open(root.database())?;
+    schema::configure(&db)?;
+    schema::check(&db)?;
+    let (info, _) = load_info(&db)?;
+    for digest in referenced_sources(&db)? {
+        let path = root.source(digest);
+        if !path.is_file() || digest_of(&path)? != digest {
+            return Err(encoding::invalid(
+                "backup",
+                format!("source payload {digest} is missing or damaged"),
+            ));
+        }
+        files::set_mode(&path, files::READ_ONLY_FILE)?;
+    }
+    let mut directories = std::collections::BTreeSet::new();
+    for (installation, digest) in revisions::config_payloads(&db)? {
+        let path = root.config(installation, digest);
+        if !path.is_file() || digest_of(&path)? != digest {
+            return Err(encoding::invalid(
+                "backup",
+                format!("configuration payload {installation}/{digest} is missing or damaged"),
+            ));
+        }
+        directories.insert(root.installation_configs(installation));
+    }
+    drop(db);
+    let fixed = [
+        root.sources(),
+        root.configs(),
+        root.logs(),
+        root.path().to_path_buf(),
+    ];
+    for dir in directories.iter().chain(&fixed) {
+        files::sync_dir(dir)?;
+    }
+    Ok(info)
+}

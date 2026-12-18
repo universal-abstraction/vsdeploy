@@ -1,0 +1,109 @@
+# Troubleshooting
+
+Errors print as `Error [CODE]: what failed and where`, then one line per
+detail: the `reason`, the `operation` with its whole ID and the command to
+read its `log`, and a `try` line when the code has one remedy. With `-o
+json`: `{"schema": 12, "error": {"code": …, "message": …}}`. Find the message
+or code below.
+
+## Setting up
+
+`vsd doctor` checks what vsd needs of the server (versions, linger, the user
+manager, Podman, the journal, the Store, free space) and says what to do
+about each problem ([install](install.md#5-create-a-store)).
+
+| Message | Cause and fix |
+| --- | --- |
+| `no Target: pass -t REMOTE/STORE, set VSD_TARGET, or choose one with vsd context use REMOTE/STORE` | nothing says where the command acts: `vsd context use box/main` |
+| `no Installation: pass -i INSTALLATION, …; the context knows web, api on box/main` | the same for the Installation; a `-t` you wrote stops the context under it: add `-i`, or `vsd context use -i web` |
+| `with --yes a removing command takes nothing from the context` | an unattended removal names its scope: `-t` and `-i`, or `VSD_TARGET` and `VSD_INSTALLATION` |
+| `not_confirmed`: `… asks before it goes on, and no terminal can answer; pass --yes` | the command would ask ([confirmation](operations.md#confirmation)) and runs without a terminal |
+| `the context is not used: …/.vsd/context.toml: …` | the journal cannot be read; the command goes on without it, while `vsd context` itself stops with `Error [context]`. Others can write it: `chmod 600` it. Another version's file: delete it and run `vsd context use REMOTE/STORE` |
+| `Remote profile is missing: …/remotes/box.toml` | create the profile ([install](install.md#3-how-you-reach-the-server-a-remote-profile)) |
+| `the Remote profile lists no Store main; add the [stores.main] entry …` | a Store that exists (a colleague created it): `vsd store show -t box/main` prints the entry, check its ID with them; a new Store: `vsd store init box/main` |
+| ``Error [transport]: … cannot start `ssh` (…); vsd needs the OpenSSH client on PATH`` | `ssh` is not installed or not on `PATH` |
+| `cannot read …/vsd-server: No such file or directory` | build `vsd-server` and put it next to `vsd`, or pass `--server-binary` |
+| `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
+| `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
+| `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
+| `version_mismatch` | client and server versions differ (`vsd version` shows both): `vsd server upgrade box` and the printed install command |
+| `linger is not enabled for vsd; an administrator runs loginctl enable-linger vsd` | as it says |
+| `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
+| `Podman … found; Podman 5.0 or later is needed` | upgrade Podman on the server |
+
+## Writing the manifest
+
+| Message | Cause and fix |
+| --- | --- |
+| `artifacts.A: declare exactly one of build (from the sources) or image (a registry image)` | an artifact has both or neither ([projects](projects.md#images-artifacts-and-containerfiles)) |
+| `artifacts.A.image: expected REGISTRY/PATH[:TAG]@sha256:DIGEST, pinned by digest` (or another rule of the reference) | write the full reference with its digest, `docker.io/library/NAME:TAG@sha256:…` |
+| `unknown field role, …` | `role` is gone: a deploy replaces only what changed; for a database write `on_change = "confirm"` ([projects](projects.md#processes-services)) |
+| `unknown field X, expected one of …` | a field vsd does not have (`restart`, `replicas`, `networks`, …); see [limitations](limitations.md) |
+| `the Project's manifest is invalid` with `problem … use fully qualified literal base images` | write `FROM docker.io/library/NAME:TAG`; no `ARG` in `FROM` |
+| `the pinned pull policy needs every external FROM by @sha256: digest` | add the digest, or use `pull = "refresh"` |
+| `Selected inputs are missing: …` | a file the manifest needs (an example, a Containerfile) is not selected by `[sources].include` |
+| `Use /** to select a directory subtree` | write `web/**`, not `web` |
+| `FILE cannot be published: RULE; exclude it in [sources] … or rename it` | a selected file matches a private-file rule ([projects](projects.md#what-gets-published-sources)), named in the message; exclude or rename it, or start example values with `CHANGEME` |
+| `services.X has ports but no healthcheck: …` (a warning) | add a health check, or Promote only learns that the service did not stop within 10 s |
+| `expected a duration such as 30s, 2m, 1h or 1m30s` | every duration is a string of hours, minutes and seconds, largest first: `"90s"`, `"1m30s"`, `"1h"` |
+
+## Publishing
+
+| Message | Cause and fix |
+| --- | --- |
+| `Project is registered as "a"; this request names it "b"` | the Store knows this Project under its first name; keep `[project] name` |
+| the operation failed while building images | the build failed; `vsd operation log OPERATION_ID` prints the build output |
+| refused for lack of space | the Store's file system has less than 2 GiB free: [disk](operations.md#disk) |
+
+## Configuration
+
+| Message | Cause and fix |
+| --- | --- |
+| `the copy of web does not exist yet; run vsd config init or vsd config pull` | as it says |
+| `unpushed_changes`: `the local copy of web has changes that were not pushed (app.env)` | `vsd config push`, then deploy; or `--allow-unpushed` to deploy the newest Revision without them. `(the Release)` is what a publish leaves: the copy follows the new Release until it is pushed |
+| `… is the copy of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` and `NAME.settings.toml` beside it away, then `vsd config init` for a new Installation, or `vsd config pull` if it already has a Revision |
+| `not_found`, with a line `taken  the Installation from the context (@7)` | a value of the context no longer exists on the server (removed from another machine): name it, or choose again with `vsd context use` |
+| `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |
+| `config X is not declared by the Release` | the copy has a file the Release does not declare: remove it, or move the copy to the right Release |
+| `services.S.ports.P is not declared by the Release` | the settings name a port the manifest does not have |
+| `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
+| `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
+| `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
+| `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |
+| `config pull` refuses with unpushed changes | push them, save them elsewhere, or `--discard-local` |
+
+## Deploying
+
+| Message | Cause and fix |
+| --- | --- |
+| `Installation web has no Revision yet; run vsd config push first` | push a configuration |
+| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. `vsd operation log OPERATION_ID` prints the check's output |
+| `127.0.0.1:8080 is already published by Installation …` | choose another host port in the settings |
+| `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
+| `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
+| `Plan … was prepared with other --restart services` | prepare and promote with the same `--restart` names, or use `vsd deploy` |
+| `services.S: the image declares VOLUME /p; mount a resource there …` | add a volume, tmpfs or config at that path |
+| `services.S: the image runs as "name"; set user to its numeric UID:GID …` | add `user = "UID:GID"` (look it up with `podman image inspect`) |
+| `service S (…) did not start or become healthy; see vsd logs` or `service S is not ready (…); see vsd logs` | the new version did not start properly: [when Promote fails](deploying.md#when-promote-fails) |
+| `the running version changed since the check, check again` | someone promoted or started in between; `vsd check`, then promote |
+| `the latest Check of Plan … did not pass, or there is none` | run `vsd check` first |
+| `Plan … is not the prepared Plan` / `the Installation has no prepared Plan` | another Prepare replaced it; prepare again |
+| `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
+| `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
+| `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
+| `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it |
+| `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
+
+## Running
+
+| Symptom | What to look at |
+| --- | --- |
+| a service restarts in a loop | `vsd logs --service S -v` (its output and every exit and restart); `vsd installation show` (the `state` line and the services table) |
+| "Read-only file system" in the logs or at the end of a Promote error | add a `tmpfs` for that path ([recipes](recipes.md#nginx-and-other-images-that-write-to-their-file-system)) |
+| "Permission denied" on a volume or config | set `user` to the UID the program runs as |
+| nothing answers on the port | the settings bind `127.0.0.1` by default; test on the server, or bind another address |
+| `vsd logs` refuses: no persistent journal | create `/var/log/journal` and restart `systemd-journald` |
+| a service does not come back after a reboot | it was stopped (`wanted stopped` in `installation show`), or its last Promote did not become ready |
+
+When nothing here fits: `vsd operation list -i web` for the failing operation
+and `vsd operation log OPERATION_ID` for what it did.

@@ -1,0 +1,311 @@
+# Day-to-day operations
+
+The commands below act on the context's Target and Installation
+([the context](concepts.md#the-context)); `-t REMOTE/STORE` and
+`-i INSTALLATION` name another one for a single command.
+
+## What runs now
+
+```sh
+vsd installation list                 # the Project's Installations on the Target
+vsd installation show                 # the context's Installation
+vsd installation show web -t prod/main
+```
+
+`installation show` prints:
+
+```text
+Installation web  4c71d2e8 on box/main
+  active     Revision #3 · Release 5 (1.0.1)
+  state      degraded 1/2: db failed
+  wanted     started 2 hours ago
+  latest     Revision #3
+  autostart  yes
+  created    3 days ago by 9a0b1c2d
+
+SERVICE  STATE    HEALTH   RESTARTS  STARTED      PORTS
+app      running  healthy  0         2 hours ago  127.0.0.1:8080->http
+db       failed   -        3         2 hours ago  -
+db: its last run exited with 1
+
+RESOURCE  STORAGE  STATE
+data      volume   created (vsd-…-data)
+```
+
+| Line | Meaning |
+| --- | --- |
+| active | the active Revision and its Release |
+| state | what runs, as the server observed it just now: `running`, `degraded 1/2` with the services that do not run, `stopped`, `failed`, `unknown` with why |
+| wanted | what the last start, stop or promote asked for, and when |
+| prepared | a Plan prepared and not yet promoted (only when there is one) |
+| latest | the newest Revision (what `deploy` would prepare) |
+| attention | set after a Promote that did not finish: reason and operation |
+| autostart | whether it comes back after a reboot |
+| services | observed now; a line under them for each service whose health check fails (with what the check printed) or whose last run ended badly (an exit code, out of memory, killed, timed out); `-o wide` adds whether each runs the active definition, its `on_change`, its memory, its tasks and its last exit |
+
+`installation list` observes every Installation the same way: STATE is what
+runs, WANTED what was asked; `wanted started` with `state degraded` or
+`failed` means a service crashed. `-o json` gives the same as one document
+(`.result.summary.active`, `.result.runtime.Observed.services`, each with
+its `state`, `current` and `facts`: health, failing streak, newest check,
+restarts, start time, last exit, memory, CPU time and tasks, each `null`
+when the backend could not read it).
+
+## Logs
+
+```sh
+vsd logs                                      # the newest 200 lines of every service
+vsd logs -i web --service api --service worker --lines 1000
+vsd logs --since 10m                          # or --since 2026-11-24T18:45:00Z
+vsd logs --stderr --grep 'Traceback|ERROR'
+vsd logs --failures --since 1h                # only what went wrong
+vsd logs -v                                   # also every start, stop and restart
+vsd logs -vv                                  # every journal line, as it is
+```
+
+These are the application's logs; what vsd itself did is in [operation
+logs](#operations-and-their-logs). Lines are `TIME SERVICE MESSAGE` (UTC), from
+the runtime account's journal, at most 1 MiB (older lines are dropped and vsd
+says so).
+
+What a line can be:
+
+| Shown | Comes from | With |
+| --- | --- | --- |
+| `api GET /health 200` | the application's stdout or stderr | always (`--stdout` or `--stderr` keeps one) |
+| `worker systemd: Main process exited, code=exited, status=1/FAILURE` | systemd, about a failure: a failed exit, a kill, out of memory, a timeout | always, so a crash is never filtered out; `--failures` shows only these and failing health checks |
+| `api podman: health unhealthy, failing streak 2` | a failing health check | always |
+| `api systemd: stopped`, `api podman: health starting` | a start, stop or restart, a health check starting | `-v` |
+| `api podman: … container died …`, `api systemd: Consumed …` | everything else Podman and systemd write about the service, healthy checks included | `-vv` |
+
+The server selects in the journal, so `--lines 50` means the 50 newest lines
+that match, not 50 lines of which a few match. `--since` and `--until` take a
+duration before now (`30s`, `10m`, `1h30m`) or a UTC time as vsd prints it.
+`--grep` is a PCRE2 pattern on the message, case-insensitive unless it has an
+upper case letter. A stream is where the program wrote, not how serious it
+is: many programs (Python's `logging`, for one) write everything to stderr. `--stdout` and `--stderr` choose
+the application's output, so they go with the default and `-v`, not with
+`--failures` or `-vv`.
+
+`--follow` (`-f`) prints the newest lines, then every new line, about once a
+second, until Ctrl-C; it takes every filter but `--until`. When lines may be
+missing in between (the journal was rotated, or more than 1 MiB arrived in a
+second), it says so on standard error. A dropped SSH connection ends it; run
+it again. The journal keeps an Installation's lines after it is removed,
+until journald rotates them.
+
+## Start, stop, restart
+
+```sh
+vsd stop           # every service, dependencies included; stays down after a reboot
+vsd start          # the active version again, waits until ready
+vsd restart        # stop and start every service, then wait until ready
+```
+
+`restart` keeps autostart on: if the host goes down in the middle, the
+Installation comes back after the reboot.
+
+## Confirmation
+
+Before it changes anything, a command prints on standard error what it acts
+on, and where each value came from that you did not write:
+
+```text
+stop of web (context) on prod/main (VSD_TARGET)
+```
+
+`(context)` is the current context, `(@7)` another entry of the journal, a
+variable is named. Then:
+
+| Command | Asks |
+| --- | --- |
+| `deploy`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment |
+| `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it |
+| `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
+| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check` | never |
+| any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks for its name |
+
+`deploy` and `rollback` ask between Check and Promote, when the Plan says
+what happens to each service and nothing runs differently yet. Answering no
+leaves what runs as it is, and what was done before the question: the Plan
+stays prepared and checked (`vsd promote` runs it later), and after a
+rollback the copy of the earlier Revision is the newest one, so a plain
+`vsd deploy` would deploy it (`vsd revision rm N` removes it). Without a
+terminal such a command fails before its first step.
+
+Your setting in `~/.config/vsdeploy/config.toml` changes the first two rows:
+
+```toml
+schema = 1
+confirm = "context_used"   # the default, as the table says
+# confirm = "all"          # both always ask
+# confirm = "never"        # the first row never asks; a removal still asks
+#                          # when its scope was not written
+```
+
+`--yes` answers in advance. Without a terminal a command never asks: where
+it would, it fails with `not_confirmed` and needs `--yes`. A removing
+command with `--yes` takes nothing from the context, so an unattended
+removal names its scope (`-t`, `-i`) or takes it from the environment. The
+question guards you against your own mistake; it is not an authorization.
+
+## Operations and their logs
+
+Every change is an operation with an ID, recorded on the server with its
+outcome and a log of what it did (build output, check output, native
+commands). A waiting command displays the current work phase on
+stderr once it takes two seconds. Ctrl-C prints the ticket to follow and ends
+the shortcut at its current step. The [exit codes](recipes.md#scripts-and-ci)
+apply to both the original wait and `operation show ID --wait`.
+
+```sh
+vsd operation list                    # the Project's operations, newest first, whoever started them
+vsd operation list -i web --limit 50  # one Installation's history
+vsd operation show [OPERATION_ID] [--wait]
+vsd operation cancel OPERATION_ID     # stops at its next step (a publish: before the next image)
+vsd operation log [OPERATION_ID]      # its log
+vsd operation log OPERATION_ID --follow   # print new lines until it ends
+```
+
+Without an ID, `show` and `log` take the context's last operation: the one
+this working copy sent last. After a command with `--no-wait`, or a Ctrl-C,
+`vsd operation show --wait` follows it to its outcome, and what it made (a
+Release, a Revision) becomes the context's then.
+
+Every one of them asks the server, so an operation started from CI or
+another laptop is shown and cancelled the same way. `operation list` pages
+with `--after ID` (standard error names the row, as for every list); a row
+has the command, Installation, state, when it started, how long it took and
+`SENT FROM`: `here` when this machine sent it, `elsewhere` otherwise:
+
+```text
+OPERATION  KIND     INSTALLATION  STATE      STARTED         TOOK  SENT FROM
+1fe76660   promote  production    succeeded  20s ago         12s   here
+096d566e   check    staging       failed     10 minutes ago  5s    elsewhere
+
+Only on this machine: tickets the server has no record of.
+`vsd operation show ID` asks again; a refused one was never recorded.
+OPERATION  KIND   TICKET        CREATED     ATTEMPTS
+4c71d2e8   start  not received  1 hour ago  1
+```
+
+vsd keeps a ticket for every operation this machine sends, in
+`~/.local/state/vsdeploy/tickets/`, written before the request goes out
+(D30: the only operation state the client keeps). A ticket the server has
+no record of is listed apart: the request was lost on the way (`operation
+show` asks again) or, with `--all`, refused before anything was recorded (a
+mistyped Revision, a busy Installation); one the server has is marked
+confirmed and not asked about again. Inside a Project, `operation show` and
+`cancel` ask the server of its Target first and fall back to a ticket of
+that Project and Target; outside a Project they find any ticket of this
+machine. If you pass `-t` outside a Project, it must match the selected
+ticket's Target. A ticket file that cannot be read (written by another version)
+is named on standard error and skipped. `vsd operation list --local [--all]`
+lists this machine's tickets of every Project.
+
+## A shell or a one-off command
+
+vsd has no `exec` yet. Use SSH and Podman as the runtime account. With an
+administrator login that has full sudo:
+
+```sh
+ssh admin@box
+cd /tmp
+RUN="sudo -u vsd env XDG_RUNTIME_DIR=/run/user/$(id -u vsd)"
+$RUN podman ps --filter label=io.vsdeploy.service=db --format '{{.Names}} {{.Labels}}'
+$RUN podman exec -it CONTAINER_NAME psql -U app app
+```
+
+Containers are named `vsdeploy-STORE_ID-INSTALLATION_ID-0-SERVICE` and
+labelled `io.vsdeploy.installation=INSTALLATION_ID` and
+`io.vsdeploy.service=SERVICE` (`vsd installation show -o wide` shows the
+Installation's whole ID). In direct mode, `ssh vsd@box` and run
+`podman` without the prefix.
+
+Do not change containers, units or volumes by hand: vsd treats what it
+created as its own and refuses to continue when, for example, a volume is
+missing. Reading, `exec` and `pg_dump` are fine.
+
+## Backups
+
+vsd does not back up application data yet. Two separate things to back up:
+
+**Your data (volumes).** Use the application's own tool, for example a
+nightly `pg_dump` through the route above:
+
+```sh
+$RUN podman exec CONTAINER_NAME pg_dump -U app app | gzip > /var/backups/app-$(date +%F).sql.gz
+```
+
+Restoring is the reverse (`psql` or `pg_restore` into the running database).
+A backup you have never restored is a hope: restore it now and then into a
+scratch database, look at its tables and count the rows of one you know
+(`visits` in the web-postgres example), then drop it:
+
+```sh
+gunzip -c app-2026-11-24.sql.gz | $RUN podman exec -i CONTAINER_NAME \
+  sh -c 'createdb -U app restore_check && psql -q -U app restore_check'
+$RUN podman exec CONTAINER_NAME psql -U app restore_check -c '\dt+'   # tables and their sizes
+$RUN podman exec CONTAINER_NAME psql -U app restore_check -c 'SELECT count(*) FROM visits'
+$RUN podman exec CONTAINER_NAME dropdb -U app restore_check
+```
+
+**vsd's own state** (Releases' sources, configuration, the journal of
+operations) lives only on the server. Back it up with the server binary; the
+sudo rule already allows it:
+
+```sh
+ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vsd/store-main.tar
+ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main-copy /srv/vsd/store-main.tar
+```
+
+The archive holds the configuration, so keep it private. It does not hold
+images (a new publish rebuilds them) or volumes. Restore refuses an existing
+name and keeps the Store's ID, so Remote profiles stay valid.
+
+A restore is for another host, or for the same host after the original Store
+is gone. Restored next to the original under the same runtime account, as
+above, it is **not** an independent copy: both Stores keep the same IDs and
+see and control the same running services, so a `stop` through one stops
+the services of the other. To rehearse a restore, use a separate host or VM.
+
+## Disk
+
+Images are built and kept on the server. What takes space and how to free it:
+
+| What | How to free it |
+| --- | --- |
+| Releases no Revision uses | `vsd release prune --keep 3` (keeps the newest three of them) or `vsd release rm RELEASE_ID` |
+| Releases a Revision uses (`IN USE` in `release list`) | remove the old Revisions first: `vsd revision prune --keep 5`, then `release prune` ([clean up](update-and-rollback.md#clean-up-old-versions)) |
+| configuration files of removed Revisions | removed with the Revision, from the Store and from the service's mounted copies |
+| volumes | removed with their Installation |
+| build working containers left by a build killed by a reboot (`podman ps --external` as the runtime account) | `podman rm --force NAME` while no build runs |
+
+Publication refuses when the Store's file system has less than 2 GiB free.
+
+**Never run** `podman volume prune` or `podman system prune --volumes` as the
+runtime account: Quadlet removes stopped containers, so the volumes of every
+stopped Installation count as unused and would be deleted.
+
+## Remove an Installation
+
+```sh
+vsd installation remove web                    # asks for the name when there are volumes
+vsd installation remove web -t box/main --yes  # in scripts: the scope is written
+```
+
+Removes units, containers, the network, volumes, configuration and Revisions;
+a small record stays so its operations remain readable. Afterwards its
+Releases can be removed. An interrupted removal is finished by running it
+again.
+
+## Host notes
+
+- Builds run on the server with the manifest's build limits: plan CPU and
+  memory for them next to the running services.
+- Rootless Podman cannot bind ports below 1024 without
+  `net.ipv4.ip_unprivileged_port_start`; use a reverse proxy
+  ([recipes](recipes.md#a-domain-with-tls)).
+- vsd needs linger for the runtime account and a persistent journal; it tells
+  you when either is missing.
+- Upgrading vsd: [install](install.md#upgrading-vsd-later).

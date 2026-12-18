@@ -1,0 +1,259 @@
+//! The process runner against real processes. These tests live in their own
+//! test binary: they fork, and a fork while another test holds a workspace
+//! lock briefly shares that lock with the child until it execs, which the
+//! lock tests of the library must not see.
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+    use vsdeploy_backend::{NativeCommand, RunError, RuntimeAccount, Work};
+    use vsdeploy_domain::{OperationId, StoreName, Timestamp, manifest::BackendKind};
+    use vsdeploy_server_core::{
+        process::{CancelSignal, NeverCancelled, ProcessWork},
+        store::{Store, StoresDir},
+    };
+
+    struct Flag(Cell<bool>);
+    impl CancelSignal for Flag {
+        fn requested(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    struct Setup {
+        home: tempfile::TempDir,
+        store: Store,
+        operation: OperationId,
+        account: RuntimeAccount,
+    }
+    impl Setup {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let stores = StoresDir::of_home(home.path());
+            let name = StoreName::new("main").unwrap();
+            let created = Timestamp::from_unix_millis(1);
+            Store::init(&stores, &name, BackendKind::PodmanQuadlet, created).unwrap();
+            let store = Store::open(&stores, &name).unwrap();
+            let account = RuntimeAccount {
+                name: "vsd".to_owned(),
+                uid: 1000,
+                home: home.path().to_path_buf(),
+            };
+            Self {
+                home,
+                store,
+                operation: OperationId::generate(),
+                account,
+            }
+        }
+        fn work<'a>(&self, cancel: &'a dyn CancelSignal) -> ProcessWork<'a> {
+            let root = self.store.root();
+            ProcessWork::for_operation(&self.account, root, self.operation, cancel)
+                .unwrap()
+                .with_grace(Duration::from_millis(500))
+        }
+        fn log(&self) -> Vec<String> {
+            let path = self
+                .store
+                .root()
+                .path()
+                .join(format!("logs/{}.log", self.operation));
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| line[25..].to_owned())
+                .collect()
+        }
+    }
+
+    fn shell(script: &str) -> NativeCommand {
+        NativeCommand::new("/bin/sh").arg("-c").arg(script)
+    }
+
+    #[test]
+    fn output_goes_to_the_log_and_the_exit_code_is_returned() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let completed = work.run(&shell("echo out; echo err >&2; exit 3")).unwrap();
+        assert_eq!(completed.code, Some(3));
+        assert!(completed.output.is_empty());
+        work.note("a note");
+        let log = setup.log();
+        assert_eq!(log[0], "$ /bin/sh -c 'echo out; echo err >&2; exit 3'");
+        assert!(log.contains(&"| out".to_owned()), "{log:?}");
+        assert!(log.contains(&"| err".to_owned()), "{log:?}");
+        assert!(log[log.len() - 2].starts_with("exit 3 after "), "{log:?}");
+        assert_eq!(log[log.len() - 1], "a note");
+    }
+
+    #[test]
+    fn captured_output_is_returned_instead_of_logged_and_bounded() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let completed = work
+            .run(&shell("printf captured; echo logged >&2").capture_output())
+            .unwrap();
+        assert_eq!(completed.output, b"captured");
+        let log = setup.log();
+        let output: Vec<_> = log.iter().filter(|line| line.starts_with("| ")).collect();
+        assert_eq!(output, ["| logged"], "{log:?}");
+
+        let too_much = shell("head -c 1100000 /dev/zero; sleep 30").capture_output();
+        let started = Instant::now();
+        assert_eq!(work.run(&too_much).unwrap_err(), RunError::OutputTooLarge);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn commands_see_only_the_minimal_environment_and_the_backends_variables() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let command = NativeCommand::new("/usr/bin/env")
+            .env("XDG_RUNTIME_DIR", "/run/user/1000")
+            .capture_output();
+        let output = String::from_utf8(work.run(&command).unwrap().output).unwrap();
+        let mut names: Vec<_> = output
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["HOME", "LANG", "LOGNAME", "PATH", "USER", "XDG_RUNTIME_DIR"]
+        );
+        let pwd = work
+            .run(&NativeCommand::new("/bin/pwd").capture_output())
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(pwd.output).unwrap().trim(),
+            setup.store.root().path().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_time_limit_stops_the_whole_group() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let marker = setup.home.path().join("survivor");
+        let script = format!("(sleep 2; touch {}) & sleep 30", marker.display());
+        let started = Instant::now();
+        let error = work
+            .run(&shell(&script).timeout(Duration::from_millis(300)))
+            .unwrap_err();
+        assert_eq!(error, RunError::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!marker.exists(), "a process of the group survived");
+        assert!(
+            setup
+                .log()
+                .contains(&"stopping the command: the time limit passed".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_cancel_request_terminates_and_then_kills_a_group_that_ignores_it() {
+        let setup = Setup::new();
+        let flag = Flag(Cell::new(true));
+        let mut work = setup.work(&flag);
+        let started = Instant::now();
+        let error = work.run(&shell("trap '' TERM; sleep 30")).unwrap_err();
+        assert_eq!(error, RunError::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_group_left_behind_by_a_finished_command_is_killed() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let started = Instant::now();
+        let completed = work.run(&shell("sleep 30 & echo started")).unwrap();
+        assert_eq!(completed.code, Some(0));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_reported_and_logged() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let error = work
+            .run(&NativeCommand::new("/nonexistent/program"))
+            .unwrap_err();
+        assert!(matches!(error, RunError::Start(_)), "{error}");
+        assert!(setup.log()[1].starts_with("cannot start /nonexistent/program"));
+    }
+
+    #[test]
+    fn a_tail_capture_keeps_the_newest_bytes_and_says_it_dropped_some() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let over = vsdeploy_backend::CAPTURE_MAX_BYTES + 10;
+        let command = NativeCommand::new("sh")
+            .args(["-c", &format!("head -c {over} /dev/zero; printf END")])
+            .capture_tail();
+        let completed = work.run(&command).unwrap();
+        assert!(completed.success() && completed.truncated);
+        assert_eq!(completed.output.len(), vsdeploy_backend::CAPTURE_MAX_BYTES);
+        assert!(completed.output.ends_with(b"END"));
+        let short = work
+            .run(&NativeCommand::new("printf").arg("small").capture_tail())
+            .unwrap();
+        assert_eq!(
+            (short.output.as_slice(), short.truncated),
+            (&b"small"[..], false)
+        );
+        assert!(
+            !setup.log().iter().any(|line| line.ends_with("| small")),
+            "captured output never enters the log"
+        );
+    }
+
+    #[test]
+    fn a_log_tail_keeps_the_newest_lines_of_both_streams() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        // Standard error first, then enough standard output to push the
+        // oldest lines out; the two streams are read by separate threads, so
+        // only the order within each stream is certain.
+        let command = NativeCommand::new("sh")
+            .args(["-c", "echo 'the password is the example' >&2; seq 1 200"])
+            .keep_log_tail(64);
+        let completed = work.run(&command).unwrap();
+        let tail = &completed.log_tail;
+        assert!(tail.len() <= 64, "{tail:?}");
+        assert!(
+            tail.ends_with("200\n") || tail.ends_with("example\n"),
+            "{tail:?}"
+        );
+        assert!(!tail.contains("\n1\n"), "older lines go: {tail:?}");
+        let both = NativeCommand::new("sh")
+            .args(["-c", "echo out; echo err >&2"])
+            .keep_log_tail(64);
+        let short = work.run(&both).unwrap();
+        assert!(
+            short.log_tail.contains("out\n") && short.log_tail.contains("err\n"),
+            "{:?}",
+            short.log_tail
+        );
+        assert!(setup.log().iter().any(|line| line.ends_with("| 200")));
+        let plain = work.run(&NativeCommand::new("echo").arg("x")).unwrap();
+        assert!(plain.log_tail.is_empty(), "nothing is kept unless asked");
+    }
+
+    #[test]
+    fn a_wait_sleeps_and_a_cancel_ends_it() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let started = Instant::now();
+        work.wait(Duration::from_millis(200)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        let cancel = Flag(Cell::new(true));
+        let mut work = setup.work(&cancel);
+        let started = Instant::now();
+        assert_eq!(work.wait(Duration::from_secs(30)), Err(RunError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}

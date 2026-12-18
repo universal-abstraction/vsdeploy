@@ -1,0 +1,241 @@
+//! When a command asks a person first (D31), and the asking itself. The
+//! policy guards a person against their own mistake; it authorizes nothing
+//! (D13). A command never asks without a terminal: where it would, it needs
+//! `--yes`.
+use std::io::{IsTerminal, Write};
+use vsdeploy_domain::InstallationName;
+use vsdeploy_workspace::{Result, WorkspaceError, user::Confirm};
+
+/// How much a command changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Weight {
+    /// It adds or changes an object and nothing runs differently: publish,
+    /// push, create, copy, prepare, check.
+    Changes,
+    /// It changes what runs: deploy, promote, rollback, start, stop,
+    /// restart.
+    Runs,
+    /// It removes something.
+    Removes,
+}
+
+/// What decides whether a command asks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Policy {
+    pub(crate) weight: Weight,
+    /// The person's setting `confirm`.
+    pub(crate) setting: Confirm,
+    /// The Target's Store is marked protected in its Remote profile.
+    pub(crate) protected: bool,
+    /// The command itself says where it acts and on what: no value came
+    /// from the journal or the environment.
+    pub(crate) explicit: bool,
+    /// `--yes`: the answer was given in advance.
+    pub(crate) yes: bool,
+}
+
+/// What a person is asked before a command goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Question {
+    None,
+    /// "Continue? [y/N]".
+    Agree,
+    /// Type the Installation's name.
+    Name,
+}
+
+impl Policy {
+    /// The question of a command; `named` when it acts on one Installation.
+    pub(crate) fn question(self, named: bool) -> Question {
+        if self.yes {
+            return Question::None;
+        }
+        if self.protected {
+            return if named {
+                Question::Name
+            } else {
+                Question::Agree
+            };
+        }
+        let asks = match (self.weight, self.setting) {
+            (Weight::Changes, Confirm::ContextUsed | Confirm::All | Confirm::Never)
+            | (Weight::Runs, Confirm::Never) => false,
+            (Weight::Runs | Weight::Removes, Confirm::All) => true,
+            // A removal whose scope was not written asks whatever the
+            // setting.
+            (Weight::Runs, Confirm::ContextUsed)
+            | (Weight::Removes, Confirm::ContextUsed | Confirm::Never) => !self.explicit,
+        };
+        if asks {
+            Question::Agree
+        } else {
+            Question::None
+        }
+    }
+}
+
+fn refused(what: &str) -> WorkspaceError {
+    WorkspaceError::NotConfirmed(format!("not confirmed; {what}"))
+}
+
+/// Read a person's answer without holding a runtime thread: the session
+/// open meanwhile keeps pinging the server on another one.
+fn read_answer() -> std::io::Result<String> {
+    use std::io::BufRead;
+    let mut answer = String::new();
+    tokio::task::block_in_place(|| std::io::stdin().lock().read_line(&mut answer))?;
+    Ok(answer.trim().to_owned())
+}
+
+/// Whether a person can be asked.
+pub(crate) fn terminal() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+/// Ask `prompt` and take `y` or `yes` for agreement.
+pub(crate) fn agree(prompt: &str, unchanged: &str) -> Result<()> {
+    let mut stderr = std::io::stderr();
+    write!(stderr, "{prompt} [y/N] ")?;
+    stderr.flush()?;
+    if matches!(read_answer()?.as_str(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        Err(refused(unchanged))
+    }
+}
+
+/// Ask for the Installation's name: the answer to a question that must not
+/// be answered by habit.
+pub(crate) fn type_name(prompt: &str, name: &InstallationName, unchanged: &str) -> Result<()> {
+    let mut stderr = std::io::stderr();
+    write!(
+        stderr,
+        "{prompt} Type the Installation's name to continue: "
+    )?;
+    stderr.flush()?;
+    if read_answer()? == name.as_str() {
+        Ok(())
+    } else {
+        Err(refused(unchanged))
+    }
+}
+
+/// A command's question with what it is asked about.
+#[derive(Clone, Debug)]
+pub(crate) struct Asking {
+    pub(crate) question: Question,
+    /// The Installation whose name a protected Target asks for.
+    pub(crate) name: Option<InstallationName>,
+    /// "prod/main", for the sentence that says why the name is asked.
+    pub(crate) target: String,
+    /// "deploy of web on prod/main": what needs the confirmation.
+    pub(crate) what: String,
+}
+
+/// What a refusal leaves when the question comes before anything is done.
+pub(crate) const UNCHANGED: &str = "nothing was changed";
+
+impl Asking {
+    /// Whether the question can be asked at all: a command that would ask
+    /// and has no terminal fails here, before it does anything. A chain
+    /// calls this first, because its question comes after its first steps.
+    pub(crate) fn possible(&self) -> Result<()> {
+        if self.question == Question::None || terminal() {
+            return Ok(());
+        }
+        Err(WorkspaceError::NotConfirmed(format!(
+            "`{}` asks before it goes on, and no terminal can answer; pass --yes",
+            self.what
+        )))
+    }
+
+    /// Ask before anything is done.
+    pub(crate) fn ask(&self) -> Result<()> {
+        self.ask_after(None, UNCHANGED)
+    }
+
+    /// Ask, after `shown` (what is about to happen, when the command line
+    /// printed above does not say it all). `declined` says what a refusal
+    /// leaves behind: a question that comes after a command's first steps
+    /// must not claim that nothing was changed.
+    pub(crate) fn ask_after(&self, shown: Option<&str>, declined: &str) -> Result<()> {
+        if self.question == Question::None {
+            return Ok(());
+        }
+        self.possible()?;
+        if let Some(shown) = shown {
+            eprintln!("{shown}");
+        }
+        match (self.question, &self.name) {
+            (Question::Name, Some(name)) => {
+                type_name(&format!("{} is protected.", self.target), name, declined)
+            }
+            (Question::Name | Question::Agree, _) => agree("Continue?", declined),
+            (Question::None, _) => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(weight: Weight, setting: Confirm, explicit: bool) -> Policy {
+        Policy {
+            weight,
+            setting,
+            protected: false,
+            explicit,
+            yes: false,
+        }
+    }
+
+    #[test]
+    fn a_command_asks_by_its_weight_the_setting_and_where_its_values_came_from() {
+        use Confirm::{All, ContextUsed, Never};
+        use Weight::{Changes, Removes, Runs};
+        // (weight, setting, every value written) -> asks
+        for (weight, setting, explicit, asks) in [
+            (Changes, All, false, false),
+            (Runs, ContextUsed, true, false),
+            (Runs, ContextUsed, false, true),
+            (Runs, All, true, true),
+            (Runs, Never, false, false),
+            (Removes, ContextUsed, true, false),
+            (Removes, ContextUsed, false, true),
+            (Removes, All, true, true),
+            (Removes, Never, true, false),
+            // A removal whose scope was not written asks whatever the
+            // setting.
+            (Removes, Never, false, true),
+        ] {
+            let question = policy(weight, setting, explicit).question(true);
+            let expected = if asks {
+                Question::Agree
+            } else {
+                Question::None
+            };
+            assert_eq!(question, expected, "{weight:?} {setting:?} {explicit}");
+        }
+    }
+
+    #[test]
+    fn a_protected_target_asks_for_every_mutation_and_yes_answers_in_advance() {
+        let protected = Policy {
+            protected: true,
+            ..policy(Weight::Changes, Confirm::Never, true)
+        };
+        assert_eq!(protected.question(true), Question::Name);
+        assert_eq!(protected.question(false), Question::Agree);
+        let agreed = Policy {
+            yes: true,
+            ..protected
+        };
+        assert_eq!(agreed.question(true), Question::None);
+        let removal = Policy {
+            yes: true,
+            ..policy(Weight::Removes, Confirm::All, false)
+        };
+        assert_eq!(removal.question(true), Question::None);
+    }
+}

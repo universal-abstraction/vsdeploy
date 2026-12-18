@@ -1,0 +1,764 @@
+"""Native feature checks F1-F17 of docs/native-testing.md, on a new clone of
+the frozen base, through vm_suite_step3.run.
+
+The setup follows the `step3` suite (Remote profiles, `server install` with
+the printed administrator commands, `store init`, a single-template Project
+and its first Release); the checks then run in order and share it, so F2
+creates the Installation the later checks use. Text output is read from the
+same binary without `--json`; "another machine" is another XDG_STATE_HOME.
+Each check records its command lines, exit codes and output in the report and
+the run goes on after a failed check; guest evidence is gathered at each
+failure. The report is .out/vm-runs/features-*/features-report.json.
+"""
+
+import json
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import vm_suite_step3 as suite
+from vm_experiment_a1 import require
+from vm_suite_step5 import copy_dir, write_message, write_settings
+
+ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+SHORT = r"[0-9a-f]{8}"
+TARGET = "vm-sudo/main"
+NAME = "staging"
+PORT = 18201
+HEALTHCHECK = 'healthcheck = { test = ["python", "/app/app.py", "ready"]'
+FAILING = 'healthcheck = { test = ["python", "-c", "raise SystemExit(1)"]'
+
+
+class Commands:
+    def __init__(self, vsd, booted, directory):
+        self.vsd = vsd
+        self.booted = booted
+        self.directory = directory
+        self.root = directory / "app"
+        self.entries = []
+        self.last = None
+
+    def record(self, argv, *, cwd=None, env=None, timeout=1800, expected=0):
+        argv = list(map(str, argv))
+        entry = dict(
+            command=shlex.join(argv),
+            cwd=str(cwd or Path.cwd()),
+            env={k: v for k, v in (env or {}).items() if k.startswith("XDG_")},
+            expected_exit=expected,
+        )
+        self.entries.append(entry)
+        self.last = entry
+        start = time.monotonic()
+        try:
+            result = subprocess.run(
+                argv, cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout
+            )
+        except subprocess.TimeoutExpired as error:
+            entry.update(
+                exit_code=None,
+                stdout=(error.stdout or b"").decode(errors="replace"),
+                stderr=(error.stderr or b"").decode(errors="replace"),
+                timeout=timeout,
+            )
+            raise
+        finally:
+            entry["seconds"] = round(time.monotonic() - start, 3)
+        entry.update(
+            exit_code=result.returncode,
+            stdout=result.stdout.decode(errors="replace"),
+            stderr=result.stderr.decode(errors="replace"),
+        )
+        require(
+            expected is None or result.returncode == expected,
+            f"expected exit {expected}, got {result.returncode}: {entry['command']}\n"
+            f"{entry['stdout']}{entry['stderr']}",
+        )
+        return entry["stdout"].strip(), entry["stderr"].strip()
+
+    def cli(self, *args, project=True, state=None, expected=0, env=None):
+        cwd = self.root if project is True else self.directory if project is False else project
+        env = {**self.vsd.env, **(env or {})}
+        if state:
+            env["XDG_STATE_HOME"] = str(state)
+        return self.record([self.vsd.binary, *args], cwd=cwd, env=env, expected=expected)
+
+    def data(self, *args, **kwargs):
+        out, _ = self.cli(*args, "--json", **kwargs)
+        document = json.loads(out)
+        require(document["schema"] == 12, "expected schema 12")
+        return document["result"]
+
+    def guest(self, command, expected=0, runtime=True):
+        host = self.booted.runtime if runtime else self.booted.admin
+        if runtime:
+            command = "export XDG_RUNTIME_DIR=/run/user/$(id -u); " + command
+        return self.record(
+            [shutil.which("ssh"), "-F", self.booted.config, "-T", host, command],
+            timeout=120,
+            expected=expected,
+        )
+
+    def installation(self, name, port, project=True, initial_push=True):
+        installation = whole(self.cli("installation", "create", name, "-q", project=project)[0])
+        self.cli("config", "init", "-i", name, project=project)
+        root = self.root if project is True else project
+        write_settings(root, name, port)
+        write_message(root, name, name)
+        if initial_push:
+            self.cli("config", "push", "-i", name, project=project)
+        return installation
+
+
+def whole(value):
+    require(re.fullmatch(ID, value), f"expected whole ID, got {value!r}")
+    return value
+
+
+def result(command, pattern):
+    out, err = command
+    require(re.fullmatch(pattern, out), f"expected one result line matching {pattern}, got {out!r}")
+    return out, err
+
+
+def matches(text, *parts):
+    require(all(part in text for part in parts), f"expected {parts!r} in {text!r}")
+
+
+def deployed(command, name=NAME):
+    out, err = result(command, rf"{name} runs Revision #\d+ · Release \d+ .+")
+    steps = [re.search(rf"(?m)^\s*✓\s+{step}\b", err) for step in ("prepare", "check", "promote")]
+    require(
+        all(steps) and [m.start() for m in steps] == sorted(m.start() for m in steps),
+        f"expected ordered deploy step results on stderr: {err!r}",
+    )
+    return out
+
+
+def row(out, name):
+    return next(line for line in out.splitlines() if line.split() and line.split()[0] == name)
+
+
+def f1(c):
+    """Formats: text, wide, json, id and -q of a list; -q logs refused; --columns; --no-trunc."""
+    text, _ = c.cli("release", "ls", "-o", "text")
+    matches(text, "RELEASE", "VERSION", "IN USE", c.first[:8])
+    wide, _ = c.cli("release", "ls", "-o", "wide")
+    matches(wide, "PACKAGE", "CREATED BY", "ARTIFACTS", c.first)
+    require(c.first not in text, "text should use an abbreviated ID")
+    forms = [json.loads(c.cli("release", "ls", *flags)[0]) for flags in (("-o", "json"), ("--json",))]
+    require(forms[0] == forms[1] and forms[0]["schema"] == 12, "JSON forms should agree on schema 12")
+    for flags in (("-o", "id"), ("-q",)):
+        require(c.cli("release", "ls", *flags)[0].splitlines() == [c.first], "one whole ID per row")
+    _, err = c.cli("logs", "-i", NAME, "-t", "unconfigured/main", "-q", expected=2)
+    matches(err, "'-q'")
+    for spelling in ("in-use", "IN USE", "In_Use"):
+        out, _ = c.cli("release", "ls", "--columns", f"{spelling},seq")
+        require(out.splitlines()[0].split() == ["IN", "USE", "SEQ"], f"wrong column order: {out}")
+    matches(c.cli("release", "ls", "--no-trunc")[0], c.first)
+
+
+def f2(c):
+    """One result line per command; deploy steps on stderr; --no-wait prints 8 hex digits."""
+    result(c.cli("installation", "create", NAME), rf"Installation {NAME} created on {TARGET} · {SHORT}")
+    c.installation_id = whole(c.cli("installation", "show", NAME, "-q")[0])
+    c.cli("config", "init", "-i", NAME, "--release", c.first)
+    write_settings(c.root, NAME, PORT)
+    write_message(c.root, NAME, "first")
+    result(c.cli("config", "push", "-i", NAME), rf"Revision #1 pushed to {NAME} · Release \d+ .+")
+    result(c.cli("release", "publish"), rf"Release \d+ .+ published on {TARGET} · {SHORT} · .+")
+    c.second = c.data("release", "ls")["releases"][0]["id"]
+    # The publish moved the copy of the context's Installation to its Release.
+    _, err = c.cli("deploy", "-i", NAME, expected=1)
+    matches(err, "Error [unpushed_changes]", "the Release")
+    write_message(c.root, NAME, "second")
+    result(
+        c.cli("config", "push", "-i", NAME, "--release", c.second),
+        rf"Revision #2 pushed to {NAME} · Release \d+ .+",
+    )
+    result(c.cli("prepare", "-i", NAME), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+")
+    result(c.cli("check", "-i", NAME), rf"Check of Plan {SHORT} passed · \d+ checks?")
+    for action in ("promote", "start", "restart"):
+        result(c.cli(action, "-i", NAME), rf"{NAME} runs Revision #2 · Release \d+ .+")
+        if action == "promote":
+            result(c.cli("stop", "-i", NAME), rf"{NAME} stopped")
+    deployed(c.cli("deploy", "-i", NAME))
+    c.installation("removal-demo", 18209, initial_push=False)
+    result(
+        c.cli("installation", "remove", "removal-demo", "--yes", "-t", TARGET),
+        r"Installation removal-demo removed · .+",
+    )
+    out, hint = result(c.cli("release", "publish", "--no-wait"), SHORT)
+    ids = re.findall(ID, hint)
+    c.local_operation = next(value for value in ids if value.startswith(out))
+    c.cli("operation", "show", c.local_operation, "--wait")
+
+
+def f3(c):
+    """The 8 digits text shows resolve to the shown object."""
+    release, _ = c.cli("release", "ls")
+    matches(release, c.second[:8])
+    matches(c.cli("release", "show", c.second[:8])[0], c.second[:8])
+    listing, _ = c.cli("revision", "ls", "-i", NAME)
+    newest = c.data("revision", "ls", "-i", NAME)["revisions"][0]["revision"]["id"]
+    matches(listing, newest[:8])
+    require(
+        c.cli("revision", "show", "-i", NAME, newest[:8], "-q")[0] == newest,
+        "revision prefix should resolve to its whole ID",
+    )
+    deployed(c.cli("deploy", "-i", NAME, "--revision", newest[:8], "--allow-downgrade"))
+    matches(c.cli("operation", "ls")[0], c.local_operation[:8])
+    require(
+        c.cli("operation", "show", c.local_operation[:8], "-q")[0] == c.local_operation,
+        "operation prefix should resolve to its whole ID",
+    )
+    require(bool(c.cli("operation", "log", c.local_operation[:8])[0]), "publish log should be nonempty")
+
+
+def f4(c):
+    """release ls, revision ls and operation ls as the contract shows them, and paging."""
+    rels, _ = c.cli("release", "ls")
+    matches(next(line for line in rels.splitlines() if c.first[:8] in line), f"{NAME} (revision)")
+    revisions, _ = c.cli("revision", "ls", "-i", NAME)
+    matches(revisions, "#", "CHANGES", "STATUS", "first", "changed")
+    operations, _ = c.cli("operation", "ls")
+    matches(operations, "OPERATION", "STATE", "SENT FROM")
+    for kind, extra in (("release", []), ("revision", ["-i", NAME])):
+        first, hint = c.cli(kind, "ls", *extra, "--limit", "1")
+        cursor = re.search(r"More: --after (\S+)", hint)
+        require(cursor, f"{kind} should print a pagination cursor: {hint}")
+        second, _ = c.cli(kind, "ls", *extra, "--limit", "1", "--after", cursor[1])
+        require(
+            len(first.splitlines()) == len(second.splitlines()) == 2 and first != second,
+            f"{kind} should page to a different row",
+        )
+
+
+def f5(c):
+    """One look at the backend: observed STATE and WANTED, autostart, health and start time."""
+    installations = {NAME: c.installation_id}
+    for name, port in (("second-web", 18202), ("third-web", 18203)):
+        installations[name] = c.installation(name, port)
+        deployed(c.cli("deploy", "-i", name), name)
+    result(c.cli("restart", "-i", "third-web"), r"third-web runs Revision #1 · Release \d+ .+")
+    result(c.cli("stop", "-i", "third-web"), r"third-web stopped")
+    operations = c.data("operation", "ls", "-i", "third-web")["operations"]
+    stop = next(entry["operation"] for entry in operations if entry["kind"] == "Stop")
+    c.cli("operation", "log", stop)
+    suite.local_vm.private(c.directory / "f5-stop.log", c.last["stdout"])
+    require(bool(c.last["stdout"].strip()), "the Stop operation log should be nonempty")
+    listing, _ = c.cli("installation", "ls")
+    for name, identifier in installations.items():
+        running = name != "third-web"
+        actual = row(listing, name)
+        expected = r"running\s+started" if running else r"stopped\s+stopped"
+        require(re.search(expected, actual), f"wrong STATE and WANTED for {name}: {actual}")
+        observed = c.data("installation", "show", name)["runtime"]["Observed"]
+        units, _ = c.guest(
+            f"systemctl --user list-unit-files 'vsdeploy-{c.store}-{identifier}-*.target' --no-legend"
+        )
+        targets = [line.split()[0] for line in units.splitlines() if line.startswith("vsdeploy-")]
+        require(len(targets) == 1, f"{name}: expected one target, got {targets}")
+        enabled, _ = c.guest(f"systemctl --user is-enabled {targets[0]}", expected=None)
+        require(
+            enabled in ("enabled", "disabled") and observed["autostart"] == (enabled == "enabled"),
+            f"{name}: autostart {observed['autostart']} vs systemd {enabled}",
+        )
+        ps, _ = c.guest(f"podman ps --format json --filter label=io.vsdeploy.installation={identifier}")
+        containers = json.loads(ps or "[]")
+        app = observed["services"]["app"]
+        facts = app["facts"]
+        if running:
+            require(len(containers) == 1, f"{name}: expected one running container")
+            container = containers[0]
+            health = re.search(r"\((healthy|unhealthy|starting)\)", container["Status"])
+            require(health and facts["health"].lower() == health[1], f"{name}: health differs from podman ps")
+            require(
+                facts["started_at"] // 1000 == container["StartedAt"],
+                f"{name}: start time differs from podman ps",
+            )
+            # D26: read from podman container inspect and systemd's accounting.
+            check = facts["last_check"]
+            require(check and check["exit_code"] == 0, f"{name}: the newest health check passed: {facts}")
+            require(
+                (facts["memory_bytes"] or 0) > 0 and (facts["tasks"] or 0) >= 1, f"{name}: usage: {facts}"
+            )
+        else:
+            require(
+                not containers
+                and app["state"] == "Stopped"
+                and facts["health"] is None
+                and facts["started_at"] is None,
+                f"{name}: stopped service must match podman ps",
+            )
+
+
+def f6(c):
+    """A service stopped outside vsd: degraded 1/2 while WANTED stays started."""
+    root = c.directory / "postgres"
+    c.cli(
+        "project",
+        "scaffold",
+        root,
+        "--template",
+        "web-postgres",
+        "--backend",
+        "podman-quadlet",
+        project=False,
+    )
+    c.cli("context", "use", TARGET, project=root)
+    c.cli("release", "publish", project=root)
+    identifier = whole(c.cli("installation", "create", "postgres", "-q", project=root)[0])
+    c.cli("config", "init", "-i", "postgres", project=root)
+    copy = copy_dir(root, "postgres")
+    (copy / "db-password").write_text("vm-feature-password-1\n")
+    (copy / "app.env").write_text("GREETING=VM feature check\n")
+    (copy.parent / "postgres.settings.toml").write_text("[ports.api]\nhttp = 18204\n")
+    c.cli("config", "push", "-i", "postgres", project=root)
+    c.cli("deploy", "-i", "postgres", project=root)
+    units, _ = c.guest(
+        f"systemctl --user list-units 'vsdeploy-{c.store}-{identifier}-*-api.service' --plain --no-legend"
+    )
+    found = [line.split()[0] for line in units.splitlines() if line.startswith("vsdeploy-")]
+    require(len(found) == 1, f"expected one api service, got {found}")
+    c.guest(f"systemctl --user stop {found[0]}")
+    listing, _ = c.cli("installation", "ls", project=root)
+    show, _ = c.cli("installation", "show", "postgres", project=root)
+    actual = row(listing, "postgres")
+    require(re.search(r"degraded 1/2\s+started", actual), f"wrong STATE and WANTED: {actual}")
+    matches(show.lower(), "state", "api", "stopped")
+    observed = c.data("installation", "show", "postgres", project=root)["runtime"]["Observed"]
+    require(
+        observed["services"]["api"]["state"] == "Stopped"
+        and observed["services"]["db"]["state"] == "Running",
+        f"api should be stopped and db running: {observed}",
+    )
+
+
+def remote_operations(c):
+    state = c.directory / "other-state"
+    operation = whole(c.cli("release", "publish", "--no-wait", "-q", state=state)[0])
+    c.cli("operation", "show", operation, "--wait", state=state)
+    show, _ = c.cli("operation", "show", operation[:8])
+    require(re.search(r"sent from\s+elsewhere", show), f"expected provenance: {show}")
+    listing, _ = c.cli("operation", "ls")
+    matches(listing, "SENT FROM")
+    matches(row(listing, operation[:8]), "elsewhere")
+    suite.slow(c.root, True)
+    try:
+        pending = whole(c.cli("release", "publish", "--no-wait", "-q", state=state)[0])
+        cancelled, _ = c.cli("operation", "cancel", pending[:8])
+        require(
+            re.search(rf"Cancel recorded for (?:release )?publish {pending[:8]};", cancelled),
+            f"expected a recorded cancellation for {pending}: {cancelled}",
+        )
+        c.cli("operation", "show", pending, "--wait", expected=1)
+    finally:
+        suite.slow(c.root, False)
+
+
+def subchecks(*checks):
+    failures = []
+    for label, check in checks:
+        try:
+            check()
+        except Exception as error:
+            failures.append(f"{label}: {type(error).__name__}: {error}")
+    require(not failures, "\n".join(failures))
+
+
+def f7(c):
+    """Operations from the server and from another machine; a ticket outside the Project."""
+
+    def local_ticket():
+        known = whole(c.cli("release", "publish", "--no-wait", "-q")[0])
+        c.cli("operation", "show", known, "--wait")
+        subchecks(
+            ("whole ticket ID", lambda: c.cli("operation", "show", known, project=False)),
+            ("ticket prefix", lambda: c.cli("operation", "show", known[:8], project=False)),
+        )
+
+    subchecks(
+        ("server history and cancel", lambda: remote_operations(c)),
+        ("local ticket outside Project", local_ticket),
+    )
+
+
+def f8(c):
+    """A file that is not a ticket is named and skipped."""
+    known = whole(c.cli("release", "publish", "--no-wait", "-q")[0])
+    c.cli("operation", "show", known, "--wait")
+    ticket = Path(c.vsd.env["XDG_STATE_HOME"]) / "vsdeploy/tickets/00000000-0000-4000-8000-000000000001.json"
+    ticket.write_text("this is not a ticket\n")
+    try:
+        for extra in ((), ("--local",)):
+            out, err = c.cli("operation", "ls", *extra)
+            matches(out, known[:8])
+            matches(err, ticket.name)
+    finally:
+        ticket.unlink()
+
+
+def f9(c):
+    """Unpushed changes refuse a deploy; --allow-unpushed and --revision deploy."""
+    write_message(c.root, NAME, "unpushed change")
+    _, err = c.cli("deploy", "-i", NAME, expected=1)
+    matches(err, "Error [unpushed_changes]", "settings.json")
+    write_message(c.root, NAME, "second")
+    write_settings(c.root, NAME, 18205)
+    _, err = c.cli("deploy", "-i", NAME, expected=1)
+    matches(err, "Error [unpushed_changes]", "the settings")
+    deployed(c.cli("deploy", "-i", NAME, "--allow-unpushed"))
+    newest = c.data("revision", "ls", "-i", NAME)["revisions"][0]["revision"]["id"]
+    deployed(c.cli("deploy", "-i", NAME, "--revision", newest, "--allow-downgrade"))
+    c.cli("config", "push", "-i", NAME)
+    deployed(c.cli("deploy", "-i", NAME))
+
+
+def port_error(c):
+    original = c.data("installation", "show", NAME)
+    port = original["runtime"]["Observed"]["services"]["app"]["ports"][0]["binding"].rsplit(":", 1)[-1]
+    c.installation("same-port", port)
+    _, err = c.cli("prepare", "-i", "same-port", expected=1)
+    matches(
+        err,
+        f"Error [operation_failed]: prepare of same-port on {TARGET} failed",
+        "reason",
+        "operation",
+        "log",
+        f"127.0.0.1:{port} is already published by Installation",
+        original["summary"]["id"],
+    )
+    operation = re.search(rf"(?m)^\s+operation\s+({ID})\b", err)
+    require(operation, f"expected full operation ID: {err}")
+    state = c.data("operation", "show", operation[1])["operation"]["state"]["Failed"]
+    # The line of what the command acts on comes first; the headline follows.
+    headline = next(line for line in err.splitlines() if line.startswith("Error ["))
+    require(
+        (" failed while " in headline) == (state["phase"] is not None),
+        f"headline phase differs from operation state: {err}",
+    )
+
+
+def manifest_errors(c):
+    manifest = c.root / "deploy/project.toml"
+    original = manifest.read_text()
+
+    def version():
+        manifest.write_text(re.sub(r"(?m)^version\s*=.*\n", "", original, count=1))
+        out, err = c.cli("project", "check", expected=1)
+        require(re.search(r"missing\s+project\.version", out + err), f"missing field: {out}{err}")
+
+    def name():
+        manifest.write_text(re.sub(r"(?m)^name\s*=.*$", "name = 1", original, count=1))
+        out, err = c.cli("project", "check", expected=1)
+        require(
+            re.search(r"deploy/project\.toml:\d+:\d+: project\.name:", out + err),
+            f"manifest location and field: {out}{err}",
+        )
+
+    try:
+        subchecks(("missing version", version), ("numeric name", name))
+    finally:
+        manifest.write_text(original)
+
+
+def source_policy_error(c):
+    sensitive = c.root / "deploy/token.pem"
+    sensitive.write_text("disposable feature fixture, no key material\n")
+    try:
+        out, err = c.cli("project", "check", expected=1)
+        matches(out + err, "deploy/token.pem")
+        require(
+            re.search(r"(?i)private file|secret|sensitive|blocked|forbidden|denied", out + err),
+            "selected file should name the rule",
+        )
+    finally:
+        sensitive.unlink()
+
+
+def f10(c):
+    """Errors say what and where, then every detail."""
+    subchecks(
+        ("taken port", lambda: port_error(c)),
+        ("manifest diagnostics", lambda: manifest_errors(c)),
+        ("selected private path", lambda: source_policy_error(c)),
+    )
+
+
+def f11(c):
+    """Durations are strings; a number is refused at its position, naming the form."""
+    manifest = c.root / "deploy/project.toml"
+    original = manifest.read_text()
+    changed = original.replace("[artifacts.app.build]", '[artifacts.app.build]\ntimeout = "1m30s"')
+    changed += """\n[prepare]\ncommand = ["/bin/sh", "-c", 'printf public > "$VSDEPLOY_OUTPUT/generated.txt"']\noutputs = ["generated.txt"]\ntimeout = "1m"\n"""
+    try:
+        manifest.write_text(changed)
+        c.cli("release", "publish")
+        manifest.write_text(changed.replace('timeout = "1m30s"', "timeout = 900"))
+        out, err = c.cli("release", "publish", expected=1)
+        require(re.search(r"deploy/project\.toml:\d+:\d+:", out + err), f"manifest position: {out}{err}")
+        matches(out + err, 'expected a duration such as "30s", "2m", "1h" or "1m30s"')
+    finally:
+        manifest.write_text(original)
+
+
+def f12(c):
+    """Prune lists entries in a dry run and refuses without a terminal or --yes."""
+    before, _ = c.cli("release", "ls", "-q")
+    preview, _ = c.cli("release", "prune", "--keep", "1", "--dry-run")
+    items = [line for line in preview.splitlines() if re.match(rf"\s*{SHORT}\s+\d+", line)]
+    require(preview.startswith("Would remove") and items, f"expected a dry-run list: {preview}")
+    _, err = c.cli("release", "prune", "--keep", "1", expected=1)
+    matches(err, "Error [not_confirmed]")
+    require(c.cli("release", "ls", "-q")[0] == before, "no Release should have been removed")
+
+
+def f13(c):
+    """The CI recipe of the guide, twice, on a checkout without .vsd/: the
+    scope comes from the environment, and no command creates a journal."""
+    previous_revision = None
+    scope = {"VSD_TARGET": TARGET, "VSD_INSTALLATION": NAME}
+    for attempt in (1, 2):
+        root = c.directory / f"ci-{attempt}"
+        shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
+        require(not (root / ".vsd").exists(), "CI copy must start without .vsd")
+        release = whole(c.cli("release", "publish", "-q", project=root, env=scope)[0])
+        c.cli("config", "pull", project=root, env=scope)
+        pushed, _ = result(
+            c.cli("config", "push", "--release", release, project=root, env=scope),
+            rf"Revision #\d+ pushed to {NAME} · Release \d+ .+",
+        )
+        deployed(c.cli("deploy", "--yes", project=root, env=scope))
+        c.cli("revision", "prune", "--keep", "5", "--yes", project=root, env=scope)
+        c.cli("release", "prune", "--keep", "3", "--yes", project=root, env=scope)
+        require(not (root / ".vsd/context.toml").exists(), "a CI job must not create a context journal")
+        active = c.data("installation", "show", project=root, env=scope)["summary"]["active"]
+        revision = active["selection"]["revision"]
+        require(
+            active["release"] == release
+            and revision != previous_revision
+            and pushed.startswith(f"Revision #{active['revision_number']} "),
+            "CI should activate the Revision it just pushed with its new Release",
+        )
+        previous_revision = revision
+
+
+def f14(c):
+    """A health check that never passes fails Promote and sets the attention;
+    a deploy of a Release with a working one clears it."""
+    root = c.directory / "health"
+    shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
+    c.cli("context", "use", TARGET, project=root)
+    manifest = root / "deploy/project.toml"
+    original = manifest.read_text()
+    require(HEALTHCHECK in original, "the single template's health check changed")
+    manifest.write_text(original.replace(HEALTHCHECK, FAILING))
+    c.cli("release", "publish", project=root)
+    c.installation("unhealthy", 18206, project=root)
+    _, err = c.cli("deploy", "-i", "unhealthy", project=root, expected=1)
+    require(
+        re.search(r"service app \(\w+\) did not start or become healthy; see `vsd logs`", err)
+        and "failed; see the operation log" not in err,
+        f"the failed Promote should name the service: {err}",
+    )
+    matches(err, "Error [operation_failed]")
+    matches(c.cli("installation", "show", "unhealthy", project=root)[0], "wanted     started")
+    require(
+        c.data("installation", "show", "unhealthy", project=root)["summary"]["attention"] is not None,
+        "a failed Promote should set the attention",
+    )
+    matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "yes, see show")
+    manifest.write_text(original)
+    healthy = whole(c.cli("release", "publish", "-q", project=root)[0])
+    c.cli("config", "push", "-i", "unhealthy", "--release", healthy, project=root)
+    deployed(c.cli("deploy", "-i", "unhealthy", project=root), "unhealthy")
+    summary = c.data("installation", "show", "unhealthy", project=root)["summary"]
+    require(summary["attention"] is None, f"a successful deploy should clear the attention: {summary}")
+    c.cli("installation", "remove", "unhealthy", "--yes", "-t", TARGET, project=root)
+
+
+OPTIONAL = {
+    'configs = { "settings.json" = "/config/settings.json" }': (
+        'configs = { "settings.json" = "/config/settings.json", "extra.env" = "/config/extra.env" }\n'
+        'env_file = ["extra.env"]'
+    ),
+    'include = ["app.py", "config/settings.json.example", "deploy/**"]': (
+        'include = ["app.py", "config/settings.json.example", "config/extra.env.example", "deploy/**"]'
+    ),
+    "[services.app]": '[configs."extra.env"]\nexample = "config/extra.env.example"\nrequired = false\n\n[services.app]',
+}
+
+
+def f15(c):
+    """An optional config the Installation leaves out: the service starts
+    without the file and its variables; pushed later, it is seen."""
+    root = c.directory / "optional"
+    shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
+    c.cli("context", "use", TARGET, project=root)
+    manifest = root / "deploy/project.toml"
+    text = manifest.read_text()
+    for anchor, replacement in OPTIONAL.items():
+        require(anchor in text, f"the single template's manifest changed: {anchor}")
+        text = text.replace(anchor, replacement)
+    manifest.write_text(text)
+    (root / "config/extra.env.example").write_text("EXTRA=1\n")
+    c.cli("project", "check", project=root)
+    c.cli("release", "publish", project=root)
+    identifier = c.installation("optional", 18207, project=root, initial_push=False)
+    (copy_dir(root, "optional") / "extra.env").unlink()
+    c.cli("config", "push", "-i", "optional", project=root)
+    deployed(c.cli("deploy", "-i", "optional", project=root), "optional")
+
+    def seen():
+        ps, _ = c.guest(f"podman ps --format json --filter label=io.vsdeploy.installation={identifier}")
+        containers = json.loads(ps or "[]")
+        require(len(containers) == 1, f"expected one running container: {containers}")
+        container = containers[0]["Id"]
+        out, _ = c.guest(
+            f"podman exec {container} sh -c 'test -e /config/extra.env && echo file; echo EXTRA=$EXTRA'"
+        )
+        return out
+
+    require(seen() == "EXTRA=", "a config left out should be neither mounted nor read")
+    (copy_dir(root, "optional") / "extra.env").write_text("EXTRA=2\n")
+    c.cli("config", "push", "-i", "optional", project=root)
+    deployed(c.cli("deploy", "-i", "optional", project=root), "optional")
+    require(seen() == "file\nEXTRA=2", "a config pushed later should be mounted and read")
+    c.cli("installation", "remove", "optional", "--yes", "-t", TARGET, project=root)
+
+
+def f16(c):
+    """logs --follow prints a line the application writes after it started,
+    while it follows, and stops on SIGINT."""
+    shown = c.data("installation", "show", NAME)
+    port = shown["runtime"]["Observed"]["services"]["app"]["ports"][0]["binding"].rsplit(":", 1)[-1]
+    marker = f"/f16-{int(time.time())}"
+    argv = [str(c.vsd.binary), "logs", "-i", NAME, "--follow"]
+    entry = dict(command=shlex.join(argv), cwd=str(c.root), expected_exit="SIGINT")
+    c.entries.append(entry)
+    follow = subprocess.Popen(argv, cwd=c.root, env=c.vsd.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Both streams are read while the follower runs, so a line is seen when
+    # it is printed and a full pipe never stalls it.
+    streams = {"stdout": bytearray(), "stderr": bytearray()}
+    lock = threading.Lock()
+
+    def drain(name, pipe):
+        for chunk in iter(lambda: pipe.read1(4096), b""):
+            with lock:
+                streams[name].extend(chunk)
+
+    readers = [
+        threading.Thread(target=drain, args=(name, getattr(follow, name)), daemon=True) for name in streams
+    ]
+    for reader in readers:
+        reader.start()
+
+    def printed():
+        with lock:
+            return marker in streams["stdout"].decode(errors="replace")
+
+    seen_live = timed_out = False
+    try:
+        time.sleep(5)
+        script = f"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{port}{marker}', timeout=5).read()"
+        c.guest(f'python3 -c "{script}"', runtime=False)
+        deadline = time.monotonic() + 5
+        while not (seen_live := printed()) and follow.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+    finally:
+        follow.send_signal(signal.SIGINT)
+        try:
+            follow.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            follow.kill()
+            follow.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        with lock:
+            entry.update(
+                exit_code=follow.returncode,
+                stdout=streams["stdout"].decode(errors="replace"),
+                stderr=streams["stderr"].decode(errors="replace"),
+            )
+    require(
+        seen_live,
+        f"logs --follow should print the request to {marker} while it follows: {entry['stdout'][-2000:]}",
+    )
+    require(not timed_out, f"logs --follow should stop on SIGINT within 30 s: {entry['stderr'][-2000:]}")
+
+
+def f17(c):
+    """doctor finds the suite's host in order and names a Store that does not exist."""
+    out, _ = c.cli("doctor", "-t", TARGET, project=False)
+    require("problem" not in out, f"doctor should find nothing wrong: {out}")
+    for fact in ("server", "linger", "user manager", "podman", "journal", "store", "free space"):
+        require(re.search(rf"(?m)^\s+ok\s+{fact}\b", out), f"doctor should report {fact}: {out}")
+    report = c.data("doctor", "-t", TARGET, project=False)
+    require(all(finding["ok"] for finding in report["findings"]), f"every finding ok: {report}")
+    out, err = c.cli("doctor", "-t", "vm-sudo/absent", project=False, expected=1)
+    require(re.search(r"(?m)^\s+problem\s+store\s+Store absent does not exist", out), f"missing Store: {out}")
+    matches(err, "Error [host_problems]")
+
+
+def diagnostics(c):
+    # Collecting evidence must not stop the failure report from being written.
+    try:
+        evidence = suite.diagnostics(c.booted)
+    except (OSError, subprocess.SubprocessError) as error:
+        evidence = {"diagnostics_error": repr(error)}
+    for command in (
+        "journalctl --user -u 'vsdeploy-*' -n 100 --no-pager",
+        "systemctl --user status 'vsdeploy-*' --no-pager",
+        "podman ps -a",
+        "for f in $(ls -1tr ~/.local/share/vsdeploy/stores/*/logs/*.log | tail -n 6); do "
+        'echo "== $f"; cat "$f"; done',
+    ):
+        try:
+            c.guest(command, expected=None)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return evidence
+
+
+def setup(vsd, booted, directory, report):
+    c = Commands(vsd, booted, directory)
+    report["setup_commands"] = c.entries
+    suite.profiles(directory, booted)
+    installation = c.data("server", "install", "vm-sudo", project=False)
+    for command in installation["commands"]:
+        c.guest(command, runtime=False)
+    upgraded = c.data("server", "upgrade", "vm-sudo", project=False)
+    require(upgraded["installed_version"] == installation["version"], "upgrade sees installed version")
+    c.store = c.data("store", "init", TARGET, project=False)["id"]
+    suite.profiles(directory, booted, c.store)
+    c.cli("project", "scaffold", c.root, "--template", "single", "--backend", "podman-quadlet", project=False)
+    c.cli("context", "use", TARGET)
+    c.first = whole(c.cli("release", "publish", "-q")[0])
+    return c
+
+
+def cases(vsd, booted, directory, report):
+    c = setup(vsd, booted, directory, report)
+    failures = []
+    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17):
+        name = check.__name__.upper()
+        c.entries = []
+        entry = report[name] = dict(commands=c.entries)
+        start = time.monotonic()
+        try:
+            check(c)
+            entry["passed"] = True
+        except Exception as error:
+            entry.update(passed=False, error=f"{type(error).__name__}: {error}")
+            failures.append(name)
+        entry["seconds"] = round(time.monotonic() - start, 3)
+        print(f"{name}: {'PASSED' if entry['passed'] else 'FAILED'} ({entry['seconds']:.3f}s)", flush=True)
+        if not entry["passed"]:
+            entry["diagnostics"] = diagnostics(c)
+    require(not failures, "failed checks: " + ", ".join(failures))

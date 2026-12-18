@@ -1,0 +1,182 @@
+//! How a backend runs native commands: it describes them, the core runs them
+//! (docs/server.md, B2 and B6).
+use std::time::Duration;
+
+/// Standard output a command may return to the backend; more is an error.
+pub const CAPTURE_MAX_BYTES: usize = 1024 * 1024;
+/// Time limit of a command that does not set its own.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// One native command as a backend describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeCommand {
+    program: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    timeout: Duration,
+    capture: Capture,
+    log_tail: usize,
+}
+
+/// What happens to a command's standard output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    /// Written to the operation log.
+    Log,
+    /// Returned to the backend; more than [`CAPTURE_MAX_BYTES`] is an error.
+    All,
+    /// Returned to the backend, keeping the newest [`CAPTURE_MAX_BYTES`].
+    Tail,
+    /// Returned to the backend, keeping the first [`CAPTURE_MAX_BYTES`]: for
+    /// output that comes newest first.
+    Head,
+}
+impl NativeCommand {
+    pub fn new(program: impl Into<String>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            timeout: DEFAULT_TIMEOUT,
+            capture: Capture::Log,
+            log_tail: 0,
+        }
+    }
+    #[must_use]
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+    #[must_use]
+    pub fn args<I: IntoIterator<Item = S>, S: Into<String>>(mut self, args: I) -> Self {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+    /// Add a variable to the minimal environment the core provides (`HOME`,
+    /// `USER`, `LOGNAME`, `PATH`, `LANG`); the backend adds what it needs (D18).
+    #[must_use]
+    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+    /// Stop the command after `timeout` instead of [`DEFAULT_TIMEOUT`].
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+    /// Return standard output to the backend instead of writing it to the log.
+    #[must_use]
+    pub fn capture_output(mut self) -> Self {
+        self.capture = Capture::All;
+        self
+    }
+    /// Return the newest [`CAPTURE_MAX_BYTES`] of standard output; older bytes
+    /// are dropped and [`Completed::truncated`] says so. Neither form is
+    /// written to the log, which keeps private output (application logs) out.
+    #[must_use]
+    pub fn capture_tail(mut self) -> Self {
+        self.capture = Capture::Tail;
+        self
+    }
+    /// Return the first [`CAPTURE_MAX_BYTES`] of standard output; later
+    /// bytes are dropped and [`Completed::truncated`] says so. For a
+    /// command that writes the newest first; not written to the log either.
+    #[must_use]
+    pub fn capture_head(mut self) -> Self {
+        self.capture = Capture::Head;
+        self
+    }
+    /// Also return the newest `bytes` of the lines the command wrote to the
+    /// log (standard output and error, as they arrived) in
+    /// [`Completed::log_tail`].
+    #[must_use]
+    pub fn keep_log_tail(mut self, bytes: usize) -> Self {
+        self.log_tail = bytes;
+        self
+    }
+    pub fn log_tail_bytes(&self) -> usize {
+        self.log_tail
+    }
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+    pub fn arguments(&self) -> &[String] {
+        &self.args
+    }
+    pub fn environment(&self) -> &[(String, String)] {
+        &self.env
+    }
+    pub fn time_limit(&self) -> Duration {
+        self.timeout
+    }
+    pub fn captures_output(&self) -> bool {
+        self.capture != Capture::Log
+    }
+    pub fn capture(&self) -> Capture {
+        self.capture
+    }
+}
+
+/// A command that ran to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completed {
+    /// Exit code; `None` when a signal ended the command.
+    pub code: Option<i32>,
+    /// Captured standard output; empty unless the command asked for it.
+    pub output: Vec<u8>,
+    /// Captured bytes were dropped: the first ones ([`Capture::Tail`]) or
+    /// the last ones ([`Capture::Head`]).
+    pub truncated: bool,
+    /// The newest lines the command wrote to the log, at most what
+    /// [`NativeCommand::keep_log_tail`] asked for; empty otherwise.
+    pub log_tail: String,
+    /// How long the command ran.
+    pub elapsed: Duration,
+}
+impl Completed {
+    /// A command that ended with `code` and printed `output`.
+    pub fn new(code: Option<i32>, output: Vec<u8>) -> Self {
+        Self {
+            code,
+            output,
+            truncated: false,
+            log_tail: String::new(),
+            elapsed: Duration::ZERO,
+        }
+    }
+}
+impl Completed {
+    /// Whether the command exited with code 0.
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// Why a command did not run to its end.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RunError {
+    #[error("the operation was cancelled")]
+    Cancelled,
+    #[error("the command exceeded its time limit")]
+    TimedOut,
+    #[error("the command could not be started: {0}")]
+    Start(String),
+    #[error("the command wrote more than {CAPTURE_MAX_BYTES} bytes of captured output")]
+    OutputTooLarge,
+}
+
+/// What the core gives every long backend call: the only way to run a native
+/// command, and the operation's log. Anything else with its own duration joins
+/// this trait when a backend needs it: waits, socket connections as
+/// described in docs/extensions.md ("Socket protocols for backends").
+pub trait Work {
+    /// Run `command` to its end in its own process group. Output that is not
+    /// captured goes to the operation log.
+    fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError>;
+    /// Add one line to the operation log.
+    fn note(&mut self, line: &str);
+    /// Sleep for `duration`, ending early with [`RunError::Cancelled`] when
+    /// the operation is cancelled; backends never sleep themselves (B6).
+    fn wait(&mut self, duration: Duration) -> Result<(), RunError>;
+}

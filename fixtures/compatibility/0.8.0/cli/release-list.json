@@ -1,0 +1,49 @@
+{
+  "schema": 12,
+  "result": {
+    "target": "vm-sudo/main",
+    "releases": [
+      {
+        "id": "4428eabf-5be4-42f7-95d1-3ba84cd78c55",
+        "sequence": 2,
+        "version": "1.0.0",
+        "source": "Directory",
+        "created_at": 1796072560655,
+        "package": "1b6de96f33f4124cfd8bca72fc009a210377da4caf33a2dcf20616e142c1ec5a",
+        "created_by": "3bbef911-03ed-4d40-9646-cda3af6a8c0f",
+        "artifacts": [
+          "app"
+        ],
+        "used_by": [
+          {
+            "installation": "18b832a5-84ba-4093-80bf-333036175036",
+            "name": "compat",
+            "how": "Prepared"
+          }
+        ],
+        "last_started_at": null
+      },
+      {
+        "id": "a8935528-95a3-416f-aef2-53d42ac10570",
+        "sequence": 1,
+        "version": "1.0.0",
+        "source": "Directory",
+        "created_at": 1796072547189,
+        "package": "1b6de96f33f4124cfd8bca72fc009a210377da4caf33a2dcf20616e142c1ec5a",
+        "created_by": "43991c6f-dd9b-4de9-8685-7c307fff2ee0",
+        "artifacts": [
+          "app"
+        ],
+        "used_by": [
+          {
+            "installation": "18b832a5-84ba-4093-80bf-333036175036",
+            "name": "compat",
+            "how": "Active"
+          }
+        ],
+        "last_started_at": 1796072557772
+      }
+    ],
+    "next": null
+  }
+}

@@ -1,0 +1,44 @@
+//! The session protocol between `vsd` and `vsd-server` (D17,
+//! docs/contracts/protocol.md): frames, the handshake, messages, byte
+//! transfers and error codes. Sans-I/O: client and server bring their own I/O.
+mod bootstrap;
+mod detail;
+mod error;
+mod frame;
+mod handshake;
+mod message;
+mod query;
+pub mod selector;
+mod submission;
+mod transfer;
+mod view;
+
+pub use bootstrap::{HostReport, StoreFacts, StoreNames};
+pub use detail::{CheckView, OperationDetail, PlanView};
+pub use error::{ErrorCode, ErrorReply};
+pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};
+pub use handshake::{Hello, HelloReply};
+pub use message::{
+    ClientMessage, ClientRequest, Reply, RequestId, Sender, ServerMessage, decode, describe,
+    encode, encoded_len,
+};
+pub use query::{
+    ActiveView, Answer, ArtifactView, Condition, ConfigChanges, ConfigDownload, ConfigView,
+    Download, ExamplesDownload, InstallationDetail, InstallationEntry, InstallationList,
+    InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
+    InstallationSummary, LogLines, LogsDownload, OPERATION_LOG_PART_MAX, OperationList,
+    OperationLog, OperationLogDownload, OperationPage, Query, QueryInfo, QueryRequest, QueryResult,
+    ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
+    ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
+    RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView,
+};
+pub use submission::Submission;
+pub use transfer::{TransferError, TransferReceiver};
+pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationView, PageLimit};
+
+/// The protocol number both sides must share. Raise it with every change of a
+/// message after the handshake; the schema test enforces it.
+pub const PROTOCOL: u32 = 30;
+
+#[cfg(test)]
+mod tests;

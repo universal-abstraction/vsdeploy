@@ -1,0 +1,194 @@
+//! What happened to a Project and its Installations, as the server recorded
+//! it: the Revisions of an Installation, the operations every client
+//! started, and an operation's log, read after a byte offset (D21).
+use crate::{
+    error::Result,
+    link::Link,
+    operations::{LocalNote, OperationAnswer},
+    ticket::{Ticket, TicketState},
+};
+use serde::Serialize;
+use std::time::Duration;
+use vsdeploy_domain::{InstallationId, OperationId, RevisionId};
+use vsdeploy_protocol::{
+    OperationList, OperationLog, OperationView, PageLimit, RevisionEntry, RevisionList,
+    RevisionPage, RevisionShow,
+};
+
+/// How often a followed log is read again.
+const FOLLOW_POLL: Duration = Duration::from_secs(1);
+
+/// One page of an Installation's Revisions, newest first; `before` is the
+/// last Revision of the page before.
+pub async fn revision_list(
+    link: &mut Link,
+    installation: InstallationId,
+    limit: PageLimit,
+    before: Option<RevisionId>,
+) -> Result<RevisionPage> {
+    let query = RevisionList {
+        installation,
+        limit,
+        before,
+    };
+    Ok(link.ask(query).await?.0)
+}
+
+pub async fn revision_show(
+    link: &mut Link,
+    installation: InstallationId,
+    revision: RevisionId,
+) -> Result<RevisionEntry> {
+    let query = RevisionShow {
+        installation,
+        revision,
+    };
+    let (entry, _) = link.ask(query).await?;
+    Ok(*entry)
+}
+
+/// One operation the server recorded, and whether this machine sent it.
+#[derive(Debug, Serialize)]
+pub struct HistoryEntry {
+    #[serde(flatten)]
+    pub operation: OperationView,
+    /// This machine holds its ticket.
+    pub sent_here: bool,
+}
+
+/// The operations of the Project (or of one Installation) as the server
+/// recorded them, newest first, marked when this machine sent them; on the
+/// first page also the tickets of this machine the server has no record of:
+/// submissions it may never have received, and with `refused` those it
+/// refused (D27c, D30).
+#[derive(Debug, Serialize)]
+pub struct OperationHistory {
+    pub operations: Vec<HistoryEntry>,
+    pub unconfirmed: Vec<Ticket>,
+    /// Ticket files of this machine that could not be read, skipped.
+    pub unreadable: Vec<std::path::PathBuf>,
+    pub next: Option<OperationId>,
+}
+
+/// The tickets the server has no record of. Asking about a pending ticket
+/// the server knows settles it, so it is not asked about again (D30) and
+/// what its operation changed here is applied (D33).
+async fn unconfirmed(
+    link: &mut Link,
+    mine: Vec<Ticket>,
+    listed: &[HistoryEntry],
+) -> Result<Vec<Ticket>> {
+    let mut unconfirmed = Vec::new();
+    for ticket in mine {
+        if ticket.is_refused() {
+            unconfirmed.push(ticket);
+            continue;
+        }
+        if !matches!(ticket.state, TicketState::Pending) {
+            continue;
+        }
+        let on_page = listed
+            .iter()
+            .any(|entry| entry.operation.operation == ticket.operation);
+        if !on_page && link.known(ticket.operation).await?.is_none() {
+            unconfirmed.push(ticket);
+        }
+    }
+    Ok(unconfirmed)
+}
+
+/// The operations of the Project, or of one Installation, newest first;
+/// `before` is the last operation of the page before.
+pub async fn operation_history(
+    link: &mut Link,
+    installation: Option<InstallationId>,
+    limit: PageLimit,
+    before: Option<OperationId>,
+    refused: bool,
+) -> Result<OperationHistory> {
+    let query = OperationList {
+        installation,
+        limit,
+        before,
+    };
+    let (page, _) = link.ask(query).await?;
+    let listed = link.tickets.list(refused)?;
+    let (target, project) = (link.target().clone(), link.project);
+    let mine: Vec<Ticket> = listed
+        .tickets
+        .into_iter()
+        .filter(|ticket| ticket.target == target && ticket.project == project)
+        .filter(|ticket| installation.is_none() || ticket.installation == installation)
+        .collect();
+    let mut operations = Vec::with_capacity(page.operations.len());
+    for operation in page.operations {
+        let ticket = mine
+            .iter()
+            .find(|ticket| ticket.operation == operation.operation);
+        if let Some(ticket) = ticket {
+            // An outcome learned here counts as much as one waited for. A
+            // row has no detail, so an effect that is still open is settled
+            // from the operation's full state.
+            if ticket.effect.is_some() && operation.finished_at.is_some() {
+                // The list stands without it; the effect stays in the
+                // ticket for the next command, and the person is told.
+                if let Err(error) = link.status(operation.operation).await {
+                    let reason = error.to_string();
+                    link.note(operation.operation, &LocalNote::Unapplied { reason });
+                }
+            } else {
+                link.settle(&operation);
+            }
+        }
+        operations.push(HistoryEntry {
+            sent_here: ticket.is_some(),
+            operation,
+        });
+    }
+    let unconfirmed = if before.is_none() {
+        unconfirmed(link, mine, &operations).await?
+    } else {
+        Vec::new()
+    };
+    Ok(OperationHistory {
+        operations,
+        unconfirmed,
+        unreadable: listed.unreadable,
+        next: page.next,
+    })
+}
+
+/// Hand an operation's log to `sink` part by part from the start: until the
+/// end written so far, or, with `follow`, until the operation has finished
+/// and its whole log was read. Answers the operation's last known state; a
+/// finished one as its status tells it, with what it made, so its outcome
+/// is learned here as by `operation show` (D33).
+pub async fn operation_log(
+    link: &mut Link,
+    operation: OperationId,
+    follow: bool,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<OperationAnswer> {
+    let mut offset = 0;
+    let view = loop {
+        let (part, bytes) = link.ask(OperationLog { operation, offset }).await?;
+        sink(&bytes)?;
+        let read_something = part.next > offset;
+        offset = part.next;
+        if part.complete || (!follow && !read_something) {
+            break part.operation;
+        }
+        if !read_something {
+            tokio::time::sleep(FOLLOW_POLL).await;
+        }
+    };
+    // The whole log of a finished operation is read: a session lost before
+    // its status answers keeps the state the log came with, without what
+    // the operation made; any other error is one.
+    let view = if view.finished_at.is_some() {
+        link.status_unless_lost(operation).await?.unwrap_or(view)
+    } else {
+        view
+    };
+    Ok(OperationAnswer { operation: view })
+}

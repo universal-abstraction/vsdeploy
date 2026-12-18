@@ -1,0 +1,27 @@
+# Remote profile, schema 2 (docs/contracts/transport.md). Save it as
+# ~/.config/vsdeploy/remotes/NAME.toml; a Target is then NAME/STORE.
+schema = 2
+
+# Each field is one ssh option; a field left out comes from the OpenSSH
+# configuration, so host may be a Host of ~/.ssh/config or a plain host name.
+[connection]
+host = "example.invalid"
+# user = "operator"
+# port = 2222
+# identity_file = "/home/operator/.ssh/id_ed25519"
+# ssh_config = "/home/operator/.ssh/vsdeploy_config"
+
+# sudo: SSH as an administrator, then `sudo -n -u vsd` (needs a NOPASSWD rule
+# for the server binary only). direct: SSH with a key as the runtime account
+# itself, no sudo; replace both lines with `mode = "direct"`.
+[access]
+mode = "sudo"
+runtime_user = "vsd"
+
+[server]
+binary = "/usr/local/bin/vsd-server"
+
+# One table per Store on this server, with the ID `vsd store init` printed.
+# Stores of one Remote are not isolated from each other.
+# [stores.main]
+# id = "RETURNED_STORE_UUID"

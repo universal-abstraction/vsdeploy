@@ -1,0 +1,175 @@
+{
+  "schema": 12,
+  "error": {
+    "code": "check_failed",
+    "message": "deploy stopped: check of compat on vm-sudo/main reported a failed check",
+    "target": "vm-sudo/main",
+    "operation": {
+      "operation": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+      "kind": "Check",
+      "access": "Mutation",
+      "scope": {
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036"
+      },
+      "state": {
+        "Succeeded": {
+          "result": {
+            "Check": {
+              "check": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+              "passed": false
+            }
+          }
+        }
+      },
+      "cancel": null,
+      "server_version": "0.8.0",
+      "accepted_at": 1796072563648,
+      "finished_at": 1796072564483,
+      "installation_name": "compat",
+      "detail": {
+        "Checked": {
+          "check": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+          "plan": "64f2b41d-ace7-4c88-829b-8a59fb80c02d",
+          "passed": false,
+          "runs": [
+            {
+              "service": "app",
+              "command": [
+                "python",
+                "/app/app.py",
+                "check"
+              ],
+              "outcome": {
+                "Exited": {
+                  "code": 1
+                }
+              },
+              "duration_ms": 552,
+              "output": "Traceback (most recent call last):\n  File \"/app/app.py\", line 46, in <module>\n    settings()\n    ~~~~~~~~^^\n  File \"/app/app.py\", line 19, in settings\n    raise ValueError(\"Invalid application settings\")\nValueError: Invalid application settings\n"
+            }
+          ],
+          "checked_at": 1796072564479
+        }
+      }
+    },
+    "steps": [
+      {
+        "operation": {
+          "operation": "5db64f0a-e423-4117-9a58-17d57308eaac",
+          "kind": "Prepare",
+          "access": "Mutation",
+          "scope": {
+            "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+            "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+            "installation": "18b832a5-84ba-4093-80bf-333036175036"
+          },
+          "state": {
+            "Succeeded": {
+              "result": {
+                "Prepared": {
+                  "plan": "64f2b41d-ace7-4c88-829b-8a59fb80c02d",
+                  "created": []
+                }
+              }
+            }
+          },
+          "cancel": null,
+          "server_version": "0.8.0",
+          "accepted_at": 1796072562568,
+          "finished_at": 1796072562788,
+          "installation_name": "compat",
+          "detail": {
+            "Prepared": {
+              "plan": "64f2b41d-ace7-4c88-829b-8a59fb80c02d",
+              "revision": "396cd31a-92ce-4943-a565-31cefde8ce3f",
+              "revision_number": 2,
+              "release": "4428eabf-5be4-42f7-95d1-3ba84cd78c55",
+              "release_sequence": 2,
+              "release_version": "1.0.0",
+              "prepared_against": "5b0718f3-8c87-4267-bff7-54e786716077",
+              "effects": {
+                "app": {
+                  "action": "Replace",
+                  "cause": {
+                    "Difference": {
+                      "Changed": {
+                        "image": false,
+                        "configuration": true,
+                        "definition": false
+                      }
+                    }
+                  }
+                }
+              },
+              "published": [
+                {
+                  "service": "app",
+                  "port": "http",
+                  "container_port": 8080,
+                  "binding": "127.0.0.1:18308"
+                }
+              ],
+              "restart": [],
+              "created": [],
+              "created_at": 1796072562785
+            }
+          }
+        }
+      },
+      {
+        "operation": {
+          "operation": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+          "kind": "Check",
+          "access": "Mutation",
+          "scope": {
+            "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+            "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+            "installation": "18b832a5-84ba-4093-80bf-333036175036"
+          },
+          "state": {
+            "Succeeded": {
+              "result": {
+                "Check": {
+                  "check": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+                  "passed": false
+                }
+              }
+            }
+          },
+          "cancel": null,
+          "server_version": "0.8.0",
+          "accepted_at": 1796072563648,
+          "finished_at": 1796072564483,
+          "installation_name": "compat",
+          "detail": {
+            "Checked": {
+              "check": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+              "plan": "64f2b41d-ace7-4c88-829b-8a59fb80c02d",
+              "passed": false,
+              "runs": [
+                {
+                  "service": "app",
+                  "command": [
+                    "python",
+                    "/app/app.py",
+                    "check"
+                  ],
+                  "outcome": {
+                    "Exited": {
+                      "code": 1
+                    }
+                  },
+                  "duration_ms": 552,
+                  "output": "Traceback (most recent call last):\n  File \"/app/app.py\", line 46, in <module>\n    settings()\n    ~~~~~~~~^^\n  File \"/app/app.py\", line 19, in settings\n    raise ValueError(\"Invalid application settings\")\nValueError: Invalid application settings\n"
+                }
+              ],
+              "checked_at": 1796072564479
+            }
+          }
+        }
+      }
+    ]
+  }
+}

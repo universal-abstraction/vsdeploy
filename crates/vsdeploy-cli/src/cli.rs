@@ -1,0 +1,337 @@
+//! The command tree (D34, docs/contracts/cli-arguments.md). Clap owns the
+//! syntax; each family's arguments and handlers are in `crate::commands`.
+//! A command has at most one positional argument, the object it or its
+//! group is named after; where it acts is `-t` and `-i`, declared once in
+//! `crate::options`.
+#![allow(
+    clippy::doc_markdown,
+    reason = "the doc comments of clap types are help text, printed as written"
+)]
+use crate::{
+    commands::{
+        completions::CompletionsArgs,
+        config::ConfigCommand,
+        context::ContextCommand,
+        deploy::{
+            ControlArgs, DeployArgs, LogsArgs, PlanArgs, PrepareArgs, PromoteArgs, RollbackArgs,
+        },
+        installation::InstallationCommand,
+        operation::OperationCommand,
+        project::ProjectCommand,
+        release::ReleaseCommand,
+        revision::RevisionCommand,
+        setup::{ServerCommand, StoreCommand, VersionArgs},
+    },
+    options::Shared,
+    output::Format,
+};
+use clap::{ArgMatches, FromArgMatches, Parser, Subcommand};
+use vsdeploy_workspace::deploy::Chain;
+
+/// Deploy and manage applications on a server over SSH
+#[derive(Parser)]
+#[command(name = "vsd", version)]
+pub(crate) struct Cli {
+    /// The shared options of the command, read by [`Cli::from_matches`].
+    #[arg(skip)]
+    pub(crate) shared: Shared,
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+impl Cli {
+    /// The command and its shared options (`crate::options`).
+    pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let mut cli = Self::from_arg_matches(matches)?;
+        cli.shared = Shared::of(matches);
+        Ok(cli)
+    }
+
+    pub(crate) fn format(&self) -> Format {
+        self.shared.format()
+    }
+
+    /// `-o id` only for a command that creates, chooses or lists objects
+    /// (docs/contracts/cli-output.md), refused before anything runs.
+    pub(crate) fn check_format(&self) -> Result<(), String> {
+        if let Command::Logs(logs) = &self.command
+            && logs.follows()
+            && self.format() != Format::Text
+        {
+            return Err("logs --follow prints the lines as they come; it takes no -o".to_owned());
+        }
+        if self.format() != Format::Id || self.command.prints_id() {
+            return Ok(());
+        }
+        Err("this command prints no ID; use -o text or -o json".to_owned())
+    }
+}
+
+/// The commands of `vsd`, in the order and sections of its help
+/// (`crate::help::SECTIONS`).
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    /// Install or upgrade vsd-server on a Remote
+    ///
+    /// A Remote is a profile file, ~/.config/vsdeploy/remotes/NAME.toml
+    /// ($XDG_CONFIG_HOME/vsdeploy/remotes/NAME.toml), that says how to reach
+    /// one server account over SSH. Write it first; a field left out comes
+    /// from the OpenSSH configuration, so `host` may be a Host of
+    /// ~/.ssh/config. profiles/remote.example.toml in the release archive is
+    /// a commented example.
+    #[command(after_help = "\
+A minimal profile, with sudo (SSH as an administrator, then `sudo -n -u vsd`):
+  schema = 2
+  [connection]
+  host = \"my-server\"
+  [access]
+  mode = \"sudo\"
+  runtime_user = \"vsd\"
+  [server]
+  binary = \"/usr/local/bin/vsd-server\"
+
+With direct, SSH with a key as the runtime account itself, the [access] table is
+  [access]
+  mode = \"direct\"
+
+Then, once per server and Store:
+  vsd server install box        # prints the commands an administrator runs there
+  vsd store init box/main       # a new Store: prints the [stores.main] entry to add
+  vsd store show -t box/main    # a Store that exists: prints the same entry
+  vsd doctor -t box/main        # checks the host for that Store")]
+    Server {
+        #[command(subcommand)]
+        command: ServerCommand,
+    },
+
+    /// Create and show Stores of a Remote
+    Store {
+        #[command(subcommand)]
+        command: StoreCommand,
+    },
+
+    /// Initialize Projects and inspect local sources
+    ///
+    /// `init` creates identity and a minimal manifest in an existing
+    /// directory; `scaffold` creates a complete example in a new directory.
+    /// Git is optional. `check` and `files` run locally without SSH or
+    /// builds; `bundle` captures a source archive.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+
+    /// Show and choose where this working copy's commands act
+    ///
+    /// The context is a journal of where the commands of this working copy
+    /// acted, newest first: a Target and under it an Installation, a
+    /// Release, a Revision and the last operation. A command takes from its
+    /// top what the command line and the environment (VSD_TARGET,
+    /// VSD_INSTALLATION) do not say. Every mutation the server accepts
+    /// moves it; a read never does. `@` in place of a value takes it from
+    /// the newest entry that fits what the command names, `@0` from the
+    /// top, `@N` from the entry `vsd context list` shows as N. It is kept in
+    /// .vsd/context.toml, private to this working copy.
+    #[command(after_help = "Examples:\n  vsd context use box/main\n  \
+                            vsd context use -i staging\n  vsd context list\n  \
+                            vsd context use @3      (an earlier entry)\n  \
+                            vsd context use -       (the entry before this one)")]
+    Context {
+        #[command(subcommand)]
+        command: Option<ContextCommand>,
+    },
+
+    /// Publish, list, show, remove and prune Releases
+    Release {
+        #[command(subcommand)]
+        command: ReleaseCommand,
+    },
+
+    /// Create, list, show and remove Installations on a Target
+    ///
+    /// An Installation is named by its name, its ID or a prefix of its ID
+    /// (4 or more hex digits); names are unique among the
+    /// Project's Installations that are not removed. Removal deletes its
+    /// resources, its Revisions and their configuration on the server; an
+    /// interrupted removal is repeated.
+    Installation {
+        #[command(subcommand)]
+        command: InstallationCommand,
+    },
+
+    /// Edit an Installation's configuration locally and push it as a Revision
+    ///
+    /// The local copy is .vsd/config/REMOTE/STORE/INSTALLATION/ in the
+    /// working copy (private, never in Git). `init` starts it from the
+    /// Release's examples, `edit` opens one file in $VISUAL, else $EDITOR,
+    /// else vi, `push` sends every file as one new Revision, `pull` replaces
+    /// the copy with a Revision's files. A push names the Revision the copy
+    /// started from and is refused if the Installation has a newer one
+    /// (--allow-stale pushes anyway; no Revision is lost).
+    #[command(after_help = "Examples:\n  vsd config init\n  \
+                            vsd config edit settings.json --push\n  vsd config pull -i staging")]
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+
+    /// Prepare, check and promote a Revision in one go
+    ///
+    /// Takes the Installation's newest Revision, renders its Plan, runs the
+    /// Release's checks against it and, once they pass, stops the running
+    /// version and starts the new one. Nothing runs differently before the
+    /// Promote, and that is where a confirmation is asked.
+    #[command(
+        after_help = "Examples:\n  vsd deploy\n  vsd deploy -i staging --restart db\n  \
+                            vsd deploy -t prod/main -i web --yes\n\n\
+                            To go back to an earlier Revision use `vsd rollback`."
+    )]
+    Deploy(DeployArgs),
+
+    /// Go back to an earlier Revision: deploy a copy of it as the newest
+    ///
+    /// Without REVISION it takes the Revision that ran before the one that
+    /// runs now. The Revision is copied (its Release, configuration and
+    /// settings; no file is uploaded), and the copy is prepared, checked and
+    /// promoted. What runs afterwards is the Installation's newest Revision,
+    /// so the next `vsd deploy` continues from it, and its Release is the
+    /// baseline the following deploys are compared with.
+    #[command(after_help = "Examples:\n  vsd rollback\n  \
+                            vsd rollback 4      (its number from `vsd revision list`)")]
+    Rollback(RollbackArgs),
+
+    /// Start the active Plan again and wait until it is ready
+    Start(ControlArgs),
+
+    /// Stop every service; the Installation stays down after a reboot
+    Stop(ControlArgs),
+
+    /// Stop and start every service and wait until it is ready
+    Restart(ControlArgs),
+
+    /// Print the newest log lines of an Installation's services
+    ///
+    /// Shows the application's output and what went wrong with its services
+    /// (a failed exit, a kill, out of memory, a timeout, a failing health
+    /// check). -v adds every start, stop, restart and health change; -vv
+    /// shows every journal line as it is; --failures shows only what went
+    /// wrong.
+    #[command(after_help = "Examples:\n  vsd logs --lines 50\n  \
+                            vsd logs -i staging --service api --service worker --since 10m\n  \
+                            vsd logs --stderr --grep 'Traceback|ERROR'\n  \
+                            vsd logs --failures --since 1h\n  \
+                            vsd logs -v --since 2026-11-24T18:45:00Z")]
+    Logs(LogsArgs),
+
+    /// List, show, copy, remove and prune Revisions
+    #[command(
+        after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
+                            vsd revision copy 4\n  vsd revision rm 4\n  \
+                            vsd revision prune --keep 5 --dry-run"
+    )]
+    Revision {
+        #[command(subcommand)]
+        command: RevisionCommand,
+    },
+
+    /// List operations, read their logs, show and cancel them
+    #[command(after_help = "Examples:\n  vsd operation list\n  \
+                            vsd operation list -i staging --limit 50\n  \
+                            vsd operation show --wait\n  vsd operation log 3f9c2a1b --follow")]
+    Operation {
+        #[command(subcommand)]
+        command: OperationCommand,
+    },
+
+    /// Render a Plan for a Revision and make it the prepared one
+    Prepare(PrepareArgs),
+
+    /// Run the Release's checks against the prepared Plan
+    Check(PlanArgs),
+
+    /// Stop the running version and start the checked Plan
+    Promote(PromoteArgs),
+
+    /// Check what vsd needs of the Target's host, changing nothing
+    ///
+    /// Asks vsd-server for its version, then for the facts of the host
+    /// and the Store: linger and the user manager of the runtime account,
+    /// Podman 5, a persistent journal, the Store and its free space. Each
+    /// line says what was found and, when it is not in order, what to do.
+    /// Exits 1 when a check found a problem.
+    #[command(after_help = "Examples:\n  vsd doctor\n  vsd doctor -t box/main")]
+    Doctor(VersionArgs),
+
+    /// Show the client's version and the version of the Target's server
+    Version(VersionArgs),
+
+    /// Print a completion script for a shell
+    ///
+    /// The script completes the commands, options and listed values of this
+    /// vsd, and file names where a value is a path; it is made from the
+    /// commands themselves, so print it again after an upgrade. It does not
+    /// complete the names of Targets, Installations or other objects. The
+    /// command only prints: it needs no Project and no Target, and writes
+    /// no file.
+    #[command(after_help = "Examples:\n  \
+                      vsd completions bash > ~/.local/share/bash-completion/completions/vsd\n  \
+                      vsd completions zsh > ~/.zfunc/_vsd      (a directory of $fpath)\n  \
+                      vsd completions fish > ~/.config/fish/completions/vsd.fish")]
+    Completions(CompletionsArgs),
+}
+
+impl Command {
+    /// The chain of operations this command runs, if it is one (D11).
+    pub(crate) fn chain(&self) -> Option<Chain> {
+        match self {
+            Self::Deploy(_) => Some(Chain::Deploy),
+            Self::Rollback(_) => Some(Chain::Rollback),
+            Self::Prepare(_)
+            | Self::Check(_)
+            | Self::Promote(_)
+            | Self::Start(_)
+            | Self::Stop(_)
+            | Self::Restart(_)
+            | Self::Logs(_)
+            | Self::Release { .. }
+            | Self::Installation { .. }
+            | Self::Config { .. }
+            | Self::Revision { .. }
+            | Self::Operation { .. }
+            | Self::Project { .. }
+            | Self::Context { .. }
+            | Self::Server { .. }
+            | Self::Store { .. }
+            | Self::Version(_)
+            | Self::Doctor(_)
+            | Self::Completions(_) => None,
+        }
+    }
+
+    /// Whether `-o id` has something to print for this command.
+    fn prints_id(&self) -> bool {
+        match self {
+            Self::Deploy(_)
+            | Self::Prepare(_)
+            | Self::Check(_)
+            | Self::Promote(_)
+            | Self::Rollback(_)
+            | Self::Start(_)
+            | Self::Stop(_)
+            | Self::Restart(_)
+            | Self::Release { .. }
+            | Self::Installation { .. }
+            | Self::Revision { .. }
+            | Self::Store { .. } => true,
+            Self::Project { command } => command.prints_id(),
+            Self::Config { command } => command.prints_id(),
+            Self::Operation { command } => command.prints_id(),
+            Self::Logs(_)
+            | Self::Context { .. }
+            | Self::Server { .. }
+            | Self::Version(_)
+            | Self::Doctor(_)
+            | Self::Completions(_) => false,
+        }
+    }
+}

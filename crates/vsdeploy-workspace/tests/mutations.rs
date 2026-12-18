@@ -1,0 +1,712 @@
+//! The mutation path end to end without SSH (D33): a `Link` over a session
+//! with the server core in the same process, whose workers run as threads
+//! with a fake backend. Covers what the path records before it sends, what
+//! it marks from the answer, and when a push moves its copy.
+
+#[cfg(test)]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::support::{create_store, serve, source_archive};
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+    use vsdeploy_client::transport::Connection;
+    use vsdeploy_domain::{
+        ConfigName, ProjectId, ProjectName, ReleaseId, RevisionNumber,
+        operation::{OperationResult, OperationState, command::Stop},
+        payload::Payload,
+    };
+    use vsdeploy_protocol::{ErrorCode, InstallationSelector, selector::Lookup};
+    use vsdeploy_workspace::{
+        WorkspaceError,
+        config::{self, Push},
+        history, installations,
+        link::{Endpoint, Link},
+        operations::{self, LocalNote, OperationObserver},
+        pruning, references, releases,
+        remote::Remotes,
+        ticket::{TicketState, Tickets},
+        workdir::{WorkingCopy, copy::LocalCopy},
+    };
+
+    /// A machine with a server and a working copy on it: a Store in `home`,
+    /// its profile, tickets and one Project directory.
+    struct Machine {
+        directory: tempfile::TempDir,
+        project: ProjectId,
+        workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    }
+    impl Machine {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let id = create_store(&directory.path().join("server"));
+            let profile = include_str!("../../../profiles/remote.example.toml")
+                .replace("# [stores.main]", "[stores.main]")
+                .replace("# id = \"RETURNED_STORE_UUID\"", &format!("id = \"{id}\""));
+            let remotes = Remotes::new(&directory.path().join("config"));
+            // `alias` names the same server and Store as `box`.
+            for remote in ["box", "alias"] {
+                let path = remotes.path(&remote.parse().unwrap());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, &profile).unwrap();
+            }
+            std::fs::create_dir_all(directory.path().join("project")).unwrap();
+            Self {
+                directory,
+                project: ProjectId::generate(),
+                workers: Arc::default(),
+            }
+        }
+        fn home(&self) -> PathBuf {
+            self.directory.path().join("server")
+        }
+        fn tickets(&self) -> Tickets {
+            Tickets::new(&self.directory.path().join("state"))
+        }
+        fn working_copy(&self) -> WorkingCopy {
+            let name = ProjectName::new("fixture").unwrap();
+            WorkingCopy::new(self.directory.path().join("project"), self.project, name).unwrap()
+        }
+
+        /// One command's link, with the thread that serves its session.
+        async fn link(&self) -> (Link, std::thread::JoinHandle<()>) {
+            self.link_ending("box/main", b"").await
+        }
+
+        /// A link whose server writes `trailing` after it served the
+        /// session: with bytes that are no frame, the session does not end
+        /// cleanly.
+        async fn link_ending(
+            &self,
+            target: &str,
+            trailing: &'static [u8],
+        ) -> (Link, std::thread::JoinHandle<()>) {
+            use std::io::Write as _;
+            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let home = self.home();
+            let started = self.workers.clone();
+            let thread = std::thread::spawn(move || {
+                let output = server.try_clone().unwrap();
+                let mut after = server.try_clone().unwrap();
+                serve(&home, &started, server, output);
+                after.write_all(trailing).unwrap();
+            });
+            client.set_nonblocking(true).unwrap();
+            let client = tokio::net::UnixStream::from_std(client).unwrap();
+            let (read, write) = client.into_split();
+            let connection = Connection::from_streams(Box::pin(write), Box::pin(read));
+            let remotes = Remotes::new(&self.directory.path().join("config"));
+            let endpoint = Endpoint::of(&remotes, target.parse().unwrap()).unwrap();
+            let link = Link::start(connection, endpoint, self.project, self.tickets())
+                .await
+                .unwrap();
+            (link, thread)
+        }
+
+        /// A link whose session is cut, both ways, when the client asks for
+        /// an operation's status: what came before reaches it, no status
+        /// answer does.
+        async fn link_cut_at_status(&self) -> (Link, std::thread::JoinHandle<()>) {
+            use std::io::{Read as _, Write as _};
+            use vsdeploy_protocol::{ClientMessage, ClientRequest, Frame, FrameDecoder, decode};
+            let (client, near) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (far, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let home = self.home();
+            let started = self.workers.clone();
+            let thread = std::thread::spawn(move || {
+                let output = server.try_clone().unwrap();
+                serve(&home, &started, server, output);
+            });
+            let (mut from_server, mut to_client) =
+                (far.try_clone().unwrap(), near.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_server, &mut to_client);
+            });
+            std::thread::spawn(move || {
+                let (mut from_client, mut to_server) = (near, far);
+                let mut decoder = FrameDecoder::default();
+                let mut buffer = vec![0; 64 * 1024];
+                while let Ok(read @ 1..) = from_client.read(&mut buffer) {
+                    decoder.push(&buffer[..read]);
+                    let mut status = false;
+                    while let Ok(Some(frame)) = decoder.next_frame() {
+                        if let Frame::Message(body) = frame
+                            && let Ok(ClientMessage::Request {
+                                body: ClientRequest::Status { .. },
+                                ..
+                            }) = decode::<ClientMessage>(&body)
+                        {
+                            status = true;
+                        }
+                    }
+                    if status {
+                        let _ = from_client.shutdown(std::net::Shutdown::Both);
+                        let _ = to_server.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    to_server.write_all(&buffer[..read]).unwrap();
+                }
+            });
+            client.set_nonblocking(true).unwrap();
+            let client = tokio::net::UnixStream::from_std(client).unwrap();
+            let (read, write) = client.into_split();
+            let connection = Connection::from_streams(Box::pin(write), Box::pin(read));
+            let remotes = Remotes::new(&self.directory.path().join("config"));
+            let endpoint = Endpoint::of(&remotes, "box/main".parse().unwrap()).unwrap();
+            let link = Link::start(connection, endpoint, self.project, self.tickets())
+                .await
+                .unwrap();
+            (link, thread)
+        }
+
+        /// Wait until every worker started so far has finished.
+        fn workers_done(&self) {
+            let started: Vec<_> = self.workers.lock().unwrap().drain(..).collect();
+            for worker in started {
+                worker.join().unwrap();
+            }
+        }
+
+        /// Publish the Project's sources and learn the outcome; `follows`
+        /// is the copy a person works on.
+        async fn published(&self, link: &mut Link, follows: Option<&LocalCopy>) -> ReleaseId {
+            let archive = source_archive(self.project);
+            let path = self.directory.path().join("archive.tar");
+            std::fs::write(&path, &archive).unwrap();
+            let publication = releases::Publication {
+                project_name: "fixture".parse().unwrap(),
+                package: Payload::of(&archive).unwrap(),
+                archive: &path,
+            };
+            let publish = releases::Publish {
+                follows,
+                ..releases::Publish::default()
+            };
+            let published = releases::publish(link, publication, publish).await.unwrap();
+            self.workers_done();
+            let published = operations::show(link, published.operation.operation, true)
+                .await
+                .unwrap();
+            let OperationState::Succeeded {
+                result: OperationResult::Release(release),
+            } = published.operation.state
+            else {
+                panic!("a publish answers with its Release");
+            };
+            release
+        }
+
+        /// A published Release and an Installation `main` with its copy
+        /// started from the Release's examples.
+        async fn installed(&self, link: &mut Link) -> (ReleaseId, LocalCopy) {
+            let release = self.published(link, None).await;
+            let name: vsdeploy_domain::InstallationName = "main".parse().unwrap();
+            let created = installations::create(link, name.clone(), false)
+                .await
+                .unwrap();
+            self.workers_done();
+            let [found] = link
+                .resolve([Lookup::Installation(InstallationSelector::Name(name))])
+                .await
+                .unwrap();
+            let bound = references::installation(found).unwrap();
+            let _ = created;
+            let target = link.target().clone();
+            let copy = self
+                .working_copy()
+                .copy(&target, bound.id, &bound.name)
+                .unwrap();
+            let view = config::init(link, &copy, None).await.unwrap();
+            assert_eq!(view.release, release);
+            assert_eq!(view.written, [ConfigName::new("app.env").unwrap()]);
+            (release, copy)
+        }
+    }
+
+    /// What a command was told about this machine's own state.
+    #[derive(Debug, Default)]
+    struct Notes(Mutex<Vec<LocalNote>>);
+    impl OperationObserver for Notes {
+        fn updated(&self, _: &vsdeploy_protocol::OperationView) {}
+        fn noted(&self, _: vsdeploy_domain::OperationId, note: &LocalNote) {
+            self.0.lock().unwrap().push(note.clone());
+        }
+    }
+    impl Notes {
+        fn taken(&self) -> Vec<LocalNote> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    async fn bound(link: &mut Link) -> references::BoundInstallation {
+        let name = "main".parse().unwrap();
+        let [found] = link
+            .resolve([Lookup::Installation(InstallationSelector::Name(name))])
+            .await
+            .unwrap();
+        references::installation(found).unwrap()
+    }
+
+    /// `config init` puts a copy on the context's Release only when there
+    /// is no copy yet: one that exists by the time it is settled, also one
+    /// a pull made while the command ran, keeps its Release; a Release a
+    /// person names moves it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn init_moves_an_existing_copy_only_to_a_chosen_release() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        let second = machine.published(&mut link, None).await;
+        assert_ne!(first, second);
+        let context = Some(config::InitRelease::ForNew(second));
+        let view = config::init(&mut link, &copy, context).await.unwrap();
+        assert_eq!(view.release, first, "the copy keeps its own Release");
+        assert_eq!(copy.state().unwrap().release, first);
+        let chosen = Some(config::InitRelease::Chosen(second));
+        let view = config::init(&mut link, &copy, chosen).await.unwrap();
+        assert_eq!(view.release, second);
+        assert_eq!(copy.state().unwrap().release, second);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// A waited push stands its copy on the new Revision through the effect
+    /// its ticket recorded; the ticket keeps no effect afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waited_push_moves_its_copy_and_settles_its_ticket() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (release, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        assert_eq!(installation.newest_number, None);
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let pushed = config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let state = copy.state().unwrap();
+        let base = state.base.unwrap();
+        assert_eq!(
+            (base.number, base.release),
+            (RevisionNumber::FIRST, release)
+        );
+        assert!(copy.unpushed().unwrap().is_empty());
+        let ticket = machine
+            .tickets()
+            .load(pushed.operation.operation.operation)
+            .unwrap();
+        assert_eq!((ticket.attempts, &ticket.effect), (1, &None));
+        assert_eq!(ticket.state, TicketState::Accepted);
+        assert_eq!(bound(&mut link).await.newest_number, Some(base.number));
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D33: a push that was accepted but not waited for leaves its effect in
+    /// the ticket; the command that learns the outcome later applies it, so
+    /// the copy does not refuse its own next push.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_not_waited_for_moves_its_copy_when_its_outcome_is_learned() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let sent = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        let id = sent.operation.operation.operation;
+        machine.workers_done();
+        assert_eq!(copy.state().unwrap().base, None, "nobody learned it yet");
+        assert!(machine.tickets().load(id).unwrap().effect.is_some());
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+
+        // Another command, another session: the history learns the outcome.
+        let (mut link, thread) = machine.link().await;
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        let listed = history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        assert!(listed.operations.iter().any(|entry| entry.sent_here));
+        let base = copy.state().unwrap().base.unwrap();
+        assert_eq!(base.number, RevisionNumber::FIRST);
+        assert_eq!(machine.tickets().load(id).unwrap().effect, None);
+        // The next push names the new base and is accepted.
+        copy.write(&ConfigName::new("app.env").unwrap(), b"TOKEN=2\n")
+            .unwrap();
+        let installation = bound(&mut link).await;
+        let again = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let id = again.operation.operation.operation;
+        let learned = operations::show(&mut link, id, true).await.unwrap();
+        assert!(operations::succeeded(&learned.operation));
+        assert_eq!(
+            copy.state().unwrap().base.unwrap().number,
+            RevisionNumber::new(2)
+        );
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// The outcome of a push learned through another Remote that names the
+    /// same Store changes the copy the push was sent from, under the Target
+    /// of its ticket, not a copy of the Target the outcome was learned on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_outcome_learned_through_another_target_changes_the_copy_it_was_sent_from() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let sent = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        let id = sent.operation.operation.operation;
+        machine.workers_done();
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+        let (mut alias, thread) = machine.link_ending("alias/main", b"").await;
+        let learned = operations::show(&mut alias, id, true).await.unwrap();
+        assert!(operations::succeeded(&learned.operation));
+        let base = copy.state().unwrap().base.unwrap();
+        assert_eq!(base.number, RevisionNumber::FIRST);
+        assert_eq!(machine.tickets().load(id).unwrap().effect, None);
+        let elsewhere = machine
+            .working_copy()
+            .copy(
+                &"alias/main".parse().unwrap(),
+                installation.id,
+                &installation.name,
+            )
+            .unwrap();
+        assert_eq!(elsewhere.load().unwrap(), None, "no copy of the alias");
+        assert!(alias.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D31, the update path: a publish makes the copy a person works on
+    /// follow the new Release once its outcome is learned, so the copy has
+    /// an unpushed change until it is pushed for that Release.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_publish_makes_the_copy_a_person_works_on_follow_the_new_release() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        assert!(copy.unpushed().unwrap().is_empty());
+        // A publish that names no copy leaves every copy alone.
+        let second = machine.published(&mut link, None).await;
+        assert_eq!(copy.state().unwrap().release, first);
+        let third = machine.published(&mut link, Some(&copy)).await;
+        assert_ne!(second, third);
+        let state = copy.state().unwrap();
+        assert_eq!(state.release, third);
+        assert_eq!(state.base.unwrap().release, first, "the base stays");
+        let changes = copy.unpushed().unwrap();
+        assert!(changes.release && changes.files.is_empty());
+        let open = machine.tickets().list(false).unwrap().tickets;
+        assert!(open.iter().all(|ticket| ticket.effect.is_none()));
+        // The push for the new Release clears the change.
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        assert!(copy.unpushed().unwrap().is_empty());
+        assert_eq!(copy.state().unwrap().base.unwrap().release, third);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D27c: a refusal marks the ticket with the server's code and message
+    /// and is never deleted; another attempt of a submission is counted
+    /// before it is sent and answers the same operation.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ticket_records_a_refusal_and_every_attempt() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        machine.installed(&mut link).await;
+        let refused = pruning::release_remove(&mut link, ReleaseId::generate(), false)
+            .await
+            .unwrap_err();
+        let WorkspaceError::NotAccepted { code, message } = &refused else {
+            panic!("expected a refusal, got {refused}");
+        };
+        assert_eq!(*code, ErrorCode::NotFound);
+        let listed = machine.tickets().list(true).unwrap().tickets;
+        let marked = listed.iter().find(|ticket| ticket.is_refused()).unwrap();
+        let TicketState::Refused {
+            message: recorded, ..
+        } = &marked.state
+        else {
+            panic!("the ticket is refused");
+        };
+        assert_eq!(recorded, message);
+
+        let installation = bound(&mut link).await;
+        let stop = Stop {
+            installation: installation.id,
+        };
+        let mut sending = link.begin(stop.into()).await.unwrap();
+        assert!(
+            !machine.tickets().holds(sending.operation()),
+            "not sent yet"
+        );
+        let first = link.attempt(&mut sending).await.unwrap();
+        let second = link.attempt(&mut sending).await.unwrap();
+        assert_eq!(first.operation, second.operation);
+        let ticket = machine.tickets().load(sending.operation()).unwrap();
+        assert_eq!(ticket.attempts, 2);
+        assert_eq!(ticket.state, TicketState::Accepted);
+        machine.workers_done();
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// A submission is sent only through a link to the Store, Project and
+    /// Target it was prepared for: its ticket names them, and its content
+    /// was put there. Another Store that holds the same Project and is
+    /// reached under the same Target name must not receive it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_submission_goes_only_where_it_was_prepared_for() {
+        let staging = Machine::new();
+        let mut production = Machine::new();
+        production.project = staging.project;
+        let (mut prepared_on, first) = staging.link().await;
+        let (mut other, second) = production.link().await;
+        assert_eq!(prepared_on.target(), other.target());
+        let stop = Stop {
+            installation: vsdeploy_domain::InstallationId::generate(),
+        };
+        let mut sending = prepared_on.begin(stop.into()).await.unwrap();
+        let refused = other.attempt(&mut sending).await.unwrap_err();
+        assert!(
+            matches!(refused, WorkspaceError::ForeignSubmission { .. }),
+            "{refused}"
+        );
+        assert_eq!(refused.code(), "foreign_submission");
+        // Nothing was sent and nothing recorded, on either side.
+        assert_eq!(sending.ticket().attempts, 0);
+        assert!(!production.tickets().holds(sending.operation()));
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        let history = history::operation_history(&mut other, None, limit, None, true)
+            .await
+            .unwrap();
+        assert!(history.operations.is_empty() && history.unconfirmed.is_empty());
+        // The same submission still goes where it belongs.
+        let answered = prepared_on.attempt(&mut sending).await.unwrap_err();
+        assert!(
+            matches!(answered, WorkspaceError::NotAccepted { .. }),
+            "the right server answers it: {answered}"
+        );
+        assert!(prepared_on.close(()).await.unclean.is_none());
+        assert!(other.close(()).await.unclean.is_none());
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+
+    /// Send a publish that names `copy` and is not waited for.
+    async fn publish_unwaited(
+        machine: &Machine,
+        link: &mut Link,
+        copy: &LocalCopy,
+    ) -> vsdeploy_domain::OperationId {
+        let archive = source_archive(machine.project);
+        let path = machine.directory.path().join("archive.tar");
+        std::fs::write(&path, &archive).unwrap();
+        let publication = releases::Publication {
+            project_name: "fixture".parse().unwrap(),
+            package: Payload::of(&archive).unwrap(),
+            archive: &path,
+        };
+        let publish = releases::Publish {
+            follows: Some(copy),
+            ..releases::Publish::default()
+        };
+        let sent = releases::publish(link, publication, publish).await.unwrap();
+        machine.workers_done();
+        sent.operation.operation
+    }
+
+    /// D31, D33: an outcome learned late does not undo what the copy was
+    /// put on since. A publish that finished long ago must not move the
+    /// copy back from a newer Release, and a push must not either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn outcomes_learned_late_never_move_a_copy_back() {
+        let machine = Machine::new();
+        let (link, thread) = machine.link().await;
+        let notes = Arc::new(Notes::default());
+        let mut link = link.observed(notes.clone());
+        let (first, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let waited = Push {
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, waited)
+            .await
+            .unwrap();
+        // Release 2 is published and nobody learns it; Release 3 is.
+        let early = publish_unwaited(&machine, &mut link, &copy).await;
+        let third = machine.published(&mut link, Some(&copy)).await;
+        assert_eq!(copy.state().unwrap().release, third);
+        notes.taken();
+        let learned = operations::show(&mut link, early, true).await.unwrap();
+        assert!(operations::succeeded(&learned.operation));
+        assert_eq!(
+            copy.state().unwrap().release,
+            third,
+            "not back to Release 2"
+        );
+        let told = notes.taken();
+        assert!(
+            matches!(told.as_slice(), [LocalNote::MovedOn { .. }]),
+            "{told:?}"
+        );
+        assert_eq!(machine.tickets().load(early).unwrap().effect, None);
+
+        // A push for Release 3 is sent and nobody learns it; then Release 4
+        // is published and the copy follows it.
+        let installation = bound(&mut link).await;
+        let sent = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let fourth = machine.published(&mut link, Some(&copy)).await;
+        assert_eq!(copy.state().unwrap().release, fourth);
+        let push = sent.operation.operation.operation;
+        operations::show(&mut link, push, true).await.unwrap();
+        let state = copy.state().unwrap();
+        let base = state.base.unwrap();
+        assert_eq!((base.number, base.release), (RevisionNumber::new(2), third));
+        assert_eq!(state.release, fourth, "not back to Release 3");
+        assert!(
+            copy.unpushed().unwrap().release,
+            "Release 4 is still to push"
+        );
+        assert_ne!(first, fourth);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D33: when what an outcome changes here cannot be written, the
+    /// operation's answer stands, the person is told, and the effect stays
+    /// in the ticket until a command that learns the outcome applies it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_effect_that_cannot_be_applied_is_told_and_tried_again() {
+        let machine = Machine::new();
+        let (link, thread) = machine.link().await;
+        let notes = Arc::new(Notes::default());
+        let mut link = link.observed(notes.clone());
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let sent = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        let push = sent.operation.operation.operation;
+        machine.workers_done();
+        // The copy's state cannot be read when the outcome is learned.
+        let state = copy.directory().with_extension("toml");
+        let intact = std::fs::read(&state).unwrap();
+        std::fs::write(&state, "schema = ").unwrap();
+        let learned = operations::show(&mut link, push, true).await.unwrap();
+        assert!(
+            operations::succeeded(&learned.operation),
+            "the answer stands"
+        );
+        let told = notes.taken();
+        assert!(
+            matches!(told.as_slice(), [LocalNote::Unapplied { .. }]),
+            "{told:?}"
+        );
+        assert!(machine.tickets().load(push).unwrap().effect.is_some());
+        // Once it can be written, the next command that learns it applies it.
+        std::fs::write(&state, intact).unwrap();
+        assert_eq!(copy.state().unwrap().base, None);
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        let base = copy.state().unwrap().base.unwrap();
+        assert_eq!(base.number, RevisionNumber::FIRST);
+        assert_eq!(machine.tickets().load(push).unwrap().effect, None);
+        assert!(matches!(
+            notes.taken().as_slice(),
+            [LocalNote::Pushed { .. }]
+        ));
+        // Learning it once more changes and tells nothing.
+        operations::show(&mut link, push, true).await.unwrap();
+        assert!(notes.taken().is_empty());
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// An outcome the command already holds is its answer whatever the
+    /// closing of the session says.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_survives_a_session_that_does_not_end_cleanly() {
+        let machine = Machine::new();
+        // The Project exists on the server once it has a Release.
+        let (mut link, thread) = machine.link().await;
+        machine.published(&mut link, None).await;
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+        let (mut link, thread) = machine.link_ending("box/main", &[0xff; 64]).await;
+        let name: vsdeploy_domain::InstallationName = "main".parse().unwrap();
+        let created = installations::create(&mut link, name, true).await.unwrap();
+        assert!(operations::succeeded(&created.operation));
+        let operation = created.operation.operation;
+        let closed = link.close(created).await;
+        assert!(
+            closed.unclean.is_some(),
+            "the server wrote after the session"
+        );
+        assert_eq!(closed.answer.value.operation.operation, operation);
+        assert!(operations::succeeded(&closed.answer.value.operation));
+        thread.join().unwrap();
+        // The ticket says the same to a later command.
+        let ticket = machine.tickets().load(operation).unwrap();
+        assert_eq!(ticket.state, TicketState::Accepted);
+    }
+
+    /// The whole log of a finished operation was read when the session is
+    /// lost asking for its status: the answer is the log and the state it
+    /// came with, not an error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_complete_log_survives_a_session_lost_before_the_status() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        machine.published(&mut link, None).await;
+        let listed = machine.tickets().list(false).unwrap();
+        let publish = listed.tickets.last().unwrap().operation;
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+
+        let (mut link, thread) = machine.link_cut_at_status().await;
+        let mut log = Vec::new();
+        let mut sink = |bytes: &[u8]| {
+            log.extend_from_slice(bytes);
+            Ok(())
+        };
+        let answer = history::operation_log(&mut link, publish, false, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(answer.operation.operation, publish);
+        assert!(operations::succeeded(&answer.operation));
+        assert!(answer.operation.finished_at.is_some());
+        drop(link);
+        thread.join().unwrap();
+    }
+}

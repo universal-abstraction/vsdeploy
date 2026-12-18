@@ -1,0 +1,416 @@
+//! Operations in `text` and `wide`: one line per finished operation, naming
+//! what it made or changed (docs/contracts/cli-output.md, "Operations").
+use super::Style;
+use std::collections::BTreeMap;
+use vsdeploy_domain::{
+    LogicalName, ReleaseSequence, RevisionId, RevisionNumber, Version,
+    effect::{Action, Cause, Difference, Effects, ServiceEffect},
+    operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
+};
+use vsdeploy_protocol::{
+    CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
+    RevisionEntry,
+};
+use vsdeploy_workspace::{operations::outcome_text, target::Target};
+
+pub(crate) use vsdeploy_workspace::operations::command_name;
+
+/// A completed Check by its recorded outcome, the operation's result: whether
+/// it passed, the Check it recorded, and the runs its detail holds when the
+/// server sent them. `None` for any other operation or state: only a
+/// completed Check has a verdict.
+fn completed_check(view: &OperationView) -> Option<(CheckOutcome, Option<&CheckView>)> {
+    let OperationState::Succeeded {
+        result: OperationResult::Check(outcome),
+    } = &view.state
+    else {
+        return None;
+    };
+    let detail = match view.detail.as_deref() {
+        Some(OperationDetail::Checked(check)) => Some(check),
+        Some(_) | None => None,
+    };
+    Some((*outcome, detail))
+}
+
+/// Why a completed Check did not pass: the reason of the run that ended it,
+/// when the runs are known. `None` when it passed or is no completed Check.
+pub(crate) fn failed_check(view: &OperationView) -> Option<String> {
+    let (outcome, detail) = completed_check(view)?;
+    if outcome.passed {
+        return None;
+    }
+    let reason = detail.and_then(|check| {
+        check
+            .runs
+            .iter()
+            .find_map(vsdeploy_domain::check::CheckRun::reason)
+    });
+    Some(reason.unwrap_or_else(|| "a check did not pass".to_owned()))
+}
+
+/// What a completed Check found: "2 checks passed", or "2 checks ran · the
+/// check of api exited with 1". The runs are those that ran: a Check stops
+/// at the first that does not pass.
+pub(crate) fn check_findings(view: &OperationView) -> Option<String> {
+    let (outcome, detail) = completed_check(view)?;
+    let ran =
+        detail.map(|check| count(u64::try_from(check.runs.len()).unwrap_or(u64::MAX), "check"));
+    if outcome.passed {
+        return Some(ran.map_or_else(|| "passed".to_owned(), |ran| format!("{ran} passed")));
+    }
+    let reason = failed_check(view)?;
+    Some(ran.map_or_else(|| reason.clone(), |ran| format!("{ran} ran · {reason}")))
+}
+
+/// The result line of a completed Check: "Check of Plan 1a2b3c4d passed · 2
+/// checks", "Check of Plan 1a2b3c4d failed · 2 checks ran · the check of api
+/// exited with 1".
+fn checked(
+    view: &OperationView,
+    outcome: CheckOutcome,
+    detail: Option<&CheckView>,
+    style: &Style<'_>,
+) -> String {
+    let subject = detail.map_or_else(
+        || format!("Check {}", style.id(outcome.check)),
+        |check| format!("Check of Plan {}", style.id(check.plan)),
+    );
+    if outcome.passed {
+        let ran =
+            detail.map(|check| count(u64::try_from(check.runs.len()).unwrap_or(u64::MAX), "check"));
+        return ran.map_or_else(
+            || format!("{subject} passed"),
+            |ran| format!("{subject} passed · {ran}"),
+        );
+    }
+    match check_findings(view) {
+        Some(findings) => format!("{subject} failed · {findings}"),
+        None => format!("{subject} failed"),
+    }
+}
+
+/// The word of an action, as planned and as done. With [`why`], the only
+/// place that words the effects of a deploy (D37): no strategy logic here.
+fn verb(action: Action, done: bool) -> &'static str {
+    match (action, done) {
+        (Action::Replace, false) => "replaces",
+        (Action::Replace, true) => "replaced",
+        (Action::Restart, false) => "restarts",
+        (Action::Restart, true) => "restarted",
+        (Action::Start, false) => "starts",
+        (Action::Start, true) => "started",
+        (Action::Stop, false) => "stops",
+        (Action::Stop, true) => "stopped",
+        (Action::Keep, false) => "keeps",
+        (Action::Keep, true) => "kept",
+    }
+}
+
+/// Why a service is not simply kept, where the reason says more than the
+/// action does.
+fn why(cause: Cause) -> Option<String> {
+    match cause {
+        Cause::Difference(Difference::Changed {
+            image,
+            configuration,
+            definition,
+        }) => {
+            let parts: Vec<&str> = [
+                ("image", image),
+                ("configuration", configuration),
+                ("definition", definition),
+            ]
+            .into_iter()
+            .filter_map(|(part, changed)| changed.then_some(part))
+            .collect();
+            Some(parts.join(" and "))
+        }
+        Cause::Dependency => Some("a service it depends on changes".to_owned()),
+        Cause::Difference(Difference::New) => Some("new".to_owned()),
+        Cause::Difference(Difference::Dropped) => Some("dropped by the Release".to_owned()),
+        Cause::Difference(Difference::Unchanged) | Cause::Requested => None,
+    }
+}
+
+/// What a deploy does to each service ("replaces api, keeps db"), or once it
+/// ran, what it did ("replaced api, kept db"); `reasons` adds why to each
+/// service ("replaces api (image)").
+pub(crate) fn effects(effects: &Effects, done: bool, reasons: bool) -> String {
+    /// The actions in the order they are told.
+    const ORDER: [Action; 5] = [
+        Action::Replace,
+        Action::Restart,
+        Action::Start,
+        Action::Stop,
+        Action::Keep,
+    ];
+    let service = |name: &LogicalName, effect: &ServiceEffect| match why(effect.cause) {
+        Some(reason) if reasons => format!("{name} ({reason})"),
+        Some(_) | None => name.to_string(),
+    };
+    let parts: Vec<String> = ORDER
+        .into_iter()
+        .filter_map(|action| {
+            let names: Vec<String> = effects
+                .iter()
+                .filter(|(_, effect)| effect.action == action)
+                .map(|(name, effect)| service(name, effect))
+                .collect();
+            (!names.is_empty()).then(|| format!("{} {}", verb(action, done), names.join(", ")))
+        })
+        .collect();
+    if parts.is_empty() {
+        "no services".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// "1 volume", "3 volumes".
+pub(crate) fn count(count: impl Into<u64>, word: &str) -> String {
+    let count = count.into();
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+/// "Release 5 (1.0.1)".
+pub(crate) fn release_name(sequence: ReleaseSequence, version: &Version) -> String {
+    format!("Release {sequence} ({version})")
+}
+
+/// "Revision #3"; `wide` adds the ID.
+pub(crate) fn revision_name(number: RevisionNumber, id: RevisionId, style: &Style<'_>) -> String {
+    if style.wide {
+        format!("Revision {number} ({id})")
+    } else {
+        format!("Revision {number}")
+    }
+}
+
+/// The line of one operation: what it made or changed once it succeeded,
+/// otherwise its command, ID and state.
+pub(crate) fn line(view: &OperationView, style: &Style<'_>) -> String {
+    let OperationState::Succeeded { result } = &view.state else {
+        return format!(
+            "{} {} {}",
+            command_name(view.kind),
+            style.id(view.operation),
+            outcome_text(&view.state)
+        );
+    };
+    if let Some((outcome, detail)) = completed_check(view) {
+        return checked(view, outcome, detail, style);
+    }
+    match view.detail.as_deref() {
+        Some(detail) => detailed(view, detail, style),
+        None => removed(view, result, style),
+    }
+}
+
+fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -> String {
+    match detail {
+        OperationDetail::Published(release) => published(release, style),
+        OperationDetail::InstallationCreated(installation) => format!(
+            "Installation {} created{} · {}",
+            installation.name,
+            style.on_target(),
+            style.id(installation.id)
+        ),
+        OperationDetail::RevisionCreated(entry) => revision_created(view, entry, style),
+        OperationDetail::Prepared(plan) => prepared(view, plan, style),
+        OperationDetail::Checked(check) => {
+            let outcome = CheckOutcome {
+                check: check.check,
+                passed: check.passed,
+            };
+            checked(view, outcome, Some(check), style)
+        }
+        OperationDetail::Started {
+            installation,
+            effects,
+        } => started(installation, Some(effects), style),
+        OperationDetail::Stopped(installation) => format!("{} stopped", installation.name),
+        OperationDetail::Cancelled(operation) => format!(
+            "Cancel recorded for {} {}; it stops at its next step",
+            command_name(operation.kind),
+            style.id(operation.operation)
+        ),
+        OperationDetail::Gone => format!(
+            "{} succeeded; what it made was removed since",
+            command_name(view.kind)
+        ),
+    }
+}
+
+/// What runs on an Installation: "staging runs Revision #3 · Release 5
+/// (1.0.1)", with what each service went through when known.
+pub(crate) fn started(
+    installation: &InstallationSummary,
+    done: Option<&Effects>,
+    style: &Style<'_>,
+) -> String {
+    let Some(active) = &installation.active else {
+        return format!("{} runs nothing", installation.name);
+    };
+    let mut line = format!(
+        "{} runs {} · {}",
+        installation.name,
+        revision_name(active.revision_number, active.selection.revision(), style),
+        release_name(active.release_sequence, &active.release_version)
+    );
+    if let Some(done) = done {
+        line.push_str(" · ");
+        line.push_str(&effects(done, true, style.wide));
+    }
+    line
+}
+
+/// After a Promote of an earlier Revision by name (`deploy --revision`) the
+/// newest Revision is still the later one, which a plain `deploy` takes: the
+/// command that makes what runs the newest (D36). `None` when what runs is
+/// the newest, as after `vsd rollback`.
+pub(crate) fn continuation(
+    view: &OperationView,
+    target: &Target,
+    style: &Style<'_>,
+) -> Option<String> {
+    // Only a Promote chose what runs; a start or restart of an older
+    // Revision while a newer one waits to be deployed is no rollback.
+    let (OperationKind::Promote, Some(OperationDetail::Started { installation, .. })) =
+        (view.kind, view.detail.as_deref())
+    else {
+        return None;
+    };
+    let active = installation.active.as_ref()?;
+    let latest = installation.latest_revision?;
+    let running = active.selection.revision();
+    if latest == running || !matches!(view.state, OperationState::Succeeded { .. }) {
+        return None;
+    }
+    let name = &installation.name;
+    let number = active.revision_number;
+    Some(format!(
+        "The newest Revision of {name} is still {}, which a plain `vsd deploy` deploys. \
+         To continue from Revision {number}, make a copy of it the newest:\n  \
+         vsd revision copy {} -i {name} -t {target}",
+        style.id(latest),
+        number.get(),
+    ))
+}
+
+fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {
+    let summary = &release.summary;
+    let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (name, artifact) in &release.artifacts {
+        let how = if artifact.made_by != summary.created_by {
+            "reused"
+        } else if artifact.pulled.is_some() {
+            "pulled"
+        } else {
+            "built"
+        };
+        groups.entry(how).or_default().push(name.to_string());
+    }
+    let mut parts = vec![
+        format!(
+            "{} published{}",
+            release_name(summary.sequence, &summary.version),
+            style.on_target()
+        ),
+        style.id(summary.id),
+    ];
+    parts.extend(
+        groups
+            .into_iter()
+            .map(|(how, names)| format!("{how} {}", names.join(", "))),
+    );
+    parts.join(" · ")
+}
+
+/// A push names its files; a copy names the Revision it repeats (D36).
+fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'_>) -> String {
+    let revision = &entry.revision;
+    let name = revision_name(revision.number, revision.id, style);
+    let release = release_name(entry.release_sequence, &entry.release_version);
+    if let Some(source) = revision.copied_from {
+        return format!(
+            "{name} created on {} as a copy of Revision {} · {release}",
+            installation(view),
+            source.number
+        );
+    }
+    let configs = if revision.configs.is_empty() {
+        "no configs".to_owned()
+    } else {
+        let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
+        names.join(", ")
+    };
+    format!(
+        "{name} pushed to {} · {release} · {configs}",
+        installation(view)
+    )
+}
+
+fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String {
+    let mut parts = vec![
+        format!(
+            "Plan {} prepared for {}",
+            style.id(plan.plan),
+            installation(view)
+        ),
+        revision_name(plan.revision_number, plan.revision, style),
+        release_name(plan.release_sequence, &plan.release_version),
+        effects(&plan.effects, false, style.wide),
+    ];
+    if !plan.created.is_empty() {
+        let names: Vec<String> = plan.created.iter().map(ToString::to_string).collect();
+        parts.push(format!("created volumes {}", names.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+/// A removal answers with what it removed: the object is gone.
+fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) -> String {
+    match result {
+        OperationResult::ReleaseRemoved(release) => format!(
+            "{} removed · {} freed",
+            release_name(release.sequence, &release.version),
+            count(release.images, "image")
+        ),
+        OperationResult::RevisionRemoved(revision) => format!(
+            "Revision {} of {} removed · {}",
+            style.id(revision.revision),
+            installation(view),
+            release_name(revision.release_sequence, &revision.release_version)
+        ),
+        OperationResult::InstallationRemoved(removed) => format!(
+            "Installation {} removed · {}, {}",
+            removed.name,
+            count(removed.revisions, "Revision"),
+            count(removed.resources, "volume")
+        ),
+        OperationResult::Release(_)
+        | OperationResult::Installation(_)
+        | OperationResult::Revision(_)
+        | OperationResult::Prepared(_)
+        | OperationResult::Check(_)
+        | OperationResult::Selection(_)
+        | OperationResult::Promoted(_)
+        | OperationResult::Done => format!(
+            "{} {} succeeded",
+            command_name(view.kind),
+            style.id(view.operation)
+        ),
+    }
+}
+
+/// The Installation an operation acts on, by name when the server sent it.
+fn installation(view: &OperationView) -> String {
+    view.installation_name
+        .as_ref()
+        .map_or_else(|| "the Installation".to_owned(), ToString::to_string)
+}

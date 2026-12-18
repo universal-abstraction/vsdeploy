@@ -1,0 +1,236 @@
+# Install
+
+Three parts: the client on your machine, a runtime account on the server,
+and a Store. Do them once per machine and server.
+
+## 1. The client
+
+For an x86-64 Linux client and server, the release archive contains both
+statically linked binaries. Download the archive and its `.sha256` from the
+GitHub Release of the version (for example `v0.8.0`), put them in one
+directory and run these commands there.
+
+```sh
+sha256sum -c vsdeploy-VERSION-x86_64-linux-musl.tar.gz.sha256
+tar -xzf vsdeploy-VERSION-x86_64-linux-musl.tar.gz
+vsdeploy-VERSION-x86_64-linux-musl/install.sh   # installs both into ~/.local/bin
+vsd --version
+```
+
+Or from source (Linux, the Rust toolchain pinned in `rust-toolchain.toml`):
+
+```sh
+git clone <the vsdeploy repository> && cd vsdeploy
+./install.sh            # builds vsd and vsd-server, installs both into ~/.local/bin
+vsd --version
+```
+
+`install.sh PREFIX` installs into `PREFIX/bin` instead. `make archive`
+builds the release archive itself ([development](../development.md)).
+
+The `.sha256` next to the archive only shows that the download is whole:
+whoever uploads one can upload the other. To check that an archive was
+built from the tagged code, build it again: the build is reproducible, so
+the same commit gives the same bytes. The SHA-256 of a released archive is
+also in the message of its annotated tag (`git show v0.8.0`).
+
+```sh
+git clone --branch v0.8.0 <the vsdeploy repository> && cd vsdeploy
+make archive            # needs the pinned toolchain, its musl target and musl-gcc
+sha256sum .out/release/vsdeploy-0.8.0-x86_64-linux-musl.tar.gz
+```
+
+`vsd-server` must be the same version as `vsd` and sit next to it (or be
+named with `--server-binary`). It runs on the server: a source build links
+it against the build machine's glibc, so build on a system whose glibc is
+not newer than the server's, or use the archive. You also need OpenSSH
+(`ssh`) and, for `--git-ref`, Git.
+
+### Shell completion
+
+`vsd completions bash|zsh|fish` prints a completion script for your shell.
+It only prints: you choose where the script goes, and nothing else on your
+machine is read or changed.
+
+```sh
+# bash, with the bash-completion package (loaded when you first complete vsd)
+mkdir -p ~/.local/share/bash-completion/completions
+vsd completions bash > ~/.local/share/bash-completion/completions/vsd
+
+# bash without that package: in ~/.bashrc
+source <(vsd completions bash)
+
+# zsh: a directory of $fpath, named before compinit in ~/.zshrc
+mkdir -p ~/.zfunc
+vsd completions zsh > ~/.zfunc/_vsd
+#   fpath=(~/.zfunc $fpath)
+#   autoload -Uz compinit && compinit
+
+# fish (loaded when you first complete vsd)
+mkdir -p ~/.config/fish/completions
+vsd completions fish > ~/.config/fish/completions/vsd.fish
+```
+
+Open a new shell afterwards. TAB then completes commands and their short
+forms (`ls`, `rm`), options, the values an option lists (`-o json`,
+`--template web-postgres`) and file names where a value is a path (`-C`,
+`--file`). It does not complete the names of your Targets, Installations,
+Releases or Revisions: the script is made from vsd's commands alone, without
+reading your profiles or asking a server.
+
+## 2. The server
+
+Tested: Debian 13 with Podman 5.4 and systemd. Podman 5.0 or later is
+required. All of this is done once, by someone with root.
+
+**A runtime account** owns everything vsd runs; it is never root. One
+account can hold several Stores; separate trust domains (say, two customers)
+need separate accounts.
+
+```sh
+sudo useradd --create-home --home-dir /srv/vsd --shell /usr/sbin/nologin vsd
+grep vsd /etc/subuid /etc/subgid      # rootless Podman needs both ranges
+# useradd usually adds both. Only if one is missing, add just that one, with a
+# range no other line of /etc/subuid or /etc/subgid uses, for example:
+sudo usermod --add-subuids 200000-265535 vsd    # if /etc/subuid has no vsd line
+sudo usermod --add-subgids 200000-265535 vsd    # if /etc/subgid has no vsd line
+```
+
+**A persistent journal**, or `vsd logs` refuses: `ls /var/log/journal`; if it
+does not exist, `sudo mkdir -p /var/log/journal && sudo systemctl restart
+systemd-journald`.
+
+**Podman**: `podman --version` prints 5.0 or later (`sudo apt install podman`
+on Debian 13).
+
+## 3. How you reach the server: a Remote profile
+
+Choose one access mode:
+
+| Mode | You log in as | Needs | Use when |
+| --- | --- | --- | --- |
+| `sudo` | your administrator account | a sudo rule that allows exactly `vsd-server` as the runtime account (printed for you below) | you already have an admin login; the runtime account can keep `nologin` |
+| `direct` | the runtime account itself, with an SSH key | your public key in the runtime account's `~/.ssh/authorized_keys` and a login shell (not `nologin`) | you do not want a sudo rule |
+
+Write the profile (copy [profiles/remote.example.toml](../../profiles/remote.example.toml)):
+
+```toml
+# ~/.config/vsdeploy/remotes/box.toml — the Remote is called "box"
+schema = 2
+
+[connection]              # every field is one ssh option; omitted ones come from ~/.ssh/config
+host = "box.example.org"  # or a Host alias of ~/.ssh/config
+user = "admin"            # your login (sudo mode) or the runtime account (direct mode)
+# port = 22
+# identity_file = "/home/you/.ssh/id_ed25519"
+
+[access]
+mode = "sudo"
+runtime_user = "vsd"      # direct mode: replace both lines with mode = "direct"
+
+[server]
+binary = "/usr/local/bin/vsd-server"
+```
+
+vsd runs ssh with `BatchMode=yes`: it never asks for a password or a host key.
+Log in once with plain `ssh` first so the host key is in `known_hosts`, and
+use a key or an agent.
+
+## 4. Install vsd-server
+
+```sh
+vsd server install box
+```
+
+This uploads `vsd-server` into your login's `~/.cache/vsdeploy/`, checks its
+SHA-256 and version there, and prints the commands an administrator runs
+once, for example (sudo mode):
+
+```sh
+sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.8.0' '/usr/local/bin/vsd-server'
+echo 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-vsd' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-vsd' && sudo visudo -c
+sudo loginctl enable-linger 'vsd'
+```
+
+Run them on the server. vsd never changes the host itself. Linger keeps the
+runtime account's systemd user manager running without a login; without it
+the server refuses every operation and says so.
+
+## 5. Create a Store
+
+```sh
+vsd store init box/main
+```
+
+The answer contains the Store's ID and the lines to add to the profile:
+
+```toml
+[stores.main]
+id = "4b1e3c1a-…"
+```
+
+Add them to `box.toml`. From now on `box/main` is a Target. `vsd store show
+-t box/main` prints the same facts again, and `vsd version -t box/main` the
+versions of the client and of that server.
+
+Then check the host:
+
+```sh
+vsd doctor -t box/main
+```
+
+```text
+Doctor of box/main · vsd 0.8.0 · vsd-server 0.8.0
+  ok       server        vsd-server 0.8.0
+  ok       linger        enabled for vsd
+  ok       user manager  runs for vsd
+  ok       podman        Podman 5.4.2
+  ok       journal       /var/log/journal keeps the journal
+  ok       store         Store main 4b1e3c1a-…, schema 11
+  ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
+```
+
+A `problem` line says what to do; `vsd doctor` then exits 1. It changes
+nothing, and it also answers where no command can run yet (no linger, no
+Store, another `vsd-server` version).
+
+A Store that must not be changed by habit can be marked:
+
+```toml
+[stores.main]
+id = "4b1e3c1a-…"
+protected = true          # every command that changes something asks first
+```
+
+On a protected Target a command of one Installation asks you to type the
+Installation's name ([confirmation](operations.md#confirmation)).
+
+## 6. Point a working copy at the Target
+
+In each Project directory:
+
+```sh
+vsd context use box/main     # kept in .vsd/context.toml, never committed
+```
+
+Or pass `-t box/main` to a command, or set `VSD_TARGET=box/main`
+([the context](concepts.md#the-context)).
+
+## Upgrading vsd later
+
+Client and server versions must be equal. After installing a new `vsd`:
+
+```sh
+vsd server upgrade box              # uploads the new vsd-server, prints the install command
+```
+
+and run the printed `sudo install` line on the server. If you use [shell
+completion](#shell-completion), write its script again: it lists the
+commands of the vsd that printed it. An old client talking
+to a new server, or the other way round, is refused with `version_mismatch`;
+`vsd version` shows both versions also then. Everyone in a team uses the
+same version.
+
+## Next
+
+[First deploy](first-deploy.md).

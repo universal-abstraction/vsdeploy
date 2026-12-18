@@ -1,0 +1,25 @@
+{
+  "schema": 12,
+  "result": {
+    "context": {
+      "serial": 6,
+      "target": "vm-sudo/main",
+      "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+      "operation": "b4b1161a-d966-4da1-81c5-c86f2665bb52",
+      "installation": {
+        "id": "18b832a5-84ba-4093-80bf-333036175036",
+        "name": "compat"
+      },
+      "release": {
+        "id": "4428eabf-5be4-42f7-95d1-3ba84cd78c55",
+        "number": 2,
+        "version": "1.0.0"
+      },
+      "revision": {
+        "id": "396cd31a-92ce-4943-a565-31cefde8ce3f",
+        "number": 2
+      }
+    },
+    "variables": {}
+  }
+}

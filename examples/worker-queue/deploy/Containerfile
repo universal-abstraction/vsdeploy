@@ -1,0 +1,8 @@
+# One image for three services (api, worker, scheduler): the manifest gives
+# each its own command. Only the standard library is used, so no pip step.
+FROM docker.io/library/python:3.13-alpine
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY queue_app.py /app/queue_app.py
+USER 1000:1000
+CMD ["python", "/app/queue_app.py", "api"]

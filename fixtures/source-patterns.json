@@ -1,0 +1,102 @@
+[
+  {
+    "path": "app.py",
+    "pattern": "app.py",
+    "matches": true
+  },
+  {
+    "path": "app.py/x",
+    "pattern": "app.py",
+    "matches": false
+  },
+  {
+    "path": "a/b",
+    "pattern": "*",
+    "matches": false
+  },
+  {
+    "path": ".hidden",
+    "pattern": "*",
+    "matches": true
+  },
+  {
+    "path": "a/.x",
+    "pattern": "a/*",
+    "matches": true
+  },
+  {
+    "path": "deploy/project.toml",
+    "pattern": "deploy/**",
+    "matches": true
+  },
+  {
+    "path": "deploy/a/b/c",
+    "pattern": "deploy/**",
+    "matches": true
+  },
+  {
+    "path": "deploy/project.toml",
+    "pattern": "deploy/*.toml",
+    "matches": true
+  },
+  {
+    "path": "a/b/c",
+    "pattern": "a/*/c",
+    "matches": true
+  },
+  {
+    "path": "a/b/x/c",
+    "pattern": "a/*/c",
+    "matches": false
+  },
+  {
+    "path": "a/c",
+    "pattern": "a/**/c",
+    "matches": true
+  },
+  {
+    "path": "a/b/x/c",
+    "pattern": "a/**/c",
+    "matches": true
+  },
+  {
+    "path": "c",
+    "pattern": "**/c",
+    "matches": true
+  },
+  {
+    "path": "a/b/c",
+    "pattern": "**/c",
+    "matches": true
+  },
+  {
+    "path": "a/x",
+    "pattern": "a/**/c",
+    "matches": false
+  },
+  {
+    "path": "é",
+    "pattern": "?",
+    "matches": true
+  },
+  {
+    "path": "éx",
+    "pattern": "?",
+    "matches": false
+  },
+  {
+    "path": "部署/x",
+    "pattern": "部署/*",
+    "matches": true
+  },
+  {
+    "path": "x.yml",
+    "pattern": "*.toml",
+    "matches": false
+  },
+  {
+    "path": "dir/.secret",
+    "pattern": "**",
+    "matches": true
+  }
+]

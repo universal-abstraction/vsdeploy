@@ -1,0 +1,49 @@
+# single: the smallest complete Project, one web service with one config file.
+#
+# Shows: an artifact built from a Containerfile, a config file each
+# Installation fills in, a published port, a health check and a release check.
+# Start here; docs/guide/first-deploy.md deploys it step by step, and the
+# reference is docs/contracts/project.md.
+schema = 4
+
+[project]
+name = "example-service"
+version = "1.0.0"
+
+# The image, built on the server at `vsd release publish`. "refresh" pulls the
+# base image again at every publish; the Release records the image it got.
+[artifacts.app]
+kind = "oci-image"
+
+[artifacts.app.build]
+context = "."
+file = "deploy/Containerfile"
+pull = "refresh"
+memory = "512m"
+cpus = 1
+
+# A file each Installation provides: `vsd config init` starts from this
+# example, `vsd config edit` changes it, `vsd config push` sends it.
+[configs."settings.json"]
+example = "config/settings.json.example"
+
+# The running process. The root file system is read-only and every capability
+# is dropped unless the manifest says otherwise.
+[services.app]
+artifact = "app"
+user = "1000:1000"
+configs = { "settings.json" = "/config/settings.json" }
+ports = { http = 8080 }
+limits = { memory = "256m", cpus = 1, pids = 64 }
+healthcheck = { test = ["python", "/app/app.py", "ready"], interval = "2s", start_period = "5s" }
+
+# What the source archive contains; everything else stays on your machine.
+[sources]
+include = ["app.py", "config/settings.json.example", "deploy/**"]
+exclude = []
+
+# Runs against the prepared Plan before Promote stops the running version:
+# a configuration the application rejects never replaces a working one.
+[[checks]]
+service = "app"
+command = ["python", "/app/app.py", "check"]

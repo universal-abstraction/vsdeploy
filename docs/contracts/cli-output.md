@@ -1,0 +1,353 @@
+# CLI output
+
+**Current** (`crates/vsdeploy-cli/src/render/`). The
+[guide](../guide/README.md) shows the forms by example.
+
+## Format flag
+
+`-o, --output FORMAT`, on every command that prints a result, as in
+`kubectl`:
+
+| Format | What |
+| --- | --- |
+| `text` (default) | the human form of the command's group (below) |
+| `wide` | `text` with more columns and full IDs |
+| `json` | the versioned JSON document (`--json` stays as its alias) |
+| `id` | only the ID of the object the command created or chose, one per line; `-q, --quiet` is its alias |
+
+Every format of a command consumes the same typed answer and makes the same
+requests. Presentation flags select fields, layout and spelling locally. A list row includes the fields
+used by its widest form. A terminal `Accepted` and a terminal `Status` use
+the same server view builder, including the recorded outcome, applicable
+detail or removal summary. Either finishes a waiting command immediately.
+
+Lists also take `--columns NAME,…` (the column names of `wide`, in that order; case and the separator of words do not matter: `in-use` is `IN USE`)
+and `--no-trunc` (full IDs in `text`). `vsd project bundle` writes its archive
+with `--file FILE`.
+
+`id` prints the object the command created or chose (a publish its Release,
+`installation create` its Installation, a push its Revision, Prepare its
+Plan, a `show` its object, `store init|show` the Store, `project
+init|scaffold` the Project), the rows of a list, the objects a prune
+removes, and otherwise the operation's ID: of any `--no-wait`, of a command
+that creates nothing (Check, Promote, start, stop, restart, removals), of
+`operation show|cancel`, and of each step of `deploy` or `rollback` in
+order. A command
+without one (`logs`, `operation log`, `config init|pull`, `config edit`
+without `--push`, `project check|files|bundle`, `context`, `server`,
+`version`, `doctor`) refuses `-o id` and `-q` as a usage error before it runs.
+`doctor` prints its report (a header, then `ok` or `problem`, the fact and
+what was found, one line each; in JSON the findings with `fact`, `ok` and
+`detail`) and exits 1 when a finding is a problem, with `Error
+[host_problems]` on standard error in text and no second document in JSON.
+
+**One global option.** `-C DIR` changes into `DIR` before anything is read,
+as `git -C`, and may be written before or after the command. The output
+options belong to the commands they change and are written after the
+command (`vsd release list --json`, not `vsd --json release list`); a
+command that has no use for one refuses it as an unknown argument: `-o` and
+`--json` on every command that prints an answer (`-o` offers `id` only where
+IDs are printed; `completions` prints a script for a shell and takes none),
+`-q` on commands that print IDs (the list above), `--columns` on lists,
+`--no-trunc` where text abbreviates IDs. The rules are
+`crates/vsdeploy-cli/src/options.rs`; the scope options `-t` and `-i` are
+the [CLI arguments](cli-arguments.md) contract. `-h`/`--help` works
+everywhere, `--version` on `vsd` itself.
+
+## Streams, terminal, color
+
+- Standard output carries only the result; progress, hints and warnings go to
+  standard error, so `-o id` and redirection stay clean.
+- Before a mutating command changes anything it prints one line on standard
+  error, in every format: what it acts on, and where each value came from
+  that was not written (`deploy of web (context) on prod/main (VSD_TARGET) ·
+  Revision #5 · Release 7 (1.2.0)`). A question
+  ([confirmation](cli-arguments.md#confirmation)) is asked there too, and
+  only on a terminal.
+- `vsd: cannot record the context: …` and `vsd: the context is not used: …`
+  are warnings: the journal of the working copy could not be written or
+  read, and the command goes on (D31).
+- What an operation's outcome did to this machine's state is said when the
+  outcome is learned, by the command that waited or a later `operation
+  show` or `operation list` (D33): `The configuration copy of web now
+  follows Release 6 (1.1.0); send it with vsd config push`; `vsd: the
+  configuration copy of web moved on since … was sent; its outcome changed
+  nothing in the copy`; `vsd: what operation ID changes on this machine
+  could not be applied: …; vsd operation show ID tries again`; `vsd: the
+  ticket of operation ID could not be updated: …`. None of them changes the
+  exit code: the server's answer stands.
+- `vsd: the session did not end cleanly, after the answer below was
+  received: …` is a warning too: the answer is printed and decides the exit
+  code.
+- Color and redrawn lines only when the stream is a terminal and `NO_COLOR` is
+  unset. Without a terminal every line is final when printed.
+
+## IDs and times
+
+- `text` shows an ID by its first 8 hex digits, which can be typed back; a Revision is named by its number
+  ("Revision #3"), a Release by its number and version ("Release 5
+  (1.0.1)"); `wide` adds the ID
+  ([D27a](../decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting)).
+  A Release and a Revision are also typed by their number, without the `#`:
+  `--revision 3` ([D35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).
+  `wide`, `json`, `id` and `--no-trunc` show full IDs. With `--no-wait -o id`
+  the ID is the accepted operation's.
+- Every argument that takes an ID also takes a prefix of 4 to 32 hex digits;
+  dashes are ignored and case is folded. Where a Release or a Revision is
+  named, 1 to 7 decimal digits are its number instead. It is
+  resolved in the command's
+  scope: the Project's Releases and operations, an Installation's Revisions
+  and Plans, the Installations of the Project by name or ID; a local ticket
+  for `operation show|cancel`. A prefix that matches nothing is `not_found`;
+  one that matches several is `ambiguous_prefix`, listing up to 10 matches
+  with their whole IDs (`.error.candidates` in JSON):
+
+  ```text
+  Error [ambiguous_prefix]: 2 Revisions match '9f3e1a2b'. Use a longer ID
+    9f3e1a2b-4c71-4d2e-8a10-55c3e0f1b2a7  Revision  created 2026-11-19T10:02:11.000Z
+    9f3e1a2b-77d0-4b9c-9e33-0a6f2c4d8e15  Revision  created 2026-11-16T08:40:57.000Z
+  ```
+
+  A name never looks like a prefix (hex digits and dashes only, 4 or more
+  digits), so names and IDs are never confused. A name finds only an
+  Installation that is not removed; an ID or prefix also a removed one.
+  Git revisions and digests keep their own syntax.
+  Scripts use full IDs: a prefix unique today can match more objects later.
+
+- `text` shows times relative to now ("2 hours ago"); `wide` shows RFC 3339
+  to the second, `json` with milliseconds.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | the command did what it was asked |
+| 1 | it did not: an error, a refusal, a failed operation, an unreachable server |
+| 2 | the command line is invalid (clap's usage errors) |
+| 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
+| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`) |
+
+`json` documents carry the same outcome; the exit code never contradicts them.
+
+A plain `operation show` reports success when it reads the state.
+`operation show --wait` reports the terminal outcome. `--no-wait` reports
+whether submission was accepted, even if a final state is already available.
+Prepare and Promote report 0 on success and 1 on refusal or execution failure.
+
+## Errors
+
+Human diagnostics on stderr are plain on purpose: the first line says what
+failed and where, the lines below give every detail, with whole IDs. In
+JSON mode stdout carries one versioned document, also on error; its
+`message` is the first line with the reason. A negative Check includes its
+typed result and failed check. A prune's `applied` says whether its removals
+ran: `false` for `--dry-run` even when nothing would be removed, `true` for a
+prune that ran, also with nothing to remove.
+
+```text
+Error [operation_failed]: prepare of staging on box/main failed while rendering the plan
+  reason     service db would be replaced (image) and its on_change is confirm; deploy with --restart db to allow it
+  operation  3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7 (accepted 2026-11-24T10:02:11.000Z, took 2s)
+  log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
+Error [project_configuration]: the Project's manifest is incomplete
+  missing    project.version
+  try        complete deploy/project.toml, then vsd project check
+Error [busy]: another operation runs on staging
+  try        vsd operation list, then wait or cancel it
+Error [not_found]: no Revision 3f9c2a1b in this Installation
+  taken      the Installation from the context (@7)
+```
+
+An operation is named by its command, Installation and Target, and by the
+phase it failed in when one had started (a refusal before any phase, such as
+a taken host port, has none); an
+interrupted one or one with an unknown outcome says what that means. `try`
+lines come from one table of error codes in the CLI (`version_mismatch`,
+`busy`, `store_unknown`, `project_configuration`); a message that already
+names its remedy (no Target, a stale push, a `confirm` service, an
+interrupted wait) needs none. `taken` lines, and `taken` in the JSON error,
+say which values of a command came from the context or the environment when
+the server did not find what the command names (`not_found`,
+`ambiguous_prefix`): one of them may be stale. Where a command acts is
+decided before the server is asked; its errors are `target_not_selected`,
+`installation_not_selected`, `object_not_selected` and `context` (an `@`
+form that names no entry, a journal recorded for another Store), and a
+question that could not be asked is `not_confirmed`. A stopped `deploy` starts with `deploy
+stopped:`; its finished steps were printed above.
+
+A reference that does not resolve ends the command before any ticket is
+written or anything is submitted.
+
+## Forms by group
+
+**Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
+`rollback`, `start`, `stop`, `restart`, `installation create|remove`, `config
+push`, `release remove`, `revision copy|remove`, `operation cancel`): one line
+per finished
+operation of a chain, then the command result. The client's existing wait
+loop publishes typed state changes to an optional observer. The CLI starts a
+spinner only after two seconds of waiting for that operation and an observed
+work phase (for example building images or waiting for readiness).
+`Accepted` and the common `Recording` phase alone do not trigger it. A fast
+operation prints its result immediately. Each animation tick redraws stderr
+locally, with the time since the operation was first seen (`⠋ waiting for
+readiness  12s`). In plain output, an observed eligible phase gets at most one final
+line. On success the CLI clears transient phase lines. On failure it keeps
+the observed context and identifies the failing step. Polling can skip short
+phases. A disconnect reports the last known state and ID.
+
+`deploy` submits Prepare, Check and Promote in order; `rollback` submits the
+copy of the Revision first (D36). Each accepted step has its own ID and
+ticket and appears in the result even if a later step fails. After a negative Check the chain ends with two accepted steps. Ctrl-C
+detaches from the current accepted step and ends the client-side chain.
+The recovery hint uses `vsd operation show FULL_ID --wait` with the ticket,
+which also works outside the Project.
+
+```text
+$ vsd deploy -i staging
+deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
+  ✓ prepare  replaces api, keeps db  3.0s
+  ✓ check    2 checks passed  5.0s
+Promote of Revision #3: replaces api (image), keeps db
+Continue? [y/N] y
+  ✓ promote  replaced api, kept db  12.0s
+staging runs Revision #3 · Release 5 (1.0.1)
+```
+
+The first line is what the command acts on; the question comes only when the
+command asks ([confirmation](cli-arguments.md#confirmation)) and shows what
+the Promote does to each service and why (D37).
+
+```text
+$ vsd rollback -i staging --yes
+rollback of staging on box/main (context) · to Revision #2 · Release 4 (1.0.0)
+  ✓ revision copy  Revision #4, a copy of #2  0.1s
+  ✓ prepare        replaces api, keeps db  3.0s
+  ✓ check          2 checks passed  5.0s
+  ✓ promote        replaced api, kept db  12.0s
+staging runs Revision #4 · Release 4 (1.0.0)
+```
+
+A check that does not pass (exit 3). A Check stops at the first check that
+does not pass, so the count is of the checks that ran:
+
+```text
+  ✓ prepare  replaces api, keeps db  3.0s
+  ✗ check    2 checks ran · the check of api exited with 1  4.0s
+Error [check_failed]: deploy stopped: check of staging on box/main reported a failed check
+  reason     2 checks ran · the check of api exited with 1
+  operation  …
+```
+
+A standalone operation prints a single result on stdout, for example
+`Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password`:
+
+| Operation | Line |
+| --- | --- |
+| publish | `Release 5 (1.0.1) published on box/main · 9f3e1a2b · built api · reused db` |
+| `installation create` | `Installation staging created on box/main · 4c71d2e8` |
+| `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
+| `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
+| prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db` |
+| check | `Check of Plan 1a2b3c4d passed · 2 checks`; not passed: `Check of Plan 1a2b3c4d failed · 2 checks ran · the check of api exited with 1` |
+| promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db` |
+| stop | `staging stopped` |
+| removals | `Release 4 (1.0.0) removed · 2 images freed`, `Revision 77d0e1f2 of staging removed · Release 4 (1.0.0)`, `Installation staging removed · 3 Revisions, 1 volume` |
+| `operation cancel` | `Cancel recorded for prepare 3f9c2a1b; it stops at its next step` |
+
+A Check's line, as a result, as a step and in `operation show`, is the
+outcome recorded with the operation. Only a completed Check has a verdict;
+a failed (also cancelled), interrupted or unknown one shows its state and
+reason.
+
+What a deploy does to each service is the Plan's recorded effects (D37), by
+action in this order: `replaces` (it stops and starts in its new form),
+`restarts` (it stops and starts as it was: a service it depends on changes,
+or the command is `restart`), `starts`, `stops`, `keeps`; once done
+`replaced`, `restarted`, `started`, `stopped`, `kept`. These words exist only
+here. `wide` adds why to each service where the reason says more than the
+action: `replaces api (image and configuration), restarts worker (a service
+it depends on changes), starts cache (new), stops legacy (dropped by the
+Release)`. JSON carries the typed effect of each service, `{"action":
+"Replace", "cause": {"Difference": {"Changed": {"image": true, …}}}}`.
+
+A removed Revision is named by its ID: the removal's record has no number.
+An operation that has not succeeded (`operation show` without `--wait`)
+prints its command, ID and state. With `--no-wait` an operation prints the
+accepted operation's ID and the recovery hint with the whole ID.
+A Promote (or `deploy --revision`, not `start`, `restart` or `rollback`) that
+leaves an older Revision running than the Installation's newest adds on
+stderr the command that makes what runs the newest (`revision copy`); a
+Promote that failed after the old version stopped adds `installed`, `try` and
+`or` lines to its error: what is installed now, fixing forward, going back
+(`vsd rollback`).
+
+**Prune**: on a terminal what goes and what stays, by number and age
+(`Release 4 (1.0.0), published 3 days ago`), and the question on stderr; then
+the result in two blocks, one line per entry (`Would remove …` and `Keeps …`
+with `--dry-run`). A kept entry says why: `active`, `prepared`, `used by a
+Revision`, or `within --keep`:
+
+```text
+Removed 2 Releases, oldest first:
+  77d0e1f2  3 (0.9.0)
+  9f3e1a2b  4 (1.0.0)
+Kept 2 Releases:
+  4c1d9e70  6 (1.2.0)  within --keep
+  b3501403  5 (1.1.0)  used by a Revision
+```
+
+**Lists** (`release`, `installation`, `revision`, `operation`): a table,
+newest first.
+
+`installation ls` defaults to all non-removed Installations in the selected
+Project and Target. The client library follows the server's bounded pages,
+sorts the collected rows by creation time descending and full ID ascending
+for ties, then applies any explicit `--after NAME` and `--limit N`. A
+named anchor must occur in this ordered result. The next CLI anchor is the
+last displayed name when more rows remain. Wire continuation stays internal.
+Creation time comes from the creating operation's committed finish time.
+`SINCE` continues to describe the last change to the running state. CLI and
+TUI use the same ordered rows.
+
+| List | `text` columns | `wide` adds |
+| --- | --- | --- |
+| `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
+| `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
+| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, settings; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, BASE, CREATED BY |
+| `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
+| `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
+| `context ls` | @ (the entry's serial, typed as `@N`), TARGET, INSTALLATION, RELEASE, REVISION, OPERATION; the first row is the current context | STORE, INSTALLATION ID, RELEASE ID, REVISION ID |
+
+A missing value is `-`. When more rows remain, standard error says how to
+see them: every list continues with `--after ROW`, where `ROW` is what the
+first column shows for the last row (`More: --after 4`, `More: --after web`;
+a Revision's number without its `#`, an operation's whole ID). A server page
+holds at most its limit of rows and no more than fit in half a message
+frame, so a page of large rows is shorter and says so the same way.
+
+`project files` prints one path per line.
+
+**Details** (`release show`, `installation show`, `revision show`,
+`operation show` with where it was sent from, `store show`): a header line with name, ID and Target, then
+"key value" lines, then small tables (services, artifacts, configs,
+resources). Under the services of `installation show`, one line per
+service whose health check fails (exit code, streak, what it printed) or
+whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT.
+
+**Text streams** (`logs`, `operation log`): the text as it is; their notes on
+standard error. `logs --follow` and `operation log --follow` print as the
+text comes and take no `-o`; `logs --follow` notes on standard error where
+lines may be missing.
+
+**Local commands** (`project …`, `config init|edit|pull`): one summary line
+and what to do next; `project check` lists every problem with its field.
+**Context** (`context`, `context use`): the current entry as a header (`Context
+@7  prod/main`) with its Installation, Release, Revision and last operation,
+then a line for each scope variable that is set, since it is read before the
+context; in JSON `context` (the entry, or `null`) and `variables`.
+**Setup** (`server install|upgrade`, `store init`): the commands for the
+administrator and the profile entry as blocks to copy. `version` prints the
+client's version and, with a Target, the version its server answers without
+a session (`client_version`, `server.target`, `server.version` in JSON), and
+how to upgrade when they differ.

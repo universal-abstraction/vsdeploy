@@ -1,0 +1,12 @@
+# The application image. FROM must name a fully qualified image without build
+# arguments; with `pull = "refresh"` (deploy/project.toml) the server pulls the
+# tag again at every publish and records the image it resolved to.
+FROM docker.io/library/python:3.13-alpine
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+# Dependencies first, so a code change does not reinstall them.
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY app.py /app/app.py
+USER 1000:1000
+CMD ["python", "/app/app.py", "serve"]

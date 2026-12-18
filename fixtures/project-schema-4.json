@@ -1,0 +1,396 @@
+[
+  {
+    "name": "single",
+    "base": "single",
+    "status": "configured"
+  },
+  {
+    "name": "volumes",
+    "base": "web-sqlite",
+    "status": "configured"
+  },
+  {
+    "name": "managed-resource-refused",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "[resources.audit]\nstorage = { type = \"volume\" }\n",
+        "[resources.audit]\nstorage = { type = \"volume\" }\nmanagement = { enabled = true, kind = \"database\", provider = \"sqlite\" }\n"
+      ]
+    ]
+  },
+  {
+    "name": "minimal",
+    "document": "schema=4\n[project]\nname=\"existing-app\"\n[sources]\ninclude=[\"deploy/**\"]\n",
+    "status": "incomplete"
+  },
+  {
+    "name": "missing-version",
+    "base": "single",
+    "status": "incomplete",
+    "replace": [
+      [
+        "version = \"1.0.0\"\n",
+        ""
+      ]
+    ]
+  },
+  {
+    "name": "unicode-name",
+    "base": "single",
+    "status": "configured",
+    "replace": [
+      [
+        "example-service",
+        "\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435\u041f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435"
+      ]
+    ]
+  },
+  {
+    "name": "control-name",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "example-service",
+        "bad\\u007fname"
+      ]
+    ]
+  },
+  {
+    "name": "schema-3-authoring",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "schema = 4",
+        "schema = 3"
+      ]
+    ]
+  },
+  {
+    "name": "manifest-uuid-is-forbidden",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[project.extra]\nid=\"11111111111111111111111111111111\"\n"
+  },
+  {
+    "name": "manifest-identity-forbidden",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "name = \"example-service\"",
+        "id=\"11111111111111111111111111111111\"\nname = \"example-service\""
+      ]
+    ]
+  },
+  {
+    "name": "missing-example",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "example = \"config/settings.json.example\"",
+        "required=true"
+      ]
+    ]
+  },
+  {
+    "name": "empty-example",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "example = \"config/settings.json.example\"",
+        "example=\"\""
+      ]
+    ]
+  },
+  {
+    "name": "example-type",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "example = \"config/settings.json.example\"",
+        "example=false"
+      ]
+    ]
+  },
+  {
+    "name": "optional-config",
+    "base": "single",
+    "status": "configured",
+    "append": "\n[configs.\"optional.env\"]\nexample=\"config/optional.env.example\"\nrequired=false\n"
+  },
+  {
+    "name": "recipe-outside-context",
+    "base": "single",
+    "status": "configured",
+    "replace": [
+      [
+        "context = \".\"",
+        "context = \"app\""
+      ]
+    ]
+  },
+  {
+    "name": "unsafe-recipe",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "file = \"deploy/Containerfile\"",
+        "file=\"../Containerfile\""
+      ]
+    ]
+  },
+  {
+    "name": "invalid-budget",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "cpus = 1",
+        "cpus=0"
+      ]
+    ]
+  },
+  {
+    "name": "ready-image-unsupported",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "kind = \"oci-image\"",
+        "kind=\"registry-image\""
+      ]
+    ]
+  },
+  {
+    "name": "unresolved-artifact",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "artifact = \"app\"",
+        "artifact=\"missing\""
+      ]
+    ]
+  },
+  {
+    "name": "extra-key-outside-allowlist",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[deployments.podman-quadlet]\nschema = 2\nservices.app.container = { PodmanArgs = \"--privileged\" }\n"
+  },
+  {
+    "name": "invalid-native-schema",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[deployments.podman-quadlet]\nschema = 1\n"
+  },
+  {
+    "name": "checks-are-optional",
+    "base": "single",
+    "status": "configured",
+    "replace": [
+      [
+        "[[checks]]\nservice = \"app\"\ncommand = [\"python\", \"/app/app.py\", \"check\"]\n",
+        ""
+      ]
+    ]
+  },
+  {
+    "name": "unsupported-source-pattern",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "\"deploy/**\"",
+        "\"deploy/[ab]*\""
+      ]
+    ]
+  },
+  {
+    "name": "embedded-recursion",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "\"deploy/**\"",
+        "\"deploy/foo**bar\""
+      ]
+    ]
+  },
+  {
+    "name": "recursive-and-dot-patterns",
+    "base": "single",
+    "status": "configured",
+    "replace": [
+      [
+        "\"deploy/**\"",
+        "\"deploy/**\", \"**/*.txt\", \"data/?.json\""
+      ]
+    ]
+  },
+  {
+    "name": "unsupported-storage-directory",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "type = \"volume\"",
+        "type = \"directory\""
+      ]
+    ]
+  },
+  {
+    "name": "unsupported-storage-external",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "type = \"volume\"",
+        "type = \"external\""
+      ]
+    ]
+  },
+  {
+    "name": "unsupported-storage-bind",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "type = \"volume\"",
+        "type = \"bind\""
+      ]
+    ]
+  },
+  {
+    "name": "storage-alias-refused",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "[resources.audit]\nstorage = { type = \"volume\" }",
+        "[resources.audit]\nstorage = { type = \"volume\", name = \"audit\" }"
+      ]
+    ]
+  },
+  {
+    "name": "volume-of-undeclared-resource",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "replace": [
+      [
+        "audit = \"/state/audit\"",
+        "other = \"/state/audit\""
+      ]
+    ]
+  },
+  {
+    "name": "management-driver-refused",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[management.driver]\ncontract=1\nartifact=\"app\"\ncommand=[\"python\",\"/app/state.py\"]\n"
+  },
+  {
+    "name": "unmanaged-without-driver",
+    "document": "schema = 4\n\n[project]\nname = \"example-with-state\"\nversion = \"1.0.0\"\n\n[artifacts.app]\nkind = \"oci-image\"\n\n[artifacts.app.build]\ncontext = \".\"\nfile = \"deploy/Containerfile\"\npull = \"refresh\"\nmemory = \"512m\"\ncpus = 1\n\n[configs.\"settings.json\"]\nexample = \"config/settings.json.example\"\n\n[resources.primary]\nstorage = { type = \"volume\" }\n\n[resources.audit]\nstorage = { type = \"volume\" }\n\n[services.app]\nartifact = \"app\"\nuser = \"1000:1000\"\nconfigs = { \"settings.json\" = \"/config/settings.json\" }\nvolumes = { primary = \"/state/primary\", audit = \"/state/audit\" }\nports = { http = 8080 }\nlimits = { memory = \"256m\", cpus = 1, pids = 64 }\nhealthcheck = { test = [\"python\", \"/app/app.py\", \"ready\"], interval = \"2s\", start_period = \"5s\" }\n\n[sources]\ninclude = [\"app.py\", \"state.py\", \"config/settings.json.example\", \"deploy/**\"]\nexclude = []\n\n[[checks]]\nservice = \"app\"\ncommand = [\"python\", \"/app/app.py\", \"check\"]\n",
+    "status": "configured"
+  },
+  {
+    "name": "native-management-refused",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[deployments.podman-quadlet]\nschema = 2\n\n[deployments.podman-quadlet.management]\nuser=\"1000\"\n"
+  },
+  {
+    "name": "invalid-preparation",
+    "base": "single",
+    "status": "invalid",
+    "append": "\n[prepare]\n"
+  },
+  {
+    "name": "invalid-backup-option",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "append": "\n[backup]\nbefore_promote=true\n"
+  },
+  {
+    "name": "native-extra-keys",
+    "base": "single",
+    "status": "configured",
+    "append": "\n[deployments.podman-quadlet]\nschema = 2\nservices.app.container = { ShmSize = \"64m\" }\n"
+  },
+  {
+    "name": "invalid-artifact-memory-type",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "memory = \"512m\"",
+        "memory = 32"
+      ]
+    ]
+  },
+  {
+    "name": "invalid-role-type",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "artifact = \"app\"\nuser",
+        "role = []\nartifact = \"app\"\nuser"
+      ]
+    ]
+  },
+  {
+    "name": "state-role-renamed",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "artifact = \"app\"\nuser",
+        "role = \"state\"\nartifact = \"app\"\nuser"
+      ]
+    ]
+  },
+  {
+    "name": "invalid-readiness-selector-type",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "service = \"app\"",
+        "service = []"
+      ]
+    ]
+  },
+  {
+    "name": "invalid-readiness-user-type",
+    "base": "single",
+    "status": "invalid",
+    "append": "\nuser=5\n"
+  },
+  {
+    "name": "dependency-waits-for-application",
+    "base": "web-sqlite",
+    "status": "invalid",
+    "append": "\n[services.db]\nrole = \"dependency\"\nartifact = \"app\"\ndepends_on = [\"app\"]\nlimits = { memory = \"64m\" }\n"
+  },
+  {
+    "name": "capability-outside-default-set",
+    "base": "single",
+    "status": "invalid",
+    "replace": [
+      [
+        "user = \"1000:1000\"",
+        "user = \"1000:1000\"\ncap_add = [\"NET_ADMIN\"]"
+      ]
+    ]
+  }
+]

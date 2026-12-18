@@ -1,0 +1,859 @@
+//! Each form consumes the same typed answer; `text` abbreviates and names
+//! Revisions by number, `wide` adds whole IDs.
+use super::{Render, Style, fixed_id, operations};
+use std::collections::BTreeMap;
+use vsdeploy_domain::{
+    ConfigName, InstallationId, InstallationName, LogicalName, OperationId, PlanId, ProjectId,
+    ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Timestamp, Version,
+    effect::{Action, Cause, Difference, ServiceEffect},
+    operation::{
+        AccessClass, OperationKind, OperationResult, OperationState, RemovedInstallation, Scope,
+    },
+    settings::InstallationSettings,
+};
+use vsdeploy_protocol::{OperationDetail, OperationView, PlanView, RevisionEntry, RevisionSummary};
+use vsdeploy_workspace::{link::Answer, operations::OperationAnswer};
+
+fn succeeded(kind: OperationKind, result: OperationResult) -> OperationView {
+    OperationView {
+        operation: fixed_id::<OperationId>(1),
+        kind,
+        access: AccessClass::Mutation,
+        scope: Scope::project(fixed_id::<StoreId>(2), fixed_id::<ProjectId>(3)),
+        state: OperationState::Succeeded { result },
+        cancel: None,
+        server_version: Version::new("0.8.0").unwrap(),
+        accepted_at: Timestamp::from_unix_millis(0),
+        finished_at: Some(Timestamp::from_unix_millis(1)),
+        installation_name: Some(InstallationName::new("staging").unwrap()),
+        detail: None,
+    }
+}
+
+fn answer(view: OperationView) -> Answer<OperationAnswer> {
+    Answer {
+        target: "box/main".parse().unwrap(),
+        value: OperationAnswer { operation: view },
+    }
+}
+
+fn both(value: &impl Render) -> (String, String) {
+    let text = value.text(&Style::new(false)).unwrap();
+    let wide = value.text(&Style::new(true)).unwrap();
+    (text, wide)
+}
+
+/// The entry of Revision #3 as its creating operation shows it.
+fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry {
+    RevisionEntry {
+        revision: RevisionSummary {
+            id: revision,
+            number: RevisionNumber::new(3),
+            release: fixed_id::<ReleaseId>(5),
+            configs: vec![
+                ConfigName::new("app.env").unwrap(),
+                ConfigName::new("db-password").unwrap(),
+            ],
+            bindings: BTreeMap::new(),
+            settings: InstallationSettings::new(BTreeMap::new()),
+            derived_from: None,
+            copied_from: None,
+            created_at: Timestamp::from_unix_millis(0),
+            created_by: view.operation,
+        },
+        release_sequence: ReleaseSequence::new(5),
+        release_version: Version::new("1.0.1").unwrap(),
+        active: false,
+        prepared: false,
+        latest: true,
+        has_run: false,
+        changes: None,
+    }
+}
+
+#[test]
+fn a_push_names_its_revision_by_number_and_wide_adds_the_id() {
+    let revision = fixed_id::<RevisionId>(4);
+    let mut view = succeeded(
+        OperationKind::RevisionCreate,
+        OperationResult::Revision(revision),
+    );
+    let entry = created_revision(&view, revision);
+    view.detail = Some(Box::new(OperationDetail::RevisionCreated(entry)));
+    let (text, wide) = both(&answer(view));
+    assert_eq!(
+        text,
+        "Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password"
+    );
+    assert_eq!(
+        wide,
+        format!(
+            "Revision #3 ({revision}) pushed to staging · Release 5 (1.0.1) · app.env, db-password"
+        )
+    );
+}
+
+/// D36: a copy names the Revision it repeats, in its own line and in the
+/// list of Revisions.
+#[test]
+fn a_copy_names_the_revision_it_repeats() {
+    use vsdeploy_domain::revision::CopiedFrom;
+    let revision = fixed_id::<RevisionId>(4);
+    let mut view = succeeded(
+        OperationKind::RevisionCopy,
+        OperationResult::Revision(revision),
+    );
+    let mut entry = created_revision(&view, revision);
+    entry.revision.copied_from = Some(CopiedFrom {
+        revision: fixed_id::<RevisionId>(9),
+        number: RevisionNumber::new(1),
+    });
+    let page = vsdeploy_protocol::RevisionPage {
+        revisions: vec![entry.clone()],
+        next: None,
+    };
+    view.detail = Some(Box::new(OperationDetail::RevisionCreated(entry)));
+    assert_eq!(
+        answer(view).text(&Style::new(false)).unwrap(),
+        "Revision #3 created on staging as a copy of Revision #1 · Release 5 (1.0.1)"
+    );
+    let list = page.text(&Style::new(false)).unwrap();
+    let row = list.lines().nth(1).unwrap();
+    assert!(row.contains("copy of #1"), "{list}");
+}
+
+#[test]
+fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
+    let plan = fixed_id::<PlanId>(6);
+    let mut view = succeeded(OperationKind::Prepare, OperationResult::Done);
+    let changed = Cause::Difference(Difference::Changed {
+        image: true,
+        configuration: true,
+        definition: false,
+    });
+    let effects = [
+        ("api", (Action::Replace, changed)),
+        ("worker", (Action::Restart, Cause::Dependency)),
+        (
+            "db",
+            (Action::Keep, Cause::Difference(Difference::Unchanged)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, (action, cause))| {
+        let name = LogicalName::new(name).unwrap();
+        (name, ServiceEffect { action, cause })
+    })
+    .collect();
+    view.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
+        plan,
+        revision: fixed_id::<RevisionId>(7),
+        revision_number: RevisionNumber::new(4),
+        release: fixed_id::<ReleaseId>(8),
+        release_sequence: ReleaseSequence::new(5),
+        release_version: Version::new("1.0.1").unwrap(),
+        prepared_against: None,
+        effects,
+        published: Vec::new(),
+        restart: std::collections::BTreeSet::new(),
+        created: vec![LogicalName::new("data").unwrap()],
+        created_at: Timestamp::from_unix_millis(0),
+    })));
+    let answer = answer(view);
+    let text = answer.text(&Style::new(false)).unwrap();
+    let short = &Style::new(false).id(plan);
+    assert_eq!(
+        text,
+        format!(
+            "Plan {short} prepared for staging · Revision #4 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · created volumes data"
+        )
+    );
+    // D37: the wide form says why, where the reason adds to the action.
+    let wide = answer.text(&Style::new(true)).unwrap();
+    assert!(
+        wide.contains(
+            "replaces api (image and configuration), restarts worker (a service it depends \
+             on changes), keeps db · created"
+        ),
+        "{wide}"
+    );
+}
+
+/// D37: every action has its word as planned and as done, and a control
+/// command says what it asked of every service.
+#[test]
+fn every_action_has_its_word_before_and_after() {
+    let effect = |action, cause| ServiceEffect { action, cause };
+    let all: vsdeploy_domain::effect::Effects = [
+        (
+            "a",
+            effect(Action::Start, Cause::Difference(Difference::New)),
+        ),
+        (
+            "b",
+            effect(Action::Stop, Cause::Difference(Difference::Dropped)),
+        ),
+        ("c", effect(Action::Restart, Cause::Requested)),
+    ]
+    .into_iter()
+    .map(|(name, effect)| (LogicalName::new(name).unwrap(), effect))
+    .collect();
+    assert_eq!(
+        operations::effects(&all, false, false),
+        "restarts c, starts a, stops b"
+    );
+    assert_eq!(
+        operations::effects(&all, true, true),
+        "restarted c, started a (new), stopped b (dropped by the Release)"
+    );
+    assert_eq!(
+        operations::effects(&BTreeMap::new(), true, false),
+        "no services"
+    );
+}
+
+#[test]
+fn a_removal_names_what_it_removed_and_an_unfinished_operation_its_state() {
+    let removed = OperationResult::InstallationRemoved(RemovedInstallation {
+        installation: fixed_id::<InstallationId>(9),
+        name: InstallationName::new("staging").unwrap(),
+        revisions: 3,
+        resources: 1,
+    });
+    let view = succeeded(OperationKind::InstallationRemove, removed);
+    let (text, _) = both(&answer(view.clone()));
+    assert_eq!(text, "Installation staging removed · 3 Revisions, 1 volume");
+    let mut running = view;
+    running.state = OperationState::Accepted;
+    let id = running.operation;
+    let line = operations::line(&running, &Style::new(true));
+    assert_eq!(line, format!("installation remove {id} is accepted"));
+}
+
+fn release_page(id: ReleaseId) -> vsdeploy_protocol::ReleasePage {
+    use vsdeploy_domain::{Digest, release::SourceProvenance};
+    use vsdeploy_protocol::{ReleasePage, ReleaseSummary, ReleaseUse, ReleaseUseKind};
+    ReleasePage {
+        releases: vec![ReleaseSummary {
+            id,
+            sequence: ReleaseSequence::new(5),
+            version: Version::new("1.0.1").unwrap(),
+            source: SourceProvenance::Directory,
+            created_at: Timestamp::from_unix_millis(0),
+            package: Digest::of(b"package"),
+            created_by: fixed_id::<OperationId>(10),
+            artifacts: vec![LogicalName::new("api").unwrap()],
+            used_by: vec![ReleaseUse {
+                installation: fixed_id::<InstallationId>(11),
+                name: InstallationName::new("staging").unwrap(),
+                how: ReleaseUseKind::Active,
+            }],
+            last_started_at: None,
+        }],
+        next: Some(ReleaseSequence::new(4)),
+    }
+}
+
+#[test]
+fn a_release_list_is_a_table_whose_wide_form_adds_columns_and_whole_ids() {
+    let id = fixed_id::<ReleaseId>(12);
+    let page = release_page(id);
+    let text = page
+        .text(&Style::new(false).at(Timestamp::from_unix_millis(7_200_000)))
+        .unwrap();
+    let short = &Style::new(false).id(id);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "SEQ  RELEASE   VERSION  SOURCE     PUBLISHED    IN USE"
+    );
+    assert_eq!(
+        lines[1],
+        format!("5    {short}  1.0.1    directory  2 hours ago  staging (active)")
+    );
+    assert_eq!(page.hint().unwrap(), "More: --after 4");
+    let wide = page.text(&Style::new(true)).unwrap();
+    let header: Vec<&str> = wide
+        .lines()
+        .next()
+        .unwrap()
+        .split("  ")
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .collect();
+    assert_eq!(
+        header,
+        [
+            "SEQ",
+            "RELEASE",
+            "VERSION",
+            "SOURCE",
+            "PUBLISHED",
+            "IN USE",
+            "PACKAGE",
+            "CREATED BY",
+            "ARTIFACTS"
+        ]
+    );
+    assert!(wide.contains(&id.to_string()) && wide.contains("1970-01-01T00:00:00Z"));
+}
+
+/// The head of an Installation's detail; `wanted` is shown without a time,
+/// as in the list.
+const INSTALLATION_HEAD: [&str; 3] = [
+    "  active     Revision #3 · Release 5 (1.0.1)",
+    "  state      running",
+    "  wanted     started",
+];
+
+/// A running service whose health check passes, restarted never.
+fn healthy_service() -> vsdeploy_protocol::ServiceView {
+    vsdeploy_protocol::ServiceView {
+        on_change: vsdeploy_domain::manifest::OnChange::Restart,
+        state: vsdeploy_domain::status::RunState::Running,
+        current: Some(true),
+        facts: vsdeploy_domain::status::ServiceFacts {
+            health: Some(vsdeploy_domain::status::Health::Healthy),
+            restarts: Some(0),
+            ..Default::default()
+        },
+        ports: Vec::new(),
+    }
+}
+
+#[test]
+fn an_installation_shows_what_runs_and_its_services() {
+    use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
+    use vsdeploy_protocol::{ActiveView, InstallationDetail, InstallationSummary, RuntimeView};
+    let selection = Selection::new(fixed_id::<RevisionId>(13), fixed_id::<PlanId>(14));
+    let api = healthy_service();
+    let detail = InstallationDetail {
+        summary: InstallationSummary {
+            id: fixed_id::<InstallationId>(15),
+            name: InstallationName::new("staging").unwrap(),
+            lifecycle: Lifecycle::Active,
+            latest_revision: Some(selection.revision()),
+            run_intent: RunIntent::Started,
+            active: Some(ActiveView {
+                selection,
+                revision_number: RevisionNumber::new(3),
+                release: fixed_id::<ReleaseId>(16),
+                release_sequence: ReleaseSequence::new(5),
+                release_version: Version::new("1.0.1").unwrap(),
+            }),
+            prepared: None,
+            attention: None,
+            since: None,
+            created_at: None,
+            baseline: Some(ReleaseSequence::new(5)),
+        },
+        resources: BTreeMap::new(),
+        latest_revision: None,
+        runtime: Some(RuntimeView::Observed {
+            autostart: true,
+            services: [(LogicalName::new("api").unwrap(), api)].into(),
+        }),
+        created_by: fixed_id::<OperationId>(17),
+        updated_by: fixed_id::<OperationId>(18),
+    };
+    let (text, _) = both(&detail);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    assert!(lines[0].starts_with("Installation staging  "), "{text}");
+    assert_eq!(lines[1..4], INSTALLATION_HEAD);
+    assert!(lines.contains(&"  autostart  yes"), "{text}");
+    assert!(
+        lines.contains(&"SERVICE  STATE    HEALTH   RESTARTS  STARTED  PORTS"),
+        "{text}"
+    );
+    assert!(
+        lines.contains(&"api      running  healthy  0         -        -"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_prune_says_what_it_removed_or_would_remove() {
+    use vsdeploy_domain::retention::Retention;
+    use vsdeploy_workspace::pruning::Pruned;
+    let removed = fixed_id::<ReleaseId>(19);
+    let used = fixed_id::<ReleaseId>(20);
+    let newest = fixed_id::<ReleaseId>(21);
+    let release = |sequence, held| vsdeploy_workspace::pruning::Described::Release {
+        sequence: ReleaseSequence::new(sequence),
+        version: Version::new("1.0.0").unwrap(),
+        created_at: Timestamp::from_unix_millis(0),
+        held,
+    };
+    let mut pruned = Pruned {
+        retention: Retention {
+            kept: vec![newest, used],
+            removed: vec![removed],
+        },
+        applied: false,
+        operations: Vec::new(),
+        described: vec![
+            (removed, release(4, None)),
+            (
+                used,
+                release(5, Some(vsdeploy_workspace::pruning::Held::Used)),
+            ),
+            (newest, release(6, None)),
+        ],
+    };
+    let wide = Style::new(true);
+    let kept =
+        format!("  {newest}  6 (1.0.0)  within --keep\n  {used}  5 (1.0.0)  used by a Revision");
+    assert_eq!(
+        pruned.text(&wide).unwrap(),
+        format!(
+            "Would remove 1 Release, oldest first:\n  {removed}  4 (1.0.0)\nKeeps 2 Releases:\n{kept}"
+        )
+    );
+    pruned.applied = true;
+    assert_eq!(
+        pruned.text(&wide).unwrap(),
+        format!(
+            "Removed 1 Release, oldest first:\n  {removed}  4 (1.0.0)\nKept 2 Releases:\n{kept}"
+        )
+    );
+    pruned.retention.removed.clear();
+    assert_eq!(
+        pruned.text(&wide).unwrap(),
+        format!("Nothing to remove; keeps 2 Releases:\n{kept}")
+    );
+}
+
+#[test]
+fn an_error_says_what_failed_where_and_then_every_detail() {
+    let mut view = succeeded(OperationKind::Prepare, OperationResult::Done);
+    view.state = OperationState::Failed {
+        phase: Some(vsdeploy_domain::operation::Phase::Prepare(
+            vsdeploy_domain::operation::PreparePhase::Rendering,
+        )),
+        error: vsdeploy_domain::Reason::new("service db would be replaced").unwrap(),
+    };
+    let id = view.operation;
+    let error = crate::error::CliError::from(vsdeploy_workspace::WorkspaceError::OperationFailed {
+        target: "box/main".parse().unwrap(),
+        operation: Box::new(view),
+    });
+    let text = super::errors::human(&error);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "Error [operation_failed]: prepare of staging on box/main failed while rendering the plan"
+    );
+    assert_eq!(lines[1], "  reason     service db would be replaced");
+    assert!(lines[2].starts_with(&format!(
+        "  operation  {id} (accepted 1970-01-01T00:00:00.000Z, took 0s"
+    )));
+    assert_eq!(lines[3], format!("  log        vsd operation log {id}"));
+    assert_eq!(
+        error.to_string(),
+        "prepare of staging on box/main failed while rendering the plan: service db would be replaced"
+    );
+}
+
+#[test]
+fn the_history_marks_what_this_machine_sent_and_lists_unconfirmed_tickets_apart() {
+    use vsdeploy_workspace::history::{HistoryEntry, OperationHistory};
+    let here = succeeded(OperationKind::Prepare, OperationResult::Done);
+    let elsewhere = succeeded(OperationKind::Stop, OperationResult::Done);
+    let submission = vsdeploy_protocol::Submission {
+        operation: fixed_id::<OperationId>(22),
+        expected_project: fixed_id::<ProjectId>(23),
+        request: vsdeploy_domain::operation::command::Start {
+            installation: fixed_id::<InstallationId>(24),
+        }
+        .into(),
+    };
+    let ticket = vsdeploy_workspace::ticket::Ticket::new(
+        &submission,
+        "box/main".parse().unwrap(),
+        fixed_id::<StoreId>(25),
+        Timestamp::from_unix_millis(0),
+    )
+    .unwrap();
+    let history = OperationHistory {
+        operations: vec![
+            HistoryEntry {
+                operation: here,
+                sent_here: true,
+            },
+            HistoryEntry {
+                operation: elsewhere,
+                sent_here: false,
+            },
+        ],
+        unconfirmed: vec![ticket],
+        unreadable: Vec::new(),
+        next: None,
+    };
+    let (text, _) = both(&history);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].ends_with("SENT FROM"), "{text}");
+    assert!(
+        lines[1].ends_with("here") && lines[2].ends_with("elsewhere"),
+        "{text}"
+    );
+    assert!(text.contains("Only on this machine"), "{text}");
+    assert!(text.contains("not received"), "{text}");
+    assert_eq!(history.ids().unwrap().len(), 3);
+}
+
+#[test]
+fn an_operation_shows_its_state_result_and_where_it_was_sent_from() {
+    let mut view = succeeded(OperationKind::Prepare, OperationResult::Done);
+    view.state = OperationState::Failed {
+        phase: None,
+        error: vsdeploy_domain::Reason::new("the port is taken").unwrap(),
+    };
+    let answer = answer(view);
+    let shown = super::Operation::new(&answer, false);
+    let (text, _) = both(&shown);
+    assert!(text.starts_with("Operation "), "{text}");
+    assert!(
+        text.lines()
+            .next()
+            .unwrap()
+            .ends_with("prepare of staging on box/main"),
+        "{text}"
+    );
+    assert!(text.contains("  state      failed\n"), "{text}");
+    assert!(text.contains("  reason     the port is taken\n"), "{text}");
+    assert!(
+        text.contains("  sent from  elsewhere: no ticket on this machine\n"),
+        "{text}"
+    );
+}
+
+/// `operation cancel` prints its one result line, `operation show` the card.
+#[test]
+fn a_cancel_prints_one_line() {
+    let cancelled = succeeded(OperationKind::ReleasePublish, OperationResult::Done);
+    let mut view = succeeded(OperationKind::Cancel, OperationResult::Done);
+    view.detail = Some(Box::new(OperationDetail::Cancelled(Box::new(
+        cancelled.clone(),
+    ))));
+    let answer = answer(view);
+    let (text, _) = both(&super::Operation::result(&answer, true));
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.starts_with("Cancel recorded for release publish "),
+        "{text}"
+    );
+    let (card, _) = both(&super::Operation::new(&answer, true));
+    assert!(card.starts_with("Operation "), "{card}");
+}
+
+#[test]
+fn the_observed_state_is_told_from_what_was_wanted() {
+    use vsdeploy_domain::status::{Health, RunState};
+    use vsdeploy_protocol::{RuntimeView, ServiceView};
+    let service = |state, health| ServiceView {
+        on_change: vsdeploy_domain::manifest::OnChange::Restart,
+        state,
+        current: None,
+        facts: vsdeploy_domain::status::ServiceFacts {
+            health,
+            ..Default::default()
+        },
+        ports: Vec::new(),
+    };
+    let observed = |services: Vec<(&str, ServiceView)>| {
+        super::lists::observed(&RuntimeView::Observed {
+            autostart: true,
+            services: services
+                .into_iter()
+                .map(|(name, view)| (LogicalName::new(name).unwrap(), view))
+                .collect(),
+        })
+    };
+    assert_eq!(
+        observed(vec![(
+            "web",
+            service(RunState::Running, Some(Health::Healthy))
+        )]),
+        "running"
+    );
+    assert_eq!(
+        observed(vec![
+            ("web", service(RunState::Running, None)),
+            ("db", service(RunState::Failed, None)),
+        ]),
+        "degraded 1/2"
+    );
+    assert_eq!(
+        observed(vec![("db", service(RunState::Failed, None))]),
+        "failed"
+    );
+    assert_eq!(
+        observed(vec![("db", service(RunState::Stopped, None))]),
+        "stopped"
+    );
+    assert_eq!(
+        observed(vec![(
+            "web",
+            service(RunState::Running, Some(Health::Unhealthy))
+        )]),
+        "running, 1 unhealthy"
+    );
+    assert_eq!(
+        super::lists::observed(&RuntimeView::NothingActive),
+        "not deployed"
+    );
+}
+
+/// After `deploy --revision` of an earlier Revision the newest is another
+/// one; after `vsd rollback` what runs is the newest and nothing is said.
+#[test]
+fn deploying_an_earlier_revision_says_how_to_continue_from_what_runs() {
+    use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
+    use vsdeploy_protocol::{ActiveView, InstallationSummary};
+    let running = fixed_id::<RevisionId>(26);
+    let newest = fixed_id::<RevisionId>(27);
+    let summary = |latest| InstallationSummary {
+        id: fixed_id::<InstallationId>(28),
+        name: InstallationName::new("staging").unwrap(),
+        lifecycle: Lifecycle::Active,
+        latest_revision: Some(latest),
+        run_intent: RunIntent::Started,
+        active: Some(ActiveView {
+            selection: Selection::new(running, fixed_id::<PlanId>(29)),
+            revision_number: RevisionNumber::new(6),
+            release: fixed_id::<ReleaseId>(30),
+            release_sequence: ReleaseSequence::new(2),
+            release_version: Version::new("1.1.0").unwrap(),
+        }),
+        prepared: None,
+        attention: None,
+        since: None,
+        created_at: None,
+        baseline: Some(ReleaseSequence::new(3)),
+    };
+    let mut view = succeeded(OperationKind::Promote, OperationResult::Done);
+    view.detail = Some(Box::new(OperationDetail::Started {
+        installation: summary(newest),
+        effects: BTreeMap::new(),
+    }));
+    let text = Style::new(false);
+    let target: vsdeploy_workspace::target::Target = "stage/main".parse().unwrap();
+    let hint = operations::continuation(&view, &target, &text).unwrap();
+    let short = |id: RevisionId| Style::new(false).id(id);
+    assert!(
+        hint.starts_with(&format!(
+            "The newest Revision of staging is still {}, which a plain `vsd deploy` deploys",
+            short(newest)
+        )),
+        "{hint}"
+    );
+    assert!(
+        hint.ends_with(
+            "To continue from Revision #6, make a copy of it the newest:\n  \
+             vsd revision copy 6 -i staging -t stage/main"
+        ),
+        "{hint}"
+    );
+    view.kind = OperationKind::Start;
+    assert_eq!(
+        operations::continuation(&view, &target, &text),
+        None,
+        "no rollback"
+    );
+    view.kind = OperationKind::Promote;
+    view.detail = Some(Box::new(OperationDetail::Started {
+        installation: summary(running),
+        effects: BTreeMap::new(),
+    }));
+    assert_eq!(operations::continuation(&view, &target, &text), None);
+}
+
+#[test]
+fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
+    use vsdeploy_domain::operation::{Phase, PromotePhase};
+    let mut view = succeeded(OperationKind::Promote, OperationResult::Done);
+    view.state = OperationState::Failed {
+        phase: Some(Phase::Promote(PromotePhase::WaitingForReadiness)),
+        error: vsdeploy_domain::Reason::new("service api is not ready").unwrap(),
+    };
+    let error = crate::error::CliError::from(vsdeploy_workspace::WorkspaceError::OperationFailed {
+        target: "box/main".parse().unwrap(),
+        operation: Box::new(view),
+    });
+    let text = super::errors::human(&error);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[4].starts_with("  installed  the new version, which is not ready"),
+        "{text}"
+    );
+    assert_eq!(
+        lines[5],
+        "  try        vsd logs -t box/main -i staging, then fix forward"
+    );
+    assert_eq!(
+        lines[6],
+        "  or         go back to what ran before: vsd rollback -t box/main -i staging"
+    );
+}
+
+/// `vsd doctor`: both versions in the header, one aligned line per fact,
+/// `ok` or `problem` first.
+#[test]
+fn doctor_prints_one_line_per_fact() {
+    use vsdeploy_domain::host::{Finding, HostFact};
+    let report = vsdeploy_workspace::bootstrap::Doctor {
+        target: "box/main".parse().unwrap(),
+        client_version: "0.8.0-dev",
+        server_version: Some("0.8.0-dev".to_owned()),
+        findings: vec![
+            Finding::ok(HostFact::Server, "vsd-server 0.8.0-dev"),
+            Finding::problem(
+                HostFact::Linger,
+                "linger is not enabled for vsd; an administrator runs `loginctl enable-linger vsd`",
+            ),
+            Finding::ok(HostFact::FreeSpace, "9000 MiB free"),
+        ],
+    };
+    assert_eq!(report.problems(), 1);
+    let (text, _) = both(&report);
+    assert_eq!(
+        text,
+        "Doctor of box/main · vsd 0.8.0-dev · vsd-server 0.8.0-dev\n\
+         \x20 ok       server      vsd-server 0.8.0-dev\n\
+         \x20 problem  linger      linger is not enabled for vsd; an administrator runs `loginctl enable-linger vsd`\n\
+         \x20 ok       free space  9000 MiB free"
+    );
+}
+
+/// D26: what went wrong with a service is told under the table (a health
+/// check that fails, with what it printed; a last run that ended badly),
+/// and `wide` adds memory, tasks and the last exit.
+#[test]
+fn a_failing_service_is_explained_under_the_table() {
+    use vsdeploy_domain::status::{Health, HealthCheck, LastExit, ServiceFacts};
+    use vsdeploy_protocol::RuntimeView;
+    let mut api = healthy_service();
+    api.facts = ServiceFacts {
+        health: Some(Health::Unhealthy),
+        failing_streak: Some(3),
+        last_check: Some(HealthCheck::new(
+            Timestamp::from_unix_millis(5),
+            7,
+            "connection refused\nmore",
+        )),
+        restarts: Some(2),
+        last_exit: Some(LastExit::OutOfMemory),
+        memory_bytes: Some(3 * 1024 * 1024 + 1),
+        tasks: Some(4),
+        ..ServiceFacts::default()
+    };
+    let runtime = RuntimeView::Observed {
+        autostart: true,
+        services: [(LogicalName::new("api").unwrap(), api)].into(),
+    };
+    let text = super::details::runtime_text(&runtime, &Style::new(false)).unwrap();
+    assert!(
+        text.contains("api: the health check failed (exit 7, 3 in a row): connection refused"),
+        "{text}"
+    );
+    assert!(
+        text.contains("api: its last run was killed for its memory limit"),
+        "{text}"
+    );
+    assert!(!text.contains("MEMORY"), "{text}");
+    let wide = super::details::runtime_text(&runtime, &Style::new(true)).unwrap();
+    for column in ["MEMORY", "4 MiB", "TASKS", "LAST EXIT", "out of memory"] {
+        assert!(wide.contains(column), "{column} in\n{wide}");
+    }
+}
+
+/// Only a completed Check has a verdict, and it is the recorded one: the
+/// operation's result, not a count of runs.
+#[test]
+fn a_check_receipt_follows_its_recorded_outcome() {
+    use vsdeploy_domain::{
+        CheckId,
+        check::{CheckRun, CheckRunOutcome},
+        operation::CheckOutcome,
+    };
+    let check = CheckId::from_operation(fixed_id::<OperationId>(1));
+    let run = |outcome| CheckRun {
+        service: LogicalName::new("api").unwrap(),
+        command: vec!["check".to_owned()],
+        outcome,
+        duration_ms: 5,
+        output: String::new(),
+    };
+    let view = |passed: bool, runs: Vec<CheckRun>| {
+        let mut view = succeeded(
+            OperationKind::Check,
+            OperationResult::Check(CheckOutcome { check, passed }),
+        );
+        view.detail = Some(Box::new(OperationDetail::Checked(
+            vsdeploy_protocol::CheckView {
+                check,
+                plan: fixed_id::<PlanId>(8),
+                passed,
+                runs,
+                checked_at: Timestamp::from_unix_millis(1),
+            },
+        )));
+        view
+    };
+    let style = Style::new(false);
+
+    let passed = view(true, vec![run(CheckRunOutcome::Passed)]);
+    assert!(operations::line(&passed, &style).ends_with(" passed · 1 check"));
+    let none = view(true, Vec::new());
+    assert!(operations::line(&none, &style).ends_with(" passed · 0 checks"));
+    assert_eq!(operations::failed_check(&none), None);
+
+    let failed = view(
+        false,
+        vec![run(CheckRunOutcome::Passed), run(CheckRunOutcome::TimedOut)],
+    );
+    let line = operations::line(&failed, &style);
+    assert!(
+        line.ends_with(" failed · 2 checks ran · the check of api timed out"),
+        "{line}"
+    );
+    let shown = answer(failed.clone());
+    let (text, wide) = both(&super::Operation::new(&shown, true));
+    for card in [&text, &wide] {
+        assert!(card.contains("  state      check failed\n"), "{card}");
+        assert!(!card.contains("passed"), "{card}");
+    }
+
+    // The detail is gone (or was not sent): the recorded outcome still says
+    // it failed.
+    let mut bare = failed;
+    bare.detail = None;
+    let line = operations::line(&bare, &style);
+    assert!(line.starts_with("Check "), "{line}");
+    assert!(line.ends_with(" failed · a check did not pass"), "{line}");
+}
+
+/// No completed Check: the recorded state and its reason, no verdict.
+#[test]
+fn a_check_that_did_not_complete_has_no_verdict() {
+    let states = [
+        OperationState::Failed {
+            phase: None,
+            error: vsdeploy_domain::Reason::new("cancelled").unwrap(),
+        },
+        OperationState::Interrupted { phase: None },
+        OperationState::Unknown { phase: None },
+    ];
+    for state in states {
+        let mut view = succeeded(OperationKind::Check, OperationResult::Done);
+        view.state = state;
+        assert_eq!(operations::check_findings(&view), None);
+        let shown = answer(view);
+        let (text, _) = both(&super::Operation::new(&shown, true));
+        assert!(text.contains("  reason     "), "{text}");
+        assert!(
+            !text.contains("passed") && !text.contains("checks ran"),
+            "{text}"
+        );
+    }
+}

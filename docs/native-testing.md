@@ -1,0 +1,145 @@
+# Native testing
+
+How the product is checked on a real host: what to run, in which order, what
+each stage covers, and which stages a change needs. The commands and the VM
+base are in [development](development.md#native-tests-disposable-qemu-vms).
+A prompt for a test run names the stages and checks it needs from this page
+instead of repeating them.
+
+Rules: only disposable VMs cloned from the frozen base, never a real server;
+a run changes no tracked file; runners written for a run, reports and logs
+stay under `.out/`; a failure is reported with its evidence, not fixed during
+the run.
+
+Run stage 1 in the sandbox when possible. It needs Unix socket pairs and runs
+`vsd` with a stand-in for `ssh` on `PATH`. Identify any denied operation
+before requesting the access it needs. The VM stages need QEMU, loopback SSH
+and access to the disposable guest. Record environment failures separately.
+A stage passes when its command completes successfully.
+
+## Stages
+
+| Stage | What | Command | Report |
+| --- | --- | --- | --- |
+| 1 | offline gate: format, lint, the dependencies' licenses and sources (`deny.toml`), unit and integration tests (the `vsd` binary included, end to end against the server core in the test's process with a backend that builds and deploys nothing), debug build | `make check` | terminal |
+| 2a | operation families: install, Store, Releases, Installations and configuration, deploy, reboot, volumes | `make vm-test` | `.out/vm-runs/step5-*/step5-report.json` |
+| 2b | every template deployed, update and rollback, prune, history, logs | `make vm-examples` | `.out/vm-runs/examples-*/examples-report.json` |
+| 3 | feature checks below | `make vm-features` | `.out/vm-runs/features-*/features-report.json` |
+
+`make verify` runs them all: stage 1 first, and a failure there stops it; then
+2a, 2b and 3, each suite on its own clone and each even when an earlier suite
+failed; it fails if any did. Every suite runs the static release binaries
+a release ships (`make vm-binaries`, [development](development.md)).
+
+## Stage 3: feature checks
+
+`scripts/vm_suite_features.py` sets up like the `step3` suite (Remote
+profiles, the setting `confirm = "never"` so that no command asks without a
+terminal, `server install`, `store init`, a single-template Project, `vsd
+context use` and its first Release) and runs the checks in order; they share that setup, and F2
+creates the Installation later checks use. A check of the `text` form runs
+the binary without `--json` and reads stdout and stderr. "Another machine" is
+the same binary with another `XDG_STATE_HOME` (its own tickets). Each check
+records its result, its command lines with exit codes and output, and on a
+failure the guest's evidence; the run goes on after a failed check. A new
+check is a function of that file and a row here.
+
+| ID | Check | Expected |
+| --- | --- | --- |
+| F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 12, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
+| F2 | Result lines: publish, `installation create`, `config push`, `prepare`, `check`, `promote`, `stop`, `start`, `restart`, `deploy` (step lines on stderr, the result on stdout), a removal, `--no-wait`; a `deploy` between the second publish and its push | one line each as in the [CLI contract](contracts/cli-output.md#forms-by-group); Revisions as `#N`; `--no-wait` prints 8 hex digits and a hint with the whole ID; the deploy before the push exits 1 with `unpushed_changes` naming `the Release` (the publish moved the copy of the context's Installation, D31) |
+| F3 | IDs: the 8 digits `text` shows typed back to `release show`, `revision show`, `deploy --revision … --allow-downgrade`, `operation show`, `operation log` | each resolves to the shown object |
+| F4 | Lists: `release ls` (an Installation using a Release only through a Revision is marked `(revision)`), `revision ls` (`#`, CHANGES `first`/`changed …`, STATUS), `operation ls` | as in the contract; `release ls --after N` and `revision ls --after N` page |
+| F5 | One look at the backend: three Installations of the single template on different host ports (each copy's settings), all deployed, one then stopped with `vsd stop` (it takes about a second: the template ends on SIGTERM); `installation ls` | STATE `running` and `stopped` as observed; WANTED `started`/`stopped`; for each deployed one, `autostart` in `installation show` equals `systemctl --user is-enabled` of its target in the guest; health and start time match `podman ps`; the facts of D26 come from `podman container inspect` and systemd: the newest health check passed, memory and tasks are set |
+| F6 | Observed state: deploy a two-service template (web-postgres), stop the service that depends on the other in the guest as the runtime account (`systemctl --user stop vsdeploy-…-api.service`; stopping `db` stops `api` too through `Requires=`); `installation ls` and `show` | `degraded 1/2` in the list; `show` names the stopped service in `state`; WANTED stays `started` |
+| F7 | Operations from the server: an operation sent from another machine; on this machine inside the Project `operation show PREFIX` and `operation ls`; `operation cancel` of a publish another machine sent; outside the Project `operation show` of this machine's ticket | found on the server, `sent from elsewhere`, `SENT FROM elsewhere`; the cancel is recorded; the ticket alone works outside the Project |
+| F8 | Tickets: a file that is not a ticket put into this machine's tickets directory; `operation ls` and `operation ls --local` | both list the others and name the file on stderr |
+| F9 | Unpushed changes: change a config file of the copy, `vsd deploy -i NAME`; change the settings file; `deploy --allow-unpushed`; `deploy --revision ID --allow-downgrade`; then push and deploy | the first two exit 1 with `unpushed_changes` naming `FILE` and `the settings`; `--allow-unpushed` and `--revision` deploy; after the push the deploy runs |
+| F10 | Errors: a Prepare refused for a taken host port; `project check` with `version` removed; a manifest with `name = 1`; a selected `deploy/token.pem` | `Error [operation_failed]: prepare of NAME on TARGET failed` (with `while PHASE` only when a phase had started) and `reason` naming the port and the Installation that holds it, `operation`, `log`; `missing project.version`; `deploy/project.toml:LINE:COLUMN: project.name:`; the file and the rule named |
+| F11 | Durations: `timeout = "1m30s"` in a build and `timeout = "1m"` in `[prepare]` publish; `timeout = 900` | the first publishes; the integer is refused at `deploy/project.toml:LINE:COLUMN:` with `expected a duration such as "30s", "2m", "1h" or "1m30s"` |
+| F12 | Prune: `release prune --keep 1 --dry-run`; the same without a terminal and without `--yes` | one line per entry; the second exits 1 with `not_confirmed` and changes nothing |
+| F13 | The CI recipe of [recipes](guide/recipes.md#scripts-and-ci) on a copy of the Project without `.vsd/`, twice: the scope in `VSD_TARGET` and `VSD_INSTALLATION`, `--yes` on the deploy and the prunes | both runs publish, push with the new Release and deploy; no run creates `.vsd/context.toml` |
+| F14 | A health check that never passes: publish it, deploy; then the working one, push with it and deploy | the first deploy exits 1 with `operation_failed` and `service app (STATE) did not start or become healthy`, the attention is set (`yes, see show`), `show` has `wanted started`; the second deploys and clears it ([when Promote fails](guide/deploying.md#when-promote-fails)) |
+| F15 | An optional config (`required = false`, in `configs` and `env_file`) on a copy of the single template: an Installation whose copy leaves it out is pushed and deployed; then the file is pushed and deployed | the first deploy succeeds and the container has neither the file nor its variable; after the push the deploy replaces the service, which has both |
+| F16 | `vsd logs -i NAME --follow` started, then a request with a unique path to the Installation's port in the guest, then SIGINT | the request's line (the single template logs every request) is printed while it follows |
+| F17 | `vsd doctor` on the suite's Target, as text and JSON; `vsd doctor -t vm-sudo/absent` | every fact (`server`, `linger`, `user manager`, `podman`, `journal`, `store`, `free space`) `ok`; for the absent Store exit 1, `problem  store  Store absent does not exist`, `Error [host_problems]` on standard error |
+
+## Which stages a change needs
+
+`make vm-features` runs every check; the IDs say which of them a change
+concerns and so which to read first.
+
+| Changed | Stages |
+| --- | --- |
+| documentation only | none |
+| `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12 |
+| `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, F9, F13 |
+| `vsdeploy-workspace`: tickets, operations | 1, F7, F8 |
+| `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles, install, doctor | 1, 2a, F17 |
+| `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
+| `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
+| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, F14 |
+| `vsdeploy-backend-podman-quadlet` | 1, 2a, 2b, F5, F6, F14, F15, F16 |
+| `examples/` | 1, 2b |
+| a release | `make verify` |
+
+## Release qualification
+
+Run these checks on a clean candidate commit. Record its SHA, binary versions,
+archive SHA-256 and VM report paths in the handoff. Recheck the release commit
+if review or the final version changes it. Use fresh guest credentials and the
+runner's machine-ID and hostname checks for every lifecycle test.
+[Build and VM commands](development.md)
+
+1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F17). Inspect the
+   reports for all five templates, update and rollback, refusal of a bad
+   Check, volume ownership, interrupted publishes, Store restore, live logs
+   and doctor. Also run `make advisories` with the current advisory database.
+2. Run `make archive`. Verify the generated `.sha256` file with `sha256sum -c`
+   from the archive's directory. Build the same commit again and compare the
+   digest. Extract into an empty directory, run its `install.sh PREFIX` into a
+   temporary prefix and invoke both installed binaries. Verify their matching
+   versions, static linkage and architecture. Generate completions with that
+   `vsd`. Load each in its shell and complete a subcommand and an option.
+   Include `bash -n`, `zsh -n` and `fish --no-execute`. The offline Rust
+   tests exercise bash and inspect the generated zsh and fish text.
+3. Give a fresh operator a new application, two environments in a disposable
+   VM, the candidate binaries, README, public guide and CLI help. The operator
+   works independently of the implementer and the product source. Exercise
+   install, first deploy, a declined wrong-environment action, an update, a
+   failed Check, failed readiness and rollback, a second operator's stale push,
+   and backup/restore. Inspect the actual endpoints and persisted test rows.
+   Exercise `server upgrade` with compatible Store formats and the documented
+   administrator steps while an application runs, for example from a
+   same-schema development build to the candidate. Compare runtime identity,
+   data, history and private unpushed edits before and after. Record the two
+   binary versions used. This tests binary replacement within the current
+   format. Compare the README, guide and examples with the commands that worked.
+4. Prepare a small synthetic fixture for future migration tests. In
+   `fixtures/compatibility/`, supply a setup recipe and expected results that
+   can be checked using the public CLI. Include multiple Releases and Revisions
+   in the Store, successful and unsuccessful operations, and a negative Check.
+   Include the local copy with an unpushed edit, context, tickets, manifest,
+   Remote profile and representative CLI JSON. Recreate a running Installation
+   in the guest with a known row in an owned volume. Keep its application dump separate from the
+   Store backup. Restore and verify both against the expected identities,
+   references and data. At release, keep the compact fixture bytes from the
+   final binaries as versioned test inputs under `fixtures/compatibility/0.8.0/`
+   with their SHA-256, producing commit and format versions. A later fixture
+   commit can point back to the immutable release tag. Use synthetic values.
+   Keep credentials, VM disks and run logs out of the fixtures.
+   Rehearse setup and restore, and capture the bytes, with
+   `make vm-compatibility` on a fresh clone.
+   The [recipe and expected results](../fixtures/compatibility/) describe the
+   assertions and the run report.
+
+Record any failed gate with its command, expected and observed result.
+
+## Report
+
+A run reports, per stage and per check: passed or failed, the duration, and
+for a failure the command, the expected and the actual result, the error
+document and the evidence the suites collect (operation log tails, units,
+containers, images) or the runner gathered. It ends with the time of the
+whole run, problems of the run itself (environment, flaky steps, missing
+tools) and the commit it tested.

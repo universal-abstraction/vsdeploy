@@ -1,0 +1,806 @@
+//! Details, prunes, local and setup commands in `text` and `wide`
+//! (docs/contracts/cli-output.md, "Details", "Prune", "Local commands").
+use super::{
+    Style,
+    operations::{count, release_name, revision_name},
+    table::{Column, NONE, table, text, time, wide},
+};
+use crate::commands::config::{ConfigEditView, SettingsEditView};
+use crate::error::Result;
+use vsdeploy_domain::{
+    manifest::{OnChange, Storage},
+    resource::ResourceState,
+    status::{Health, LastExit, RunState},
+};
+use vsdeploy_project::{
+    ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
+};
+use vsdeploy_protocol::{
+    InstallationDetail, ReleaseDetail, ReleaseUseKind, ResourceView, RevisionEntry, RuntimeView,
+    ServiceView,
+};
+use vsdeploy_workspace::{
+    bootstrap::{Installation, StoreAnswer},
+    config::{ConfigInitView, ConfigPullView},
+    pruning::{Described, Held, Pruned},
+};
+
+/// A header line, then "key  value" lines, aligned.
+pub(super) fn fields(header: String, rows: &[(&str, String)]) -> String {
+    let width = rows.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
+    let mut lines = vec![header];
+    lines.extend(
+        rows.iter()
+            .map(|(key, value)| format!("  {key:<width$}  {value}")),
+    );
+    lines.join("\n")
+}
+
+/// Sections apart by an empty line; empty sections are left out.
+fn sections(parts: Vec<String>) -> String {
+    let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join("\n\n")
+}
+
+fn joined<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
+    let names: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
+    if names.is_empty() {
+        NONE.to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn or_none<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
+    value.map_or_else(|| NONE.to_owned(), show)
+}
+
+/// "by 3f9c2a1b, 2 hours ago".
+fn made(by: impl std::fmt::Display, at: vsdeploy_domain::Timestamp, style: &Style<'_>) -> String {
+    format!("{} by {}", time(at, style), style.id(by))
+}
+
+pub(super) fn release(release: &ReleaseDetail, style: &Style<'_>) -> Result<String> {
+    let plain = style.without_columns();
+    Ok(sections(vec![
+        release_head(release, style),
+        artifacts(release, &plain)?,
+        declared(release),
+    ]))
+}
+
+fn release_head(release: &ReleaseDetail, style: &Style<'_>) -> String {
+    let summary = &release.summary;
+    let header = format!(
+        "{}  {}{}",
+        release_name(summary.sequence, &summary.version),
+        style.id(summary.id),
+        style.header_target()
+    );
+    let source = match &summary.source {
+        vsdeploy_domain::release::SourceProvenance::Directory => "directory".to_owned(),
+        vsdeploy_domain::release::SourceProvenance::Git { commit } => format!("git {commit}"),
+    };
+    let uses = summary.used_by.iter().map(|used| match used.how {
+        ReleaseUseKind::Active => format!("{} (active)", used.name),
+        ReleaseUseKind::Prepared => format!("{} (prepared)", used.name),
+        ReleaseUseKind::Revision => format!("{} (revision)", used.name),
+    });
+    fields(
+        header,
+        &[
+            (
+                "published",
+                made(summary.created_by, summary.created_at, style),
+            ),
+            ("source", source),
+            ("package", summary.package.to_string()),
+            ("in use", joined(uses)),
+            (
+                "last run",
+                or_none(summary.last_started_at, |at| time(at, style)),
+            ),
+        ],
+    )
+}
+
+type ArtifactRow<'a> = (
+    &'a vsdeploy_domain::LogicalName,
+    &'a vsdeploy_protocol::ArtifactView,
+);
+
+fn artifacts(release: &ReleaseDetail, style: &Style<'_>) -> Result<String> {
+    let rows: Vec<ArtifactRow<'_>> = release.artifacts.iter().collect();
+    let columns: &[Column<ArtifactRow<'_>>] = &[
+        text("ARTIFACT", |row, _| row.0.to_string()),
+        text("FROM", |row, _| {
+            row.1.pulled.as_ref().map_or_else(
+                || "built".to_owned(),
+                |reference| format!("pulled {reference}"),
+            )
+        }),
+        text("MADE BY", |row, style| style.id(row.1.made_by)),
+        wide("IMAGE", |row, _| row.1.image.to_string()),
+        wide("CONTENT", |row, _| row.1.content.to_string()),
+    ];
+    table(&rows, columns, style)
+}
+
+fn declared(release: &ReleaseDetail) -> String {
+    let services = release
+        .services
+        .iter()
+        .map(|(name, on)| format!("{name} ({})", on_change(*on)));
+    let configs = release.configs.iter().map(|(name, config)| {
+        if config.required {
+            name.to_string()
+        } else {
+            format!("{name} (optional)")
+        }
+    });
+    let resources = release
+        .resources
+        .iter()
+        .map(|(name, storage)| format!("{name} ({})", self::storage(storage)));
+    fields(
+        "Declares".to_owned(),
+        &[
+            ("services", joined(services)),
+            ("configs", joined(configs)),
+            ("resources", joined(resources)),
+        ],
+    )
+}
+
+fn on_change(on: OnChange) -> &'static str {
+    match on {
+        OnChange::Restart => "restart",
+        OnChange::Confirm => "confirm",
+    }
+}
+
+fn storage(storage: &Storage) -> &'static str {
+    match storage {
+        Storage::Volume => "volume",
+    }
+}
+
+pub(super) fn installation(detail: &InstallationDetail, style: &Style<'_>) -> Result<String> {
+    let plain = style.without_columns();
+    Ok(sections(vec![
+        installation_head(detail, style),
+        detail
+            .runtime
+            .as_ref()
+            .map_or(Ok(String::new()), |runtime| runtime_table(runtime, &plain))?,
+        resources(detail, &plain)?,
+    ]))
+}
+
+/// "Revision #3 · Release 5 (1.0.1)", or `-` when nothing is active.
+fn running(summary: &vsdeploy_protocol::InstallationSummary, style: &Style<'_>) -> String {
+    or_none(summary.active.as_ref(), |active| {
+        format!(
+            "{} · {}",
+            revision_name(active.revision_number, active.selection.revision(), style),
+            release_name(active.release_sequence, &active.release_version)
+        )
+    })
+}
+
+fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
+    let summary = &detail.summary;
+    let header = format!(
+        "Installation {}  {}{}",
+        summary.name,
+        style.id(summary.id),
+        style.header_target()
+    );
+    let wanted = super::lists::wanted(summary);
+    let mut rows = vec![
+        ("active", running(summary, style)),
+        (
+            "state",
+            detail
+                .runtime
+                .as_ref()
+                .map_or_else(|| "not observed".to_owned(), state_line),
+        ),
+        (
+            "wanted",
+            summary.since.map_or_else(
+                || wanted.to_owned(),
+                |since| format!("{wanted} {}", time(since, style)),
+            ),
+        ),
+    ];
+    if let Some(selection) = summary.prepared {
+        rows.push(("prepared", format!("Plan {}", style.id(selection.plan()))));
+    }
+    if let Some(revision) = &detail.latest_revision {
+        rows.push(("latest", revision_name(revision.number, revision.id, style)));
+    }
+    if let Some(attention) = &summary.attention {
+        let reason = format!(
+            "{} ({})",
+            attention.reason(),
+            style.id(attention.operation())
+        );
+        rows.push(("attention", reason));
+    }
+    if let Some(RuntimeView::Observed { autostart, .. }) = &detail.runtime {
+        rows.push((
+            "autostart",
+            if *autostart { "yes" } else { "no" }.to_owned(),
+        ));
+    }
+    if let Some(at) = summary.created_at {
+        rows.push(("created", made(detail.created_by, at, style)));
+    }
+    fields(header, &rows)
+}
+
+/// The observed state, with the services that do not run, or why it could
+/// not be observed.
+fn state_line(runtime: &RuntimeView) -> String {
+    let state = super::lists::observed(runtime);
+    match runtime {
+        RuntimeView::Unavailable { reason } => format!("{state}: {reason}"),
+        RuntimeView::Observed { services, .. } => {
+            let down: Vec<String> = services
+                .iter()
+                .filter(|(_, service)| service.state != RunState::Running)
+                .map(|(name, service)| format!("{name} {}", run_state(service.state)))
+                .collect();
+            if down.is_empty() || down.len() == services.len() {
+                state
+            } else {
+                format!("{state}: {}", down.join(", "))
+            }
+        }
+        RuntimeView::NothingActive => state,
+    }
+}
+
+/// The services of `installation show`, for a test of their forms.
+#[cfg(test)]
+pub(super) fn runtime_text(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
+    runtime_table(runtime, style)
+}
+
+fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
+    let services = match runtime {
+        RuntimeView::NothingActive => return Ok("Nothing runs yet.".to_owned()),
+        RuntimeView::Unavailable { reason } => {
+            return Ok(format!("The runtime could not be observed: {reason}"));
+        }
+        RuntimeView::Observed { services, .. } => services,
+    };
+    let rows: Vec<_> = services.iter().collect();
+    let columns: &[Column<(&vsdeploy_domain::LogicalName, &ServiceView)>] = &[
+        text("SERVICE", |row, _| row.0.to_string()),
+        text("STATE", |row, _| run_state(row.1.state).to_owned()),
+        text("HEALTH", |row, _| {
+            or_none(row.1.facts.health, |health| health_word(health).to_owned())
+        }),
+        text("RESTARTS", |row, _| {
+            or_none(row.1.facts.restarts, |count| count.to_string())
+        }),
+        text("STARTED", |row, style| {
+            or_none(row.1.facts.started_at, |at| time(at, style))
+        }),
+        text("PORTS", |row, _| {
+            joined(
+                row.1
+                    .ports
+                    .iter()
+                    .map(|port| format!("{}->{}", port.binding, port.port)),
+            )
+        }),
+        wide("CURRENT", |row, _| {
+            or_none(row.1.current, |current| {
+                if current { "yes" } else { "no" }.to_owned()
+            })
+        }),
+        wide("ON CHANGE", |row, _| on_change(row.1.on_change).to_owned()),
+        wide("MEMORY", |row, _| {
+            or_none(row.1.facts.memory_bytes, |bytes| {
+                format!("{} MiB", bytes.div_ceil(1024 * 1024))
+            })
+        }),
+        wide("TASKS", |row, _| {
+            or_none(row.1.facts.tasks, |tasks| tasks.to_string())
+        }),
+        wide("LAST EXIT", |row, _| {
+            or_none(row.1.facts.last_exit, exit_words)
+        }),
+    ];
+    let notes = service_notes(services);
+    let table = table(&rows, columns, style)?;
+    Ok(if notes.is_empty() {
+        table
+    } else {
+        format!("{table}\n{}", notes.join("\n"))
+    })
+}
+
+/// How a run ended, in a few words.
+fn exit_words(exit: LastExit) -> String {
+    match exit {
+        LastExit::Exited { code } => format!("exited {code}"),
+        LastExit::OutOfMemory => "out of memory".to_owned(),
+        LastExit::Killed => "killed".to_owned(),
+        LastExit::TimedOut => "timed out".to_owned(),
+    }
+}
+
+/// A line under the services for what went wrong with one (D26): a health
+/// check that does not pass, with what it printed, and a last run that
+/// ended badly.
+fn service_notes(
+    services: &std::collections::BTreeMap<vsdeploy_domain::LogicalName, ServiceView>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (name, service) in services {
+        let facts = &service.facts;
+        if let Some(check) = facts.last_check.as_ref().filter(|check| !check.passed()) {
+            let streak = facts
+                .failing_streak
+                .filter(|streak| *streak > 1)
+                .map_or_else(String::new, |streak| format!(", {streak} in a row"));
+            let output = if check.output.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", check.output)
+            };
+            notes.push(format!(
+                "{name}: the health check failed (exit {}{streak}){output}",
+                check.exit_code
+            ));
+        }
+        if let Some(exit) = facts.last_exit {
+            notes.push(format!(
+                "{name}: its last run {}",
+                match exit {
+                    LastExit::Exited { code } => format!("exited with {code}"),
+                    LastExit::OutOfMemory => "was killed for its memory limit".to_owned(),
+                    LastExit::Killed => "was killed by a signal".to_owned(),
+                    LastExit::TimedOut => "timed out".to_owned(),
+                }
+            ));
+        }
+    }
+    notes
+}
+
+fn run_state(state: RunState) -> &'static str {
+    match state {
+        RunState::Running => "running",
+        RunState::Starting => "starting",
+        RunState::Stopping => "stopping",
+        RunState::Stopped => "stopped",
+        RunState::Failed => "failed",
+        RunState::Absent => "absent",
+        RunState::Unknown => "unknown",
+    }
+}
+
+fn health_word(health: Health) -> &'static str {
+    match health {
+        Health::Healthy => "healthy",
+        Health::Unhealthy => "unhealthy",
+        Health::Starting => "starting",
+    }
+}
+
+fn resources(detail: &InstallationDetail, style: &Style<'_>) -> Result<String> {
+    if detail.resources.is_empty() {
+        return Ok(String::new());
+    }
+    let rows: Vec<_> = detail.resources.iter().collect();
+    let columns: &[Column<(&vsdeploy_domain::LogicalName, &ResourceView)>] = &[
+        text("RESOURCE", |row, _| row.0.to_string()),
+        text("STORAGE", |row, _| storage(&row.1.storage).to_owned()),
+        text("STATE", |row, _| match &row.1.state {
+            ResourceState::Reserved => "reserved".to_owned(),
+            ResourceState::Creating { .. } => "creating".to_owned(),
+            ResourceState::Created { native } => format!("created ({native})"),
+        }),
+    ];
+    table(&rows, columns, style)
+}
+
+pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
+    let revision = &entry.revision;
+    let header = format!(
+        "Revision {}  {}{}",
+        revision.number,
+        style.id(revision.id),
+        style.header_target()
+    );
+    let marks = [
+        (entry.active, "active"),
+        (entry.prepared, "prepared"),
+        (entry.latest, "latest"),
+        (entry.has_run, "ran"),
+    ]
+    .into_iter()
+    .filter_map(|(set, mark)| set.then_some(mark));
+    let changes = or_none(entry.changes.as_ref(), |changes| {
+        let mut parts = vec![format!("against {}", style.id(changes.base))];
+        for (verb, names) in [
+            ("added", &changes.added),
+            ("changed", &changes.changed),
+            ("removed", &changes.removed),
+        ] {
+            if !names.is_empty() {
+                parts.push(format!("{verb} {}", joined(names)));
+            }
+        }
+        if changes.release_changed {
+            parts.push("another Release".to_owned());
+        }
+        if changes.settings_changed {
+            parts.push("settings changed".to_owned());
+        }
+        parts.join(", ")
+    });
+    let ports = revision
+        .settings
+        .ports()
+        .iter()
+        .flat_map(|(service, ports)| {
+            ports
+                .iter()
+                .map(move |(port, binding)| format!("{service}.{port} on {binding}"))
+        });
+    fields(
+        header,
+        &[
+            (
+                "release",
+                release_name(entry.release_sequence, &entry.release_version),
+            ),
+            (
+                "created",
+                made(revision.created_by, revision.created_at, style),
+            ),
+            ("status", joined(marks)),
+            ("configs", joined(&revision.configs)),
+            ("ports", joined(ports)),
+            ("changes", changes),
+        ],
+    )
+}
+
+pub(super) fn store(answer: &StoreAnswer) -> String {
+    let store = &answer.store;
+    let head = fields(
+        format!("Store {}  {}  on {}", store.name, store.id, answer.target),
+        &[
+            ("backend", store.backend.key().to_owned()),
+            ("schema", store.schema.to_string()),
+        ],
+    );
+    format!(
+        "{head}\n\nThe Remote profile's entry for it:\n\n{}",
+        answer.profile_entry
+    )
+}
+
+pub(super) fn server(installed: &Installation) -> String {
+    let head = fields(
+        format!(
+            "vsd-server {} uploaded to {}",
+            installed.version, installed.uploaded
+        ),
+        &[
+            ("sha256", installed.sha256.to_string()),
+            (
+                "before",
+                or_none(installed.installed_version.as_ref(), ToString::to_string),
+            ),
+        ],
+    );
+    let commands: Vec<String> = installed
+        .commands
+        .iter()
+        .map(|command| format!("  {command}"))
+        .collect();
+    format!(
+        "{head}\n\nAn administrator runs, in this order:\n\n{}",
+        commands.join("\n")
+    )
+}
+
+pub(super) fn pruned<Id: std::fmt::Display + Copy + PartialEq>(
+    pruned: &Pruned<Id>,
+    what: &str,
+    style: &Style<'_>,
+) -> String {
+    let retention = &pruned.retention;
+    let size = |items: usize| u64::try_from(items).unwrap_or(u64::MAX);
+    let kept = count(size(retention.kept.len()), what);
+    let gone = count(size(retention.removed.len()), what);
+    // One line per entry, so a long prune stays readable and greppable.
+    let line = |id: &Id, reason: bool| {
+        let described = pruned.describe(id);
+        let mut parts = vec![style.id(*id)];
+        parts.extend(described.map(short_name));
+        if reason {
+            parts.push(kept_because(described).to_owned());
+        }
+        format!("  {}", parts.join("  "))
+    };
+    let (removed_head, kept_head) = match (retention.removed.is_empty(), pruned.applied) {
+        (true, _) => (None, format!("Nothing to remove; keeps {kept}:")),
+        (false, true) => (
+            Some(format!("Removed {gone}, oldest first:")),
+            format!("Kept {kept}:"),
+        ),
+        (false, false) => (
+            Some(format!("Would remove {gone}, oldest first:")),
+            format!("Keeps {kept}:"),
+        ),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(head) = removed_head {
+        lines.push(head);
+        lines.extend(retention.removed.iter().map(|id| line(id, false)));
+    }
+    if !retention.kept.is_empty() || lines.is_empty() {
+        lines.push(kept_head);
+        lines.extend(retention.kept.iter().map(|id| line(id, true)));
+    }
+    lines.join("\n")
+}
+
+/// Why a prune keeps an entry: what protects it, or the `--keep` count.
+pub(crate) fn kept_because(described: Option<&Described>) -> &'static str {
+    match described.and_then(Described::held) {
+        Some(Held::Active) => "active",
+        Some(Held::Prepared) => "prepared",
+        Some(Held::Used) => "used by a Revision",
+        None => "within --keep",
+    }
+}
+
+/// What a configuration is missing or gets wrong, one line each.
+fn configuration(report: &ConfigurationReport) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("manifest", report.status.to_string())];
+    rows.extend(
+        report
+            .missing
+            .iter()
+            .map(|field| ("missing", field.clone())),
+    );
+    rows.extend(
+        report
+            .diagnostics
+            .iter()
+            .map(|problem| ("problem", problem.clone())),
+    );
+    rows
+}
+
+pub(super) fn initialization(done: &Initialization) -> String {
+    let what = match done.status {
+        InitializationStatus::Initialized => "initialized",
+        InitializationStatus::AlreadyInitialized => "already initialized",
+        InitializationStatus::CompletedPartial => "completed",
+    };
+    let mut rows = vec![("id", done.project_id.to_string())];
+    rows.extend(configuration(&done.configuration));
+    let next = if done.configuration.status == ConfigurationStatus::Configured {
+        "Next: vsd context use REMOTE/STORE, then vsd release publish"
+    } else {
+        "Next: complete deploy/project.toml, then vsd project check"
+    };
+    format!(
+        "{}\n{next}",
+        fields(format!("Project {} {what}", done.name), &rows)
+    )
+}
+
+/// `project files`: one path per line.
+pub(super) fn files(inspection: &Inspection) -> String {
+    let files: Vec<String> = inspection.files.iter().map(ToString::to_string).collect();
+    files.join("\n")
+}
+
+pub(super) fn inspection(inspection: &Inspection) -> String {
+    let mut rows = vec![
+        ("id", inspection.project_id.to_string()),
+        (
+            "version",
+            or_none(inspection.application_version.as_ref(), Clone::clone),
+        ),
+        ("files", inspection.files.len().to_string()),
+        (
+            "revision",
+            or_none(inspection.revision.as_ref(), Clone::clone),
+        ),
+    ];
+    rows.extend(configuration(&inspection.configuration));
+    fields(
+        format!("Project {} is ready to publish", inspection.name),
+        &rows,
+    )
+}
+
+pub(super) fn config_init(view: &ConfigInitView, style: &Style<'_>) -> String {
+    format!(
+        "{}\nNext: vsd config edit; vsd config edit --settings to publish a port; then vsd config push",
+        fields(
+            format!("Configuration copy at {}", view.directory.display()),
+            &[
+                ("release", style.id(view.release)),
+                ("written", joined(&view.written)),
+                ("kept", joined(&view.kept)),
+            ],
+        )
+    )
+}
+
+pub(super) fn config_pull(view: &ConfigPullView, style: &Style<'_>) -> String {
+    fields(
+        format!(
+            "Revision {} pulled into {}",
+            style.id(view.revision),
+            view.directory.display()
+        ),
+        &[
+            ("release", style.id(view.release)),
+            ("files", joined(&view.files)),
+            ("base", format!("Revision {}", view.base)),
+        ],
+    )
+}
+
+/// An edit, and the push that followed it with `--push`.
+fn edited(path: &std::path::Path, differs: Option<bool>, pushed: Option<String>) -> String {
+    let edited = format!(
+        "Edited {}{}",
+        path.display(),
+        if differs == Some(true) {
+            "; it differs from the pushed Revision"
+        } else {
+            ""
+        }
+    );
+    match pushed {
+        Some(line) => format!("{edited}\n{line}"),
+        None => format!("{edited}\nNext: vsd config push"),
+    }
+}
+
+pub(super) fn config_edit(view: &ConfigEditView, push: Option<String>) -> String {
+    edited(&view.path, Some(view.differs_from_pushed), push)
+}
+
+pub(super) fn settings_edit(view: &SettingsEditView, push: Option<String>) -> String {
+    edited(&view.path, None, push)
+}
+
+/// Where an operation got: its state, and its reason or its result.
+fn state_rows(
+    view: &vsdeploy_protocol::OperationView,
+    style: &Style<'_>,
+) -> Vec<(&'static str, String)> {
+    use vsdeploy_domain::operation::OperationState;
+    let phase = |phase: &Option<vsdeploy_domain::operation::Phase>| {
+        phase.map_or(String::new(), |phase| format!(" while {phase}"))
+    };
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+    match &view.state {
+        OperationState::Accepted => rows.push(("state", "accepted, not started yet".to_owned())),
+        OperationState::Running { phase } => rows.push(("state", format!("running: {phase}"))),
+        OperationState::Succeeded { .. } => {
+            rows.push(("state", super::lists::state(&view.state)));
+            rows.push(("result", super::operations::line(view, style)));
+        }
+        OperationState::Failed { phase: at, error } => {
+            rows.push(("state", format!("failed{}", phase(at))));
+            rows.push(("reason", error.to_string()));
+        }
+        OperationState::Interrupted { phase: at } => {
+            rows.push(("state", format!("interrupted{}", phase(at))));
+            rows.push((
+                "reason",
+                "the server stopped while it ran; check what runs".to_owned(),
+            ));
+        }
+        OperationState::Unknown { phase: at } => {
+            rows.push(("state", format!("unknown outcome{}", phase(at))));
+            rows.push((
+                "reason",
+                "an I/O error came while its result was written".to_owned(),
+            ));
+        }
+    }
+    rows
+}
+
+/// `operation show`: what the operation is, where it got and, once it
+/// succeeded, what it did; whether this machine sent it.
+pub(super) fn operation(
+    view: &vsdeploy_protocol::OperationView,
+    target: &vsdeploy_workspace::target::Target,
+    sent_here: bool,
+    style: &Style<'_>,
+) -> String {
+    let header = format!(
+        "Operation {}  {}",
+        style.id(view.operation),
+        vsdeploy_workspace::operations::description(view, target)
+    );
+    let mut rows = state_rows(view, style);
+    rows.push(("accepted", time(view.accepted_at, style)));
+    if let Some(finished) = view.finished_at {
+        let took = super::table::took(view.accepted_at, Some(finished));
+        rows.push((
+            "finished",
+            format!("{}, took {took}", time(finished, style)),
+        ));
+    }
+    if let Some(cancel) = &view.cancel {
+        rows.push((
+            "cancel",
+            format!(
+                "requested by {} {}",
+                style.id(cancel.by),
+                time(cancel.at, style)
+            ),
+        ));
+    }
+    let sent = if sent_here {
+        "here: this machine holds its ticket"
+    } else {
+        "elsewhere: no ticket on this machine"
+    };
+    rows.push(("sent from", sent.to_owned()));
+    rows.push(("server", view.server_version.to_string()));
+    rows.push((
+        "log",
+        format!("vsd operation log {}", style.id(view.operation)),
+    ));
+    fields(header, &rows)
+}
+
+/// "4 (1.0.0)" of a Release, "#3" of a Revision: the number a person knows.
+fn short_name(described: &Described) -> String {
+    match described {
+        Described::Release {
+            sequence, version, ..
+        } => format!("{sequence} ({version})"),
+        Described::Revision { number, .. } => number.to_string(),
+    }
+}
+
+/// One entry of a prune for its confirmation: "Release 4 (1.0.0), published
+/// 3 days ago".
+pub(crate) fn described(described: &Described, style: &Style<'_>) -> String {
+    match described {
+        Described::Release {
+            sequence,
+            version,
+            created_at,
+            ..
+        } => format!(
+            "{}, published {}",
+            release_name(*sequence, version),
+            time(*created_at, style)
+        ),
+        Described::Revision {
+            number,
+            release_sequence,
+            release_version,
+            created_at,
+            ..
+        } => format!(
+            "Revision {number} · {}, created {}",
+            release_name(*release_sequence, release_version),
+            time(*created_at, style)
+        ),
+    }
+}

@@ -1,0 +1,7 @@
+# Every package pinned, dependencies included: a Release is built on the
+# server, and the same Release must build the same image twice.
+pg8000==1.31.6
+scramp==1.5.0
+asn1crypto==1.5.1
+python-dateutil==4.0.0
+tzdata==2026.6

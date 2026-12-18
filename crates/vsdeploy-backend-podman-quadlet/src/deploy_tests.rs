@@ -1,0 +1,1252 @@
+//! The deploy capabilities against a scripted `Work`, without Podman.
+use super::*;
+use std::{collections::BTreeMap, time::Duration};
+use vsdeploy_backend::{Completed, NativeCommand, RunError};
+use vsdeploy_domain::{
+    ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
+    check::{CheckResult, CheckRunOutcome},
+    manifest::ProjectManifest,
+    plan::{DigestParts, PublishedPort, ServicePlan, Strategy},
+    release::ArtifactIdentity,
+    settings::HostBinding,
+};
+
+const MANIFEST: &str = r#"schema = 4
+
+[project]
+name = "shop"
+version = "1.0.0"
+
+[sources]
+include = ["deploy/**"]
+
+[artifacts.web]
+kind = "oci-image"
+build = { pull = "pinned", memory = "512m", cpus = 1 }
+
+[artifacts.postgres]
+kind = "oci-image"
+build = { pull = "pinned", memory = "512m", cpus = 1, file = "deploy/postgres.Containerfile" }
+
+[configs."web.env"]
+example = "deploy/web.env.example"
+
+[resources.pgdata]
+storage = { type = "volume" }
+
+[services.db]
+on_change = "confirm"
+artifact = "postgres"
+user = "999:999"
+volumes = { pgdata = "/var/lib/postgresql/data" }
+tmpfs = { "/var/run/postgresql" = "16m" }
+limits = { memory = "256m" }
+healthcheck = { test = ["pg_isready", "-U", "shop"] }
+
+[services.web]
+artifact = "web"
+command = ["gunicorn", "--bind", "0.0.0.0:8000"]
+env_file = ["web.env"]
+configs = { "web.env" = "/etc/shop/web.env" }
+ports = { http = 8000 }
+depends_on = ["db"]
+limits = { memory = "128m", cpus = 0.5 }
+
+[[checks]]
+service = "web"
+command = ["python", "-m", "shop.check"]
+"#;
+
+/// A `Work` that answers each command with a function of its words.
+struct Script<F> {
+    answer: F,
+    commands: Vec<String>,
+    notes: Vec<String>,
+}
+impl<F: FnMut(&str) -> Result<Completed, RunError>> Script<F> {
+    fn new(answer: F) -> Self {
+        Self {
+            answer,
+            commands: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+impl<F: FnMut(&str) -> Result<Completed, RunError>> Work for Script<F> {
+    fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError> {
+        let mut line = std::iter::once(command.program())
+            .chain(command.arguments().iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        // The capture that keeps the first bytes, which few commands ask
+        // for, is part of what a test sees.
+        if command.capture() == vsdeploy_backend::Capture::Head {
+            line.push_str(" [head]");
+        }
+        self.commands.push(line.clone());
+        (self.answer)(&line)
+    }
+    fn note(&mut self, line: &str) {
+        self.notes.push(line.to_owned());
+    }
+    fn wait(&mut self, _: Duration) -> Result<(), RunError> {
+        Ok(())
+    }
+}
+
+#[allow(clippy::unnecessary_wraps, reason = "an answer of the scripted Work")]
+fn ok(output: &str) -> Result<Completed, RunError> {
+    Ok(Completed::new(Some(0), output.as_bytes().to_vec()))
+}
+
+#[allow(clippy::unnecessary_wraps, reason = "an answer of the scripted Work")]
+fn exit(code: i32) -> Result<Completed, RunError> {
+    Ok(Completed::new(Some(code), Vec::new()))
+}
+
+const IMAGE: &str = r#"[{"RootFS":{"Layers":["sha256:1"]},"Config":{"User":"1000:1000"}}]"#;
+const POSTGRES: &str = r#"[{"RootFS":{"Layers":["sha256:2"]},"Config":{"User":"postgres","Volumes":{"/var/lib/postgresql/data":{}}}}]"#;
+
+fn postgres_id() -> Digest {
+    Digest::of(b"pg")
+}
+
+/// Answers of a healthy host: Podman 5.4, one image, the generator agrees.
+fn host(line: &str) -> Result<Completed, RunError> {
+    if line.starts_with("podman version") {
+        return ok("5.4.2\n");
+    }
+    if line.starts_with("podman image inspect") {
+        let postgres = line.ends_with(&postgres_id().to_string());
+        return ok(if postgres { POSTGRES } else { IMAGE });
+    }
+    ok("")
+}
+
+struct Fixture {
+    runtime: PodmanRuntime,
+    definition: ProjectDefinition,
+    artifacts: BTreeMap<LogicalName, ArtifactIdentity>,
+    configs: BTreeMap<ConfigName, Digest>,
+    volumes: BTreeMap<LogicalName, ResourceId>,
+    published: Vec<PublishedPort>,
+    installation: InstallationId,
+    scratch: tempfile::TempDir,
+    home: tempfile::TempDir,
+}
+impl Fixture {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let account = RuntimeAccount {
+            name: "vsd".into(),
+            uid: 1001,
+            home: home.path().to_path_buf(),
+        };
+        let name = |text: &str| LogicalName::new(text).unwrap();
+        Self {
+            runtime: PodmanRuntime::new(&account, StoreId::generate()),
+            definition: ProjectManifest::parse(MANIFEST.as_bytes())
+                .unwrap()
+                .into_definition()
+                .unwrap(),
+            artifacts: [
+                (
+                    name("web"),
+                    ArtifactIdentity::new(Digest::of(b"image"), Digest::of(b"web")),
+                ),
+                (
+                    name("postgres"),
+                    ArtifactIdentity::new(postgres_id(), Digest::of(b"postgres")),
+                ),
+            ]
+            .into(),
+            configs: [(ConfigName::new("web.env").unwrap(), Digest::of(b"keyed"))].into(),
+            volumes: [(name("pgdata"), ResourceId::generate())].into(),
+            published: vec![PublishedPort {
+                service: name("web"),
+                port: name("http"),
+                container_port: 8000,
+                binding: "127.0.0.1:8080".parse::<HostBinding>().unwrap(),
+            }],
+            installation: InstallationId::generate(),
+            scratch: tempfile::tempdir().unwrap(),
+            home,
+        }
+    }
+    fn input(&self) -> PlanInput<'_> {
+        PlanInput {
+            installation: self.installation,
+            instance: InstanceIndex::FIRST,
+            definition: &self.definition,
+            artifacts: &self.artifacts,
+            configs: &self.configs,
+            volumes: &self.volumes,
+            published: &self.published,
+            scratch: self.scratch.path(),
+        }
+    }
+    fn render(&self) -> Rendered {
+        let mut work = Script::new(host);
+        self.runtime.render(&self.input(), &mut work).unwrap()
+    }
+    /// The Plan of a first deploy: every service is new and starts.
+    fn plan(&self, rendered: Rendered) -> Plan {
+        use vsdeploy_domain::effect::{Action, Cause, Difference, ServiceEffect};
+        let services: vsdeploy_domain::plan::Services = rendered
+            .services
+            .iter()
+            .map(|(name, parts)| {
+                let service = &self.definition.sections().services()[name];
+                (name.clone(), ServicePlan::new(service, *parts))
+            })
+            .collect();
+        let started = ServiceEffect {
+            action: Action::Start,
+            cause: Cause::Difference(Difference::New),
+        };
+        let record = vsdeploy_domain::plan::PlanRecord {
+            id: vsdeploy_domain::PlanId::generate(),
+            prepared_against: None,
+            installation_id: self.installation,
+            revision_id: RevisionId::generate(),
+            strategy: Strategy::replace(std::collections::BTreeSet::new()),
+            instance: InstanceIndex::FIRST,
+            effects: services
+                .keys()
+                .map(|name| (name.clone(), started))
+                .collect(),
+            services,
+            published: self.published.clone(),
+            backend: rendered.backend,
+            created_at: Timestamp::from_unix_millis(1),
+            created_by: OperationId::generate(),
+        };
+        Plan::restore(record).unwrap()
+    }
+}
+
+fn unit(rendered: &Rendered, service: &str) -> String {
+    let plan: crate::render::NativePlan = serde_json::from_str(rendered.backend.as_str()).unwrap();
+    plan.units
+        .into_iter()
+        .find(|(file, _)| file.ends_with(&format!("-{service}.container")))
+        .unwrap()
+        .1
+}
+
+#[test]
+fn a_plan_renders_complete_quadlet_units_from_the_typed_services() {
+    let fixture = Fixture::new();
+    let rendered = fixture.render();
+    let web = unit(&rendered, "web");
+    for line in [
+        "Pull=never",
+        "NetworkAlias=web",
+        "Exec=\"gunicorn\" \"--bind\" \"0.0.0.0:8000\"",
+        "PublishPort=127.0.0.1:8080:8000/tcp",
+        "ReadOnly=true",
+        "DropCapability=ALL",
+        "NoNewPrivileges=true",
+        "PodmanArgs=--memory=128m",
+        "CPUQuota=50%",
+        "UserNS=keep-id:uid=1000,gid=1000",
+        ":/etc/shop/web.env:ro,z",
+        "Restart=on-failure",
+    ] {
+        assert!(web.contains(line), "{line} in\n{web}");
+    }
+    assert!(
+        !web.contains("PartOf="),
+        "the core stops services, not the target"
+    );
+    assert!(web.contains("Requires=") && web.contains("-db.service"));
+    let db = unit(&rendered, "db");
+    assert!(db.contains("ExecStartPre=/usr/bin/podman volume exists"));
+    assert!(db.contains("HealthCmd=[\"pg_isready\",\"-U\",\"shop\"]"));
+    assert!(db.contains("Notify=healthy") && db.contains("HealthOnFailure=kill"));
+    assert!(!db.contains("Exec="));
+}
+
+#[test]
+fn digest_parts_change_only_with_what_they_cover() {
+    let mut fixture = Fixture::new();
+    let first = fixture.render().services;
+    assert_eq!(
+        fixture.render().services,
+        first,
+        "rendering is deterministic"
+    );
+    fixture
+        .configs
+        .insert(ConfigName::new("web.env").unwrap(), Digest::of(b"other"));
+    let second = fixture.render().services;
+    let web = LogicalName::new("web").unwrap();
+    let db = LogicalName::new("db").unwrap();
+    let (before, after): (&DigestParts, &DigestParts) = (&first[&web], &second[&web]);
+    assert_eq!(after.differences(before), ["configuration"]);
+    assert_eq!(second[&db], first[&db], "the database sees no web config");
+}
+
+#[test]
+fn a_config_the_revision_leaves_out_is_neither_mounted_nor_read() {
+    let mut fixture = Fixture::new();
+    let with = fixture.render();
+    fixture.configs.clear();
+    let without = fixture.render();
+    let web = unit(&without, "web");
+    assert!(!web.contains("EnvironmentFile="), "{web}");
+    assert!(!web.contains("/etc/shop/web.env"), "{web}");
+    assert!(!web.contains("absent"), "{web}");
+    let plan: crate::render::NativePlan = serde_json::from_str(without.backend.as_str()).unwrap();
+    let check = plan.checks.first().unwrap().arguments.join(" ");
+    assert!(
+        !check.contains("--env-file") && !check.contains("web.env"),
+        "{check}"
+    );
+    let name = LogicalName::new("web").unwrap();
+    assert_ne!(
+        with.services[&name], without.services[&name],
+        "a config left out changes what the service sees"
+    );
+}
+
+#[test]
+fn an_image_volume_without_a_mount_is_refused() {
+    let fixture = Fixture::new();
+    let text = MANIFEST.replace("volumes = { pgdata = \"/var/lib/postgresql/data\" }\n", "");
+    let definition = ProjectManifest::parse(text.as_bytes())
+        .unwrap()
+        .into_definition()
+        .unwrap();
+    let input = PlanInput {
+        definition: &definition,
+        ..fixture.input()
+    };
+    let mut work = Script::new(host);
+    let error = fixture.runtime.render(&input, &mut work).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("VOLUME /var/lib/postgresql/data"),
+        "{error}"
+    );
+}
+
+/// A `VOLUME` of the image counts as covered only by what the unit mounts:
+/// an optional config the Revision leaves out mounts nothing there, so it
+/// is refused as a missing mount is; given, it covers the path.
+#[test]
+fn an_image_volume_covered_only_by_a_config_left_out_is_refused() {
+    let mut fixture = Fixture::new();
+    let text = MANIFEST.replace(
+        "volumes = { pgdata = \"/var/lib/postgresql/data\" }\n",
+        "configs = { \"web.env\" = \"/var/lib/postgresql/data\" }\n",
+    );
+    let definition = ProjectManifest::parse(text.as_bytes())
+        .unwrap()
+        .into_definition()
+        .unwrap();
+    let mut work = Script::new(host);
+    let input = PlanInput {
+        definition: &definition,
+        ..fixture.input()
+    };
+    assert!(fixture.runtime.render(&input, &mut work).is_ok());
+    fixture.configs.clear();
+    let input = PlanInput {
+        definition: &definition,
+        ..fixture.input()
+    };
+    let error = fixture.runtime.render(&input, &mut work).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("VOLUME /var/lib/postgresql/data"),
+        "{error}"
+    );
+}
+
+#[test]
+fn start_never_replaces_the_definition_of_a_running_unit() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut first = Script::new(|_: &str| {
+        ok("ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n")
+    });
+    fixture.runtime.start(&plan, &[], &mut first).unwrap();
+    assert!(first.commands.iter().any(|c| c.contains("daemon-reload")));
+    let started = first.commands.last().unwrap();
+    assert!(started.starts_with("systemctl --user start") && started.contains("-web.service"));
+    // The same Plan again changes no file, so nothing is asked.
+    let mut again = Script::new(|_: &str| ok(""));
+    fixture.runtime.start(&plan, &[], &mut again).unwrap();
+    assert!(!again.commands.iter().any(|c| c.contains("show")));
+    // Another Plan would change the running web unit: refused, nothing started.
+    let mut changed = Fixture::new();
+    changed.installation = fixture.installation;
+    changed.runtime = fixture.runtime.clone();
+    changed.volumes = fixture.volumes.clone();
+    changed
+        .configs
+        .insert(ConfigName::new("web.env").unwrap(), Digest::of(b"new"));
+    let next = changed.plan(changed.render());
+    let mut running = Script::new(|_: &str| ok("ActiveState=active\n"));
+    let error = changed.runtime.start(&next, &[], &mut running).unwrap_err();
+    assert!(error.to_string().contains("stop it first"), "{error}");
+    assert!(!running.commands.iter().any(|c| c.contains(" start ")));
+    drop(fixture.home);
+}
+
+/// The strategy names the services to stop; nothing named runs nothing.
+#[test]
+fn stop_stops_exactly_the_named_services() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=inactive\nResult=success\nExecMainStatus=0\n")
+        } else {
+            ok("")
+        }
+    });
+    let db = [LogicalName::new("db").unwrap()].into();
+    fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    assert_eq!(work.commands.len(), 2, "{:?}", work.commands);
+    assert!(work.commands[0].starts_with("systemctl --user stop "));
+    assert!(work.commands[1].starts_with("systemctl --user show "));
+    assert!(
+        work.commands[0].ends_with("-db.service"),
+        "{:?}",
+        work.commands
+    );
+    let mut idle = Script::new(|_: &str| ok(""));
+    fixture
+        .runtime
+        .stop(&plan, &std::collections::BTreeSet::new(), &mut idle)
+        .unwrap();
+    assert!(idle.commands.is_empty());
+}
+
+/// A service killed after its stop grace period leaves its unit failed;
+/// the stop asked for it, so the mark is cleared and the log says why.
+#[test]
+fn a_service_killed_while_stopping_reads_as_stopped() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=failed\nResult=exit-code\nExecMainStatus=137\n")
+        } else {
+            ok("")
+        }
+    });
+    let db = [LogicalName::new("db").unwrap()].into();
+    fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    assert_eq!(work.commands.len(), 3, "{:?}", work.commands);
+    assert!(work.commands[2].starts_with("systemctl --user reset-failed "));
+    assert!(work.commands[2].ends_with("-db.service"));
+    assert!(
+        work.notes.iter().any(|note| note.contains("status 137")),
+        "{:?}",
+        work.notes
+    );
+}
+
+/// `systemctl show` of two units as systemd 257 answers it: every value named,
+/// an empty line between units.
+const TWO_RUNNING: &str = "ActiveState=active\nNRestarts=0\n\nActiveState=active\nNRestarts=0\n";
+
+/// D22: a Release that changes only the web image references the same
+/// Postgres image as the one before, so the running database's unit is
+/// byte-identical and `start` leaves it alone; another image is a change.
+#[test]
+fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
+    let mut fixture = Fixture::new();
+    let first = fixture.render();
+    let plan = fixture.plan(first.clone());
+    let inactive = "ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n";
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Script::new(|_| ok(inactive)))
+        .unwrap();
+    let web = LogicalName::new("web").unwrap();
+    let new_web = ArtifactIdentity::new(Digest::of(b"new web"), Digest::of(b"new web content"));
+    fixture.artifacts.insert(web, new_web);
+    let next = fixture.render();
+    assert_eq!(unit(&first, "db"), unit(&next, "db"));
+    assert_ne!(unit(&first, "web"), unit(&next, "web"));
+    let next = fixture.plan(next);
+    // The strategy stopped web; only its unit changes, so only it is asked.
+    let mut work = Script::new(|_: &str| ok("ActiveState=inactive\n"));
+    fixture.runtime.start(&next, &[], &mut work).unwrap();
+    let shown: Vec<_> = work
+        .commands
+        .iter()
+        .filter(|c| c.contains(" show "))
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("-web.service") && !shown[0].contains("-db.service"));
+    let postgres = LogicalName::new("postgres").unwrap();
+    let other = ArtifactIdentity::new(Digest::of(b"other postgres"), Digest::of(b"other"));
+    fixture.artifacts.insert(postgres, other);
+    let mut render = Script::new(|line: &str| {
+        host(&line.replace(
+            &Digest::of(b"other postgres").to_string(),
+            &postgres_id().to_string(),
+        ))
+    });
+    let changed = fixture.plan(
+        fixture
+            .runtime
+            .render(&fixture.input(), &mut render)
+            .unwrap(),
+    );
+    let mut running = Script::new(|_: &str| ok("ActiveState=active\n"));
+    let error = fixture
+        .runtime
+        .start(&changed, &[], &mut running)
+        .unwrap_err();
+    assert!(error.to_string().contains("-db.service runs"), "{error}");
+}
+
+#[test]
+fn systemctl_show_is_read_per_unit_and_an_odd_answer_is_logged() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut ready = Script::new(|_: &str| ok(TWO_RUNNING));
+    fixture.runtime.ready(&plan, &mut ready).unwrap();
+    // The shape `--value` gives for two units is not taken for three values.
+    let mut odd = Script::new(|_: &str| ok("active\n\nactive\n"));
+    let error = fixture.runtime.ready(&plan, &mut odd).unwrap_err();
+    assert!(
+        error.to_string().contains("answer of systemctl show"),
+        "{error}"
+    );
+    assert!(
+        odd.notes
+            .iter()
+            .any(|note| note.contains(r#""active\n\nactive\n""#)),
+        "{:?}",
+        odd.notes
+    );
+    drop(fixture.home);
+}
+
+/// Observation reads restarts and autostart from systemd and the start and
+/// health of each container from `podman ps`, for every Plan in two native
+/// commands.
+/// `podman container inspect` of two containers as Podman 5 prints it
+/// (abridged): db healthy with a passing check, web without a check and
+/// killed once for its memory.
+fn inspected_containers(db: &str, web: &str) -> String {
+    format!(
+        r#"[{{"Name":"{db}","State":{{"Status":"running","Running":true,"OOMKilled":false,
+              "ExitCode":0,"StartedAt":"2023-11-14T23:13:20.123456789+01:00",
+              "Health":{{"Status":"healthy","FailingStreak":0,"Log":[
+                {{"Start":"2023-11-14T22:20:00.1Z","End":"2023-11-14T22:20:00.5Z","ExitCode":1,"Output":"not yet"}},
+                {{"Start":"2023-11-14T22:20:10.1Z","End":"2023-11-14T22:20:10.4Z","ExitCode":0,"Output":"accepting connections\n"}}]}}}},
+            "Config":{{"Labels":{{"io.vsdeploy.store":"s"}}}}}},
+           {{"Name":"{web}","State":{{"Status":"running","Running":true,"OOMKilled":true,
+              "ExitCode":0,"StartedAt":"2023-11-14T22:15:00Z"}},"Config":{{"Labels":null}}}}]"#
+    )
+}
+
+/// The answers of a host whose db and web run: `systemctl show` with the
+/// properties observation reads, `podman ps` and `podman container inspect`.
+fn observing_host(fixture: &Fixture) -> impl FnMut(&str) -> Result<Completed, RunError> + use<> {
+    let container = |service: &str| {
+        let name = LogicalName::new(service).unwrap();
+        fixture
+            .runtime
+            .native
+            .container(fixture.installation, InstanceIndex::FIRST, &name)
+    };
+    let (db_name, web_name) = (container("db"), container("web"));
+    let listed = format!(r#"[{{"Names":["{db_name}"]}},{{"Names":["{web_name}"]}}]"#);
+    let inspected = inspected_containers(&db_name, &web_name);
+    let unit = |restarts: u32, result: &str, memory: &str| {
+        format!(
+            "LoadState=loaded\nActiveState=active\nNRestarts={restarts}\nUnitFileState=generated\n\
+             Result={result}\nExecMainStatus=0\nMemoryCurrent={memory}\nCPUUsageNSec=[not set]\n\
+             TasksCurrent=3\n"
+        )
+    };
+    let target = "LoadState=loaded\nActiveState=active\nNRestarts=0\nUnitFileState=enabled\n";
+    let shown = [
+        unit(2, "success", "52428800"),
+        unit(1, "exit-code", "[not set]"),
+        target.to_owned(),
+    ]
+    .join("\n");
+    move |line: &str| {
+        if line.starts_with("podman ps") {
+            assert!(
+                line.contains("--all") && line.contains("--format json"),
+                "{line}"
+            );
+            ok(&listed)
+        } else if line.starts_with("podman container inspect") {
+            ok(&inspected)
+        } else if line.contains(" show ") {
+            ok(&shown)
+        } else {
+            ok("")
+        }
+    }
+}
+
+/// D26: one `systemctl show`, one `podman ps` and one `podman container
+/// inspect` for every Plan, and only structured fields read.
+#[test]
+fn observation_reads_every_plan_in_three_commands_from_structured_sources() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(observing_host(&fixture));
+    let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
+    assert_eq!(work.commands.len(), 3, "{:?}", work.commands);
+    let status = &observed[&plan.id()];
+    let db = &status.services[&LogicalName::new("db").unwrap()].facts;
+    assert_eq!(db.health, Some(vsdeploy_domain::status::Health::Healthy));
+    assert_eq!((db.restarts, db.failing_streak), (Some(2), Some(0)));
+    // 23:13:20.123 at +01:00 is 22:13:20.123 UTC.
+    assert_eq!(
+        db.started_at,
+        Some(Timestamp::from_unix_millis(1_700_000_000_123))
+    );
+    let check = db.last_check.as_ref().unwrap();
+    assert_eq!(
+        (check.exit_code, check.output.as_str()),
+        (0, "accepting connections")
+    );
+    assert_eq!(
+        (db.memory_bytes, db.cpu_nanos, db.tasks),
+        (Some(52_428_800), None, Some(3))
+    );
+    assert_eq!(db.last_exit, None, "a run that ended well");
+    let web = &status.services[&LogicalName::new("web").unwrap()].facts;
+    assert_eq!(
+        (web.health, web.last_check.as_ref(), web.restarts),
+        (None, None, Some(1))
+    );
+    assert_eq!(
+        web.last_exit,
+        Some(vsdeploy_domain::status::LastExit::OutOfMemory)
+    );
+    assert_eq!(web.memory_bytes, None, "[not set] is not 0");
+    assert!(status.autostart);
+    let none = fixture.runtime.observe(&[], &mut work).unwrap();
+    assert!(none.is_empty());
+    assert_eq!(work.commands.len(), 3, "nothing to observe runs nothing");
+    drop(fixture.home);
+}
+
+#[test]
+fn removal_reads_network_labels_as_podman_prints_them() {
+    let fixture = Fixture::new();
+    let store = fixture.runtime.native.store;
+    let installation = fixture.installation;
+    // `podman network inspect` of Podman 5.4: lower-case keys, unlike volumes.
+    let ours = format!(
+        r#"[{{"name":"n","driver":"bridge","labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.installation":"{installation}"}}}}]"#
+    );
+    let mut work = Script::new(|line: &str| {
+        if line.contains("network inspect") {
+            ok(&ours)
+        } else {
+            ok("")
+        }
+    });
+    Lifecycle::remove(&fixture.runtime, installation, &mut work).unwrap();
+    assert!(
+        work.commands
+            .iter()
+            .any(|c| c.starts_with("podman network rm vsdeploy-")),
+        "{:?}",
+        work.commands
+    );
+    // A network of the same name without our labels is left alone.
+    let mut foreign = Script::new(|line: &str| {
+        if line.contains("network inspect") {
+            ok(r#"[{"name":"n","driver":"bridge"}]"#)
+        } else {
+            ok("")
+        }
+    });
+    let error = Lifecycle::remove(&fixture.runtime, installation, &mut foreign).unwrap_err();
+    assert!(error.to_string().contains("not removed"), "{error}");
+    assert!(!foreign.commands.iter().any(|c| c.contains("network rm")));
+    drop(fixture.home);
+}
+
+/// A start that fails names the services that are not active, as the
+/// application's reason, not as a failed native step.
+#[test]
+fn a_failed_start_names_the_services_that_did_not_start() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut started = false;
+    let mut work = Script::new(move |line: &str| {
+        if line.starts_with("systemctl --user start ") {
+            started = true;
+            exit(1)
+        } else if started && line.contains(" show ") {
+            ok("ActiveState=active\n\nActiveState=failed\n")
+        } else if line.contains(" show ") {
+            // Before the start: every unit asked about is inactive.
+            let units = line
+                .split(' ')
+                .filter(|word| word.ends_with(".service"))
+                .count();
+            ok(&"ActiveState=inactive\n\n".repeat(units))
+        } else {
+            ok("")
+        }
+    });
+    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    assert_eq!(
+        error,
+        BackendError::not_ready(
+            "service web (failed) did not start or become healthy; see `vsd logs`"
+        )
+    );
+    drop(fixture.home);
+}
+
+/// a service that does not start or become ready is named with the
+/// last lines of its log, on one line, so the error says why without a
+/// second command; a journal that cannot be read leaves the error as it is.
+#[test]
+fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let native = crate::render::NativePlan::of(&plan).unwrap();
+    let web = &native.services[&LogicalName::new("web").unwrap()];
+    let entry = |micros: u64, message: &str| {
+        serde_json::json!({
+            "__REALTIME_TIMESTAMP": micros.to_string(),
+            "_COMM": "conmon",
+            "_TRANSPORT": "journal",
+            "_SYSTEMD_USER_UNIT": web.unit,
+            "CONTAINER_NAME": web.container,
+            "MESSAGE": format!("{message}\n"),
+        })
+        .to_string()
+    };
+    let journal = [
+        entry(1_000_000, "starting"),
+        entry(
+            2_000_000,
+            "OSError: [Errno 30] Read-only file system: '/var/cache/app'",
+        ),
+    ]
+    .join("\n");
+    let mut started = false;
+    let mut work = Script::new(move |line: &str| {
+        if line.starts_with("systemctl --user start ") {
+            started = true;
+            exit(1)
+        } else if started && line.contains(" show ") {
+            ok("ActiveState=active\n\nActiveState=failed\n")
+        } else if line.contains(" show ") {
+            let units = line
+                .split(' ')
+                .filter(|word| word.ends_with(".service"))
+                .count();
+            ok(&"ActiveState=inactive\n\n".repeat(units))
+        } else if line.starts_with("journalctl") {
+            assert!(line.contains("--lines=3"), "{line}");
+            ok(&journal)
+        } else {
+            ok("")
+        }
+    });
+    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    assert_eq!(
+        error,
+        BackendError::not_ready(
+            "service web (failed) did not start or become healthy; see `vsd logs`; last log \
+             lines: starting | OSError: [Errno 30] Read-only file system: '/var/cache/app'"
+        )
+    );
+    drop(fixture.home);
+}
+
+#[test]
+fn check_outcomes_separate_the_application_from_podman() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let outcome = |answer: Result<Completed, RunError>| {
+        let mut answer = Some(answer);
+        let mut work = Script::new(move |line: &str| {
+            if line.starts_with("podman run") {
+                answer.take().unwrap_or_else(|| ok(""))
+            } else {
+                ok("")
+            }
+        });
+        fixture.runtime.check(&plan, &[], &mut work)
+    };
+    let passed = outcome(ok("")).unwrap();
+    assert!(passed.passed() && !passed.runs().is_empty());
+    let run = |result: CheckResult| result.runs().last().unwrap().clone();
+    let exited = run(outcome(exit(1)).unwrap());
+    assert_eq!(exited.outcome, CheckRunOutcome::Exited { code: 1 });
+    assert_eq!(exited.service, LogicalName::new("web").unwrap());
+    assert!(!exited.command.is_empty(), "the declared command is kept");
+    assert_eq!(
+        run(outcome(exit(127)).unwrap()).outcome,
+        CheckRunOutcome::Exited { code: 127 }
+    );
+    let timed_out = outcome(Err(RunError::TimedOut)).unwrap();
+    assert!(!timed_out.passed());
+    assert_eq!(run(timed_out).outcome, CheckRunOutcome::TimedOut);
+    assert!(matches!(
+        outcome(exit(125)),
+        Err(BackendError::Failed { .. })
+    ));
+    assert_eq!(
+        outcome(Err(RunError::Cancelled)),
+        Err(BackendError::Cancelled)
+    );
+}
+
+#[test]
+fn a_missing_or_foreign_volume_is_refused_and_never_created_empty() {
+    let fixture = Fixture::new();
+    let name = LogicalName::new("pgdata").unwrap();
+    let volume = VolumeRef {
+        resource: fixture.volumes[&name],
+        name: &name,
+        native: None,
+    };
+    let mut missing = Script::new(|line: &str| {
+        if line.contains("volume exists") {
+            exit(1)
+        } else {
+            ok("")
+        }
+    });
+    let error = fixture
+        .runtime
+        .verify(fixture.installation, &[volume], &mut missing)
+        .unwrap_err();
+    assert!(error.to_string().contains("never recreates"), "{error}");
+    let mut foreign = Script::new(|line: &str| {
+        if line.contains("volume inspect") {
+            ok(r#"[{"Labels":{"io.vsdeploy.store":"someone"}}]"#)
+        } else {
+            ok("")
+        }
+    });
+    assert!(
+        fixture
+            .runtime
+            .create(fixture.installation, volume, &mut foreign)
+            .is_err()
+    );
+    assert!(!foreign.commands.iter().any(|c| c.contains("volume create")));
+}
+
+/// The `[Container]` keys of Quadlet in Podman 5.4.2 (`supportedContainerKeys`
+/// of pkg/systemd/quadlet/quadlet.go at v5.4.2), the oldest Podman vsd
+/// accepts; any other key makes the generator refuse the whole unit.
+const QUADLET_5_4_CONTAINER_KEYS: &[&str] = &[
+    "AddCapability",
+    "AddDevice",
+    "AddHost",
+    "Annotation",
+    "AutoUpdate",
+    "CgroupsMode",
+    "ContainerName",
+    "ContainersConfModule",
+    "DNS",
+    "DNSOption",
+    "DNSSearch",
+    "DropCapability",
+    "Entrypoint",
+    "Environment",
+    "EnvironmentFile",
+    "EnvironmentHost",
+    "Exec",
+    "ExposeHostPort",
+    "GIDMap",
+    "GlobalArgs",
+    "Group",
+    "GroupAdd",
+    "HealthCmd",
+    "HealthInterval",
+    "HealthLogDestination",
+    "HealthMaxLogCount",
+    "HealthMaxLogSize",
+    "HealthOnFailure",
+    "HealthRetries",
+    "HealthStartPeriod",
+    "HealthStartupCmd",
+    "HealthStartupInterval",
+    "HealthStartupRetries",
+    "HealthStartupSuccess",
+    "HealthStartupTimeout",
+    "HealthTimeout",
+    "HostName",
+    "IP",
+    "IP6",
+    "Image",
+    "Label",
+    "LogDriver",
+    "LogOpt",
+    "Mask",
+    "Mount",
+    "Network",
+    "NetworkAlias",
+    "NoNewPrivileges",
+    "Notify",
+    "PidsLimit",
+    "Pod",
+    "PodmanArgs",
+    "PublishPort",
+    "Pull",
+    "ReadOnly",
+    "ReadOnlyTmpfs",
+    "RemapGid",
+    "RemapUid",
+    "RemapUidSize",
+    "RemapUsers",
+    "Rootfs",
+    "RunInit",
+    "SeccompProfile",
+    "Secret",
+    "SecurityLabelDisable",
+    "SecurityLabelFileType",
+    "SecurityLabelLevel",
+    "SecurityLabelNested",
+    "SecurityLabelType",
+    "ServiceName",
+    "ShmSize",
+    "StartWithPod",
+    "StopSignal",
+    "StopTimeout",
+    "SubGIDMap",
+    "SubUIDMap",
+    "Sysctl",
+    "Timezone",
+    "Tmpfs",
+    "UIDMap",
+    "Ulimit",
+    "Unmask",
+    "User",
+    "UserNS",
+    "VolatileTmp",
+    "Volume",
+    "WorkingDir",
+];
+/// `supportedNetworkKeys` of the same file.
+const QUADLET_5_4_NETWORK_KEYS: &[&str] = &[
+    "ContainersConfModule",
+    "DNS",
+    "DisableDNS",
+    "Driver",
+    "Gateway",
+    "GlobalArgs",
+    "IPAMDriver",
+    "IPRange",
+    "IPv6",
+    "Internal",
+    "Label",
+    "NetworkName",
+    "Options",
+    "PodmanArgs",
+    "ServiceName",
+    "Subnet",
+];
+
+/// The keys of `group` in a unit's text.
+fn keys_of<'a>(text: &'a str, group: &str) -> Vec<&'a str> {
+    let mut current = "";
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name;
+        } else if current == group
+            && let Some((key, _)) = line.split_once('=')
+        {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+#[test]
+fn every_rendered_quadlet_key_is_known_to_podman_5_4() {
+    let fixture = Fixture::new();
+    let mut definition = MANIFEST.replace(
+        "[[checks]]",
+        "[deployments.podman-quadlet]\nschema = 2\nservices.web.container = { ShmSize = \"64m\", Ulimit = \"nofile=1024:2048\", RunInit = \"true\", Entrypoint = \"/bin/sh\", WorkingDir = \"/app\", StopSignal = \"SIGINT\" }\n\n[[checks]]",
+    );
+    definition = definition.replace(
+        "user = \"999:999\"",
+        "user = \"999:999\"\ncap_add = [\"CHOWN\"]\nenvironment = { A = \"1\" }",
+    );
+    let definition = ProjectManifest::parse(definition.as_bytes())
+        .unwrap()
+        .into_definition()
+        .unwrap();
+    let input = PlanInput {
+        definition: &definition,
+        ..fixture.input()
+    };
+    let mut work = Script::new(host);
+    let rendered = fixture.runtime.render(&input, &mut work).unwrap();
+    let plan: crate::render::NativePlan = serde_json::from_str(rendered.backend.as_str()).unwrap();
+    for (file, text) in &plan.units {
+        let (group, known) = if file.ends_with(".network") {
+            ("Network", QUADLET_5_4_NETWORK_KEYS)
+        } else {
+            ("Container", QUADLET_5_4_CONTAINER_KEYS)
+        };
+        let keys = keys_of(text, group);
+        assert!(!keys.is_empty(), "{file}");
+        for key in keys {
+            assert!(
+                known.contains(&key),
+                "{file}: Quadlet 5.4 has no {group} key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_generator_refusal_names_its_reason() {
+    let fixture = Fixture::new();
+    let mut work = Script::new(|line: &str| {
+        if line.contains("quadlet") {
+            Ok(Completed::new(
+                Some(1),
+                b"---x.service---\n[Unit]\nquadlet-generator[42]: converting \"x.container\": unsupported key 'Memory' in group 'Container' in /q/x.container\n".to_vec(),
+            ))
+        } else {
+            host(line)
+        }
+    });
+    let error = fixture
+        .runtime
+        .render(&fixture.input(), &mut work)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        BackendError::refused(
+            "the Quadlet generator refused the rendered units: converting \"x.container\": \
+             unsupported key 'Memory' in group 'Container' in /q/x.container"
+        )
+    );
+}
+
+#[test]
+fn retained_configuration_files_are_exactly_the_kept_keyed_names() {
+    let fixture = Fixture::new();
+    let directory = fixture.runtime.native.config_dir(fixture.installation);
+    std::fs::create_dir_all(&directory).unwrap();
+    let (kept, stale) = (Digest::of(b"kept"), Digest::of(b"stale"));
+    for name in [kept.to_string(), stale.to_string(), "notes.txt".to_owned()] {
+        std::fs::write(directory.join(name), b"x").unwrap();
+    }
+    let mut work = Script::new(|_: &str| ok(""));
+    Lifecycle::retain_configs(
+        &fixture.runtime,
+        fixture.installation,
+        &[kept].into(),
+        &mut work,
+    )
+    .unwrap();
+    assert!(directory.join(kept.to_string()).exists());
+    assert!(!directory.join(stale.to_string()).exists());
+    assert!(
+        directory.join("notes.txt").exists(),
+        "not a keyed name, not ours"
+    );
+    assert!(work.notes.iter().any(|note| note.contains("removed")));
+    drop(fixture.home);
+}
+
+/// A journald cursor of entry `n`.
+fn journal_cursor(n: u64) -> String {
+    format!("s=ab;i={n:x};b=cd;m=ef;t={n:x};x=12")
+}
+
+/// Entry `n` of the service `web` as `journalctl --output=json` prints it.
+fn journal_entry(plan: &Plan, n: u64) -> String {
+    let native = crate::render::NativePlan::of(plan).unwrap();
+    let web = &native.services[&LogicalName::new("web").unwrap()];
+    serde_json::json!({
+        "__CURSOR": journal_cursor(n),
+        "__REALTIME_TIMESTAMP": (n * 1_000_000).to_string(),
+        "_COMM": "conmon",
+        "_TRANSPORT": "journal",
+        "_SYSTEMD_USER_UNIT": web.unit,
+        "CONTAINER_NAME": web.container,
+        "MESSAGE": format!("line {n}\n"),
+    })
+    .to_string()
+}
+
+/// A log read of the Plan (`--since 10m`, 5 lines) after `after`, whose
+/// first journalctl answers `answer` and any later one entry 9; with every
+/// journalctl command line asked.
+fn read_logs(
+    fixture: &Fixture,
+    plan: &Plan,
+    answer: Result<Completed, RunError>,
+    after: Option<&str>,
+) -> (vsdeploy_backend::LogText, Vec<String>) {
+    let later = journal_entry(plan, 9);
+    read_logs_with(fixture, plan, (answer, ok(&later)), after, None)
+}
+
+/// [`read_logs`] with a `--grep` pattern; `answers` are those of the first
+/// and of the second journalctl.
+fn read_logs_with(
+    fixture: &Fixture,
+    plan: &Plan,
+    answers: (Result<Completed, RunError>, Result<Completed, RunError>),
+    after: Option<&str>,
+    grep: Option<&str>,
+) -> (vsdeploy_backend::LogText, Vec<String>) {
+    use vsdeploy_backend::{LogRequest, Logs};
+    use vsdeploy_domain::logs::{LogCursor, LogFilter, LogPattern, LogTime};
+    let (answer, later) = answers;
+    let mut answer = Some(answer);
+    let mut later = Some(later);
+    let mut asked = Vec::new();
+    let mut work = Script::new(|line: &str| {
+        if line.starts_with("journalctl") {
+            asked.push(line.to_owned());
+            answer
+                .take()
+                .or_else(|| later.take())
+                .unwrap_or_else(|| ok(""))
+        } else {
+            ok("")
+        }
+    });
+    let services = std::collections::BTreeSet::new();
+    let filter = LogFilter {
+        since: Some(LogTime::Ago(600)),
+        grep: grep.map(|pattern| LogPattern::new(pattern).unwrap()),
+        ..LogFilter::default()
+    };
+    let after = after.map(|text| LogCursor::new(text).unwrap());
+    let request = LogRequest {
+        services: &services,
+        lines: 5,
+        filter: &filter,
+        after: after.as_ref(),
+    };
+    let text = fixture.runtime.read(plan, &request, &mut work).unwrap();
+    drop(work);
+    (text, asked)
+}
+
+/// The numbers of the lines a read answered.
+fn line_numbers(text: &vsdeploy_backend::LogText) -> Vec<String> {
+    String::from_utf8(text.text.clone())
+        .unwrap()
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+/// D21: `logs --follow` reads after a cursor. A first read answers the
+/// cursor of its newest line; a read after it starts at that line, which
+/// it drops, and says lines may be missing when the line is gone or the
+/// cursor cannot be used; a cursor of another form never reaches
+/// journalctl.
+#[test]
+fn a_log_read_after_a_cursor_answers_only_what_came_since() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let (entry, cursor) = (|n| journal_entry(&plan, n), journal_cursor);
+    let read = |answer, after: Option<&str>| read_logs(&fixture, &plan, answer, after);
+    // A first read: the newest lines and the cursor of the last one.
+    let (first, asked) = read(ok(&[entry(1), entry(2)].join("\n")), None);
+    assert!(asked[0].contains("--lines=5") && asked[0].contains("--since"));
+    assert_eq!(line_numbers(&first), ["1", "2"]);
+    assert_eq!(first.cursor.as_ref().unwrap().as_str(), cursor(2));
+    assert!(!first.lost);
+    // After it: the line it ended with is not answered again; journalctl
+    // takes `--cursor` without `--since`.
+    let (next, asked) = read(ok(&[entry(2), entry(3)].join("\n")), Some(&cursor(2)));
+    assert!(
+        asked[0].contains(&format!("--cursor={}", cursor(2))),
+        "{asked:?}"
+    );
+    assert!(!asked[0].contains("--lines") && !asked[0].contains("--since"));
+    assert_eq!(line_numbers(&next), ["3"]);
+    assert_eq!(next.cursor.unwrap().as_str(), cursor(3));
+    assert!(!next.lost);
+    // Nothing new: the cursor holds.
+    let (quiet, _) = read(ok(&entry(3)), Some(&cursor(3)));
+    assert!(line_numbers(&quiet).is_empty() && !quiet.lost);
+    assert_eq!(quiet.cursor.unwrap().as_str(), cursor(3));
+    // Its line is gone (rotated): what is left, marked.
+    let (rotated, _) = read(ok(&entry(7)), Some(&cursor(3)));
+    assert_eq!(line_numbers(&rotated), ["7"]);
+    assert!(rotated.lost);
+    // journalctl cannot seek to it: the oldest lines left, marked.
+    let (refused, asked) = read(exit(1), Some(&cursor(4)));
+    assert_eq!(asked.len(), 2, "read again without the cursor: {asked:?}");
+    assert!(asked[1].contains("--lines=+5"), "{asked:?}");
+    assert_eq!(line_numbers(&refused), ["9"]);
+    assert!(refused.lost);
+    // Not a cursor of this backend: never handed to journalctl.
+    let (foreign, asked) = read(ok(&entry(9)), Some("--output=cat"));
+    assert!(
+        asked.iter().all(|line| !line.contains("--cursor")),
+        "{asked:?}"
+    );
+    assert!(foreign.lost);
+}
+
+/// With `--grep`, a bounded first read comes from journalctl newest match
+/// first (systemd v257 walks back from the tail): it is answered oldest
+/// first, with the cursor of the newest match, so a follow after it
+/// answers each later match once. A cursor whose entry was rotated away
+/// starts at the oldest entries left, not at the newest, also when more
+/// are left than the read's line count (D21).
+#[test]
+fn a_grep_read_is_in_order_and_a_rotated_cursor_resumes_at_the_oldest() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let (entry, cursor) = (|n| journal_entry(&plan, n), journal_cursor);
+    let entries = |numbers: &[u64]| {
+        let lines: Vec<String> = numbers.iter().map(|n| entry(*n)).collect();
+        ok(&lines.join("\n"))
+    };
+    let read = |answer, later, after: Option<&str>| {
+        read_logs_with(&fixture, &plan, (answer, later), after, Some("line"))
+    };
+    // The newest five matches, as journalctl prints them: 8, 7, 6, 5, 4.
+    let (first, asked) = read(entries(&[8, 7, 6, 5, 4]), ok(""), None);
+    assert!(asked[0].contains("--lines=5") && asked[0].contains("--grep=line"));
+    // Past the capture limit the first bytes, the newest matches, stay.
+    assert!(asked[0].ends_with(" [head]"), "{asked:?}");
+    assert_eq!(line_numbers(&first), ["4", "5", "6", "7", "8"]);
+    assert_eq!(first.cursor.as_ref().unwrap().as_str(), cursor(8));
+    // Following it: journalctl answers from the cursor's entry on.
+    let (next, asked) = read(entries(&[8, 9, 10]), ok(""), Some(&cursor(8)));
+    assert!(!asked[0].contains("--lines"), "{asked:?}");
+    assert!(!asked[0].ends_with(" [head]"), "in order: the tail stays");
+    assert_eq!(line_numbers(&next), ["9", "10"]);
+    assert_eq!(next.cursor.unwrap().as_str(), cursor(10));
+    // Entry 10 was rotated away; 20 to 40 are left, more than five: the
+    // read resumes at the oldest of them, marked.
+    let mut refused = Completed::new(Some(1), Vec::new());
+    refused.log_tail = "Failed to seek to cursor: Invalid argument\n".to_owned();
+    let (rotated, asked) = read(
+        Ok(refused),
+        entries(&[20, 21, 22, 23, 24]),
+        Some(&cursor(10)),
+    );
+    assert!(asked[1].contains("--lines=+5"), "{asked:?}");
+    assert_eq!(line_numbers(&rotated), ["20", "21", "22", "23", "24"]);
+    assert!(rotated.lost);
+    assert_eq!(rotated.cursor.unwrap().as_str(), cursor(24));
+}

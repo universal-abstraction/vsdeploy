@@ -1,0 +1,32 @@
+//! All local state of `vsd` and the commands that keep it in step with a
+//! server (D33): the user's directories ([`home`]), Remote profiles and
+//! Targets, tickets, the working copy's private `.vsd/` with its
+//! configuration copies and the context journal ([`workdir`]), the user's
+//! settings, and the one path every mutation takes through the session of
+//! `vsdeploy-client` ([`operations`]). A command opens one [`link::Link`]
+//! and works through it. Front ends (the CLI, a later TUI) call this crate
+//! and never submit through the client directly.
+pub mod bootstrap;
+pub mod config;
+pub mod deploy;
+pub mod error;
+pub mod history;
+pub mod home;
+pub mod installations;
+pub mod link;
+pub mod operations;
+pub mod pruning;
+pub mod references;
+pub mod releases;
+pub mod remote;
+pub mod target;
+pub mod ticket;
+pub mod user;
+pub mod workdir;
+
+pub use error::{Result, WorkspaceError};
+pub use vsdeploy_client::VERSION;
+pub use vsdeploy_domain::{ProjectId, StoreId, StoreName};
+
+#[cfg(test)]
+mod testing;

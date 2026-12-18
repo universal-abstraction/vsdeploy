@@ -1,0 +1,12 @@
+{
+  "operation": "3bbef911-03ed-4d40-9646-cda3af6a8c0f",
+  "target": "vm-sudo/main",
+  "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+  "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+  "installation": null,
+  "kind": "ReleasePublish",
+  "request_digest": "a06c7e79fb81fd8851141e22aef1e03eef1aab50b661211735ccfd54a03c9aa7",
+  "created_at": 1796072559371,
+  "attempts": 1,
+  "state": "accepted"
+}

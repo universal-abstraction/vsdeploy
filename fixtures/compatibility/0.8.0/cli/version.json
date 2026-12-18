@@ -1,0 +1,10 @@
+{
+  "schema": 12,
+  "result": {
+    "client_version": "0.8.0",
+    "server": {
+      "target": "vm-sudo/main",
+      "version": "0.8.0"
+    }
+  }
+}

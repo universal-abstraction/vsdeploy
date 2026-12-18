@@ -1,0 +1,56 @@
+{
+  "client_version": "0.8.0",
+  "server_version": "0.8.0",
+  "commit": null,
+  "clean_tree": true,
+  "formats": {
+    "protocol": 30,
+    "store": 11,
+    "cli_json": 12,
+    "manifest": 4
+  },
+  "normalized": {
+    "@RUN@": "the run directory",
+    "files": [
+      "home/config/vsdeploy/remotes/vm-direct.toml",
+      "home/config/vsdeploy/remotes/vm-sudo.toml"
+    ]
+  },
+  "files": {
+    "cli/context-show.json": "7fc6f88b88aa22756430fb731e112772ab28ac161e1c19de9d35e2dcb7dfaa3a",
+    "cli/error-check-failed.json": "778f14f26c80c76f28a00aee44d56a66ecac8b5b542c9b3261be9d7888cdf580",
+    "cli/error-operation-failed.json": "9a0e90eb31e986f90512a109b3cfc6c415df11a93515fe9a4fe7b707dad6f904",
+    "cli/error-unpushed-changes.json": "ff4e3c1288a517ca51bc0a3ef33e6dd765800c97199f5d2a874d1ae94916c5c6",
+    "cli/installation-show.json": "48066d924b24b1041ec95188d88a0dc41d2629c3d733c5a3ae84415be01d29bc",
+    "cli/operation-list-local.json": "7da18fb9fe250d046c548fc68aa1512542dfcdd142cf66af994c0eb7764812bb",
+    "cli/operation-list.json": "cf559c357cc8c69def635c20bc6cd27d80548bf770d47c62d7815aa5e946b5a4",
+    "cli/project-check.json": "6563b70be0c2da084b42d105214a138794190a29937f64fa0052cf2893420a1d",
+    "cli/release-list.json": "0f2eea39b78da664f824d946e94fe4f83e018994eaf1fe852156069177f89823",
+    "cli/revision-list.json": "7888a9ebda2baa643a2c29652d2689956405a462973e90bc31e14e0c3e174116",
+    "cli/store-show.json": "024702ad598415a4187f1ab0b43d6d2833a48562e6e0d2a883cb95fca767a69b",
+    "cli/version.json": "0c8470041ab646bfd3d8a2d9bd3b8ab5bf31647a976abc8014957900ad4174ba",
+    "guest/compatibility-app.sql": "b080507fd5a60d7af382f91f50c3330f3273236a97ab9c18386c889e74e89490",
+    "guest/compatibility-store.tar": "d12f73afac922a1397a1ff630c9eda50cee99ec2bb9bc81aa1f203acdd100cdd",
+    "home/config/vsdeploy/config.toml": "56187647da0e2023aa05a9c5ddf62ace57273d56e54fd45399e36196b6ef45a8",
+    "home/config/vsdeploy/remotes/vm-direct.toml": "81ef76b859e4b27451006ad3c83c9d62ec64949ecc9332591af2b6a23d55d93b",
+    "home/config/vsdeploy/remotes/vm-sudo.toml": "b6f592c71d5f284b96163a8be0b2d6041da6f0f65d9ab1f5014e2adf2afca01b",
+    "home/state/vsdeploy/tickets/0679b0a9-4387-4d15-9c66-67188068ae90.json": "1cc2fab9df6abdefbb315673f5d361cc783ef47a69d99fd9aff5c24d507fd715",
+    "home/state/vsdeploy/tickets/0801f761-0a45-4be6-84e5-7d562793c2e8.json": "fab87d7b389275100d62abf163d26756d4af8d53278a754beb70047fb59fd9be",
+    "home/state/vsdeploy/tickets/1344016d-7881-479f-a2a6-2b215adcf0f4.json": "429fbeed7c9910277d1564c0455f3ac20cc992af71b1565f7d10292683930c16",
+    "home/state/vsdeploy/tickets/3bbef911-03ed-4d40-9646-cda3af6a8c0f.json": "1cb7db7f856aaca83cfe434c76c733d5d4ecaac60ea298dc7d9572e6e64648fb",
+    "home/state/vsdeploy/tickets/40255f40-d8d7-4987-9f87-1f1fae6bd2ad.json": "48668b58d751567fd942c8ef18ccfb2e57d8e91be17d8333521c676f8894ecf5",
+    "home/state/vsdeploy/tickets/43991c6f-dd9b-4de9-8685-7c307fff2ee0.json": "1aa0e035cb5415df80981bc8a7c7bd64dfa7197a856907053752be0a3b93d8e3",
+    "home/state/vsdeploy/tickets/543b70eb-e824-452b-9aeb-2c647624659c.json": "20046b893aa4c4a56447246d7998bc87b8eec58f8b323c20149b4c4b4a636035",
+    "home/state/vsdeploy/tickets/5db64f0a-e423-4117-9a58-17d57308eaac.json": "da358e4340f24aa49caa4d739c17884f394a4b930b2cf21839dea944dbfa4038",
+    "home/state/vsdeploy/tickets/a57736e0-359c-44ed-9d11-6510c0fe2442.json": "389535dcf84bbb833fbd4aa6f292b97b491c27225d73e9610f8e25e5b5674050",
+    "home/state/vsdeploy/tickets/a5c8846d-9d2d-42a1-9727-dc53b9337fc0.json": "337860b64b1abc693cfeb9481a39ed7b04b642288840e2a531713ce126065db3",
+    "home/state/vsdeploy/tickets/b4b1161a-d966-4da1-81c5-c86f2665bb52.json": "549dd2820ab453c4a8f433b84ee6c2d683d4b06b808ce0d91320a774f94ba9e0",
+    "project/.vsd/config/vm-sudo/main/compat.settings.toml": "0cd16270cd50d5895cf16726f28c0bc6cf4187c651bc6e1bd9ec78327cc213d7",
+    "project/.vsd/config/vm-sudo/main/compat.toml": "0e3c9f86d09fef706c39b8239d560a2eb9ad7dbb7ccd5da651f1a3794f02a9bc",
+    "project/.vsd/config/vm-sudo/main/compat/settings.json": "14094c06c7bfe3c908d07ea839669a7a6be0f7dfced981e9246ad7f98156312f",
+    "project/.vsd/context.toml": "4ca74601e518d0a4dcda8741a4df799a8acbdcc87d03191fe2dd1632cb91f124",
+    "project/deploy/.project-id": "cd7ea6cf1e940939c120a6933bbde2209e633efe6a0fd01286411c8ca1972f8a",
+    "project/deploy/Containerfile": "da11eb938bb0e6c7d703a384fd9d8865be9b5e4efa85dcaf21bd9f6d9e40da20",
+    "project/deploy/project.toml": "ad2c6e69bbb7d86fa21a5ea2f7be1390fed4bb59d835db032678e1f3e622fd21"
+  }
+}

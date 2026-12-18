@@ -1,0 +1,140 @@
+{
+  "schema": 12,
+  "result": {
+    "tickets": [
+      {
+        "operation": "43991c6f-dd9b-4de9-8685-7c307fff2ee0",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": null,
+        "kind": "ReleasePublish",
+        "request_digest": "a06c7e79fb81fd8851141e22aef1e03eef1aab50b661211735ccfd54a03c9aa7",
+        "created_at": 1796072542286,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "543b70eb-e824-452b-9aeb-2c647624659c",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": null,
+        "kind": "InstallationCreate",
+        "request_digest": "a591e135d605d968df5bb490324096b36c43662bd5cefb24f1805a06eaf9af58",
+        "created_at": 1796072548540,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "0801f761-0a45-4be6-84e5-7d562793c2e8",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "RevisionCreate",
+        "request_digest": "85ffed1b59f20a4740f1c0666a56f70a8c9f7b425609e1679ed8756331b2c406",
+        "created_at": 1796072550153,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "a5c8846d-9d2d-42a1-9727-dc53b9337fc0",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "Prepare",
+        "request_digest": "3122af0dfd690581d34cb12c838f26560b13f5667509f59d2acde3ca49787ee3",
+        "created_at": 1796072551423,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "0679b0a9-4387-4d15-9c66-67188068ae90",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "Check",
+        "request_digest": "6496fb56b3565ebc0c6e36dd6e97f9c0f28426a2e69c9c7054aca3c57b2e00d3",
+        "created_at": 1796072552503,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "a57736e0-359c-44ed-9d11-6510c0fe2442",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "Promote",
+        "request_digest": "aaa95a6358ba29ec43df00973c053beaa62871fc3c19c7422eef964aa6e4cb31",
+        "created_at": 1796072555585,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "3bbef911-03ed-4d40-9646-cda3af6a8c0f",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": null,
+        "kind": "ReleasePublish",
+        "request_digest": "a06c7e79fb81fd8851141e22aef1e03eef1aab50b661211735ccfd54a03c9aa7",
+        "created_at": 1796072559371,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "1344016d-7881-479f-a2a6-2b215adcf0f4",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "RevisionCreate",
+        "request_digest": "9d188344087d5f28d2e966dfe1f61f19f6a5190bf4880a337319704dd588257e",
+        "created_at": 1796072561644,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "5db64f0a-e423-4117-9a58-17d57308eaac",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "Prepare",
+        "request_digest": "06e384301a4256fca56ca15d09c16c9cc3620664286611f0d7799e1765791e40",
+        "created_at": 1796072562894,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "40255f40-d8d7-4987-9f87-1f1fae6bd2ad",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": "18b832a5-84ba-4093-80bf-333036175036",
+        "kind": "Check",
+        "request_digest": "1f19c102a12daebc36a6702f18dde96bd8cc19294838ee265b51df7341721993",
+        "created_at": 1796072563974,
+        "attempts": 1,
+        "state": "accepted"
+      },
+      {
+        "operation": "b4b1161a-d966-4da1-81c5-c86f2665bb52",
+        "target": "vm-sudo/main",
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": null,
+        "kind": "InstallationCreate",
+        "request_digest": "a591e135d605d968df5bb490324096b36c43662bd5cefb24f1805a06eaf9af58",
+        "created_at": 1796072565220,
+        "attempts": 1,
+        "state": "accepted"
+      }
+    ],
+    "unreadable": []
+  }
+}

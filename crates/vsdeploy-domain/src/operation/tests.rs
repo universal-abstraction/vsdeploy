@@ -1,0 +1,469 @@
+use super::command::*;
+use super::*;
+use crate::payload::Payload;
+use crate::{
+    id::{PlanId, ReleaseId, RevisionId},
+    rule::RuleError,
+    testing::{PROJECT, at},
+    value::{Digest, InstallationName, ProjectName, Timestamp, Version},
+};
+
+fn installation() -> InstallationId {
+    InstallationId::generate()
+}
+
+/// One command of every kind; the Installation commands act on `target`.
+fn commands(target: InstallationId) -> Vec<OperationRequest> {
+    let mut commands = project_commands();
+    commands.push(revision_create(target));
+    commands.extend(deploy_commands(target));
+    commands
+}
+
+fn project_commands() -> Vec<OperationRequest> {
+    let package = Payload::of(b"bytes").unwrap();
+    let project_name = ProjectName::new("app").unwrap();
+    let name = InstallationName::new("main").unwrap();
+    let release = ReleaseId::generate();
+    vec![
+        ReleasePublish {
+            project_name,
+            package,
+            no_cache: false,
+        }
+        .into(),
+        ReleaseRemove { release }.into(),
+        InstallationCreate { name }.into(),
+        Cancel {
+            operation: OperationId::generate(),
+        }
+        .into(),
+    ]
+}
+
+fn revision_create(installation: InstallationId) -> OperationRequest {
+    RevisionCreate {
+        installation,
+        release: ReleaseId::generate(),
+        configs: Payload::of(b"configs").unwrap(),
+        settings: crate::settings::InstallationSettings::default(),
+        base: None,
+        allow_stale: false,
+    }
+    .into()
+}
+
+fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
+    let (revision, plan) = (RevisionId::generate(), PlanId::generate());
+    let strategy = crate::plan::Strategy::replace(std::collections::BTreeSet::new());
+    vec![
+        InstallationRemove { installation }.into(),
+        RevisionCopy {
+            installation,
+            from: revision,
+            newest: crate::value::RevisionNumber::FIRST,
+        }
+        .into(),
+        RevisionRemove {
+            installation,
+            revision,
+        }
+        .into(),
+        Prepare {
+            installation,
+            revision,
+            strategy,
+        }
+        .into(),
+        Check { installation, plan }.into(),
+        Promote {
+            installation,
+            plan,
+            allow_downgrade: false,
+            restart: std::collections::BTreeSet::new(),
+        }
+        .into(),
+        Start { installation }.into(),
+        Stop { installation }.into(),
+        Restart { installation }.into(),
+    ]
+}
+
+fn scope_for(request: &OperationRequest) -> Scope {
+    let store = StoreId::generate();
+    match request.info().subject() {
+        Subject::Installation(id) => Scope::installation(store, PROJECT, id),
+        Subject::Project | Subject::Release(_) | Subject::Operation(_) => {
+            Scope::project(store, PROJECT)
+        }
+    }
+}
+
+fn new(request: OperationRequest, access: AccessClass) -> NewOperation {
+    NewOperation {
+        id: OperationId::generate(),
+        request_digest: Digest::of(b"request"),
+        scope: scope_for(&request),
+        request,
+        access,
+        server_version: Version::new("0.8.0-dev").unwrap(),
+        accepted_at: at(1),
+    }
+}
+
+fn accepted<C: Command>(command: C) -> Operation {
+    let request: OperationRequest = command.into();
+    let access = match request.info().access() {
+        Access::Class(class) => class,
+        Access::OfSubject => AccessClass::Destructive,
+    };
+    Operation::accept(new(request, access)).unwrap()
+}
+
+#[test]
+fn every_command_declares_its_kind_target_and_access() {
+    let target = installation();
+    let requests = commands(target);
+    let mut kinds: Vec<_> = requests.iter().map(|r| r.info().kind()).collect();
+    kinds.dedup();
+    assert_eq!(kinds.len(), 14, "one sample per kind");
+    for request in &requests {
+        let info = request.info();
+        match info.kind() {
+            OperationKind::ReleasePublish | OperationKind::InstallationCreate => {
+                assert_eq!(info.subject(), Subject::Project);
+            }
+            OperationKind::ReleaseRemove => assert!(matches!(info.subject(), Subject::Release(_))),
+            OperationKind::Cancel => {
+                assert!(matches!(info.subject(), Subject::Operation(_)));
+                assert_eq!(info.access(), Access::OfSubject);
+            }
+            OperationKind::InstallationRemove => {
+                assert_eq!(info.subject(), Subject::Installation(target));
+                assert_eq!(info.access(), Access::Class(AccessClass::Destructive));
+            }
+            OperationKind::RevisionCreate
+            | OperationKind::RevisionCopy
+            | OperationKind::RevisionRemove
+            | OperationKind::Prepare
+            | OperationKind::Check
+            | OperationKind::Promote
+            | OperationKind::Start
+            | OperationKind::Stop
+            | OperationKind::Restart => {
+                assert_eq!(info.subject(), Subject::Installation(target));
+                assert_eq!(info.access(), Access::Class(AccessClass::Mutation));
+            }
+        }
+        assert!(info.owns_phase(Phase::Recording));
+    }
+    let uploads = requests
+        .iter()
+        .filter(|r| r.info().content().is_some())
+        .count();
+    assert_eq!(uploads, 2, "publish and Draft put carry bytes");
+}
+
+#[test]
+fn a_promote_that_allows_a_downgrade_or_restarts_named_services_is_destructive() {
+    let promote = Promote {
+        installation: installation(),
+        plan: PlanId::generate(),
+        allow_downgrade: true,
+        restart: std::collections::BTreeSet::new(),
+    };
+    assert_eq!(
+        Command::access(&promote),
+        Access::Class(AccessClass::Destructive)
+    );
+    let restarting = Promote {
+        allow_downgrade: false,
+        restart: [crate::value::LogicalName::new("db").unwrap()].into(),
+        ..promote
+    };
+    assert_eq!(
+        Command::access(&restarting),
+        Access::Class(AccessClass::Destructive)
+    );
+}
+
+#[test]
+fn phases_and_outputs_belong_to_their_command() {
+    let promote: OperationRequest = Promote {
+        installation: installation(),
+        plan: PlanId::generate(),
+        allow_downgrade: false,
+        restart: std::collections::BTreeSet::new(),
+    }
+    .into();
+    let info = promote.info();
+    assert!(info.owns_phase(Phase::Promote(PromotePhase::StoppingApplication)));
+    assert!(!info.owns_phase(Phase::Control(ControlPhase::Stopping)));
+    assert!(!info.accepts(&OperationResult::Done));
+    let stop: OperationRequest = Stop {
+        installation: installation(),
+    }
+    .into();
+    assert!(
+        stop.info()
+            .owns_phase(Phase::Control(ControlPhase::Stopping))
+    );
+    assert!(stop.info().accepts(&OperationResult::Done));
+    let cancel: OperationRequest = Cancel {
+        operation: OperationId::generate(),
+    }
+    .into();
+    assert!(
+        !cancel
+            .info()
+            .owns_phase(Phase::Control(ControlPhase::Stopping))
+    );
+}
+
+#[test]
+fn scope_and_access_must_fit_the_command() {
+    let target = installation();
+    let start: OperationRequest = Start {
+        installation: target,
+    }
+    .into();
+    let mut other_installation = new(start.clone(), AccessClass::Mutation);
+    other_installation.scope = Scope::installation(StoreId::generate(), PROJECT, installation());
+    assert_eq!(
+        Operation::accept(other_installation).unwrap_err(),
+        RuleError::Scope
+    );
+    let mut project_scope = new(start.clone(), AccessClass::Mutation);
+    project_scope.scope = Scope::project(StoreId::generate(), PROJECT);
+    assert_eq!(
+        Operation::accept(project_scope).unwrap_err(),
+        RuleError::Scope
+    );
+    assert_eq!(
+        Operation::accept(new(start, AccessClass::Read)).unwrap_err(),
+        RuleError::InvalidRecord("operation"),
+        "the access class follows the command"
+    );
+    let cancel = Operation::accept(new(
+        Cancel {
+            operation: OperationId::generate(),
+        }
+        .into(),
+        AccessClass::Destructive,
+    ));
+    assert_eq!(
+        cancel.unwrap().access(),
+        AccessClass::Destructive,
+        "a Cancel takes its target's class"
+    );
+}
+
+#[test]
+fn a_resubmission_must_carry_the_same_request_digest() {
+    let operation = accepted(Stop {
+        installation: installation(),
+    });
+    assert!(operation.check_resubmission(Digest::of(b"request")).is_ok());
+    assert_eq!(
+        operation
+            .check_resubmission(Digest::of(b"other"))
+            .unwrap_err(),
+        RuleError::RequestMismatch(operation.id())
+    );
+}
+
+#[test]
+fn handlers_work_through_the_typed_view_of_their_command() {
+    let mut operation = accepted(Check {
+        installation: installation(),
+        plan: PlanId::generate(),
+    });
+    assert!(matches!(
+        operation.running::<Promote>(),
+        Err(RuleError::KindMismatch)
+    ));
+    let mut running = operation.running::<Check>().unwrap();
+    running.enter(CheckPhase::RunningChecks).unwrap();
+    running.record().unwrap();
+    let outcome = CheckOutcome {
+        check: CheckId::from_operation(OperationId::generate()),
+        passed: true,
+    };
+    running.succeed(outcome, at(3)).unwrap();
+    assert_eq!(
+        operation.state(),
+        &OperationState::Succeeded {
+            result: OperationResult::Check(outcome)
+        }
+    );
+    assert_eq!(operation.finished_at(), Some(at(3)));
+    assert_eq!(
+        CheckOutcome::try_from(OperationResult::Check(outcome)),
+        Ok(outcome)
+    );
+    assert!(crate::operation::Prepared::try_from(OperationResult::Check(outcome)).is_err());
+}
+
+#[test]
+fn finished_operations_never_change_again() {
+    let mut operation = accepted(Restart {
+        installation: installation(),
+    });
+    operation
+        .running::<Restart>()
+        .unwrap()
+        .enter(ControlPhase::Stopping)
+        .unwrap();
+    let reason = Reason::new("unit failed").unwrap();
+    operation.fail(reason.clone(), at(4)).unwrap();
+    assert_eq!(
+        operation.state(),
+        &OperationState::Failed {
+            phase: Some(Phase::Control(ControlPhase::Stopping)),
+            error: reason.clone()
+        }
+    );
+    let id = operation.id();
+    assert_eq!(
+        operation
+            .running::<Restart>()
+            .unwrap()
+            .record()
+            .unwrap_err(),
+        RuleError::Transition(id)
+    );
+    assert_eq!(
+        operation.fail(reason, at(5)).unwrap_err(),
+        RuleError::Transition(id)
+    );
+    assert_eq!(
+        operation.interrupt(at(5)).unwrap_err(),
+        RuleError::Transition(id)
+    );
+    assert_eq!(
+        operation.mark_unknown(at(5)).unwrap_err(),
+        RuleError::Transition(id)
+    );
+}
+
+#[test]
+fn only_an_unfinished_operation_takes_a_cancel_request_and_keeps_the_first() {
+    let mut operation = accepted(Restart {
+        installation: installation(),
+    });
+    let (first, second) = (OperationId::generate(), OperationId::generate());
+    let own = operation.id();
+    assert_eq!(
+        operation.request_cancel(own, at(1)).unwrap_err(),
+        RuleError::Transition(own)
+    );
+    operation.request_cancel(first, at(2)).unwrap();
+    operation.request_cancel(second, at(3)).unwrap();
+    let request = CancelRequest {
+        by: first,
+        at: at(2),
+    };
+    assert_eq!(operation.cancel_request(), Some(request));
+    let mut record = operation.to_record();
+    assert!(Operation::restore(record.clone()).is_ok());
+    record.cancel = Some(CancelRequest { by: own, at: at(2) });
+    assert!(Operation::restore(record).is_err());
+
+    operation.interrupt(at(4)).unwrap();
+    assert_eq!(
+        operation.request_cancel(second, at(5)).unwrap_err(),
+        RuleError::Transition(own)
+    );
+    assert_eq!(operation.cancel_request(), Some(request));
+}
+
+#[test]
+fn interruption_reports_whether_the_phase_sets_attention() {
+    let mut promote = accepted(Promote {
+        installation: installation(),
+        plan: PlanId::generate(),
+        allow_downgrade: false,
+        restart: std::collections::BTreeSet::new(),
+    });
+    promote
+        .running::<Promote>()
+        .unwrap()
+        .enter(PromotePhase::StartingApplication)
+        .unwrap();
+    assert_eq!(
+        promote.interrupt(at(6)).unwrap(),
+        Some(Phase::Promote(PromotePhase::StartingApplication))
+    );
+    let mut start = accepted(Start {
+        installation: installation(),
+    });
+    start
+        .running::<Start>()
+        .unwrap()
+        .enter(ControlPhase::Starting)
+        .unwrap();
+    assert_eq!(start.interrupt(at(6)).unwrap(), None);
+    let mut waiting = accepted(Stop {
+        installation: installation(),
+    });
+    assert_eq!(waiting.interrupt(at(6)).unwrap(), None);
+    assert_eq!(
+        waiting.state(),
+        &OperationState::Interrupted { phase: None }
+    );
+    let mut unknown = accepted(Stop {
+        installation: installation(),
+    });
+    unknown.running::<Stop>().unwrap().record().unwrap();
+    unknown.mark_unknown(at(7)).unwrap();
+    assert_eq!(
+        unknown.state(),
+        &OperationState::Unknown {
+            phase: Some(Phase::Recording)
+        }
+    );
+    assert_eq!(Phase::Recording.step_kind(), StepKind::Repeatable);
+}
+
+#[test]
+fn stored_operations_must_be_consistent_with_their_command() {
+    let operation = accepted(Restart {
+        installation: installation(),
+    });
+    let record = operation.to_record();
+    assert_eq!(Operation::restore(record.clone()).unwrap(), operation);
+    let invalid = |state: OperationState, finished_at: Option<Timestamp>| {
+        let mut record = record.clone();
+        record.state = state;
+        record.finished_at = finished_at;
+        Operation::restore(record).unwrap_err()
+    };
+    let expected = RuleError::InvalidRecord("operation");
+    let promote_phase = Phase::Promote(PromotePhase::StartingApplication);
+    assert_eq!(
+        invalid(
+            OperationState::Running {
+                phase: promote_phase
+            },
+            None
+        ),
+        expected
+    );
+    let plan = OperationResult::Prepared(crate::operation::Prepared {
+        plan: PlanId::generate(),
+        created: Vec::new(),
+    });
+    assert_eq!(
+        invalid(OperationState::Succeeded { result: plan }, Some(at(2))),
+        expected
+    );
+    let done = OperationState::Succeeded {
+        result: OperationResult::Done,
+    };
+    assert_eq!(
+        invalid(done, None),
+        expected,
+        "a finished operation has a finish time"
+    );
+    assert_eq!(invalid(OperationState::Accepted, Some(at(2))), expected);
+}

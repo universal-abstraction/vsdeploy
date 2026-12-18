@@ -1,0 +1,21 @@
+[project]
+name = "vsdeploy-development"
+version = "0.8.0.dev0"
+description = "Development tooling for vsdeploy: the disposable-VM runner and Python lint"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff>=0.11,<1"]
+
+[tool.uv]
+cache-dir = ".uv-cache"
+package = false
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

@@ -1,0 +1,11 @@
+# Two stages from the same pinned image. The first precompresses the files
+# that [prepare] generated into public/; the second serves them. COPY --from
+# may only name an earlier stage of this file.
+FROM docker.io/nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8 AS compress
+USER root
+COPY public /public
+RUN find /public -type f \( -name '*.html' -o -name '*.css' -o -name '*.txt' \) \
+    -exec sh -c 'gzip -9 -c "$1" > "$1.gz"' sh {} \;
+
+FROM docker.io/nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+COPY --from=compress /public /usr/share/nginx/html

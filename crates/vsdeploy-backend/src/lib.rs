@@ -1,0 +1,158 @@
+//! The backend port (docs/server.md, "Backend port"): one trait per capability.
+//! The core receives each capability as `&dyn Trait`; a backend crate implements
+//! them, and the core never parses a backend's manifest section itself.
+mod deploy;
+mod work;
+
+pub use deploy::{
+    ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, Observed,
+    PlanInput, Plans, Rendered, Resources, VolumeRef,
+};
+pub use work::{
+    CAPTURE_MAX_BYTES, Capture, Completed, DEFAULT_TIMEOUT, NativeCommand, RunError, Work,
+};
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use vsdeploy_domain::{
+    Digest, LogicalName, OperationId,
+    manifest::{ArtifactSource, ProjectDefinition},
+    release::ArtifactIdentity,
+    source::SourceInventory,
+};
+
+/// Files of a received source snapshot by Project-relative path.
+pub type SnapshotFiles<'a> = BTreeMap<&'a str, &'a [u8]>;
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BackendError {
+    /// The input is invalid for this backend; nothing changed.
+    #[error("{reason}")]
+    Refused { reason: String },
+    /// A native step failed; its details are in the operation log.
+    #[error("{action} failed; see the operation log")]
+    Failed { action: String },
+    /// The application did not start or become ready: the native steps ran,
+    /// and the reason, with the services it names, is the application's.
+    #[error("{reason}")]
+    NotReady { reason: String },
+    /// The operation was cancelled while a native command ran.
+    #[error("cancelled")]
+    Cancelled,
+}
+impl BackendError {
+    pub fn refused(reason: impl std::fmt::Display) -> Self {
+        Self::Refused {
+            reason: reason.to_string(),
+        }
+    }
+    pub fn failed(action: impl Into<String>) -> Self {
+        Self::Failed {
+            action: action.into(),
+        }
+    }
+    pub fn not_ready(reason: impl Into<String>) -> Self {
+        Self::NotReady {
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Checks a definition before anything is built from it (D3: the intake
+/// validates once).
+pub trait Definitions {
+    /// Check the backend section of `definition`, its build recipes and the
+    /// files it names in the received snapshot.
+    fn check(
+        &self,
+        definition: &ProjectDefinition,
+        files: &SnapshotFiles<'_>,
+    ) -> Result<(), BackendError>;
+}
+
+/// The non-root account the server runs as, resolved by the core from the
+/// account database (D18). A backend derives its environment and native
+/// directories from it and never reads the process environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeAccount {
+    pub name: String,
+    pub uid: u32,
+    pub home: PathBuf,
+}
+
+/// One artifact to build from an extracted, verified snapshot, or to pull.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildRequest<'a> {
+    pub operation: OperationId,
+    pub artifact: &'a LogicalName,
+    pub source: &'a ArtifactSource,
+    /// The snapshot's files; the backend only reads them.
+    pub sources: &'a Path,
+    /// The snapshot's verified inventory: the file digests of the build key.
+    pub inventory: &'a SourceInventory,
+    /// Recorded build keys whose image the host has (D24); the core passes
+    /// none for a publish with `no_cache`.
+    pub reuse: &'a BTreeMap<Digest, ArtifactIdentity>,
+    /// Build without Podman's layer cache.
+    pub no_cache: bool,
+    /// A private, empty directory for the build's own files; the core removes it.
+    pub scratch: &'a Path,
+}
+
+/// What `Artifacts::build` made of one artifact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Built {
+    pub identity: ArtifactIdentity,
+    /// The digest of everything the build reads (D24); `None` when the
+    /// recipe reads something no key covers, such as `ADD` of a URL.
+    pub key: Option<Digest>,
+    /// The identity came from `reuse`: nothing was built or pulled.
+    pub reused: bool,
+}
+
+/// A native image labelled with the Store, and the operation that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredImage {
+    pub image: Digest,
+    pub operation: OperationId,
+}
+
+/// Makes, lists and removes the native images of a Store (D22). Images are
+/// shared by content: the core records which image holds which content and
+/// which Releases use it, and removes those no record names. An
+/// implementation serves one Store, given when it is created, and labels and
+/// touches only that Store's images.
+pub trait Artifacts {
+    /// Compute the artifact's build key; when `request.reuse` has it, answer
+    /// that identity without building. Otherwise build the artifact, or pull
+    /// a registry image, into a new image labelled with the Store and
+    /// `request.operation`, and answer its ID and content.
+    fn build(&self, request: &BuildRequest<'_>, work: &mut dyn Work)
+    -> Result<Built, BackendError>;
+    /// Every native image labelled with this Store.
+    fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError>;
+    /// Remove these images, each only after checking its Store label
+    /// (invariant 5). An image Podman still needs (a container or a child
+    /// image uses it) is kept and noted; a later removal tries again.
+    fn remove(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError>;
+}
+
+/// What `vsd doctor` reads of the host: the facts this backend
+/// needs (the runtime account's user manager, its container runtime, its
+/// log store). It changes nothing and never fails: a fact it cannot read is
+/// a finding too.
+pub trait Host {
+    fn findings(&self, work: &mut dyn Work) -> Vec<vsdeploy_domain::host::Finding>;
+}
+
+/// Starts and observes the detached worker of an accepted operation (D5, B7).
+/// A backend that offers one runs its commands through `work`.
+pub trait Launcher {
+    /// Start `vsd-server worker` for `operation`; returns once it was started.
+    fn launch(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError>;
+    /// Whether the worker of `operation`, or any process it started, still
+    /// runs: `false` means its native work is quiescent (invariant 10).
+    fn running(&self, operation: OperationId, work: &mut dyn Work) -> Result<bool, BackendError>;
+}

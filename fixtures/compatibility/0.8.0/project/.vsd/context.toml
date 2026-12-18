@@ -1,0 +1,97 @@
+schema = 1
+project = "0532c7c9-6b4c-41ae-a153-f6093557ec20"
+next_serial = 7
+
+[[entries]]
+serial = 6
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "b4b1161a-d966-4da1-81c5-c86f2665bb52"
+
+[entries.installation]
+id = "18b832a5-84ba-4093-80bf-333036175036"
+name = "compat"
+
+[entries.release]
+id = "4428eabf-5be4-42f7-95d1-3ba84cd78c55"
+number = 2
+version = "1.0.0"
+
+[entries.revision]
+id = "396cd31a-92ce-4943-a565-31cefde8ce3f"
+number = 2
+
+[[entries]]
+serial = 5
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "1344016d-7881-479f-a2a6-2b215adcf0f4"
+learned = true
+
+[entries.installation]
+id = "18b832a5-84ba-4093-80bf-333036175036"
+name = "compat"
+
+[entries.release]
+id = "4428eabf-5be4-42f7-95d1-3ba84cd78c55"
+number = 2
+version = "1.0.0"
+
+[entries.revision]
+id = "1960c6fa-a428-4182-8944-2858c4ce9e90"
+number = 1
+
+[[entries]]
+serial = 4
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "3bbef911-03ed-4d40-9646-cda3af6a8c0f"
+learned = true
+
+[entries.installation]
+id = "18b832a5-84ba-4093-80bf-333036175036"
+name = "compat"
+
+[entries.release]
+id = "a8935528-95a3-416f-aef2-53d42ac10570"
+number = 1
+version = "1.0.0"
+
+[entries.revision]
+id = "1960c6fa-a428-4182-8944-2858c4ce9e90"
+number = 1
+
+[[entries]]
+serial = 3
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "0801f761-0a45-4be6-84e5-7d562793c2e8"
+learned = true
+
+[entries.installation]
+id = "18b832a5-84ba-4093-80bf-333036175036"
+name = "compat"
+
+[entries.release]
+id = "a8935528-95a3-416f-aef2-53d42ac10570"
+number = 1
+version = "1.0.0"
+
+[[entries]]
+serial = 2
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "543b70eb-e824-452b-9aeb-2c647624659c"
+learned = true
+
+[entries.release]
+id = "a8935528-95a3-416f-aef2-53d42ac10570"
+number = 1
+version = "1.0.0"
+
+[[entries]]
+serial = 1
+target = "vm-sudo/main"
+store = "eaa222cf-d3b0-4ccd-84fb-9607befa47f8"
+operation = "43991c6f-dd9b-4de9-8685-7c307fff2ee0"
+learned = true

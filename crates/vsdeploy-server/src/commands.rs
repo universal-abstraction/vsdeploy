@@ -1,0 +1,178 @@
+//! The commands of `vsd-server`, each a short wiring of core and backend.
+use crate::account::RuntimeHost;
+use std::path::Path;
+use vsdeploy_backend::{Launcher, Work};
+use vsdeploy_backend_podman_quadlet::{
+    PodmanHost, PodmanQuadlet, PodmanRuntime, UserManagerLauncher, check_host,
+};
+use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
+use vsdeploy_protocol::{HostReport, StoreFacts, StoreNames};
+use vsdeploy_server_core::{
+    pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
+    process::{NeverCancelled, ProcessWork},
+    queries::Probe,
+    session::{self, Session, SessionError},
+    store::{Store, StoreError, StoreInfo},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("{0}")]
+    Host(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Pipeline(#[from] PipelineError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error("cannot print the answer: {0}")]
+    Output(#[from] serde_json::Error),
+}
+
+fn version() -> Result<Version, Error> {
+    Version::new(env!("CARGO_PKG_VERSION")).map_err(|error| Error::Host(error.to_string()))
+}
+
+/// The launcher of a Store's backend.
+fn launcher(host: &RuntimeHost, name: &StoreName, info: StoreInfo) -> impl Launcher {
+    match info.backend {
+        BackendKind::PodmanQuadlet => {
+            UserManagerLauncher::new(&host.account, host.binary.clone(), info.id, name.clone())
+        }
+    }
+}
+
+/// Serve one session of Store `name` on standard input and output.
+pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+    let mut store = Store::open(&host.stores, name)?;
+    let info = store.info();
+    let launcher = launcher(host, name, info);
+    let mutations = check_host(&host.account).map_err(|error| error.to_string());
+    let root = store.root().clone();
+    let account = host.account.clone();
+    let mut work_for = |operation| -> Result<Box<dyn Work>, PipelineError> {
+        let work = ProcessWork::for_operation(&account, &root, operation, &NeverCancelled)?;
+        Ok(Box::new(work))
+    };
+    let BackendKind::PodmanQuadlet = info.backend;
+    let runtime = PodmanRuntime::new(&host.account, info.id);
+    let mut reads = ProcessWork::for_reads(&host.account, &root);
+    let probe = Probe {
+        observation: &runtime,
+        logs: &runtime,
+        work: &mut reads,
+    };
+    let session = Session {
+        store: &mut store,
+        clock: &SystemClock,
+        version: version()?,
+        launcher: &launcher,
+        work_for: &mut work_for,
+        mutations,
+        probe: Some(probe),
+    };
+    session::serve(session, std::io::stdin(), std::io::stdout().lock())?;
+    Ok(())
+}
+
+/// Run one accepted operation of Store `name` to its outcome.
+pub(crate) fn worker(
+    host: &RuntimeHost,
+    name: &StoreName,
+    operation: OperationId,
+) -> Result<(), Error> {
+    let mut store = Store::open(&host.stores, name)?;
+    let info = store.info();
+    let root = store.root().clone();
+    let cancel = StoredCancel::open(&host.stores, name, operation)?;
+    let mut work = ProcessWork::for_operation(&host.account, &root, operation, &cancel)?;
+    let BackendKind::PodmanQuadlet = info.backend;
+    let artifacts = PodmanRuntime::new(&host.account, info.id);
+    let mut pipeline = Pipeline::new(&mut store, &SystemClock, version()?);
+    let deploy = Deploy {
+        plans: &artifacts,
+        resources: &artifacts,
+        lifecycle: &artifacts,
+    };
+    let mut ports = Ports {
+        artifacts: &artifacts,
+        definitions: &PodmanQuadlet,
+        deploy: Some(deploy),
+        work: &mut work,
+    };
+    match pipeline.run(operation, &mut ports)? {
+        RunOutcome::Finished(state) | RunOutcome::AlreadyFinished(state) => {
+            eprintln!("vsd-server: operation {operation}: {state:?}");
+        }
+    }
+    Ok(())
+}
+
+fn facts(name: &StoreName, info: StoreInfo) -> StoreFacts {
+    StoreFacts {
+        name: name.clone(),
+        id: info.id,
+        backend: info.backend,
+        schema: Store::schema(),
+    }
+}
+
+fn print(value: &impl serde::Serialize) -> Result<(), Error> {
+    println!("{}", serde_json::to_string(value)?);
+    Ok(())
+}
+
+pub(crate) fn store_init(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+    let now = vsdeploy_server_core::pipeline::Clock::now(&SystemClock);
+    let info = Store::init(&host.stores, name, BackendKind::PodmanQuadlet, now)?;
+    print(&facts(name, info))
+}
+
+pub(crate) fn store_show(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+    let store = Store::open(&host.stores, name)?;
+    print(&facts(name, store.info()))
+}
+
+/// `doctor`: the backend's facts of the host, then the Store's. It never
+/// fails for what it finds; that is the report.
+pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+    use vsdeploy_backend::Host as _;
+    let mut work = ProcessWork::for_host(&host.account);
+    let mut findings = PodmanHost::new(&host.account).findings(&mut work);
+    findings.extend(vsdeploy_server_core::host::store_findings(
+        &host.stores,
+        name,
+    ));
+    print(&HostReport {
+        server_version: version()?,
+        findings,
+    })
+}
+
+pub(crate) fn store_list(host: &RuntimeHost) -> Result<(), Error> {
+    print(&StoreNames {
+        stores: host.stores.names()?,
+    })
+}
+
+pub(crate) fn store_backup(host: &RuntimeHost, name: &StoreName, file: &Path) -> Result<(), Error> {
+    let store = Store::open(&host.stores, name)?;
+    let summary = store.backup(file)?;
+    eprintln!(
+        "vsd-server: Store {name} ({}) written to {} with {} members; \
+         it holds configuration and history, not the Installations' volumes",
+        summary.store,
+        file.display(),
+        summary.members
+    );
+    Ok(())
+}
+
+pub(crate) fn store_restore(
+    host: &RuntimeHost,
+    name: &StoreName,
+    file: &Path,
+) -> Result<(), Error> {
+    let info = Store::restore(&host.stores, name, file)?;
+    print(&facts(name, info))
+}

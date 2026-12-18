@@ -1,0 +1,590 @@
+//! Answers to queries (`queries!` in the protocol): one function per query,
+//! each over one read snapshot. The subject is loaded and must belong to the
+//! expected Project, as for commands. A download answer comes with its bytes,
+//! which the session sends after the answer.
+use crate::{
+    pipeline::{Missing, PipelineError},
+    store::{
+        Store, StoreRoot, installations, logs, operations, payloads, plans, releases, revisions,
+        scoped,
+    },
+};
+use rusqlite::Connection;
+use std::collections::BTreeMap;
+use vsdeploy_backend::{LogRequest, Logs, Observation, Work};
+use vsdeploy_domain::{
+    ProjectId, ReleaseId, config_set::ConfigSet, installation::Installation, payload::Payload,
+    release::Release,
+};
+use vsdeploy_protocol::{
+    ConfigDownload, ExamplesDownload, InstallationDetail, InstallationList, InstallationPage,
+    InstallationSelector, InstallationShow, QueryRequest, QueryResult, ReleaseDetail,
+    ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ResourceView, RevisionConfigGet,
+};
+use vsdeploy_protocol::{
+    InstallationEntry, InstallationLogs, LogsDownload, RuntimeView, ServiceView,
+};
+use vsdeploy_protocol::{
+    OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload, OperationPage,
+    RevisionEntry, RevisionList, RevisionPage, RevisionShow,
+};
+
+/// What reads of the running system need: the backend's observation and logs,
+/// and a `Work` that writes no operation log.
+pub struct Probe<'a> {
+    pub observation: &'a dyn Observation,
+    pub logs: &'a dyn Logs,
+    pub work: &'a mut dyn Work,
+}
+
+/// An answer, and the bytes that follow it when it is a download.
+#[derive(Debug)]
+pub struct Answered {
+    pub result: QueryResult,
+    pub download: Vec<u8>,
+}
+impl From<QueryResult> for Answered {
+    fn from(result: QueryResult) -> Self {
+        Self {
+            result,
+            download: Vec::new(),
+        }
+    }
+}
+
+/// Answer `query` for the expected `project`. Without a `probe` the runtime
+/// is reported unavailable and logs are refused.
+pub fn answer(
+    store: &Store,
+    project: ProjectId,
+    query: &QueryRequest,
+    probe: Option<&mut Probe<'_>>,
+) -> Result<Answered, PipelineError> {
+    let db = store.read()?;
+    let root = store.root();
+    match query {
+        QueryRequest::ReleaseList(query) => {
+            release_list(&db, project, query).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::ReleaseShow(query) => release_show(&db, project, query)
+            .map(|detail| QueryResult::from(Box::new(detail)).into()),
+        QueryRequest::ReleaseExamples(query) => release_examples(&db, root, project, query),
+        QueryRequest::InstallationList(query) => {
+            installation_list(&db, project, query, probe).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::InstallationShow(query) => installation_show(&db, project, query, probe)
+            .map(|detail| QueryResult::from(Box::new(detail)).into()),
+        QueryRequest::RevisionConfigGet(query) => revision_config(&db, root, project, query),
+        QueryRequest::InstallationLogs(query) => installation_logs(&db, project, query, probe),
+        QueryRequest::RevisionList(query) => {
+            revision_list(&db, project, query).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::RevisionShow(query) => revision_show(&db, project, query)
+            .map(|entry| QueryResult::from(Box::new(entry)).into()),
+        QueryRequest::OperationList(query) => {
+            operation_list(&db, store, project, query).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::OperationLog(query) => operation_log(&db, store, project, query),
+        QueryRequest::Resolve(query) => {
+            resolve::resolve(&db, project, query).map(|resolved| QueryResult::from(resolved).into())
+        }
+    }
+}
+
+fn release_list(
+    db: &Connection,
+    project: ProjectId,
+    query: &ReleaseList,
+) -> Result<ReleasePage, PipelineError> {
+    let limit = usize::from(query.limit.get());
+    let found = releases::page(
+        db,
+        project,
+        query.before,
+        query.limit.get().saturating_add(1),
+    )?;
+    let (releases, next) = bounded_page(&found, limit, Release::sequence, |release| {
+        views::release_summary(db, release)
+    })?;
+    Ok(ReleasePage { releases, next })
+}
+
+/// The share of a message frame the rows of one page may take; the rest is
+/// left for the answer around them.
+const PAGE_BYTES: usize = vsdeploy_protocol::MAX_FRAME / 2;
+
+/// The views of a page from `found`, fetched with one row more than
+/// `limit`: at most `limit` rows, and no more than fit in [`PAGE_BYTES`]
+/// (the first row always). `next` is the key of the last row kept when more
+/// remain, so a client continues where this page stopped.
+fn bounded_page<R, V: serde::Serialize, K>(
+    found: &[R],
+    limit: usize,
+    key: impl Fn(&R) -> K,
+    mut view: impl FnMut(&R) -> Result<V, PipelineError>,
+) -> Result<(Vec<V>, Option<K>), PipelineError> {
+    let mut views = Vec::new();
+    let mut bytes = 0;
+    let mut last = None;
+    let mut more = false;
+    for (index, row) in found.iter().enumerate() {
+        if index == limit {
+            more = true;
+            break;
+        }
+        let built = view(row)?;
+        let size = vsdeploy_protocol::encoded_len(&built)
+            .map_err(|error| PipelineError::Invalid(error.to_string()))?;
+        if !views.is_empty() && bytes + size > PAGE_BYTES {
+            more = true;
+            break;
+        }
+        bytes += size;
+        views.push(built);
+        last = Some(key(row));
+    }
+    Ok((views, more.then_some(last).flatten()))
+}
+
+fn load_release(
+    db: &Connection,
+    project: ProjectId,
+    id: ReleaseId,
+) -> Result<Release, PipelineError> {
+    let release = views::release(db, id)?;
+    same_project(project, release.project_id())?;
+    Ok(release)
+}
+
+fn same_project(expected: ProjectId, actual: ProjectId) -> Result<(), PipelineError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(PipelineError::ProjectMismatch { expected, actual })
+    }
+}
+
+fn release_show(
+    db: &Connection,
+    project: ProjectId,
+    query: &ReleaseShow,
+) -> Result<ReleaseDetail, PipelineError> {
+    let release = load_release(db, project, query.release)?;
+    views::release_detail(db, &release)
+}
+
+/// The example file of every config the Release declares, read from its
+/// stored source archive (checked when it was published).
+fn release_examples(
+    db: &Connection,
+    root: &StoreRoot,
+    project: ProjectId,
+    query: &ReleaseExamples,
+) -> Result<Answered, PipelineError> {
+    let release = load_release(db, project, query.release)?;
+    let configs = release.definition().sections().configs();
+    let paths = configs
+        .values()
+        .map(|spec| spec.example().clone())
+        .collect();
+    let found = payloads::read_source_members(root, release.package(), &paths)?;
+    let mut files = BTreeMap::new();
+    for (name, spec) in configs {
+        // Several configs may start from the same example file.
+        let bytes = found.get(spec.example()).cloned().ok_or_else(|| {
+            PipelineError::Invalid(format!(
+                "the source archive of Release {} lacks {}",
+                release.id(),
+                spec.example()
+            ))
+        })?;
+        files.insert(name.clone(), bytes);
+    }
+    let bytes = encode(files)?;
+    let answer = ExamplesDownload {
+        release: release.id(),
+        payload: payload(&bytes)?,
+    };
+    Ok(Answered {
+        result: answer.into(),
+        download: bytes,
+    })
+}
+
+fn encode(files: BTreeMap<vsdeploy_domain::ConfigName, Vec<u8>>) -> Result<Vec<u8>, PipelineError> {
+    ConfigSet::new(files)
+        .and_then(|set| set.encode())
+        .map_err(|error| PipelineError::Invalid(error.to_string()))
+}
+
+fn payload(bytes: &[u8]) -> Result<Payload, PipelineError> {
+    Payload::of(bytes).map_err(|error| PipelineError::Invalid(error.to_string()))
+}
+
+fn installation_list(
+    db: &Connection,
+    project: ProjectId,
+    query: &InstallationList,
+    probe: Option<&mut Probe<'_>>,
+) -> Result<InstallationPage, PipelineError> {
+    let limit = usize::from(query.limit.get());
+    let found = installations::page(
+        db,
+        project,
+        query.after.as_ref(),
+        query.limit.get().saturating_add(1),
+    )?;
+    // Observe the candidates together; the lookahead row only signals continuation.
+    let candidates: Vec<_> = found.iter().take(limit).collect();
+    let observed = runtimes(db, &candidates, probe)?;
+    let entries = candidates.into_iter().zip(observed).map(|(row, runtime)| {
+        views::installation_summary(db, row).map(|summary| InstallationEntry { summary, runtime })
+    });
+    installation_page(entries, found.len() > limit)
+}
+
+fn installation_page(
+    entries: impl IntoIterator<Item = Result<InstallationEntry, PipelineError>>,
+    mut more: bool,
+) -> Result<InstallationPage, PipelineError> {
+    let mut installations = Vec::new();
+    let mut bytes = 0;
+    for entry in entries {
+        let entry = entry?;
+        let size = vsdeploy_protocol::encoded_len(&entry)
+            .map_err(|error| PipelineError::Invalid(error.to_string()))?;
+        if size > PAGE_BYTES - bytes {
+            if installations.is_empty() {
+                return Err(PipelineError::Invalid(format!(
+                    "Installation {} exceeds the list page size limit",
+                    entry.summary.name
+                )));
+            }
+            more = true;
+            break;
+        }
+        bytes += size;
+        installations.push(entry);
+    }
+    let next = if more {
+        installations.last().map(|entry| entry.summary.name.clone())
+    } else {
+        None
+    };
+    Ok(InstallationPage {
+        installations,
+        next,
+    })
+}
+
+fn installation_show(
+    db: &Connection,
+    project: ProjectId,
+    query: &InstallationShow,
+    probe: Option<&mut Probe<'_>>,
+) -> Result<InstallationDetail, PipelineError> {
+    let installation = resolve::installation(db, project, &query.installation)?;
+    // Commands that only resolve the Installation do not observe it.
+    let runtime = if query.observe {
+        runtimes(db, &[&installation], probe)?.pop()
+    } else {
+        None
+    };
+    let latest_revision = installation
+        .latest_revision()
+        .map(|id| revisions::get(db, id))
+        .transpose()?
+        .flatten()
+        .map(|revision| views::revision_summary(&revision));
+    Ok(InstallationDetail {
+        summary: views::installation_summary(db, &installation)?,
+        resources: installation
+            .resources()
+            .iter()
+            .map(|(name, resource)| {
+                let view = ResourceView {
+                    id: resource.id(),
+                    storage: resource.storage().clone(),
+                    state: resource.state().clone(),
+                };
+                (name.clone(), view)
+            })
+            .collect(),
+        latest_revision,
+        runtime,
+        created_by: installation.created_by(),
+        updated_by: installation.updated_by(),
+    })
+}
+
+/// The observed state of the active Plan; a backend that cannot answer makes
+/// the view unavailable, never the query fail.
+/// What runs of each Installation, observed together: one look at the
+/// backend for all of them. A backend that cannot
+/// answer makes the views unavailable, never the query fail.
+fn runtimes(
+    db: &Connection,
+    installations: &[&Installation],
+    probe: Option<&mut Probe<'_>>,
+) -> Result<Vec<RuntimeView>, PipelineError> {
+    let plans = installations
+        .iter()
+        .map(|installation| active_plan(db, installation))
+        .collect::<Result<Vec<_>, _>>()?;
+    let active: Vec<&vsdeploy_domain::plan::Plan> = plans.iter().flatten().collect();
+    let observed = if active.is_empty() {
+        Ok(std::collections::BTreeMap::new())
+    } else if let Some(probe) = probe {
+        probe
+            .observation
+            .observe(&active, probe.work)
+            .map_err(|error| error.to_string())
+    } else {
+        Err("this server does not observe its backend".to_owned())
+    };
+    Ok(plans
+        .iter()
+        .map(|plan| match (plan, &observed) {
+            (None, _) => RuntimeView::NothingActive,
+            (Some(plan), Ok(observed)) => observed.get(&plan.id()).map_or_else(
+                || RuntimeView::Unavailable {
+                    reason: vsdeploy_domain::Reason::lossy("the backend did not report it"),
+                },
+                |status| view_of(plan, status),
+            ),
+            (Some(_), Err(reason)) => RuntimeView::Unavailable {
+                reason: vsdeploy_domain::Reason::lossy(reason),
+            },
+        })
+        .collect())
+}
+
+/// One instance's observed state as the client sees it.
+fn view_of(
+    plan: &vsdeploy_domain::plan::Plan,
+    status: &vsdeploy_backend::InstanceStatus,
+) -> RuntimeView {
+    RuntimeView::Observed {
+        autostart: status.autostart,
+        services: plan
+            .services()
+            .iter()
+            .map(|(name, service)| {
+                let observed = status.services.get(name);
+                let view = ServiceView {
+                    on_change: service.on_change(),
+                    state: observed.map_or(vsdeploy_domain::status::RunState::Unknown, |o| o.state),
+                    current: observed
+                        .and_then(|o| o.digest)
+                        .map(|digest| digest == service.digest()),
+                    facts: observed.map(|o| o.facts.clone()).unwrap_or_default(),
+                    ports: plan
+                        .published()
+                        .iter()
+                        .filter(|port| &port.service == name)
+                        .cloned()
+                        .collect(),
+                };
+                (name.clone(), view)
+            })
+            .collect(),
+    }
+}
+
+fn active_plan(
+    db: &Connection,
+    installation: &Installation,
+) -> Result<Option<vsdeploy_domain::plan::Plan>, PipelineError> {
+    Ok(installation
+        .active()
+        .map(|selection| plans::get(db, selection.plan()))
+        .transpose()?
+        .flatten())
+}
+
+/// Bounded logs of the active Plan: a private read, never stored.
+fn installation_logs(
+    db: &Connection,
+    project: ProjectId,
+    query: &InstallationLogs,
+    probe: Option<&mut Probe<'_>>,
+) -> Result<Answered, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    installation.ensure_active()?;
+    let plan = active_plan(db, &installation)?.ok_or_else(|| {
+        PipelineError::Refused(format!(
+            "Installation {} runs nothing yet; promote a Plan first",
+            installation.id()
+        ))
+    })?;
+    let probe = probe.ok_or_else(|| {
+        PipelineError::Refused("this server cannot read its backend's logs".to_owned())
+    })?;
+    let request = LogRequest {
+        services: &query.services,
+        lines: query.lines.get(),
+        filter: &query.filter,
+        after: query.after.as_ref(),
+    };
+    let text = probe
+        .logs
+        .read(&plan, &request, probe.work)
+        .map_err(|error| PipelineError::Refused(error.to_string()))?;
+    let answer = LogsDownload {
+        installation: installation.id(),
+        plan: plan.id(),
+        truncated: text.truncated,
+        cursor: text.cursor,
+        lost: text.lost,
+        payload: payload(&text.text)?,
+    };
+    Ok(Answered {
+        result: answer.into(),
+        download: text.text,
+    })
+}
+
+/// `config pull`: the files of a Revision of the Installation, the newest
+/// when none is named.
+fn revision_config(
+    db: &Connection,
+    root: &StoreRoot,
+    project: ProjectId,
+    query: &RevisionConfigGet,
+) -> Result<Answered, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    installation.ensure_active()?;
+    let none = || {
+        PipelineError::Refused(format!(
+            "Installation {} has no Revision yet; push a configuration first",
+            installation.id()
+        ))
+    };
+    let latest = installation.latest_revision().ok_or_else(none)?;
+    let base = installation.newest_number().ok_or_else(none)?;
+    let id = query.revision.unwrap_or(latest);
+    let revision = scoped::revision(db, installation.id(), id)?
+        .ok_or(PipelineError::NotFound(Missing::Revision(id)))?;
+    let set = payloads::load_configs(root, installation.id(), revision.config())?;
+    let bytes = set
+        .encode()
+        .map_err(|error| PipelineError::Invalid(error.to_string()))?;
+    let answer = ConfigDownload {
+        revision: id,
+        release: revision.release_id(),
+        settings: revision.settings().clone(),
+        base,
+        payload: payload(&bytes)?,
+    };
+    Ok(Answered {
+        result: answer.into(),
+        download: bytes,
+    })
+}
+
+fn revision_list(
+    db: &Connection,
+    project: ProjectId,
+    query: &RevisionList,
+) -> Result<RevisionPage, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    let limit = usize::from(query.limit.get());
+    let found = revisions::page(
+        db,
+        installation.id(),
+        query.before,
+        query.limit.get().saturating_add(1),
+    )?;
+    let ran = operations::revisions_that_ran(db, installation.id())?;
+    let (revisions, next) = bounded_page(
+        &found,
+        limit,
+        vsdeploy_domain::revision::Revision::id,
+        |revision| views::revision_entry(db, &installation, &ran, revision.id()),
+    )?;
+    Ok(RevisionPage { revisions, next })
+}
+
+fn revision_show(
+    db: &Connection,
+    project: ProjectId,
+    query: &RevisionShow,
+) -> Result<RevisionEntry, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    scoped::revision(db, installation.id(), query.revision)?
+        .ok_or(PipelineError::NotFound(Missing::Revision(query.revision)))?;
+    let ran = operations::revisions_that_ran(db, installation.id())?;
+    views::revision_entry(db, &installation, &ran, query.revision)
+}
+
+fn operation_list(
+    db: &Connection,
+    store: &Store,
+    project: ProjectId,
+    query: &OperationList,
+) -> Result<OperationPage, PipelineError> {
+    if let Some(id) = query.installation {
+        resolve::installation(db, project, &InstallationSelector::Id(id))?;
+    }
+    let limit = usize::from(query.limit.get());
+    let page = operations::Page {
+        installation: query.installation,
+        before: query.before,
+        limit: query.limit.get().saturating_add(1),
+    };
+    let found = operations::page(db, store.info().id, project, &page)?;
+    let store = store.info().id;
+    let (operations, next) = bounded_page(
+        &found,
+        limit,
+        vsdeploy_domain::operation::Operation::id,
+        |operation| detail::operation_view(db, store, operation, false),
+    )?;
+    Ok(OperationPage { operations, next })
+}
+
+/// A part of an operation log after a byte offset, with the operation's state
+/// read first: when that state is final, nothing is written after it, so a
+/// part that reaches the end of the log completes it.
+fn operation_log(
+    db: &Connection,
+    store: &Store,
+    project: ProjectId,
+    query: &OperationLog,
+) -> Result<Answered, PipelineError> {
+    let operation = operations::get(db, store.info().id, query.operation)?
+        .ok_or(PipelineError::NotFound(Missing::Operation(query.operation)))?;
+    same_project(project, operation.scope().project_id())?;
+    let (bytes, length) = logs::read_part(
+        store.root(),
+        operation.id(),
+        query.offset,
+        OPERATION_LOG_PART_MAX,
+    )?;
+    let offset = query.offset.min(length);
+    let next = offset.saturating_add(bytes.len() as u64);
+    let answer = OperationLogDownload {
+        operation: detail::operation_view(db, store.info().id, &operation, false)?,
+        offset,
+        next,
+        complete: operation.finished_at().is_some() && next == length,
+        payload: payload(&bytes)?,
+    };
+    Ok(Answered {
+        result: QueryResult::from(Box::new(answer)),
+        download: bytes,
+    })
+}
+
+mod detail;
+mod resolve;
+mod views;
+
+pub(crate) use detail::operation_view;
+
+#[cfg(test)]
+mod tests;

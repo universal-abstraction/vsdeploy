@@ -1,0 +1,243 @@
+//! Tables, constraints and pragmas of the Store: the one place they are
+//! written (docs/contracts/store.md, "Tables").
+use super::StoreError;
+use rusqlite::Connection;
+use std::time::Duration;
+
+/// `PRAGMA user_version` of the Stores this server reads and writes.
+pub(super) const SCHEMA: i64 = 11;
+
+/// How long a writer waits for another process's write transaction.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+const TABLES: &str = "
+CREATE TABLE store (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  id TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  config_key BLOB NOT NULL CHECK (length(config_key) = 32)
+) STRICT;
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  registered_at INTEGER NOT NULL,
+  newest_sequence INTEGER NOT NULL CHECK (newest_sequence >= 1)
+) STRICT;
+CREATE TABLE operations (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  installation_id TEXT REFERENCES installations(id),
+  kind TEXT NOT NULL,
+  access TEXT NOT NULL,
+  request_digest TEXT NOT NULL,
+  request TEXT NOT NULL,
+  state TEXT NOT NULL,
+  cancel TEXT,
+  server_version TEXT NOT NULL,
+  accepted_at INTEGER NOT NULL,
+  finished_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX operations_busy ON operations(installation_id)
+  WHERE finished_at IS NULL AND installation_id IS NOT NULL AND kind <> 'Cancel';
+CREATE INDEX operations_unfinished ON operations(accepted_at) WHERE finished_at IS NULL;
+CREATE INDEX operations_installation ON operations(installation_id, finished_at);
+CREATE TABLE releases (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  sequence INTEGER NOT NULL CHECK (sequence >= 1),
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('directory', 'git')),
+  git_commit TEXT CHECK ((source_kind = 'git') = (git_commit IS NOT NULL)),
+  package TEXT NOT NULL,
+  manifest BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE UNIQUE INDEX releases_project ON releases(project_id, sequence);
+CREATE TABLE images (
+  content TEXT PRIMARY KEY,
+  image TEXT NOT NULL UNIQUE,
+  created_by TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE TABLE release_artifacts (
+  release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  content TEXT NOT NULL REFERENCES images(content),
+  PRIMARY KEY (release_id, name)
+) STRICT;
+CREATE INDEX release_artifacts_content ON release_artifacts(content);
+CREATE TABLE builds (
+  key TEXT PRIMARY KEY,
+  content TEXT NOT NULL REFERENCES images(content) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX builds_content ON builds(content);
+CREATE TABLE release_starts (
+  release_id TEXT PRIMARY KEY REFERENCES releases(id) ON DELETE CASCADE,
+  started_at INTEGER NOT NULL,
+  started_by TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE TABLE installations (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('Active', 'Deleting', 'Removed')),
+  lifecycle TEXT NOT NULL,
+  prepared_revision TEXT,
+  prepared_plan TEXT,
+  active_revision TEXT,
+  active_plan TEXT,
+  run_intent TEXT NOT NULL,
+  baseline INTEGER CHECK (baseline >= 1),
+  latest_revision TEXT,
+  attention TEXT,
+  created_by TEXT NOT NULL REFERENCES operations(id),
+  updated_by TEXT NOT NULL REFERENCES operations(id),
+  newest_number INTEGER CHECK (newest_number >= 1),
+  CHECK (latest_revision IS NULL OR newest_number IS NOT NULL),
+  CHECK ((prepared_revision IS NULL) = (prepared_plan IS NULL)),
+  CHECK ((active_revision IS NULL) = (active_plan IS NULL)),
+  FOREIGN KEY (id, prepared_revision) REFERENCES revisions(installation_id, id),
+  FOREIGN KEY (id, active_revision) REFERENCES revisions(installation_id, id),
+  FOREIGN KEY (id, latest_revision) REFERENCES revisions(installation_id, id),
+  FOREIGN KEY (id, prepared_revision, prepared_plan)
+    REFERENCES plans(installation_id, revision_id, id),
+  FOREIGN KEY (id, active_revision, active_plan)
+    REFERENCES plans(installation_id, revision_id, id)
+) STRICT;
+CREATE UNIQUE INDEX installations_name ON installations(project_id, name)
+  WHERE state <> 'Removed';
+CREATE TABLE resources (
+  id TEXT PRIMARY KEY,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  name TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  state TEXT NOT NULL,
+  UNIQUE (installation_id, name),
+  UNIQUE (installation_id, id)
+) STRICT;
+CREATE TABLE revisions (
+  id TEXT PRIMARY KEY,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE RESTRICT,
+  number INTEGER NOT NULL CHECK (number >= 1),
+  settings TEXT NOT NULL,
+  derived_from TEXT,
+  copied_from TEXT,
+  copied_number INTEGER,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL REFERENCES operations(id),
+  UNIQUE (installation_id, id),
+  UNIQUE (installation_id, number),
+  CHECK ((copied_from IS NULL) = (copied_number IS NULL)),
+  CHECK (copied_number >= 1 AND copied_number < number)
+) STRICT;
+CREATE INDEX revisions_release ON revisions(release_id);
+CREATE TABLE revision_configs (
+  revision_id TEXT NOT NULL REFERENCES revisions(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  PRIMARY KEY (revision_id, name)
+) STRICT;
+CREATE TABLE revision_bindings (
+  revision_id TEXT NOT NULL,
+  installation_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  PRIMARY KEY (revision_id, name),
+  FOREIGN KEY (installation_id, revision_id) REFERENCES revisions(installation_id, id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (installation_id, resource_id) REFERENCES resources(installation_id, id)
+) STRICT;
+CREATE TABLE plans (
+  id TEXT PRIMARY KEY,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  revision_id TEXT NOT NULL,
+  strategy TEXT NOT NULL,
+  instance INTEGER NOT NULL CHECK (instance = 0),
+  services TEXT NOT NULL,
+  effects TEXT NOT NULL,
+  backend TEXT NOT NULL CHECK (length(backend) BETWEEN 1 AND 1048576),
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL REFERENCES operations(id),
+  prepared_against TEXT,
+  FOREIGN KEY (installation_id, revision_id) REFERENCES revisions(installation_id, id),
+  UNIQUE (installation_id, id),
+  UNIQUE (installation_id, revision_id, id)
+) STRICT;
+CREATE TABLE plan_ports (
+  plan_id TEXT NOT NULL REFERENCES plans(id),
+  service TEXT NOT NULL,
+  port TEXT NOT NULL,
+  container_port INTEGER NOT NULL CHECK (container_port BETWEEN 1 AND 65535),
+  address TEXT NOT NULL,
+  host_port INTEGER NOT NULL CHECK (host_port BETWEEN 1 AND 65535),
+  PRIMARY KEY (plan_id, service, port)
+) STRICT;
+CREATE INDEX plan_ports_binding ON plan_ports(host_port, address);
+CREATE TABLE checks (
+  id TEXT PRIMARY KEY REFERENCES operations(id),
+  installation_id TEXT NOT NULL,
+  plan_id TEXT NOT NULL,
+  active_revision TEXT,
+  active_plan TEXT,
+  data_transition TEXT NOT NULL,
+  result TEXT NOT NULL,
+  checked_at INTEGER NOT NULL,
+  CHECK ((active_revision IS NULL) = (active_plan IS NULL)),
+  FOREIGN KEY (installation_id, plan_id) REFERENCES plans(installation_id, id),
+  FOREIGN KEY (installation_id, active_revision, active_plan)
+    REFERENCES plans(installation_id, revision_id, id)
+) STRICT;
+CREATE INDEX checks_plan ON checks(plan_id, checked_at);
+CREATE TABLE changes (
+  cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  object TEXT NOT NULL,
+  operation_id TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE INDEX changes_project ON changes(project_id, cursor);
+";
+
+/// Settings of every connection; WAL itself is persistent and set at creation.
+pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {
+    db.busy_timeout(BUSY_TIMEOUT)?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "trusted_schema", false)?;
+    Ok(())
+}
+
+/// Turn a new, empty database into a Store database of [`SCHEMA`].
+pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
+    let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::Record {
+            record: "database",
+            reason: format!("journal mode {mode} instead of WAL"),
+        });
+    }
+    let tx = db.transaction()?;
+    tx.execute_batch(TABLES)?;
+    tx.pragma_update(None, "user_version", SCHEMA)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Refuse a database of another schema before reading anything else.
+pub(super) fn check(db: &Connection) -> Result<(), StoreError> {
+    let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found != SCHEMA {
+        return Err(StoreError::Schema {
+            found,
+            needed: SCHEMA,
+        });
+    }
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::Record {
+            record: "database",
+            reason: format!("journal mode {mode} instead of WAL"),
+        });
+    }
+    Ok(())
+}

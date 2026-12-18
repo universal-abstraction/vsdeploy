@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/vsdeploy-domain", "crates/vsdeploy-backend", "crates/vsdeploy-backend-podman-quadlet", "crates/vsdeploy-protocol", "crates/vsdeploy-server-core", "crates/vsdeploy-project", "crates/vsdeploy-client", "crates/vsdeploy-workspace", "crates/vsdeploy-cli", "crates/vsdeploy-server"]
+resolver = "3"
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+vsdeploy-domain = { path = "crates/vsdeploy-domain" }
+vsdeploy-backend = { path = "crates/vsdeploy-backend" }
+vsdeploy-backend-podman-quadlet = { path = "crates/vsdeploy-backend-podman-quadlet" }
+vsdeploy-protocol = { path = "crates/vsdeploy-protocol" }
+vsdeploy-server-core = { path = "crates/vsdeploy-server-core" }
+vsdeploy-project = { path = "crates/vsdeploy-project" }
+vsdeploy-client = { path = "crates/vsdeploy-client" }
+vsdeploy-workspace = { path = "crates/vsdeploy-workspace" }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+regex = "1"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "io-std", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.9"
+uuid = { version = "1", features = ["v4", "serde"] }

@@ -1,0 +1,121 @@
+//! Source capture: one immutable snapshot of the selected Project files, from the
+//! working directory or from one Git commit.
+mod directory;
+pub(crate) mod git;
+
+use super::description::Authoring;
+use crate::{ProjectId, Result, error::source};
+use std::{collections::BTreeMap, path::Path};
+use vsdeploy_domain::{
+    RelativePath,
+    manifest::{IDENTITY_PATH, MANIFEST_PATH, RESERVED_MANIFEST_DIRECTORY, parse_identity_file},
+    release::SourceProvenance,
+    source::{ARCHIVE_MAX_BYTES, FileMode, MEMBERS_MAX},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct SourceOptions {
+    /// Capture this Git commit, tag or branch instead of the working directory.
+    pub revision: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct SourceFile {
+    pub(super) bytes: Vec<u8>,
+    pub(super) mode: FileMode,
+}
+
+pub(super) type Files = BTreeMap<RelativePath, SourceFile>;
+
+pub(super) struct Capture {
+    pub(super) project: Authoring,
+    pub(super) project_id: ProjectId,
+    pub(super) files: Files,
+    pub(super) source: SourceProvenance,
+}
+
+pub(crate) fn capture(root: &Path, options: &SourceOptions) -> Result<Capture> {
+    let root = root.canonicalize()?;
+    match &options.revision {
+        Some(revision) => git::capture(&root, revision),
+        None => directory::capture(&root, || {}),
+    }
+}
+
+/// The refusal of a Project that has the reserved manifest directory.
+fn reserved() -> crate::ProjectError {
+    source(format!(
+        "{RESERVED_MANIFEST_DIRECTORY}/ is reserved for a manifest split over files, which \
+         vsd does not read yet: only {MANIFEST_PATH} is read, so a service written there would \
+         be published but not deployed; move its content into {MANIFEST_PATH} and remove the \
+         directory"
+    ))
+}
+
+/// Byte and member limits shared by all members of one archive.
+#[derive(Default)]
+pub(super) struct Budget {
+    bytes: u64,
+    members: usize,
+}
+impl Budget {
+    /// The budget already used by `files`.
+    pub(super) fn of(files: &Files) -> Result<Self> {
+        let mut budget = Self::default();
+        for file in files.values() {
+            budget.admit(file.bytes.len() as u64)?;
+        }
+        Ok(budget)
+    }
+    pub(super) fn remaining(&self) -> u64 {
+        ARCHIVE_MAX_BYTES.saturating_sub(self.bytes)
+    }
+    pub(super) fn admit(&mut self, size: u64) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(size);
+        self.members += 1;
+        if self.bytes > ARCHIVE_MAX_BYTES || self.members > MEMBERS_MAX {
+            return Err(source("Source transfer limit exceeded"));
+        }
+        Ok(())
+    }
+}
+
+/// Identity and manifest read from a snapshot, before its members.
+pub(super) struct Head {
+    identity: Vec<u8>,
+    document: Vec<u8>,
+}
+impl Head {
+    pub(super) fn new(identity: Vec<u8>, document: Vec<u8>) -> Self {
+        Self { identity, document }
+    }
+    pub(super) fn parse(&self) -> Result<(ProjectId, Authoring)> {
+        Ok((
+            parse_identity_file(&self.identity)?,
+            Authoring::parse(&self.document)?,
+        ))
+    }
+    /// The members must carry the same identity and manifest bytes.
+    pub(super) fn verify(&self, files: &Files) -> Result<()> {
+        for (path, bytes) in [
+            (IDENTITY_PATH, &self.identity),
+            (MANIFEST_PATH, &self.document),
+        ] {
+            match files.get(path) {
+                None => {
+                    return Err(source(format!(
+                        "{path} is not among the selected sources; add \"deploy/**\" to \
+                         [sources].include of {MANIFEST_PATH}"
+                    )));
+                }
+                Some(file) if &file.bytes != bytes => {
+                    return Err(source(format!(
+                        "{path} changed while the sources were read; run the command again"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+}

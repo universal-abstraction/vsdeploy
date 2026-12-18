@@ -1,0 +1,30 @@
+{
+  "schema": 12,
+  "error": {
+    "code": "operation_failed",
+    "message": "installation create on vm-sudo/main failed while recording the result: an Installation named InstallationName(\"compat\") exists already",
+    "target": "vm-sudo/main",
+    "operation": {
+      "operation": "b4b1161a-d966-4da1-81c5-c86f2665bb52",
+      "kind": "InstallationCreate",
+      "access": "Mutation",
+      "scope": {
+        "store": "eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+        "project": "0532c7c9-6b4c-41ae-a153-f6093557ec20",
+        "installation": null
+      },
+      "state": {
+        "Failed": {
+          "phase": "Recording",
+          "error": "an Installation named InstallationName(\"compat\") exists already"
+        }
+      },
+      "cancel": null,
+      "server_version": "0.8.0",
+      "accepted_at": 1796072564885,
+      "finished_at": 1796072564955,
+      "installation_name": null,
+      "detail": null
+    }
+  }
+}
