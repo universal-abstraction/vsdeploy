@@ -9,9 +9,9 @@ text form), the session rules in [architecture](../architecture.md#sessions).
 
 ```text
 SSH byte stream
-  └ frames: length + kind + body
-      ├ message frames: one postcard-encoded message
-      └ chunk frames: upload or download bytes, including log pages
+  + frames: length + kind + body
+      + message frames: one postcard-encoded message
+      + chunk frames: upload or download bytes, including log pages
 ```
 
 The crate is sans-I/O: `encode`/`append_chunk` append frames to a buffer and

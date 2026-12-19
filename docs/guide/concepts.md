@@ -95,12 +95,12 @@ context use` create the file.
 
 ```text
 your machine                                  the server (runtime account)
-────────────                                  ────────────────────────────
-project directory ── vsd release publish ──▶  Release R1 (sources, images built here)
-.vsd/config/…/web/ ── vsd config push ─────▶  Revision V1 = R1 + configuration of "web"
-                      vsd prepare ─────────▶  Plan P1 (unit files, volumes created)
-                      vsd check ───────────▶  Check of P1 (the Release's checks, offline)
-                      vsd promote ─────────▶  old version stopped, P1 started, readiness awaited
+------------                                  ----------------------------
+project directory -- vsd release publish -->  Release R1 (sources, images built here)
+.vsd/config/*/web/ -- vsd config push ----->  Revision V1 = R1 + configuration of "web"
+                      vsd prepare --------->  Plan P1 (unit files, volumes created)
+                      vsd check ----------->  Check of P1 (the Release's checks, offline)
+                      vsd promote --------->  old version stopped, P1 started, readiness awaited
                       (vsd deploy = prepare + check + promote)
 ```
 

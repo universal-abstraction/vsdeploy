@@ -28,13 +28,13 @@ sketches: names and exact types are settled in code, the meaning is settled here
 ## Map
 
 ```text
-Store ─┬─ Project (registration) ── Release* (immutable)
-       │                               ▲
-       └─ Installation ─┬─ Resource* (permanent bindings: volumes)
-                        ├─ Draft* ── commit ──▶ Revision* (immutable) ── Release
-                        ├─ Plan* (immutable, from Prepare) ── Revision
-                        ├─ Check* (immutable, per Plan)
-                        └─ selection: prepared Plan, active Plan
+Store -+- Project (registration) -- Release* (immutable)
+       |                               ^
+       +- Installation -+- Resource* (permanent bindings: volumes)
+                        +- Draft* -- commit --> Revision* (immutable) -- Release
+                        +- Plan* (immutable, from Prepare) -- Revision
+                        +- Check* (immutable, per Plan)
+                        +- selection: prepared Plan, active Plan
 Operation* (journal; every mutation, scoped to Store / Project / Installation)
 ```
 
