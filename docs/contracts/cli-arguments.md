@@ -1,6 +1,6 @@
 # CLI arguments
 
-Status: **built** (D34, D31, D35). `vsd COMMAND --help` shows each command's
+Background: [decision 34](../decisions.md#d34-the-clis-argument-model), [decision 31](../decisions.md#d31-the-local-context-of-a-working-copy), [decision 35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number). `vsd COMMAND --help` shows each command's
 own options; this page is the model they follow. What a command prints is
 the [CLI output](cli-output.md) contract; why the arguments have this form is
 in the decisions. The command tree is `crates/vsdeploy-cli/src/cli.rs`, the
@@ -23,13 +23,13 @@ same on every command:
 | Written | Meaning |
 | --- | --- |
 | a name | an Installation: `[a-z][a-z0-9-]{0,47}`, never only hex digits and dashes |
-| a whole ID, or 4 to 32 hex digits | the object with that ID or the one whose ID starts so, in the command's scope (D27a) |
-| 1 to 7 decimal digits, where a Release or a Revision is named | a Release by its number in the Project, a Revision by its number in the Installation; 8 or more digits are a prefix (D35) |
+| a whole ID, or 4 to 32 hex digits | the object with that ID or the one whose ID starts so, in the command's scope ([decision 27a](../decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting)) |
+| 1 to 7 decimal digits, where a Release or a Revision is named | a Release by its number in the Project, a Revision by its number in the Installation; 8 or more digits are a prefix ([decision 35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)) |
 | `@` | the context's value: the newest journal entry that fits what the command names |
 | `@0`, `@N` | the value of the top entry, of the entry with serial N (`vsd context list`) |
 
 A value is taken, in this order, from the command line, from the variable,
-from the top of the context journal (D31). A scope value that was written or
+from the top of the context journal ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)). A scope value that was written or
 came from a variable and differs from the top stops the top for what lies
 under it: `-t prod/main` alone never takes the Installation of another
 Target. Only `-t` and `-i` have variables; an object is written, an `@` form
@@ -97,10 +97,10 @@ equal; `store show` and `version` take `-t` or `VSD_TARGET`.
 ## Overrides, pages, sources
 
 - An override is named after the guard it lifts: `config push --allow-stale`
-  (a newer Revision was pushed, D29), `config pull --discard-local`
+  (a newer Revision was pushed, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)), `config pull --discard-local`
   (unpushed changes of the copy), `deploy` and `promote --allow-downgrade`
-  (an older Release, D36), `prepare` and `deploy --allow-unpushed` (deploy
-  the newest Revision although the copy has changes, D30). No command has
+  (an older Release, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)), `prepare` and `deploy --allow-unpushed` (deploy
+  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)). No command has
   `--force`.
 - Every list of the server continues with `--after ROW`, where `ROW` is
   what the first column shows for the last row printed; standard error names it (`More:
@@ -116,7 +116,7 @@ value came from that was not written: `deploy of web (context) on prod/main
 (VSD_TARGET) · Revision #5 · Release 7 (1.2.0)`; `(context)` is the top of
 the journal, `(@N)` another entry. Commands that change what runs (`deploy`,
 `promote`, `rollback`, `start`, `stop`, `restart`) and commands that remove
-ask first, as D31 says: by the setting `confirm` of
+ask first, as [decision 31](../decisions.md#d31-the-local-context-of-a-working-copy) says: by the setting `confirm` of
 `$XDG_CONFIG_HOME/vsdeploy/config.toml` (`context_used` by default, `all`,
 `never`; the file has `schema = 1`), always for a removal whose scope was
 not written, always on a protected Target (there every mutating command

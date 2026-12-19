@@ -1,6 +1,6 @@
 # Rust server: crates, layout and rules
 
-Status: **current**. How the Rust code is organized and which rules keep it
+How the Rust code is organized and which rules keep it
 clean: crates, the layout of the server core, the backend port, coding rules
 and the order in which it was built. The system-level picture is in
 [architecture](architecture.md), the models in [domain](domain.md), the formats
@@ -18,7 +18,7 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
       │     vsdeploy-server-core     vsdeploy-backend-podman-quadlet   (one backend)
       │                ▲                     ▲   ▲
  vsdeploy-client       └── vsdeploy-server ──┘   └── vsdeploy-project
-      ▲  the session       binary `vsd-server`:       a Project directory (D33)
+      ▲  the session       binary `vsd-server`:       a Project directory
       │                    wiring only                    ▲
  vsdeploy-workspace                                       │
       ▲  local state and the commands                     │
@@ -29,7 +29,7 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
 | Crate | Owns | Must not depend on |
 | --- | --- | --- |
 | `vsdeploy-domain` | IDs, Project manifest parser, Release, Installation, Revision, Draft, Resource, Plan, Check, Operation kinds and their properties, domain errors and rules | anything with I/O: tokio, SQLite, processes |
-| `vsdeploy-protocol` | session messages as Rust types, framing, encoding (D17) | server or client internals |
+| `vsdeploy-protocol` | session messages as Rust types, framing, encoding ([decision 17](decisions.md#d17-protocol-messages-are-rust-types-not-protobuf)) | server or client internals |
 | `vsdeploy-backend` | the backend port: traits for artifacts (build or import), plans, start/stop, status with per-service digests, logs (bounded and after a cursor), quiescence; their input and output types | any concrete backend, the Store |
 | `vsdeploy-backend-podman-quadlet` | the Podman/Quadlet backend, one implementation of `vsdeploy-backend`, and the parser of its `[deployments.podman-quadlet]` section | `vsdeploy-server-core`, the Store |
 | `vsdeploy-server-core` | Store (SQLite), operation pipeline, use cases, sessions, process runner | any concrete backend |
@@ -41,7 +41,7 @@ because it does not depend on the core. A second backend (Docker, Podman without
 Quadlet) is another `vsdeploy-backend-*` crate.
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
-so the duplicated Rust/Python rules are gone (D4). D33 splits it:
+so the duplicated Rust/Python rules are gone ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:
 `vsdeploy-project` holds the Project directory, the manifest check and source
 capture; for the local `project check` and `project bundle` it depends on
 `vsdeploy-backend-podman-quadlet`, but only on its `Definitions` check (the
@@ -51,14 +51,14 @@ person must fix: the manifest, a source that cannot be captured, the prepare
 step, an initialization, the directory itself.
 
 `vsdeploy-client` is the session with a server and nothing else: transports
-(D38) and the protocol's requests in typed form. It reads no environment
+([decision 38](decisions.md#d38-a-transport-carries-a-session-a-launch-starts-the-server)) and the protocol's requests in typed form. It reads no environment
 variable, no current directory and no file of the user; what it needs is
 given to it. `vsdeploy-workspace` holds all local state and the commands
 that keep it in step with a server. Its modules: `home` (the user's
 directories; the one reader of the XDG variables), `remote` and `target`
 (profiles), `user` (the person's settings), `ticket`, `workdir` (the working
 copy's `.vsd/`: `copy`, the configuration copies, and `context`, the journal
-of D31), `link` (one command's connection to one Target), `operations` (the
+of [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)), `link` (one command's connection to one Target), `operations` (the
 one path of every mutation, with what an outcome changes locally), and one
 module per family of commands (`releases`, `installations`, `config`,
 `deploy`, `history`, `pruning`, `bootstrap`). It depends on the client, the
@@ -79,48 +79,48 @@ with its handler.
 ```text
 src/
   lib.rs              public surface: Server, its configuration, session entry point
-  session/            client sessions: request dispatch, `Put` of content (D28),
+  session/            client sessions: request dispatch, `Put` of content,
                       submissions, queries, change polling
   pipeline/           the one operation pipeline: accept (ID + request digest),
                       authorize, busy check, run, phases, outcome, cancel, recovery
   operations/         one handler per command; `dispatch` in mod.rs is the only map
     release.rs          publish and Release removal
-    images.rs           the Store's images: reuse, adoption, collection (D22, D24);
+    images.rs           the Store's images: reuse, adoption, collection;
                         the only place that decides which images go
     installation.rs     Installation create and remove, config push, Revision removal
     configs.rs          a Revision's configuration files with their keyed names
     deploy/             the deploy family over the backend port (B8)
       prepare.rs          Prepare and Check
-      promote.rs          Promote: the replace strategy (D23)
+      promote.rs          Promote: the replace strategy
       control.rs          start, restart, stop
   queries/            answers to queries over one read snapshot
     views.rs            one view builder per object (Release, Installation,
                         Revision, Plan, Check), used by queries and details
-    detail.rs           an operation's view with what it did (D25)
-    resolve.rs          selectors and ID prefixes to references (D27a)
+    detail.rs           an operation's view with what it did
+    resolve.rs          selectors and ID prefixes to references
   store/              the only owner of SQLite and payload files
     schema.rs           tables, constraints, pragmas; one place
     releases.rs …       one repository per aggregate: load/save domain types only
-    scoped.rs           objects loaded in the scope they belong to (D27b)
-    prefixes.rs         IDs by prefix as key ranges (D27a)
-    content.rs          content put before a command, and its collection (D28)
+    scoped.rs           objects loaded in the scope they belong to
+    prefixes.rs         IDs by prefix as key ranges
+    content.rs          content put before a command, and its collection
     changes.rs          the change sequence clients poll
     payloads.rs         sources, configuration files, workspaces
   process/            child processes: groups, limits, captured output and log tail
   intake/             validation of uploaded archives (sources; later image archives)
 ```
 
-Responsibilities that 0.7 spread across many places have exactly one module here:
+Each responsibility has exactly one module:
 authorization in `session`, operation lifecycle in `pipeline`, persistence in
 `store`, native effects behind `vsdeploy-backend`.
 
 ## Backend port
 
-Status: **current**. `Definitions`, `Artifacts`, `Launcher` and the capabilities
+`Definitions`, `Artifacts`, `Launcher` and the capabilities
 of B8 (plans, resources, lifecycle, observation, bounded logs) are implemented
 (`crates/vsdeploy-backend`, `crates/vsdeploy-backend-podman-quadlet`), with the
 core's `Work` in `vsdeploy-server-core`, including logs after a cursor
-(D21) and observation from structured sources (D26).
+([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)) and observation from structured sources ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)).
 
 **B1. Small traits per capability.** `vsdeploy-backend` defines one trait per
 capability (`Definitions`, `Artifacts`, `Launcher`; for deploys `Plans`,
@@ -133,8 +133,8 @@ any effect; the backend never discovers it halfway through.
 
 ```rust
 pub trait Definitions {
-    /// Check the backend section and its templates of a received snapshot (D3:
-    /// the intake validates once). The core never parses the section itself.
+    /// Check the backend section and its templates of a received snapshot (the intake
+    /// validates once). The core never parses the section itself.
     fn check(&self, definition: &ProjectDefinition, files: &SnapshotFiles<'_>)
         -> Result<(), BackendError>;
 }
@@ -164,7 +164,7 @@ pub trait Work {
 }
 ```
 
-- **B2. The core runs every child process (P2).** A backend describes a
+- **B2. The core runs every child process.** A backend describes a
   `NativeCommand` (program, arguments, extra environment, time limit, whether
   standard output is captured) and calls `Work::run`; it never spawns a process
   itself. The core's `process/` module runs the command in its own process group
@@ -185,7 +185,7 @@ pub trait Work {
   `SIGKILL` 10 s later; when the command ends, whatever is left of its group is
   killed, so nothing it started keeps changing state. Output pipes held open by a
   process that left the group are not waited for longer than 5 s.
-- **B3. Images by content** (D22). `Definitions` checks each Containerfile at
+- **B3. Images by content** ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)). `Definitions` checks each Containerfile at
   publish: literal `FROM IMAGE [AS STAGE]` with a fully qualified image (no
   build arguments or platform), `COPY --from` naming an earlier stage, and,
   with the pull policy `pinned`, every external image by `@sha256:` digest. The
@@ -197,7 +197,7 @@ pub trait Work {
   the Store's labels by a build of `FROM ID` that adds nothing else, so the
   Store owns a labelled copy and never the shared pulled image. Every build
   answers an `ArtifactIdentity`: the image ID and the content digest (layers
-  and configuration without `io.vsdeploy.*` labels, as D15 compares images).
+  and configuration without `io.vsdeploy.*` labels, as [decision 15](decisions.md#d15-per-service-definition-digests) compares images).
   Images carry the labels `io.vsdeploy.store` and `io.vsdeploy.operation` (the
   publish that built it), no Release label. `Artifacts::list` answers the
   Store's labelled images with their operations; `Artifacts::remove(images)`
@@ -209,7 +209,7 @@ pub trait Work {
   [Images](contracts/store.md#images-and-builds)). Memory and CPU
   limits and the timeout of a source build come from `BuildSpec`.
   Before a build, `Artifacts::build` computes the artifact's **build key**
-  (D24): a digest of length-prefixed fields, the recipe version constant, the
+  ([decision 24](decisions.md#d24-a-build-whose-inputs-did-not-change-is-not-run-again)): a digest of length-prefixed fields, the recipe version constant, the
   Containerfile's path and pinned text, the context and the path, mode and
   inventory digest of every snapshot file under it; for a registry image the
   reference. A key in `BuildRequest::reuse` (recorded keys whose image the
@@ -229,7 +229,7 @@ pub trait Work {
   cancel and log it. Instant local actions (computation, reading and writing
   files) the backend does itself, only in places it is given as values: the
   snapshot, the scratch directory, and its own native directories derived from
-  the `RuntimeAccount` the core resolved (D18). It never reads the process
+  the `RuntimeAccount` the core resolved ([decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)). It never reads the process
   environment or the Store, and it notes in the operation log every persistent
   native file it creates, changes or removes. Backend crates extend the shared
   `clippy.toml` with bans on `std::process::Command`, `std::thread::sleep`,
@@ -239,25 +239,25 @@ pub trait Work {
   ([extensions](extensions.md#socket-protocols-for-backends)).
 - **B7. Launcher.** A capability that starts a detached `vsd-server worker` for an
   accepted operation and tells whether it, or anything it started, still runs
-  (D5; trait `Launcher` with `launch` and `running`). Cancel is cooperative, so a
+  ([decision 5](decisions.md#d5-server-process-model); trait `Launcher` with `launch` and `running`). Cancel is cooperative, so a
   `stop` joins only when something must end a worker that no longer answers. The
   unit is `vsdeploy-STORE_ID-op-OPERATION.service`, started with `--collect`,
   `KillMode=control-group` and `TimeoutStopSec=30s`; it counts as running unless
   its `ActiveState` is `inactive` or `failed`. The
   Podman/Quadlet backend offers `user-manager`: `systemd-run --user --unit
   vsdeploy-STORE-op-OPERATION --collect` through `Work`; stopping the unit stops
-  every process of the worker, which is also its quiescence check (D6).
+  every process of the worker, which is also its quiescence check ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
 
 - **B8. Plans, resources, lifecycle, observation, logs and the host.** Six capabilities; the replace strategy and every
   later one live in the core and use them as steps:
 
   | Trait | Methods | Used by |
   | --- | --- | --- |
-  | `Plans` | `render` (the `BackendPlan` and the service digests of D15, each by part), `check` (the declared configuration checks against a Plan) | Prepare, Check |
+  | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
   | `Lifecycle` | `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
-  | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional (D26) | `installation show`, `installation ls` |
-  | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, D32); after an opaque cursor, answering the lines, the next cursor and whether entries were lost (D21; journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
+  | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
+  | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
   | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing | `vsd-server doctor` |
 
   - The core passes a stored Plan back as its Installation, instance, services
@@ -266,17 +266,17 @@ pub trait Work {
     every service of it; it creates the Installation's network (networks are
     not Resources, [domain](domain.md)). It never stops anything: it refuses if
     a unit it would change or remove is running. An unchanged service renders
-    a byte-identical unit in every Release (D22), so it is not touched and
+    a byte-identical unit in every Release ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)), so it is not touched and
     keeps running. Which services stop, when and in which phase is decided
     only by the strategy in the core (replace: `stop(old, stopped)` before
     `start(new)`, where `stopped` is `Plan::stopped`, the services the Plan's
-    recorded effects stop, D23 and D37); blue/green will
-    start another instance (D14) without touching the running one. The refusal is also the native guard that old code
+    recorded effects stop, [decision 23](decisions.md#d23-what-a-deploy-does-to-each-service) and [decision 37](decisions.md#d37-a-deploy-records-what-it-does-to-each-service)); blue/green will
+    start another instance ([decision 14](decisions.md#d14-native-names-reserve-an-instance-component)) without touching the running one. The refusal is also the native guard that old code
     stops before new code starts: without it, a unit file replaced under a
     running unit would make `systemctl start` a no-op and readiness pass on the
     old code.
   - Networks: one network per Installation, with no
-    instance component (D14), which `start` creates when it is missing; every
+    instance component ([decision 14](decisions.md#d14-native-names-reserve-an-instance-component)), which `start` creates when it is missing; every
     container joins it with its service name as alias, so services reach each
     other by name. No field of the Project definition names a network. Which
     networks a service joins is a list inside the backend, so a later topology
@@ -401,35 +401,35 @@ pub trait Work {
     owns; no Plan bytes are read. Images belong to Releases and stay.
   - Backends do not declare capabilities until a second backend exists (B1).
 
-## Rules and the 0.7 mistake each prevents
+## Rules and the failure each prevents
 
-| Rule | 0.7 problem it prevents |
+| Rule | Failure it prevents |
 | --- | --- |
 | Data is decoded into domain types once, at the boundary (`TryFrom` in protocol and store); `serde_json::Value` is a disallowed type in server crates | untyped dictionaries validated by hand in many places |
 | Domain types keep fields private and are built only through constructors that check invariants; no `Default` that invents an identity. The Store loads them through `restore(…Record)`, which checks them again | invalid or half-built records travelling through the code |
-| One repository per aggregate, and only it reads and writes that table or file | several readers of `installation.json` with different rules |
-| Repositories contain no decisions: they load and save; rules live in domain methods and use cases | binding immutability and Draft archival enforced inside catalog saves |
-| Writing requires a transaction value (`&mut Tx`) that only the pipeline hands out for the running operation | `admit()` checked at runtime in 74 places |
+| One repository per aggregate, and only it reads and writes that table or file | several readers of one file with different rules |
+| Repositories contain no decisions: they load and save; rules live in domain methods and use cases | rules hidden inside save functions |
+| Writing requires a transaction value (`&mut Tx`) that only the pipeline hands out for the running operation | a permission check repeated by hand at every write |
 | References are SQLite foreign keys (`ON DELETE RESTRICT`), so a used Release cannot be deleted | hand-written reference graphs and pins |
 | Each operation is one command type declaring its subject, access class, phases and output, one name in `commands!`, plus one handler; the compiler lists every place to update | the same command described in five parallel lists |
 | No wildcard `_` arms on domain enums (`wildcard_enum_match_arm`) | new variants silently falling into default handling |
 | Protocol messages are Rust enums shared by both sides, one variant per request; no generated code and no field-by-field cross-checks | flat optional-everything Protobuf messages cross-checked on both sides |
 | Operations run as tasks owned by the pipeline, never inside a connection's task | an operation cancelled by a dropped connection |
 | Cancellation is cooperative (a token checked between steps), never by dropping a future mid-step | effects interrupted at arbitrary points |
-| Functions stay short and take few arguments (clippy limits below); a constructor with many dependencies is split | 150-line use cases and services with 10–13 injected dependencies |
+| Functions stay short and take few arguments (clippy limits below); a constructor with many dependencies is split | long use cases and services with many injected dependencies |
 | Nothing outside the artifact code assumes where an image was built: a Release records image identities (digests), not "built here" | build-on-server baked into publication |
 | Every mechanism names its failure from the failure model ([architecture](architecture.md#failure-model-and-safety-invariants)) | defenses added "just in case" |
 
 ## Rust features to rely on
 
 - **Newtypes and private fields** for every ID and value with rules. UUIDs use the
-  standard hyphenated lowercase form everywhere (D19).
+  standard hyphenated lowercase form everywhere ([decision 19](decisions.md#d19-uuids-in-the-standard-hyphenated-form)).
 - **Exhaustive `match`** over closed enums: strategies, operation kinds, phases,
   outcomes, artifact sources. One-variant enums are the hooks in
   [extensions](extensions.md).
 - **Traits for backend ports** (`vsdeploy-backend`). A fake backend drives
   use-case tests without Podman. The domain's `Strategy::Replace` supplies the
-  Plan's effects (D37) and the server core executes Promote.
+  Plan's effects ([decision 37](decisions.md#d37-a-deploy-records-what-it-does-to-each-service)) and the server core executes Promote.
 - **RAII transactions**: a transaction rolls back when dropped unless committed,
   which makes "one commit point per mutation" the default.
 - **`thiserror` enums per crate**, mapped to protocol error codes in one place.
@@ -445,7 +445,7 @@ Async is a deliberate choice per component, not a default:
 
 | Component | Model | Why |
 | --- | --- | --- |
-| Session I/O, heartbeats, timeouts | synchronous | the session answers short requests in order, with one reader thread for the idle deadline; `logs --follow` and operation progress are polled with a cursor (D21), so a connection carries no long-lived streams |
+| Session I/O, heartbeats, timeouts | synchronous | the session answers short requests in order, with one reader thread for the idle deadline; `logs --follow` and operation progress are polled with a cursor ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)), so a connection carries no long-lived streams |
 | Operation handlers and use cases | synchronous | a sequence of backend calls and Store writes; async would add cancellation points and `Send` bounds without benefit |
 | Store (SQLite) | synchronous | `rusqlite` is synchronous; called from the operation's thread |
 | Backend calls that run commands | synchronous | they wait for one child process; a log read after a cursor is one short call |
@@ -464,7 +464,7 @@ reason is written in the module documentation.
   justified (`allow_attributes_without_reason`). If allows pile up for one lint,
   revisit the limit instead.
 - `make check` covers all workspace members (fmt, clippy, tests).
-- SQLite (D10): `rusqlite` with the bundled SQLite (statically linked). WAL mode,
+- SQLite ([decision 10](decisions.md#d10-sqlite-for-store-metadata)): `rusqlite` with the bundled SQLite (statically linked). WAL mode,
   `synchronous=FULL`, `foreign_keys=ON`.
 - Licenses and advisories of the dependencies are checked by cargo-deny
   (`deny.toml`): licenses, sources and duplicates in `make check`,

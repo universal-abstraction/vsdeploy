@@ -47,10 +47,10 @@ check is a function of that file and a row here.
 | ID | Check | Expected |
 | --- | --- | --- |
 | F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 12, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
-| F2 | Result lines: publish, `installation create`, `config push`, `prepare`, `check`, `promote`, `stop`, `start`, `restart`, `deploy` (step lines on stderr, the result on stdout), a removal, `--no-wait`; a `deploy` between the second publish and its push | one line each as in the [CLI contract](contracts/cli-output.md#forms-by-group); Revisions as `#N`; `--no-wait` prints 8 hex digits and a hint with the whole ID; the deploy before the push exits 1 with `unpushed_changes` naming `the Release` (the publish moved the copy of the context's Installation, D31) |
+| F2 | Result lines: publish, `installation create`, `config push`, `prepare`, `check`, `promote`, `stop`, `start`, `restart`, `deploy` (step lines on stderr, the result on stdout), a removal, `--no-wait`; a `deploy` between the second publish and its push | one line each as in the [CLI contract](contracts/cli-output.md#forms-by-group); Revisions as `#N`; `--no-wait` prints 8 hex digits and a hint with the whole ID; the deploy before the push exits 1 with `unpushed_changes` naming `the Release` (the publish moved the copy of the context's Installation, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) |
 | F3 | IDs: the 8 digits `text` shows typed back to `release show`, `revision show`, `deploy --revision … --allow-downgrade`, `operation show`, `operation log` | each resolves to the shown object |
 | F4 | Lists: `release ls` (an Installation using a Release only through a Revision is marked `(revision)`), `revision ls` (`#`, CHANGES `first`/`changed …`, STATUS), `operation ls` | as in the contract; `release ls --after N` and `revision ls --after N` page |
-| F5 | One look at the backend: three Installations of the single template on different host ports (each copy's settings), all deployed, one then stopped with `vsd stop` (it takes about a second: the template ends on SIGTERM); `installation ls` | STATE `running` and `stopped` as observed; WANTED `started`/`stopped`; for each deployed one, `autostart` in `installation show` equals `systemctl --user is-enabled` of its target in the guest; health and start time match `podman ps`; the facts of D26 come from `podman container inspect` and systemd: the newest health check passed, memory and tasks are set |
+| F5 | One look at the backend: three Installations of the single template on different host ports (each copy's settings), all deployed, one then stopped with `vsd stop` (it takes about a second: the template ends on SIGTERM); `installation ls` | STATE `running` and `stopped` as observed; WANTED `started`/`stopped`; for each deployed one, `autostart` in `installation show` equals `systemctl --user is-enabled` of its target in the guest; health and start time match `podman ps`; the facts of [decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service) come from `podman container inspect` and systemd: the newest health check passed, memory and tasks are set |
 | F6 | Observed state: deploy a two-service template (web-postgres), stop the service that depends on the other in the guest as the runtime account (`systemctl --user stop vsdeploy-…-api.service`; stopping `db` stops `api` too through `Requires=`); `installation ls` and `show` | `degraded 1/2` in the list; `show` names the stopped service in `state`; WANTED stays `started` |
 | F7 | Operations from the server: an operation sent from another machine; on this machine inside the Project `operation show PREFIX` and `operation ls`; `operation cancel` of a publish another machine sent; outside the Project `operation show` of this machine's ticket | found on the server, `sent from elsewhere`, `SENT FROM elsewhere`; the cancel is recorded; the ticket alone works outside the Project |
 | F8 | Tickets: a file that is not a ticket put into this machine's tickets directory; `operation ls` and `operation ls --local` | both list the others and name the file on stderr |
@@ -103,18 +103,14 @@ runner's machine-ID and hostname checks for every lifecycle test.
    `vsd`. Load each in its shell and complete a subcommand and an option.
    Include `bash -n`, `zsh -n` and `fish --no-execute`. The offline Rust
    tests exercise bash and inspect the generated zsh and fish text.
-3. Give a fresh operator a new application, two environments in a disposable
-   VM, the candidate binaries, README, public guide and CLI help. The operator
-   works independently of the implementer and the product source. Exercise
-   install, first deploy, a declined wrong-environment action, an update, a
-   failed Check, failed readiness and rollback, a second operator's stale push,
-   and backup/restore. Inspect the actual endpoints and persisted test rows.
-   Exercise `server upgrade` with compatible Store formats and the documented
-   administrator steps while an application runs, for example from a
-   same-schema development build to the candidate. Compare runtime identity,
-   data, history and private unpushed edits before and after. Record the two
-   binary versions used. This tests binary replacement within the current
-   format. Compare the README, guide and examples with the commands that worked.
+3. Walk through install, first deploy, an update, a failed Check, a failed
+   readiness, rollback, a stale push from a second working copy, and
+   backup and restore, in a disposable VM with two environments. Follow only
+   the README, the guide and `vsd help`, and fix any step that differs.
+   Check the actual endpoints and the persisted test rows. Run `server
+   upgrade` with compatible Store formats while an application runs, and
+   compare runtime identity, data, history and private unpushed edits before
+   and after.
 4. Prepare a small synthetic fixture for future migration tests. In
    `fixtures/compatibility/`, supply a setup recipe and expected results that
    can be checked using the public CLI. Include multiple Releases and Revisions

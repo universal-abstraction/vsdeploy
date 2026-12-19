@@ -19,9 +19,9 @@ For each Installation, the working copy keeps:
 The directory is named after the Installation (`web` here), under its
 Target.
 
-`.vsd/` holds its own `.gitignore` that ignores everything in it, and in a
-Git work tree it is also added to `.git/info/exclude`, so it is never
-committed, even when you run `git init` later; vsd refuses to write it while
+`.vsd/` is never committed, even when you run `git init` later. It holds its
+own `.gitignore` that ignores everything in it, and in a Git work tree vsd
+also adds it to `.git/info/exclude`. vsd refuses to write into it while
 another rule re-includes its files. Each working copy (each colleague, each clone) has its own
 copy.
 
@@ -65,7 +65,7 @@ http = 8080                    # 127.0.0.1:8080
 
 ## Secrets
 
-There is no vault yet; secrets are config files. What vsd does for them:
+A secret store is [planned](../../ROADMAP.md#smaller-features); until then, secrets are config files. What vsd does for them:
 
 - locally: mode 0600 under `.vsd/`, excluded from Git;
 - in transit: inside the SSH session;

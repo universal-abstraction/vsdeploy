@@ -1,21 +1,21 @@
 # Architecture
 
-Status: **current**. How vsd is built: components, boundaries, the failure
+How vsd is built: components, boundaries, the failure
 model and the invariants every part keeps. The reasons are in
 [decisions](decisions.md), the Rust structure in [server](server.md), the models
 in [domain](domain.md).
 
 ## Principles
 
-1. One adapter per boundary; validation once at the edge; typed models inside (D3).
+1. One adapter per boundary; validation once at the edge; typed models inside ([decision 3](decisions.md#d3-one-adapter-per-boundary-validation-once-at-the-edge)).
 2. Rules live with the model or use case that owns them, never in persistence.
-3. Every operation follows one pipeline on the client and one on the server (D8).
-4. Operations are tickets: accepted now, finished later, observable meanwhile (D7).
+3. Every operation follows one pipeline on the client and one on the server ([decision 8](decisions.md#d8-one-operation-pipeline-in-the-client)).
+4. Operations are tickets: accepted now, finished later, observable meanwhile ([decision 7](decisions.md#d7-operations-are-tickets)).
 5. Every mechanism names the failure it handles (see failure model); a mechanism
    that handles none is removed.
 6. Prefer operations that are safe to repeat over proving what an interrupted
    operation did.
-7. Shared definitions are written once, in shared crates (D4).
+7. Shared definitions are written once, in shared crates ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)).
 
 ## Components
 
@@ -24,11 +24,11 @@ crates/
   vsdeploy-domain       IDs, models, project manifest, domain rules (shared)
   vsdeploy-protocol     wire messages, framing, codec (shared)
   vsdeploy-client       the session with a server: transport, protocol commands and
-                        queries by full ID, one resolve per command (D33)
-  vsdeploy-project      a Project's root and identity, manifest check, source capture (D33)
+                        queries by full ID, one resolve per command
+  vsdeploy-project      a Project's root and identity, manifest check, source capture
   vsdeploy-workspace    local state: .vsd (configuration copies, context journal),
                         tickets, Remote profiles, the user's configuration; runs each
-                        mutation through the client and keeps that state in step (D31, D33)
+                        mutation through the client and keeps that state in step
   vsdeploy-cli          `vsd` binary: arguments, context syntax, presentation, terminal
   vsdeploy-backend      backend port: traits and types
   vsdeploy-backend-podman-quadlet   one backend: Podman/Quadlet
@@ -44,16 +44,16 @@ development order are in [server](server.md).
 ```text
  local machine                          server (runtime user)
  ┌──────────────┐                       ┌───────────────────────────────────┐
- │ vsd (CLI/TUI)│── ssh (direct/sudo) ─▶│ vsd-server session (one per       │
+ │ vsd (CLI)    │── ssh (direct/sudo) ─▶│ vsd-server session (one per       │
  │  └ client lib│                       │   connection: requests, polling)  │
  └──────────────┘                       │ vsd-server worker (one detached   │
-                                        │   process per operation, D5)      │
+                                        │   process per operation)          │
                                         │ Store: SQLite metadata + files    │
                                         │ backend: Podman / Quadlet         │
                                         └───────────────────────────────────┘
 ```
 
-Access is SSH straight to the runtime account or SSH plus `sudo -n` (D18).
+Access is SSH straight to the runtime account or SSH plus `sudo -n` ([decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)).
 Several servers are aggregated only by the client; each server has its own Store
 and knows nothing about the others.
 
@@ -99,7 +99,7 @@ Failures the server must handle:
 | F3 | two requests for the same Installation | occasional |
 | F4 | the server process that executes an operation dies (bug, OOM, kill, upgrade) | rare |
 | F5 | host reboot or power loss | rare |
-| F6 | an operator changes containers or volumes by hand | rare |
+| F6 | someone changes containers or volumes by hand | rare |
 
 Invariants required by every process model:
 
@@ -126,15 +126,15 @@ Invariants required by every process model:
     interrupted operation's native work is quiescent.
 11. An operation is owned by the server, never by the client connection.
 
-Trust assumptions: the operator with SSH access and the runtime account are
+Trust assumptions: whoever has SSH access and the runtime account are
 trusted. All Installations of a Store share one runtime account, so anything that
 gains that account's authority (a container escape, a compromised process with
 access to its home) controls every Installation and every Store of that account
-([store](contracts/store.md), S1). Isolation between applications is limited to
+([store](contracts/store.md)). Isolation between applications is limited to
 rootless containers; separate trust domains need separate runtime accounts.
 
 Data across updates is protected only against an accidental downgrade (the
-Installation's baseline, D36); more protection is planned.
+Installation's baseline, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); more protection is planned.
 
 ## Operation model
 
@@ -147,7 +147,7 @@ The server decodes the command and applies its access and acceptance rules.
 It commits the operation to the Store before acknowledging it. The handler
 records phases and the outcome. Acceptance checks every reference the command
 declares and answers a refusal decided before the commit as `NotAccepted`
-([D27b](decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types));
+([decision 27b](decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types));
 any other failure leaves the outcome unknown.
 
 Operation states: accepted → running → succeeded | failed | interrupted |
@@ -189,12 +189,12 @@ the client. The server knows only individual operations.
   and/or a separate approval (a fresh authorized channel) for chosen operation
   classes. Every operation declares its access class (read, mutation, private
   export, risky). A session never outlives its SSH connection. Until the policy
-  (D13) is designed, access classes are only computed and recorded; nothing else
+  ([decision 13](decisions.md#d13-configurable-session-authorization)) is designed, access classes are only computed and recorded; nothing else
   is built on them.
 - Clients poll for changes; a change sequence in the Store answers "what changed
   since N" cheaply. Server push is not required.
 - Live application logs (`logs --follow`) and operation progress are polled with
-  a cursor, like changes (D21); the backend reads logs after a cursor.
+  a cursor, like changes ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); the backend reads logs after a cursor.
 
 Logs can contain configuration and application data, so reading them is a
 private access class. A session ends with its SSH connection; it has
@@ -203,18 +203,18 @@ checked before allocation ([protocol](contracts/protocol.md)).
 
 ## Server process model
 
-A detached worker per operation (D5): a session accepts and records an
+A detached worker per operation ([decision 5](decisions.md#d5-server-process-model)): a session accepts and records an
 operation, then starts `vsd-server worker` through the `Launcher` port; the
 worker runs the pipeline and exits. The first release has one launcher, a
 transient unit `vsdeploy-STORE-op-OPERATION` of the runtime account's user
-manager, offered by the Podman/Quadlet backend ([server](server.md#backend-port),
-B7).
+manager, offered by the Podman/Quadlet backend (the Launcher of
+[server](server.md#backend-port)).
 
 Operations are crash-only: a lost process loses progress, never Store
 consistency (intent before effect, `Interrupted`, the quiescence check). Survival
 is borrowed from the user manager, because an unprivileged process cannot leave
-its session's cgroup. Experiments A1 and A1b (2026-11-15, `make
-vm-experiment-a1`, `make vm-experiment-a1b`) showed why:
+its session's cgroup. Two experiments (`make vm-experiment-a1`,
+`make vm-experiment-a1b`) showed why:
 
 - a transient unit of the runtime account's user manager survived every logind
   setting tested, in both access modes, and keeps the work in one cgroup;
@@ -228,9 +228,9 @@ vm-experiment-a1`, `make vm-experiment-a1b`) showed why:
 The server checks linger and the user bus at start and refuses mutations
 without them, with the remedy (`loginctl enable-linger RUNTIME`). A worker
 compares its version with the one recorded at acceptance and refuses to run
-another version's operation (D17). Other launchers (`setsid` where nothing
+another version's operation ([decision 17](decisions.md#d17-protocol-messages-are-rust-types-not-protobuf)). Other launchers (`setsid` where nothing
 kills sessions, `atd`) are in [extensions](extensions.md#hosts-without-systemd).
-The core does not depend on systemd (D6).
+The core does not depend on systemd ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
 
 ## Extension points
 

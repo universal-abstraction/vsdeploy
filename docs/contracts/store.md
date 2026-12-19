@@ -1,8 +1,8 @@
 # Store format
 
-Status: **current** (schema 11); the tables, durability and repositories below
-are implemented in `crates/vsdeploy-server-core/src/store`. Background: D10
-(SQLite through `rusqlite`, bundled), D1 (no readers for older formats), the
+The Store format, schema 11 in 0.8.0. The tables, durability and repositories below
+are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
+(SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
 the models in [domain](../domain.md).
 
@@ -10,7 +10,7 @@ the models in [domain](../domain.md).
 
 **S1.** A runtime account holds any number of named Stores, each at
 `HOME/.local/share/vsdeploy/stores/NAME`, where `HOME` comes from the account
-database (D18), never from the environment. A name has 1–32 bytes of lowercase
+database ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)), never from the environment. A name has 1–32 bytes of lowercase
 ASCII letters, digits and `-`, starting with a letter. The server resolves the
 root from the name in one function and passes it on as a value; no other code
 builds a Store path. The client names a Store, never a path, and the handshake
@@ -38,7 +38,7 @@ stores/NAME/
   payloads/sources/SHA256    verified source archives, read-only after writing
   payloads/sets/INSTALLATION_ID/SHA256
                              configuration sets put for a push of that Installation
-                             (D28), mode 0600, never shared between Installations
+                             mode 0600, never shared between Installations
   payloads/configs/INSTALLATION_ID/SHA256
                              configuration files of that Installation's Revisions,
                              mode 0600; never shared between Installations, so removing
@@ -50,7 +50,7 @@ stores/NAME/
                              the operation's worker closes it
   tmp/incoming/UUID.part     the bytes of one `Put` while they arrive, owned by that
                              request: removed when it fails or its session ends, renamed
-                             to the content's address when its bytes are checked (D28);
+                             to the content's address when its bytes are checked;
                              one left by a killed session is collected after a day
   tmp/OPERATION_ID/…         private workspace of one operation from its acceptance
                              (a build's tmp/OPERATION_ID/ARTIFACT/, configuration files
@@ -58,7 +58,7 @@ stores/NAME/
 ```
 
 Several processes use a Store at once (sessions and one worker per operation,
-D5), so `tmp/` is never emptied as a whole: whoever handles an operation holds an
+[decision 5](../decisions.md#d5-server-process-model)), so `tmp/` is never emptied as a whole: whoever handles an operation holds an
 exclusive `flock` on its workspace, and a workspace left by a crash is removed by
 the recovery of a later session or worker
 ([architecture](../architecture.md#operation-model)).
@@ -78,14 +78,14 @@ the recovery of a later session or worker
   directory fsynced **before** the transaction that references it. Content of a
   `Put` is renamed into place, or an existing copy gets a new modification time,
   while the Store's write lock is held, which acceptance holds when it checks
-  that the content is stored (D28). A crash can
+  that the content is stored ([decision 28](../decisions.md#d28-content-before-intent)). A crash can
   leave an unreferenced payload, never a reference without a payload. Each session
   collects, under the write lock, sources no Release and no unfinished publish
   refers to and configuration sets no unfinished push refers to, once they are a
-  day old (D28).
+  day old ([decision 28](../decisions.md#d28-content-before-intent)).
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
   another number ("Store schema N, this server needs M"); there are no migrations
-  before the first release (D1).
+  before the first release ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)).
 
 ## Private data
 
@@ -99,7 +99,7 @@ deferred). Invariants, each covered by a test:
   account with mode exactly 0700.
 - Configuration contents never enter an operation log, an error message or a
   change record; command output that may echo them (checks) is logged only as the
-  application writes it, and the operator is told so.
+  application writes it, and the person is told so.
 - `private get` is the only way to read a configuration back.
 
 ## Backup
@@ -121,7 +121,7 @@ is the application's (deferred: managed backup).
 
 **S2.** Identifiers, kinds, states and times that queries, constraints
 or indexes use are typed columns (`STRICT` tables): IDs and digests in their text
-form (D19), kinds and access classes as the variant name (`ReleasePublish`,
+form ([decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form)), kinds and access classes as the variant name (`ReleasePublish`,
 `Mutation`), times as Unix milliseconds. Commands, operation states and results are
 stored as JSON text through serde: readable with `sqlite3`, and a changed layout
 fails loudly when a row is loaded, never silently as with a binary encoding.
@@ -151,7 +151,7 @@ CREATE TABLE projects (
   name TEXT NOT NULL,              -- first registered name
   registered_at INTEGER NOT NULL,
   newest_sequence INTEGER NOT NULL CHECK (newest_sequence >= 1)  -- the newest Release
-                                   -- number given; removals do not lower it (D35)
+                                   -- number given; removals do not lower it
 ) STRICT;
 CREATE TABLE operations (
   id TEXT PRIMARY KEY,             -- client-chosen OperationId
@@ -177,7 +177,7 @@ CREATE TABLE releases (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),
   sequence INTEGER NOT NULL CHECK (sequence >= 1),  -- its number in the Project:
-                                   -- publication order (downgrade guard, D35)
+                                   -- publication order (downgrade guard)
   source_kind TEXT NOT NULL CHECK (source_kind IN ('directory', 'git')),
   git_commit TEXT CHECK ((source_kind = 'git') = (git_commit IS NOT NULL)),
   package TEXT NOT NULL,           -- SHA-256 of payloads/sources/…
@@ -186,7 +186,7 @@ CREATE TABLE releases (
   created_by TEXT NOT NULL REFERENCES operations(id)
 ) STRICT;
 CREATE UNIQUE INDEX releases_project ON releases(project_id, sequence);
-CREATE TABLE images (  -- one native image per content (D22)
+CREATE TABLE images (  -- one native image per content
   content TEXT PRIMARY KEY,        -- content digest reported by the backend
   image TEXT NOT NULL UNIQUE,      -- the one native image ID of that content
   created_by TEXT NOT NULL REFERENCES operations(id)  -- the publish that made it
@@ -198,8 +198,8 @@ CREATE TABLE release_artifacts (
   PRIMARY KEY (release_id, name)
 ) STRICT;
 CREATE INDEX release_artifacts_content ON release_artifacts(content);
-CREATE TABLE builds (  -- what earlier builds produced (D24)
-  key TEXT PRIMARY KEY,            -- build key reported by the backend (D24)
+CREATE TABLE builds (  -- what earlier builds produced
+  key TEXT PRIMARY KEY,            -- build key reported by the backend
   content TEXT NOT NULL REFERENCES images(content) ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX builds_content ON builds(content);
@@ -219,13 +219,13 @@ CREATE TABLE installations (
   active_revision TEXT,
   active_plan TEXT,
   run_intent TEXT NOT NULL,
-  baseline INTEGER CHECK (baseline >= 1),  -- ReleaseSequence a Promote is compared with (D36)
+  baseline INTEGER CHECK (baseline >= 1),  -- ReleaseSequence a Promote is compared with
   latest_revision TEXT,            -- the newest Revision that is not removed
   attention TEXT,                  -- JSON Attention
   created_by TEXT NOT NULL REFERENCES operations(id),
   updated_by TEXT NOT NULL REFERENCES operations(id),
   newest_number INTEGER CHECK (newest_number >= 1),  -- the newest RevisionNumber given;
-                                   -- removals do not lower it; a push names it (D29)
+                                   -- removals do not lower it; a push names it
   CHECK (latest_revision IS NULL OR newest_number IS NOT NULL),
   CHECK ((prepared_revision IS NULL) = (prepared_plan IS NULL)),
   CHECK ((active_revision IS NULL) = (active_plan IS NULL)),
@@ -253,10 +253,10 @@ CREATE TABLE revisions (
   id TEXT PRIMARY KEY,
   installation_id TEXT NOT NULL REFERENCES installations(id),
   release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE RESTRICT,
-  number INTEGER NOT NULL CHECK (number >= 1),  -- RevisionNumber (D29)
+  number INTEGER NOT NULL CHECK (number >= 1),  -- RevisionNumber
   settings TEXT NOT NULL,          -- JSON InstallationSettings (ports)
   derived_from TEXT,               -- the newest Revision when it was created; no foreign key
-  copied_from TEXT,                -- the Revision a copy repeats (D36); no foreign key
+  copied_from TEXT,                -- the Revision a copy repeats; no foreign key
   copied_number INTEGER,           -- its RevisionNumber, readable after it is removed
   created_at INTEGER NOT NULL,
   created_by TEXT NOT NULL REFERENCES operations(id),
@@ -289,7 +289,7 @@ CREATE TABLE plans (
   strategy TEXT NOT NULL,          -- JSON Strategy
   instance INTEGER NOT NULL CHECK (instance = 0),
   services TEXT NOT NULL,          -- JSON: name -> on_change, depends_on, digest by part
-  effects TEXT NOT NULL,           -- JSON: name -> ServiceEffect, what its Promote does (D37)
+  effects TEXT NOT NULL,           -- JSON: name -> ServiceEffect, what its Promote does
   backend TEXT NOT NULL CHECK (length(backend) BETWEEN 1 AND 1048576),  -- BackendPlan: the backend's JSON, at most 1 MiB
   created_at INTEGER NOT NULL,
   created_by TEXT NOT NULL REFERENCES operations(id),
@@ -335,8 +335,7 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 ### Configuration key and Plans
 
 - `store.config_key` holds 32 random bytes made by `store init`, the key of
-  the names of mounted configuration files ([server](../server.md#backend-port),
-  B8). It is in the backup with the database and never leaves the server.
+  the names of mounted configuration files ([server](../server.md#backend-port)). It is in the backup with the database and never leaves the server.
 - `installations` refers to `plans` for its prepared and active selection,
   so a selection always names a Plan of its own Installation and Revision.
   The reference between the two tables is circular, which SQLite allows
@@ -355,14 +354,14 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 - `images` holds one row per content digest (layers and configuration without
   vsd's labels) with the native image that holds it and the publish that made
   it; `release_artifacts` references the content, so Releases of equal
-  content share one image (D22).
+  content share one image ([decision 22](../decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)).
 - A publish uses the recorded image of a built content while the host still
   has it (`Artifacts::list`); otherwise it records its new image for that
   content, which every Release of it then uses. Both happen in the
   transaction that inserts the Release.
 - `builds` maps a build key (the digest of what a build reads, computed by
   the backend) to the content it produced; several keys may name one content
-  (D24). A publish passes the backend the keys whose image the host has; an
+  ([decision 24](../decisions.md#d24-a-build-whose-inputs-did-not-change-is-not-run-again)). A publish passes the backend the keys whose image the host has; an
   artifact whose key is among them is not built. The transaction that
   records the Release refuses a reused image whose `images` row is gone (a
   Release removal deleted it meanwhile) and records the key of every built
@@ -376,14 +375,14 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 
 ### What operations record
 
-What an operation's answer shows (D25) and nothing else records:
+What an operation's answer shows ([decision 25](../decisions.md#d25-a-finished-operation-answers-with-what-it-did)) and nothing else records:
 
 - `checks.result` is every check as it ran: service, command, outcome,
   duration and the newest 4 KiB of its output.
 - `plans.effects` is what a Promote of the Plan does to each service and why,
   recorded when the Plan was prepared against the Plan then active
   (`plans.prepared_against`, which may be removed since), so it is shown
-  later as it was (D37).
+  later as it was ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)).
 - `release_starts` is the last successful Promote, start or restart of a
   Revision of the Release, written in that operation's last transaction.
 - The results in `operations.state`: a Prepare records the volumes it
@@ -393,7 +392,7 @@ What an operation's answer shows (D25) and nothing else records:
 A Release's `sequence` is its number in its Project: one more than the
 Project's `newest_sequence`, which the publishing transaction raises with it
 and which never goes down, so a number is not given again after its Release
-is removed (D35).
+is removed ([decision 35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).
 
 Lifecycles kept by these tables:
 
@@ -422,7 +421,7 @@ Lifecycles kept by these tables:
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.
   Native objects are units, containers, the network and volumes
-  ([server](../server.md#backend-port), B8, removal).
+  ([server](../server.md#backend-port), removal).
 
 ## Changes
 
@@ -451,5 +450,5 @@ Remote profile. `vsd-server store show NAME` prints ID, backend and schema witho
 changing anything; `vsd-server store list` prints the names. These print one JSON
 document, `StoreFacts` or `StoreNames` of `crates/vsdeploy-protocol/src/bootstrap.rs`.
 Every command of `vsd-server` takes the runtime account from the account database,
-refuses to run as root and changes into the account's home first (D18). `vsd-server session
+refuses to run as root and changes into the account's home first ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)). `vsd-server session
 --store NAME` serves one Store per session and refuses an unknown name.

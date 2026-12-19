@@ -1,9 +1,9 @@
 # Application state driver (contract 1)
 
-Status: **deferred**: the target design for managed resources, which the first
-release refuses ([extensions](../extensions.md)). The earlier 0.7 prototype
-implemented it; `examples/web-sqlite/state.py` is a driver
-for it and stays as the starting point.
+Not implemented yet: the design for managed state, which is
+[planned](../../ROADMAP.md#later). 0.8.0 refuses managed resources
+([extensions](../extensions.md)). `examples/web-sqlite/state.py` is a driver
+for this contract and the starting point.
 
 An application declares one `[management.driver]` (`contract = 1`, `artifact`,
 `command`). It coordinates exactly the managed resources of the selected Revision.

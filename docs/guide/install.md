@@ -1,27 +1,27 @@
 # Install
 
-Three parts: the client on your machine, a runtime account on the server,
-and a Store. Do them once per machine and server.
+You set up three things, once per machine and server: the client on your
+machine, a runtime account on the server, and a Store on it.
 
 ## 1. The client
 
-For an x86-64 Linux client and server, the release archive contains both
+From source (Linux, the Rust toolchain pinned in `rust-toolchain.toml`):
+
+```sh
+git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
+./install.sh            # builds vsd and vsd-server, installs both into ~/.local/bin
+vsd --version
+```
+
+Or, for an x86-64 Linux client and server, from a release archive with both
 statically linked binaries. Download the archive and its `.sha256` from the
-GitHub Release of the version (for example `v0.8.0`), put them in one
-directory and run these commands there.
+[GitHub Releases](https://github.com/universal-abstraction/vsdeploy/releases) page, put them in one directory
+and run these commands there.
 
 ```sh
 sha256sum -c vsdeploy-VERSION-x86_64-linux-musl.tar.gz.sha256
 tar -xzf vsdeploy-VERSION-x86_64-linux-musl.tar.gz
 vsdeploy-VERSION-x86_64-linux-musl/install.sh   # installs both into ~/.local/bin
-vsd --version
-```
-
-Or from source (Linux, the Rust toolchain pinned in `rust-toolchain.toml`):
-
-```sh
-git clone <the vsdeploy repository> && cd vsdeploy
-./install.sh            # builds vsd and vsd-server, installs both into ~/.local/bin
 vsd --version
 ```
 
@@ -32,12 +32,12 @@ The `.sha256` next to the archive only shows that the download is whole:
 whoever uploads one can upload the other. To check that an archive was
 built from the tagged code, build it again: the build is reproducible, so
 the same commit gives the same bytes. The SHA-256 of a released archive is
-also in the message of its annotated tag (`git show v0.8.0`).
+also in the message of its annotated tag (`git show vVERSION`).
 
 ```sh
-git clone --branch v0.8.0 <the vsdeploy repository> && cd vsdeploy
+git clone --branch vVERSION https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
 make archive            # needs the pinned toolchain, its musl target and musl-gcc
-sha256sum .out/release/vsdeploy-0.8.0-x86_64-linux-musl.tar.gz
+sha256sum .out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz
 ```
 
 `vsd-server` must be the same version as `vsd` and sit next to it (or be

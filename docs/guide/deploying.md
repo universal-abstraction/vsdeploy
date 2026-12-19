@@ -9,10 +9,14 @@ newest. You can also run the three one by one, for example to look at a
 Plan before promoting it.
 
 A deploy (or a Prepare) of the newest Revision refuses while the local copy
-of the Installation has changes that were not pushed (`unpushed_changes`,
-naming the files, `the settings` or `the Release`): push them first, or pass
-`--allow-unpushed` to deploy the newest Revision as it is. With `--revision`
-the choice is explicit and the copy is not looked at.
+of the Installation has changes that were not pushed. The error,
+`unpushed_changes`, names the files, `the settings` or `the Release`. You
+then either:
+
+- push the changes first; or
+- pass `--allow-unpushed` to deploy the newest Revision as it is.
+
+With `--revision` the choice is explicit and the copy is not looked at.
 
 ```sh
 vsd prepare [--revision REVISION] [--restart SERVICE]...
@@ -73,30 +77,37 @@ it was checked. Then, in this order:
    restarts (the operation log says which: `stopping api, worker`);
 3. makes the new Plan the **active** one and starts every service of it; the
    ones that were not stopped keep running;
-4. waits until every service is ready (its health check passes, or it runs
-   10 s without a restart without one);
+4. waits until every service is ready: its health check passes or, for a
+   service without a health check, it runs 10 s without restarting;
 5. turns on autostart for reboots and clears the attention.
 
-**Active** means installed, not healthy: from step 3 on, a failed Promote
-leaves the new Plan active. `vsd installation show` reads `state` and
+The **active** Plan is the installed one, not necessarily a healthy one:
+from step 3 on, a failed Promote leaves the new Plan active. `vsd installation show` reads `state` and
 `attention` next to it.
 
 A service that is stopped is down between step 2 and the end of step 4: the replace
 strategy never runs old and new code side by side. Expect a few seconds plus
 your slowest `stop_grace_period` and start time. Zero-downtime strategies are
-not available yet ([limitations](limitations.md)).
+[planned](../../ROADMAP.md#later).
 
 ### When Promote fails
 
-If a service does not become ready, Promote fails with, for example,
-`service app (failed) did not start or become healthy; see vsd logs` (it
-crashed, or its health check never passed) or `service worker is not ready
-(activating); see vsd logs` (without a health check, it restarted in its
-first 10 s). Both end with the service's last log lines when the journal
-has them (`; last log lines: … | …`), which usually say why. The new version
-stays active (it may already have migrated data), attention stays set and
-`vsd installation show` names the phase it stopped in. Nothing switches back
-by itself; the error says so and names both ways on. You choose:
+If a service does not become ready, Promote fails. For example:
+
+```text
+service app (failed) did not start or become healthy; see vsd logs
+service worker is not ready (activating); see vsd logs
+```
+
+The first means the service crashed or its health check never passed. The
+second means a service without a health check restarted in its first 10 s.
+Both end with the service's last log lines when the journal has them
+(`; last log lines: … | …`), which usually say why.
+
+The new version stays active, because it may already have migrated data.
+Attention stays set, and `vsd installation show` names the phase it stopped
+in. Nothing switches back by itself; the error says so and names both ways
+on. You choose:
 
 - fix forward: a corrected Revision or Release, then `vsd deploy`;
 - go back: [roll back](update-and-rollback.md#roll-back) to the earlier

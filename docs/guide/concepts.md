@@ -1,8 +1,10 @@
 # Concepts
 
-vsd deploys an application you own to a Linux server you own. It builds the
-images on the server, runs every service as a rootless Podman container under
-systemd (Quadlet), and records every change as an operation with an ID.
+vsd deploys an application you own to a server you own, and records every
+change as an operation with an ID. Today it does this with its first backend:
+it builds the images on a Linux server, and runs every service there as a
+rootless Podman container under systemd (Quadlet). Other backends are
+[planned](../../ROADMAP.md#later).
 
 ## The words
 
@@ -24,9 +26,9 @@ the result of running the Release's checks against a Plan.
 Every ID is a UUID, but you rarely type one. A Release and a Revision have a
 number, shown wherever they are named (`Release 5`, `Revision #3`) and typed
 without the `#`: `vsd revision show 3`. Any argument that takes an ID
-also takes its first digits as vsd shows them (`vsd operation show
-9f3e1a2b`), looked up among that Project's or Installation's objects; if the
-prefix matches several, the error lists them with their whole IDs. An
+also takes its first digits as vsd shows them: `vsd operation show
+9f3e1a2b`. vsd looks the prefix up among that Project's or Installation's
+objects. If it matches several, the error lists them with their whole IDs. An
 Installation is named by its name (lower-case letters, digits and dashes,
 starting with a letter) or by its ID. A name, a number and an ID never look
 alike. In scripts, use whole IDs or numbers.
@@ -39,8 +41,8 @@ configuration files and its own settings (published ports).
 
 A command acts on a Target, and most commands on one Installation of it.
 Both are options, the same on every command: `-t REMOTE/STORE` and
-`-i INSTALLATION`. The one argument a command takes without an option is the
-object it is named after: `vsd revision show 3`, `vsd release remove 2`,
+`-i INSTALLATION`. A command's only positional argument is the object the command is
+named after: `vsd revision show 3`, `vsd release remove 2`,
 `vsd installation create web`.
 
 You rarely write `-t` and `-i`, because a working copy remembers where its
@@ -70,9 +72,9 @@ never moves it: looking at production does not make production current.
 
 Three rules keep this safe:
 
-- A value you write stops the context under it. `vsd deploy -t prod/main`
-  never takes the Installation the context holds for another Target; it
-  asks for `-i`.
+- A value you write overrides the context, and everything the context holds
+  under it. `vsd deploy -t prod/main` never takes the Installation that the
+  context holds for another Target; it asks for `-i`.
 - `@` in place of a value takes it from the journal and says so: `@` is the
   newest entry that fits what the command names, `@0` the current one, `@N`
   the entry `vsd context list` shows as N. `vsd revision show @` shows the
