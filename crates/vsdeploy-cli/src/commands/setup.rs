@@ -10,8 +10,10 @@ use crate::{
 };
 use clap::Subcommand;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-use vsdeploy_workspace::{VERSION, bootstrap, home::Home, remote::RemoteName, target::Target};
+use std::path::PathBuf;
+use vsdeploy_workspace::{
+    VERSION, bootstrap, home::Home, remote::RemoteName, server_binary::ServerBinary, target::Target,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum ServerCommand {
@@ -20,7 +22,7 @@ pub(crate) enum ServerCommand {
         /// A Remote profile name
         #[arg(value_name = "REMOTE")]
         remote: RemoteName,
-        /// vsd-server of this client's version [default: next to vsd]
+        /// vsd-server of this client's version [default: the one install.sh installed]
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         server_binary: Option<PathBuf>,
     },
@@ -29,7 +31,7 @@ pub(crate) enum ServerCommand {
         /// A Remote profile name
         #[arg(value_name = "REMOTE")]
         remote: RemoteName,
-        /// vsd-server of this client's version [default: next to vsd]
+        /// vsd-server of this client's version [default: the one install.sh installed]
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         server_binary: Option<PathBuf>,
     },
@@ -56,16 +58,18 @@ pub(crate) struct VersionArgs {
     on: OnTarget,
 }
 
-/// `vsd-server` as the client finds it: the file named, else the one next
-/// to the running `vsd`.
-fn server_binary(explicit: Option<&Path>) -> Result<PathBuf> {
+/// `vsd-server` as the client finds it: the file named, else the one
+/// install.sh put in `PREFIX/libexec/vsdeploy/` for the running `vsd`, else
+/// the one next to it.
+fn server_binary(explicit: Option<PathBuf>) -> Result<ServerBinary> {
     if let Some(path) = explicit {
-        return Ok(path.to_path_buf());
+        return Ok(ServerBinary::named(path));
     }
-    std::env::current_exe()?
+    let vsd = std::env::current_exe()?;
+    let directory = vsd
         .parent()
-        .map(|directory| directory.join("vsd-server"))
-        .ok_or_else(|| CliError::Usage("cannot locate vsd-server next to vsd".into()))
+        .ok_or_else(|| CliError::Usage("cannot locate vsd-server next to vsd".into()))?;
+    Ok(ServerBinary::beside(directory)?)
 }
 
 pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()> {
@@ -80,7 +84,7 @@ pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()>
         } => (remote, server_binary, true),
     };
     let (_, remote) = Home::from_environment()?.remotes().load(&name)?;
-    let binary = server_binary(binary.as_deref())?;
+    let binary = server_binary(binary)?;
     let installation = if upgrade {
         bootstrap::upgrade(&remote, &binary).await?
     } else {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The release archive (D39): `vsd` and `vsd-server` of one version, both
-# statically linked for Linux (musl), with install.sh, LICENSE, README.md and
+# statically linked for Linux (musl), the SHA-256 of vsd-server in
+# bin/vsd-server.sha256, with install.sh, LICENSE, README.md and
 # the documents it links to (docs/, examples/, profiles/, CONTRIBUTING.md, ROADMAP.md), all of
 # them as the commit has them:
 #   .out/release/vsdeploy-VERSION-TARGET.tar.gz and its .sha256
@@ -46,6 +47,8 @@ stage="$out/$name"
 rm -rf -- "$stage"
 mkdir -p -- "$stage/bin"
 install -m 755 "$built/vsd" "$built/vsd-server" "$stage/bin/"
+# install.sh checks vsd-server against it before it installs either binary.
+(cd -- "$stage/bin" && sha256sum vsd-server > vsd-server.sha256)
 # The text files as the commit has them (no caches, no local files): the
 # installer and what README.md and the guide link to.
 git -C "$project_dir" archive --format=tar HEAD \

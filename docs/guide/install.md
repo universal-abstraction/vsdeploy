@@ -9,7 +9,7 @@ From source (Linux, the Rust toolchain pinned in `rust-toolchain.toml`):
 
 ```sh
 git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
-./install.sh            # builds vsd and vsd-server, installs both into ~/.local/bin
+./install.sh            # builds vsd and vsd-server and installs them (below)
 vsd --version
 ```
 
@@ -21,12 +21,21 @@ and run these commands there.
 ```sh
 sha256sum -c vsdeploy-VERSION-x86_64-linux-musl.tar.gz.sha256
 tar -xzf vsdeploy-VERSION-x86_64-linux-musl.tar.gz
-vsdeploy-VERSION-x86_64-linux-musl/install.sh   # installs both into ~/.local/bin
+vsdeploy-VERSION-x86_64-linux-musl/install.sh   # checks vsd-server, installs both (below)
 vsd --version
 ```
 
-`install.sh PREFIX` installs into `PREFIX/bin` instead. `make archive`
-builds the release archive itself ([development](../development.md)).
+`install.sh` puts `vsd` into `~/.local/bin`, which is on `PATH`, and
+`vsd-server` into `~/.local/libexec/vsdeploy`, which is not: this machine
+never runs `vsd-server`, it only carries it to the server. Beside it,
+`vsd-server.sha256` records the SHA-256 that was installed, and `vsd server
+install` refuses to upload a `vsd-server` that no longer matches it
+(`Error [server_binary]: … is damaged or was replaced`). From an archive,
+`install.sh` first checks `bin/vsd-server` against the archive's
+`bin/vsd-server.sha256` and installs nothing if they differ. `install.sh
+PREFIX` installs into `PREFIX/bin` and `PREFIX/libexec/vsdeploy` instead.
+`make archive` builds the release archive itself
+([development](../development.md)).
 
 The `.sha256` next to the archive only shows that the download is whole:
 whoever uploads one can upload the other. To check that an archive was
@@ -40,8 +49,10 @@ make archive            # needs the pinned toolchain, its musl target and musl-g
 sha256sum .out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz
 ```
 
-`vsd-server` must be the same version as `vsd` and sit next to it (or be
-named with `--server-binary`). It runs on the server: a source build links
+`vsd-server` must be the same version as `vsd`. `vsd server install` takes
+the one `install.sh` installed (in a build tree, the one next to `vsd`), or
+the file named with `--server-binary`, checked against `FILE.sha256` when
+that file exists. It runs on the server: a source build links
 it against the build machine's glibc, so build on a system whose glibc is
 not newer than the server's, or use the archive. You also need OpenSSH
 (`ssh`) and, for `--git-ref`, Git.

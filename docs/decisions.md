@@ -1176,8 +1176,10 @@ D25.
 
 - **One archive** of the release: `vsd` and `vsd-server` of one version,
   both statically linked for Linux (musl), so the server binary runs on any
-  server's system libraries, with `install.sh`, which installs both into
-  one `bin` directory where `vsd server install` finds the server. Client
+  server's system libraries, with `install.sh`, which installs `vsd` into
+  `PREFIX/bin` and the server, out of `PATH` and with its SHA-256, into
+  `PREFIX/libexec/vsdeploy`, where `vsd server install` finds and checks it
+  (it was one `bin` directory for both up to 0.8.0). Client
   and server versions stay equal (D17): a team upgrades together. Building
   from source (`make build`, `./install.sh` in a checkout) stays.
 - **One trust domain per runtime account.** Anyone who reaches the runtime

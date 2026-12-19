@@ -135,7 +135,7 @@ uv for the Python lint in `make check`
 git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
 make check        # format, lint, dependency policy, tests
 make build        # target/release/vsd and target/release/vsd-server
-./install.sh      # installs both into ~/.local/bin, building them if needed
+./install.sh      # vsd into ~/.local/bin, vsd-server into ~/.local/libexec/vsdeploy, building them if needed
 ```
 
 `make archive` builds the release archive, with both binaries linked

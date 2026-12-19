@@ -22,7 +22,10 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Remote profile is missing: …/remotes/box.toml` | create the profile ([install](install.md#3-how-you-reach-the-server-a-remote-profile)) |
 | `the Remote profile lists no Store main; add the [stores.main] entry …` | a Store that exists (a colleague created it): `vsd store show -t box/main` prints the entry, check its ID with them; a new Store: `vsd store init box/main` |
 | ``Error [transport]: … cannot start `ssh` (…); vsd needs the OpenSSH client on PATH`` | `ssh` is not installed or not on `PATH` |
-| `cannot read …/vsd-server: No such file or directory` | build `vsd-server` and put it next to `vsd`, or pass `--server-binary` |
+| `vsd-server is not installed with this vsd (looked for …)` | run `install.sh` again, or pass `--server-binary FILE` |
+| `… vsd-server is damaged or was replaced: its SHA-256 is …, … records …` | the file `vsd server install` would upload is not the one `install.sh` installed; nothing was uploaded. Run `install.sh` again |
+| `cannot check … vsd-server before the upload: … vsd-server.sha256 is missing` | the same: run `install.sh` again |
+| `… differs from the file sent (SHA-256 … there, … here)` | the copy was damaged on the way; nothing was installed, run the command again |
 | `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
 | `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
