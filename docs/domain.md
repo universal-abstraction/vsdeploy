@@ -1,9 +1,7 @@
 # Domain model
 
-Status: **current** (`crates/vsdeploy-domain`). The models of the first release, shared by client
-and server through `vsdeploy-domain` ([server](server.md)). Derived from the 0.7
-models (*(tag)* `server/src/vsdeploy_server/domain/models.py` and the client's manifest
-of that line) and the decisions D9–D14. Field lists are
+The models of 0.8.0 (`crates/vsdeploy-domain`), shared by client and server
+([server](server.md)), and the reasons behind them in decisions 9 to 14 ([decisions](decisions.md)). Field lists are
 sketches: names and exact types are settled in code, the meaning is settled here.
 
 ## Principles
@@ -23,7 +21,7 @@ sketches: names and exact types are settled in code, the meaning is settled here
    and refuses a record that no sequence of transitions can produce, and
    `to_record()` gives it back. There is no unchecked constructor. Rules across
    models (a Revision's Release exists, one running operation per Installation)
-   stay foreign keys and unique indexes in SQLite (D10).
+   stay foreign keys and unique indexes in SQLite ([decision 10](decisions.md#d10-sqlite-for-store-metadata)).
 6. **Closed enums** for kinds and states; one-variant enums are the extension hooks
    listed in [extensions](extensions.md).
 
@@ -44,14 +42,14 @@ Operation* (journal; every mutation, scoped to Store / Project / Installation)
 
 | Type | Meaning |
 | --- | --- |
-| `StoreId`, `ProjectId`, `ReleaseId`, `InstallationId`, `RevisionId`, `DraftId`, `ResourceId`, `PlanId`, `OperationId` | 128-bit UUID newtypes, written in the standard lowercase hyphenated form (D19) |
+| `StoreId`, `ProjectId`, `ReleaseId`, `InstallationId`, `RevisionId`, `DraftId`, `ResourceId`, `PlanId`, `OperationId` | 128-bit UUID newtypes, written in the standard lowercase hyphenated form ([decision 19](decisions.md#d19-uuids-in-the-standard-hyphenated-form)) |
 | `CheckId` | the `OperationId` of the Check operation that produced it |
 | `DraftGeneration` | `u64`, increases by one with every Draft edit |
-| `ReleaseSequence` | `u64`, a Release's number in its Project (1, 2, 3, …), given in publication order and never again; used by the downgrade guard and typed as an argument (D35) |
-| `InstanceIndex` | `u32`, always `0` in the first release (D14) |
+| `ReleaseSequence` | `u64`, a Release's number in its Project (1, 2, 3, …), given in publication order and never again; used by the downgrade guard and typed as an argument ([decision 35](decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)) |
+| `InstanceIndex` | `u32`, always `0` in the first release ([decision 14](decisions.md#d14-native-names-reserve-an-instance-component)) |
 | `ProjectName` | 1–80 characters, no control characters; a label only |
-| `InstallationName` | `[a-z][a-z0-9-]{0,47}`, typed in commands (D35); never the form of an ID prefix (D27a); unique among the Project's Installations that are not removed |
-| `IdPrefix`, `ReleaseRef`, `RevisionRef` | what a person types for an object: 4 to 32 hex digits (or a whole ID); for a Release or a Revision also its number, 1 to 7 decimal digits, which wins over a prefix of digits only (D35) |
+| `InstallationName` | `[a-z][a-z0-9-]{0,47}`, typed in commands ([decision 35](decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)); never the form of an ID prefix ([decision 27a](decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting)); unique among the Project's Installations that are not removed |
+| `IdPrefix`, `ReleaseRef`, `RevisionRef` | what a person types for an object: 4 to 32 hex digits (or a whole ID); for a Release or a Revision also its number, 1 to 7 decimal digits, which wins over a prefix of digits only ([decision 35](decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)) |
 | `LogicalName` | `[a-z][a-z0-9-]{0,47}`: services, artifacts, resources |
 | `ConfigName` | a safe file basename |
 | `RelativePath` | Project-relative, no `..`, no absolute paths |
@@ -87,11 +85,11 @@ ProjectDefinition
 
 - `[management]`, `[management.driver]` and resource `management` tables are
   refused: "managed resources are not supported yet".
-- `OnChange` (D23; `on_change` in the manifest, default `restart`) is what a
+- `OnChange` ([decision 23](decisions.md#d23-what-a-deploy-does-to-each-service); `on_change` in the manifest, default `restart`) is what a
   deploy may do to a service whose definition changed: replace it, or, with
   `Confirm` (a database), refuse until the deploy names it.
 - The backend section (`[deployments.podman-quadlet]`) holds only an allowlist of
-  extra native keys per service (D20) and is parsed by the backend's parser into
+  extra native keys per service ([decision 20](decisions.md#d20-services-are-described-by-a-neutral-schema)) and is parsed by the backend's parser into
   its own type. The core sees it only as an opaque value (the backend kind and
   the normalized TOML text of the section) handed to the backend.
 
@@ -102,7 +100,7 @@ ProjectDefinition
 request whose local Project name differs is refused with both names; renaming
 is a later feature. The registration numbers the Project's Releases
 (`number_next`): each publish takes the next number, and removing a Release
-never frees its number (D35).
+never frees its number ([decision 35](decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).
 
 ## Release (immutable)
 
@@ -113,14 +111,14 @@ Release
   source: SourceProvenance::{Directory, Git { commit }}
   package: Digest                       the uploaded source archive
   definition: ProjectDefinition
-  artifacts: Map<LogicalName, ArtifactIdentity { image, content }>   (D22)
+  artifacts: Map<LogicalName, ArtifactIdentity { image, content }>  
   created_at, created_by: OperationId
 ```
 
 - Exists only after a complete publish: an interrupted publish leaves no Release.
 - `ArtifactIdentity` is the Store's one image of a content: Releases whose
   artifacts have the same content (layers and configuration without vsd's
-  labels) share it (D22).
+  labels) share it ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)).
 - Can be removed only when no Revision references it (foreign key) and it is not
   used by an open Draft. Removal deletes it in the transaction that checks the
   use, with the images no other Release references (invariant 7); their native
@@ -137,9 +135,9 @@ Installation
   active: Option<Selection>
       Selection { revision: RevisionId, plan: PlanId }
   run_intent: RunIntent::{Started, Stopped}      last requested by an operation
-  baseline: Option<ReleaseSequence>              the Release a Promote is compared with (D36)
+  baseline: Option<ReleaseSequence>              the Release a Promote is compared with
   latest_revision: Option<RevisionId>            the newest Revision not removed (deploy's default)
-  newest_number: Option<RevisionNumber>          the newest number given; a push names it as its base (D29)
+  newest_number: Option<RevisionNumber>          the newest number given; a push names it as its base
   attention: Option<Attention { operation, phase, reason }>
   created_by, updated_by: OperationId
 ```
@@ -147,7 +145,7 @@ Installation
 - Runtime status (running, failed, stopped) is **observed** from the backend,
   never stored, per service together with the definition digest the service runs
   with. A service whose digest differs from the active Plan runs an outdated
-  definition. `run_intent` tells "stopped by the operator" from "crashed".
+  definition. `run_intent` tells "stopped on purpose" from "crashed".
 - `Deleting` blocks every operation except the removal itself (invariant 7).
 - `attention` is set when an operation is interrupted in a phase that is not safe
   to repeat blindly, and by Promote itself from `StoppingApplication` on (see
@@ -205,13 +203,13 @@ Draft
 
 ```text
 Revision
-  id, installation_id, number: RevisionNumber     #1, #2, … within the Installation (D29)
+  id, installation_id, number: RevisionNumber     #1, #2, … within the Installation
   release_id
   config: Map<ConfigName, Digest>
   bindings: Map<LogicalName, ResourceId>         resources this Release uses
   settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>> }
   derived_from: Option<RevisionId>               the newest Revision when it was created
-  copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats (D36)
+  copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats
   created_at, created_by: OperationId
 ```
 
@@ -223,7 +221,7 @@ place for `deploy`. Its number is never given again, and the Installation's
 newest number, which guards pushes, does not go down. A removed Revision
 cannot be rolled back to; operations that named it keep its ID.
 
-A **copy** (`RevisionCopy { installation, from, newest }`, D36) is a new
+A **copy** (`RevisionCopy { installation, from, newest }`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) is a new
 Revision with the Release, configuration and settings of an earlier one of the
 same Installation, made by the same rule as a push (`NewRevision::copy_of`):
 it gets the next number and becomes the newest. Nothing is uploaded, because
@@ -253,7 +251,7 @@ from `config push` (`RevisionCreate { installation, release, configs, base,
 allow_stale }`): `base` is the Installation's newest Revision number when the
 user's copy was taken or last pushed (none for a copy that did not start from
 a Revision), and the push is refused if a Revision was created since, unless
-`allow_stale` (D29); the new Revision gets the next number. A later server Draft commits through the
+`allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
 same rule. The files of a push travel as a configuration set, a typed value in
 `vsdeploy-domain` ([protocol](contracts/protocol.md#configuration-set));
 `derived_from` is the Installation's newest Revision before the push.
@@ -267,7 +265,7 @@ Plan
   strategy: Strategy::Replace { restart: Set<LogicalName> }
   instance: InstanceIndex                        0
   services: Map<LogicalName, ServicePlan { on_change, depends_on, parts: DigestParts }>
-  effects: Map<LogicalName, ServiceEffect { action, cause }>   what its Promote does (D37)
+  effects: Map<LogicalName, ServiceEffect { action, cause }>   what its Promote does
   backend: BackendPlan                           opaque to the core: rendered native files
   created_at, created_by: OperationId
 ```
@@ -275,16 +273,16 @@ Plan
 - `ServicePlan.digest` is the **service definition digest** computed by the backend
   from everything that affects the running service: image digest, normalized unit
   definition, content of the configuration mounted into it, environment, volume
-  bindings, dependencies. It never includes Plan or Revision IDs (D15). Two Plans
+  bindings, dependencies. It never includes Plan or Revision IDs ([decision 15](decisions.md#d15-per-service-definition-digests)). Two Plans
   with the same digest for a service describe the same running service.
 
 - `effects` say what a Promote of the Plan does to each service and why
-  (D37). They are computed once, when the Plan is made against the Plan that
+  ([decision 37](decisions.md#d37-a-deploy-records-what-it-does-to-each-service)). They are computed once, when the Plan is made against the Plan that
   is active (`prepared_against`), and recorded with it: for every service of
   the Plan and for those only the active Plan has. Two things are kept apart:
   - how a service differs from what runs, the same for every strategy:
     `Difference::{New, Dropped, Changed { image, configuration, definition },
-    Unchanged}` (D15);
+    Unchanged}` ([decision 15](decisions.md#d15-per-service-definition-digests));
   - what is done about it, the strategy's: `Action::{Start, Stop, Replace,
     Restart, Keep}` with its `Cause::{Difference(..), Dependency, Requested}`.
     `Strategy::effects` is the one place of the rule (settled point 1), and
@@ -352,11 +350,11 @@ Operation
 
 - Each mutation is a command type (`operation::command`) that declares, next to
   its parameters, its subject (`Subject`: Project, Release, Installation or another
-  operation), the other objects it refers to (`references`, D27b), its access
+  operation), the other objects it refers to (`references`, [decision 27b](decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types)), its access
   class, its phases and its output. `commands!` is the
   only list of commands; it builds `OperationKind` and the `OperationRequest`
   envelope, so a command missing from the list or from `impl Command` does not
-  compile (D8).
+  compile ([decision 8](decisions.md#d8-one-operation-pipeline-in-the-client)).
 - A command holds only what the client decides: IDs of the objects it names and
   validated values. The server loads the subject, checks the expected Project,
   checks every declared reference in its scope (a test fails for an ID a
@@ -369,7 +367,7 @@ Operation
 - `release publish` carries only the archive's `Payload` (size and SHA-256); the
   Project and the source provenance come from the archive's verified inventory,
   never from a second copy in the request. The client puts the archive before
-  it submits the command (D28); the worker then checks free space, extracts
+  it submits the command ([decision 28](decisions.md#d28-content-before-intent)); the worker then checks free space, extracts
   and checks the archive (`ReceivingSources`: the archive's Project must be the
   expected one and its manifest name the request's and the registered one),
   builds each artifact (`BuildingImages`, a cancel request stops before the next
@@ -399,11 +397,11 @@ submitting the operation again after an interruption is safe.
 | `installation create` | M | Project | InstallationId | yes |
 | `installation list`, `show` | R | Project / Installation | views, observed status | — |
 | `installation remove` | D | Installation | — | yes, while Deleting |
-| `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, D29) |
-| `revision copy` (`RevisionCopy`, D36) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
-| `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade (D11, D36) | | | |
+| `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
+| `revision copy` (`RevisionCopy`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
+| `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade ([decision 11](decisions.md#d11-only-the-client-chains-operations), [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | | | |
 | `revision remove` (`RevisionRemove`; not the active or prepared one) | M | Installation | — | refused once it is gone; its files go with the next removal |
-| `release prune`, `revision prune` | client shortcuts: the shared retention rule (`retention`), then one ordinary remove per dropped entry, oldest first, stopping at the first that fails (D11) | | | |
+| `release prune`, `revision prune` | client shortcuts: the shared retention rule (`retention`), then one ordinary remove per dropped entry, oldest first, stopping at the first that fails ([decision 11](decisions.md#d11-only-the-client-chains-operations)) | | | |
 | `revision list`, `show` | R | Installation | views, with the Release and whether active, prepared or newest | — |
 | `revision config get` (`config pull`) | P | Installation | file bodies | — |
 | `prepare` | M | Installation | PlanId | yes |
@@ -411,42 +409,31 @@ submitting the operation again after an interruption is safe.
 | `promote` | M (`--allow-downgrade` or `--restart SERVICE`: D) | Installation | active Selection | yes; interruption after stopping sets attention |
 | `start`, `stop`, `restart` (stop then start every service of the active Plan) | M | Installation | start, restart: the active Selection | yes |
 | `logs` | P | Installation | bounded log | — |
-| `logs --follow` | P | Installation | log lines after a cursor, polled (D21; a query, not an operation) | — |
+| `logs --follow` | P | Installation | log lines after a cursor, polled ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); a query, not an operation) | — |
 | `operation list` (an Installation's history), `show` | R | Project / Installation | records of every client, newest first | — |
-| `operation log` | P | the operation's | its log after a byte offset (D21) | — |
+| `operation log` | P | the operation's | its log after a byte offset ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)) | — |
 | `operation cancel` | as the cancelled operation | that operation's | — | — |
 | `changes since` | R | Project | change records | — |
 | `doctor`, `version` | R | Store | facts | — |
 
-Store creation and server installation stay separate bootstrap commands, as in 0.7.
+Store creation and server installation are separate bootstrap commands.
 
 ## Client-side models
 
 | Model | Content | Stored in |
 | --- | --- | --- |
 | `ProjectDirectory` | identity, `ProjectDefinition`, source snapshot | the project directory |
-| `Remote` | connection, access mode and runtime user, server binary, listed Stores (each with its ID and whether it is `protected`, D31) | `~/.config/vsdeploy/remotes/` |
-| `UserConfig` | the person's settings: `confirm` (D31) | `~/.config/vsdeploy/config.toml` |
-| `Journal` (the context, D31) | entries newest first: a Target with its Store ID and under it an Installation, a Release, a Revision and the last operation sent there; each with a permanent serial | `.vsd/context.toml` |
-| `LocalCopy` | one Installation's config files and settings, the Release they are for and the Revision they started from (D29, D31) | `.vsd/config/REMOTE/STORE/NAME/` and `NAME.toml`, `NAME.settings.toml` next to it |
-| `OperationTicket` | OperationId, Target and Store ID, kind, request digest, created_at, attempts, state (`pending`, `accepted`, `refused`; D27c), and what the operation changes on this machine once it succeeds, until that is applied (D33); written before each send | `$XDG_STATE_HOME/vsdeploy/tickets/OPERATION_ID.json` (default `~/.local/state`), mode 0600 |
+| `Remote` | connection, access mode and runtime user, server binary, listed Stores (each with its ID and whether it is `protected`, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `~/.config/vsdeploy/remotes/` |
+| `UserConfig` | the person's settings: `confirm` ([decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `~/.config/vsdeploy/config.toml` |
+| `Journal` (the context, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | entries newest first: a Target with its Store ID and under it an Installation, a Release, a Revision and the last operation sent there; each with a permanent serial | `.vsd/context.toml` |
+| `LocalCopy` | one Installation's config files and settings, the Release they are for and the Revision they started from ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `.vsd/config/REMOTE/STORE/NAME/` and `NAME.toml`, `NAME.settings.toml` next to it |
+| `OperationTicket` | OperationId, Target and Store ID, kind, request digest, created_at, attempts, state (`pending`, `accepted`, `refused`; [decision 27c](decisions.md#d27c-tickets-record-their-attempts-and-are-marked-not-deleted)), and what the operation changes on this machine once it succeeds, until that is applied ([decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries)); written before each send | `$XDG_STATE_HOME/vsdeploy/tickets/OPERATION_ID.json` (default `~/.local/state`), mode 0600 |
 
 Server-side models reach the client only as read views decoded by the protocol.
 
-## Changes from 0.7
-
-| 0.7 | Now | Why |
-| --- | --- | --- |
-| selection generation counter | Plan ID | one concept instead of two |
-| `completions`, `pending_publication`, handoff facts | gone | SQLite transactions |
-| `recovery_required`, `deleting` booleans | `attention`, `Lifecycle::Deleting` | typed states with a reason |
-| config / runtime fingerprints in checks | Plan ID + `active_at_check` | Plan and Revision are immutable |
-| `ResourceBinding.location`, format, owned flag | `ResourceState` with an opaque native identity | backend owns native details |
-| historical formats and readers | none | D1 |
-
 ## Settled points
 
-1. **What Promote does to each service** (D23, D37). The replace strategy: a
+1. **What Promote does to each service** ([decision 23](decisions.md#d23-what-a-deploy-does-to-each-service), [decision 37](decisions.md#d37-a-deploy-records-what-it-does-to-each-service)). The replace strategy: a
    new service starts, a dropped one stops, one whose digest changed is
    replaced, and an unchanged one that `depends_on` any of them (in either
    Plan) restarts; with nothing active, every service starts. Promote stops
@@ -457,7 +444,7 @@ Server-side models reach the client only as read views decoded by the protocol.
    the Plan, so its Check covers them; Promote repeats them, and one that
    names any is destructive. The effects are recorded with the Plan and with
    the Promote's result, so what an operation says it did never changes.
-2. **Downgrades** (D36). An Installation's `baseline` is the Release a Promote
+2. **Downgrades** ([decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)). An Installation's `baseline` is the Release a Promote
    is compared with: a Release older than it is refused (`Downgrade`) unless
    the Promote has `allow_downgrade`. A Promote raises the baseline to its
    Release; one that allows a downgrade sets it to its Release once that is

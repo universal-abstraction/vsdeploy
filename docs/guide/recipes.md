@@ -93,7 +93,7 @@ refuses one that nothing covers, after the build.
 
 ## A domain with TLS
 
-vsd has no ingress yet. Publish the service on the host's loopback and put a
+Ingress with TLS and domains is [planned](../../ROADMAP.md#later). Until then, publish the service on the host's loopback and put a
 reverse proxy in front of it, installed and run by the administrator, for
 example Caddy, which gets certificates by itself:
 
@@ -174,11 +174,14 @@ the context holds for staging.
   the current phase. A pipe or `NO_COLOR` gives one line per phase. Ctrl-C
   ends the local wait with exit 130. Use the printed `vsd operation show ID
   --wait` from any directory to continue following the ticket (in the
-  working copy, `vsd operation show --wait` is enough). Ctrl-C while
-  the archive or configuration is still uploading (`upload_interrupted`)
-  submits nothing: run the command again. Ctrl-C in the moment the command
-  itself is sent (`submission_interrupted`) leaves it open whether the server
-  received it; the same `operation show` tells.
+  working copy, `vsd operation show --wait` is enough). Two cases are
+  different:
+
+  | Ctrl-C while… | Error | What happened | What to run |
+  | --- | --- | --- | --- |
+  | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
+  | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID` |
+
 - Useful paths (with `-o json`): the new Release of a publish,
   `.result.operation.state.Succeeded.result.Release`; the new Revision of a
   push, `.result.operation.state.Succeeded.result.Revision`; the running

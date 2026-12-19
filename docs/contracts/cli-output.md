@@ -66,10 +66,10 @@ everywhere, `--version` on `vsd` itself.
   only on a terminal.
 - `vsd: cannot record the context: …` and `vsd: the context is not used: …`
   are warnings: the journal of the working copy could not be written or
-  read, and the command goes on (D31).
+  read, and the command goes on ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)).
 - What an operation's outcome did to this machine's state is said when the
   outcome is learned, by the command that waited or a later `operation
-  show` or `operation list` (D33): `The configuration copy of web now
+  show` or `operation list`: `The configuration copy of web now
   follows Release 6 (1.1.0); send it with vsd config push`; `vsd: the
   configuration copy of web moved on since … was sent; its outcome changed
   nothing in the copy`; `vsd: what operation ID changes on this machine
@@ -87,9 +87,9 @@ everywhere, `--version` on `vsd` itself.
 - `text` shows an ID by its first 8 hex digits, which can be typed back; a Revision is named by its number
   ("Revision #3"), a Release by its number and version ("Release 5
   (1.0.1)"); `wide` adds the ID
-  ([D27a](../decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting)).
+  ([decision 27a](../decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting)).
   A Release and a Revision are also typed by their number, without the `#`:
-  `--revision 3` ([D35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).
+  `--revision 3` ([decision 35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).
   `wide`, `json`, `id` and `--no-trunc` show full IDs. With `--no-wait -o id`
   the ID is the accepted operation's.
 - Every argument that takes an ID also takes a prefix of 4 to 32 hex digits;
@@ -197,7 +197,7 @@ the observed context and identifies the failing step. Polling can skip short
 phases. A disconnect reports the last known state and ID.
 
 `deploy` submits Prepare, Check and Promote in order; `rollback` submits the
-copy of the Revision first (D36). Each accepted step has its own ID and
+copy of the Revision first ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)). Each accepted step has its own ID and
 ticket and appears in the result even if a later step fails. After a negative Check the chain ends with two accepted steps. Ctrl-C
 detaches from the current accepted step and ends the client-side chain.
 The recovery hint uses `vsd operation show FULL_ID --wait` with the ticket,
@@ -216,7 +216,7 @@ staging runs Revision #3 · Release 5 (1.0.1)
 
 The first line is what the command acts on; the question comes only when the
 command asks ([confirmation](cli-arguments.md#confirmation)) and shows what
-the Promote does to each service and why (D37).
+the Promote does to each service and why ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)).
 
 ```text
 $ vsd rollback -i staging --yes
@@ -260,14 +260,14 @@ outcome recorded with the operation. Only a completed Check has a verdict;
 a failed (also cancelled), interrupted or unknown one shows its state and
 reason.
 
-What a deploy does to each service is the Plan's recorded effects (D37), by
+What a deploy does to each service is the Plan's recorded effects ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)), by
 action in this order: `replaces` (it stops and starts in its new form),
 `restarts` (it stops and starts as it was: a service it depends on changes,
 or the command is `restart`), `starts`, `stops`, `keeps`; once done
 `replaced`, `restarted`, `started`, `stopped`, `kept`. These words exist only
 here. `wide` adds why to each service where the reason says more than the
 action: `replaces api (image and configuration), restarts worker (a service
-it depends on changes), starts cache (new), stops legacy (dropped by the
+it depends on changes), starts cache (new), stops cron (dropped by the
 Release)`. JSON carries the typed effect of each service, `{"action":
 "Replace", "cause": {"Difference": {"Changed": {"image": true, …}}}}`.
 
@@ -307,8 +307,8 @@ for ties, then applies any explicit `--after NAME` and `--limit N`. A
 named anchor must occur in this ordered result. The next CLI anchor is the
 last displayed name when more rows remain. Wire continuation stays internal.
 Creation time comes from the creating operation's committed finish time.
-`SINCE` continues to describe the last change to the running state. CLI and
-TUI use the same ordered rows.
+`SINCE` continues to describe the last change to the running state. The planned
+TUI will use the same ordered rows.
 
 | List | `text` columns | `wide` adds |
 | --- | --- | --- |

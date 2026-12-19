@@ -84,6 +84,10 @@ build = { context = ".", file = "deploy/Containerfile", pull = "refresh", memory
   image on the server: every Release that names the same digest shares it,
   and a deploy leaves its service running
   ([which services a deploy replaces](deploying.md#which-services-a-deploy-replaces)).
+
+  An image your CI builds can be used the same way. The cost: you edit the
+  `image =` line for every build. Builds outside the server are
+  [planned](../../ROADMAP.md#later).
   To add files to a registry image, build it from a Containerfile instead.
 - Several services may use one artifact
   ([worker-queue](../../examples/worker-queue/deploy/project.toml)).
@@ -154,10 +158,10 @@ for what differs between Installations or must stay out of the sources:
 passwords, API keys, hostnames, feature switches.
 
 A config with `required = false` may be left out of an Installation's
-configuration: a service that lists it in `env_file` or `configs` then
-starts without that file (no environment file is read, nothing is mounted
-at its path), and its checks run the same way. The application must cope
-with the file missing.
+configuration. A service that lists it in `env_file` or `configs` then starts
+without that file: no environment file is read, and nothing is mounted at its
+path. Its checks run the same way. The application must cope with the file
+missing.
 
 ## Data: resources
 
@@ -203,12 +207,15 @@ for any number of directories, nothing else. Exclusion wins. `.gitignore` is
 not used. `vsd project files` prints the exact list. A directory needs `/**`
 (`web/**`, not `web`).
 
-Some files are refused when selected, to keep secrets out of archives: paths
-with a component `secrets`, `profiles`, `backups`, `.git`, `.vsd`, `target`,
-`__pycache__` and a few more; files like `.env`, `*.pem`, `*.key`, `*.db`;
-content that looks like a private key, a SQLite file, a vsd Remote profile, or
-`password = "a-long-real-looking-value"`. Example values pass when they start
-with `CHANGEME` or `EXAMPLE`. The error names the file and the rule; the full
+Some files are refused when selected, to keep secrets out of archives:
+
+- paths with a component `secrets`, `profiles`, `backups`, `.git`, `.vsd`,
+  `target`, `__pycache__` and a few more;
+- files like `.env`, `*.pem`, `*.key`, `*.db`;
+- content that looks like a private key, a SQLite file, a vsd Remote profile,
+  or `password = "a-long-real-looking-value"`.
+
+Example values pass when they start with `CHANGEME` or `EXAMPLE`. The error names the file and the rule; the full
 list is in [project](../contracts/project.md#source-capture).
 
 A file refused only by its name (a public certificate `cert.pem`, a directory

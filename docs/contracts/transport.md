@@ -1,13 +1,12 @@
 # Transports and server access
 
-Status: **current**. The transport trait with its SSH implementation (D38),
-Remote profiles, Targets and both access modes (D18) are implemented; SSH and
-both modes passed their native checks. The session protocol is
-`vsdeploy-protocol` (D17, [protocol](protocol.md)).
+The transport trait with its SSH implementation ([decision 38](../decisions.md#d38-a-transport-carries-a-session-a-launch-starts-the-server)),
+Remote profiles, Targets and both access modes ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)) are implemented and pass their native checks. The session protocol is
+`vsdeploy-protocol` ([decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf), [protocol](protocol.md)).
 
 ## Transport and launch
 
-**T0.** Two things reach a server, and they are separate (D38):
+**T0.** Two things reach a server, and they are separate ([decision 38](../decisions.md#d38-a-transport-carries-a-session-a-launch-starts-the-server)):
 
 | | What it is | In the code | In the profile |
 | --- | --- | --- | --- |
@@ -25,7 +24,7 @@ user, which only the SSH transport offers.
 
 - The client connects with OpenSSH. The server runs as a separate non-root runtime
   account, reached either through an administrator account and `sudo -n -u
-  RUNTIME` or by SSH straight to the runtime account (D18, T2).
+  RUNTIME` or by SSH straight to the runtime account ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n), T2).
 - The host administrator owns the accounts, sudo policy, Podman and the user
   manager. vsd installation and Store initialization never change host policy.
 - No password is stored. The password-prompt bridge is deferred
@@ -44,16 +43,16 @@ or operation) is a different thing ([domain](../domain.md)).
 
 ## Remote profile
 
-Status: **current**; the workspace reads it (`crates/vsdeploy-workspace/src/remote.rs`)
+The workspace reads it (`crates/vsdeploy-workspace/src/remote.rs`)
 and gives the client its transport and launch.
-Profiles of schema 1 are refused with a message, not read (D1).
+A profile of another schema is refused with a message, not read ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)).
 
 ```toml
 schema = 2
 
 [connection]                    # each field is one ssh option
 host = "deploy-host"            # destination: a Host of the OpenSSH config, a name or an address
-# user = "operator"             # -l
+# user = "admin"                # -l
 # port = 22                     # -p
 # identity_file = "/abs/key"    # -i
 # ssh_config = "/abs/config"    # -F, instead of ~/.ssh/config
@@ -82,7 +81,7 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   so no name can become an option; `runtime_user` is never `root`. The host has
   1–255 bytes of ASCII letters, digits, `.`, `-`, `_` and `:`, never starts with
   `-` or `.` and never holds `user@`.
-- **T2. Access is a tagged choice of two modes** (D18). `mode = "sudo"` with
+- **T2. Access is a tagged choice of two modes** ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)). `mode = "sudo"` with
   `runtime_user`: SSH logs in as an administrator and the remote command is
   `sudo -n -u RUNTIME -- BINARY ARGS…`; it needs the narrow NOPASSWD rule.
   `mode = "direct"` (no other field): SSH logs in with a key as the runtime account
@@ -96,12 +95,12 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   root from the name, and the backend is fixed when the Store is created.
   `protected = true` (default `false`) makes the client ask before every
   mutation on that Target, and for the Installation's name in a command of one
-  (D31); it guards a person against a mistake and authorizes nothing (D13). A
+  ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)); it guards a person against a mistake and authorizes nothing ([decision 13](../decisions.md#d13-configurable-session-authorization)). A
   profile without `[stores]` allows only the bootstrap commands. **Stores of one Remote are
   not isolated from each other**; separate trust domains are separate Remotes with
   separate runtime accounts.
 - **T4. vsd never rewrites the profile.** `vsd store init` and `vsd store show`
-  print the Store ID and the operator adds it as `[stores.NAME]`. A Remote wizard
+  print the Store ID and you add it as `[stores.NAME]`. A Remote wizard
   in vsd is an open question and would revisit this rule.
 - **T5. `vsd server install` and `vsd server upgrade`** upload a `vsd-server` of
   the client's own version (`--server-binary`, default: next to `vsd`) over SSH
@@ -111,7 +110,7 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   (owned by root, so the runtime account cannot replace what sudo runs), in sudo
   mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
   `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and `loginctl
-  enable-linger RUNTIME` (D5). vsd itself never changes host policy. `upgrade`
+  enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)). vsd itself never changes host policy. `upgrade`
   also reports the version installed before.
 
 ## Choosing a Target
@@ -156,5 +155,5 @@ document: its result or its error.
 
 ## Host platform
 
-The 0.7 line was qualified on Debian 13 with Podman 5.4.x and user systemd; the
+0.8.0 is qualified on Debian 13 with Podman 5.4.x and user systemd; the
 disposable-VM base ([development](../development.md)) uses the same profile.

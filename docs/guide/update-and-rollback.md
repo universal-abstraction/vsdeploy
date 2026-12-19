@@ -41,15 +41,16 @@ refuses instead of deploying the old code again (`--allow-unpushed` deploys
 the newest Revision as it is). The push answer names the Release it used:
 `Revision #4 pushed to web · Release 6 (1.1.0) · …`.
 
-Only that one copy moves, and only forward: a publish whose outcome is
-learned late (after `--no-wait`) never moves the copy back from a newer
-Release, nor away from a Release you chose since; vsd says when it left the
-copy alone. For another Installation, name the Release by its number from
-`vsd release list`:
+Only that one copy moves. For another Installation, name the Release by its
+number from `vsd release list`:
 
 ```sh
 vsd config push -i production --release 6
 ```
+
+Details: the copy only moves forward. A publish whose outcome is learned
+late (after `--no-wait`) never moves the copy back from a newer Release, nor
+away from a Release you chose since; vsd says when it left the copy alone.
 
 If the new Release declares a config the copy does not have, `vsd config
 init` adds its example (it never replaces a file you have) and `vsd config

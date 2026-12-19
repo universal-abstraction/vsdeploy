@@ -1,8 +1,8 @@
 # Session protocol
 
-Status: **current** (`crates/vsdeploy-protocol`, protocol 30). Application
-logs support polling after a backend cursor (D21). Background: D7 (tickets), D13
-(session authorization), D17 (Rust types, `postcard`, equal versions), D19 (UUID
+The session protocol, version 30 in 0.8.0 (`crates/vsdeploy-protocol`). Application
+logs support polling after a backend cursor ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)). Background: [decision 7](../decisions.md#d7-operations-are-tickets) (tickets), [decision 13](../decisions.md#d13-configurable-session-authorization)
+(session authorization), [decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf) (Rust types, `postcard`, equal versions), [decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form) (UUID
 text form), the session rules in [architecture](../architecture.md#sessions).
 
 ## Layers
@@ -27,7 +27,7 @@ async I/O; the crate has no async code (server.md).
 | body | length − 1 | message: postcard bytes without trailing data; chunk: u32 request ID + 1 … 64 KiB of data |
 
 A malformed frame ends the session: the byte stream has lost its framing.
-`describe(frame, sender)` renders any frame for debugging and logs (D17); the
+`describe(frame, sender)` renders any frame for debugging and logs ([decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf)); the
 sender is needed because postcard is not self-describing. Chunk contents are never
 rendered, only their size.
 
@@ -43,7 +43,7 @@ rendered, only their size.
 
 The server (`crates/vsdeploy-server-core/src/session`) answers requests in the
 order they arrive and ends a session that sends nothing for 60 s (clients ping
-every 10 s). Content a command consumes is put before the command (D28): a
+every 10 s). Content a command consumes is put before the command ([decision 28](../decisions.md#d28-content-before-intent)): a
 refused `Put`'s chunks are read and dropped; a chunk of a request without an
 open `Put` ends the session, and a `Put` still open when the session ends is
 dropped with its file. On a host without linger or a running user manager
@@ -62,7 +62,7 @@ every message after the handshake (`serde-reflection`, a dev-dependency under
 MIT/Apache-2.0) and compares it with a pinned value: changing any message fails
 the test until `PROTOCOL` is raised and the digest updated. Identifiers and
 validated values travel as named newtypes around their text form, so the layout
-names them and the encoding stays the plain text (D19).
+names them and the encoding stays the plain text ([decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form)).
 
 ## Requests
 
@@ -90,7 +90,7 @@ overlap.
   declares (`Command::references`: the Revision of a Prepare, the Plan of a
   Check or Promote, the Release of a push, the Revision of a removal or of a
   copy) must exist in its scope, or the submission is refused `NotFound`.
-- **`NotAccepted` versus `Error` (D27b).** `NotAccepted` answers a refusal
+- **`NotAccepted` versus `Error` ([decision 27b](../decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types)).** `NotAccepted` answers a refusal
   decided before the commit: invalid request, missing or out-of-scope object,
   Project mismatch, busy Installation, operation ID used with another request,
   Cancel of a finished operation, session policy, content not put in this
@@ -107,7 +107,7 @@ overlap.
 - The request digest is SHA-256 of the encoded expected Project and request.
   Client and server compute it the same way; the server never takes it from the
   client.
-- **Content before intent (D28).** Release publish and Revision create (`config
+- **Content before intent ([decision 28](../decisions.md#d28-content-before-intent)).** Release publish and Revision create (`config
   push`) name their bytes in the command (`Payload { size, digest }`) and
   declare them as `Content`: `SourceArchive(payload)` or `ConfigSet {
   installation, payload }`. The client first sends `Put { project, content }`
@@ -124,7 +124,7 @@ overlap.
   A `Put` is not an operation: no ticket, no journal entry, harmless to
   repeat.
 - Progress is observed by polling `Status` and `Changes`; there is no push.
-  An operation's log is polled after a byte offset (`OperationLog`, D21);
+  An operation's log is polled after a byte offset (`OperationLog`, [decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor));
   `logs --follow` polls application logs after a cursor (`InstallationLogs`
   with `after`).
 - A `Cancel` is answered with its finished state: the request is recorded on
@@ -136,7 +136,7 @@ overlap.
 
 ## Queries
 
-Reads follow the pattern of commands (D8): each query is one type whose fields
+Reads follow the pattern of commands ([decision 8](../decisions.md#d8-one-operation-pipeline-in-the-client)): each query is one type whose fields
 are its parameters; `impl Query` declares its subject and access class (`Read` or
 `PrivateRead`), and `queries!` in `crates/vsdeploy-protocol/src/query.rs` is the
 only list, pairing each query with its answer type. The server loads the subject,
@@ -145,16 +145,16 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | Query | Subject | Class | Answer |
 | --- | --- | --- | --- |
 | `ReleaseList { limit, before }` | Project | R | `ReleasePage { releases, next }`, newest first; each `ReleaseSummary` has ID, sequence, version, source, creation time, package digest, creating operation, artifact names, `used_by` (Installation, name, active / prepared / Revision; a Release with any is kept by remove and prune) and `last_started_at` (the last successful Promote, start or restart of one of its Revisions); `next` is the following page's `before` |
-| `ReleaseShow { release }` | Release | R | `ReleaseDetail`: the summary, each artifact's `ArtifactView` (image ID, content digest, the registry reference it was `pulled` from, if any, and `made_by`, the publish that made the image; D22, D24), declared services with their `on_change`, configs with `required`, resources with storage |
+| `ReleaseShow { release }` | Release | R | `ReleaseDetail`: the summary, each artifact's `ArtifactView` (image ID, content digest, the registry reference it was `pulled` from, if any, and `made_by`, the publish that made the image; [decision 22](../decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store), [decision 24](../decisions.md#d24-a-build-whose-inputs-did-not-change-is-not-run-again)), declared services with their `on_change`, configs with `required`, resources with storage |
 | `ReleaseExamples { release }` | Release | R | download: `ExamplesDownload { release, payload }`, the example file of every declared config as a configuration set |
-| `InstallationList { limit, after }` | Project | R | `InstallationPage { installations, next }` by name, without removed ones; each `InstallationEntry` has the `InstallationSummary` and the `runtime` the backend observes while the list is answered, every row of the page in one look at the backend (D30); the summary has ID, name, lifecycle, newest Revision, run intent, the active selection with its Revision's number and its Release's sequence and version (`ActiveView`), the prepared selection, attention, `since` (the end of its last successful Promote, start, restart or stop), `created_at` (when its creating operation finished) and `baseline` (the Release sequence a Promote is compared with, D36) |
-| `InstallationShow { installation, observe }` | Installation, or Project for a name or prefix | R | `InstallationDetail`: the summary, resources with storage and state, the newest Revision (Release, config **names**, bindings, provenance), the observed runtime when `observe` (else `None`: a command that only needs the records runs nothing on the host; per service its state, whether it runs the active definition, and `ServiceFacts` (D26): health, failing streak, the newest health check, restarts, start time, last exit, memory, CPU time, tasks, each optional), creating and last updating operations |
-| `RevisionConfigGet { installation, revision }` | Installation | P | download: `ConfigDownload { revision, release, settings, base, payload }`, the Revision's files (default the newest) and the Installation's newest Revision number now, the base of a push from this copy (D29) |
-| `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first (in the order they were stored); each `RevisionEntry` is the `RevisionSummary` (with its `number`, D29) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, settings or Release changed; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` (D36); `next` is the following page's `before` |
+| `InstallationList { limit, after }` | Project | R | `InstallationPage { installations, next }` by name, without removed ones; each `InstallationEntry` has the `InstallationSummary` and the `runtime` the backend observes while the list is answered, every row of the page in one look at the backend ([decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)); the summary has ID, name, lifecycle, newest Revision, run intent, the active selection with its Revision's number and its Release's sequence and version (`ActiveView`), the prepared selection, attention, `since` (the end of its last successful Promote, start, restart or stop), `created_at` (when its creating operation finished) and `baseline` (the Release sequence a Promote is compared with, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) |
+| `InstallationShow { installation, observe }` | Installation, or Project for a name or prefix | R | `InstallationDetail`: the summary, resources with storage and state, the newest Revision (Release, config **names**, bindings, provenance), the observed runtime when `observe` (else `None`: a command that only needs the records runs nothing on the host; per service its state, whether it runs the active definition, and `ServiceFacts` ([decision 26](../decisions.md#d26-what-the-server-reports-about-a-running-service)): health, failing streak, the newest health check, restarts, start time, last exit, memory, CPU time, tasks, each optional), creating and last updating operations |
+| `RevisionConfigGet { installation, revision }` | Installation | P | download: `ConfigDownload { revision, release, settings, base, payload }`, the Revision's files (default the newest) and the Installation's newest Revision number now, the base of a push from this copy ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
+| `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first (in the order they were stored); each `RevisionEntry` is the `RevisionSummary` (with its `number`, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, settings or Release changed; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); `next` is the following page's `before` |
 | `RevisionShow { installation, revision }` | Installation | R | `RevisionEntry` of one Revision of the Installation |
 | `OperationList { installation, limit, before }` | Project, or the Installation when given | R | `OperationPage { operations, next }`: `OperationView`s of the Project (or of one Installation) with the Installation's name and without `detail`, newest first in the order they were accepted, whoever submitted them |
 | `Resolve { lookups }` | Project | R | `Resolved { found }`: one `Found { reference, label }` per `Lookup`, in order (below) |
-| `OperationLog { operation, offset }` | Operation | P | download: `OperationLogDownload { operation, offset, next, complete, payload }`, at most 1 MiB of the operation's log from `offset` (clamped to its length) with the operation's state, read before the log; `complete` when that state is final and `next` is the end of the log. The cursor is a byte offset (D21); a part may end inside a line or a UTF-8 sequence, and the next part continues it |
+| `OperationLog { operation, offset }` | Operation | P | download: `OperationLogDownload { operation, offset, next, complete, payload }`, at most 1 MiB of the operation's log from `offset` (clamped to its length) with the operation's state, read before the log; `complete` when that state is final and `next` is the end of the log. The cursor is a byte offset ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); a part may end inside a line or a UTF-8 sequence, and the next part continues it |
 
 Installation list pages limit the full entries, including runtime, to half a
 frame. If the first entry exceeds that budget, the server returns
@@ -174,7 +174,7 @@ whether its container runs the Plan's definition, health, restarts, when it
 started and its published ports, and autostart), or why it is unavailable,
 read through the backend when the Installation is shown.
 
-### Operation details (D25)
+### Operation details ([decision 25](../decisions.md#d25-a-finished-operation-answers-with-what-it-did))
 
 A succeeded operation's `OperationView` in `Accepted` and `Status` carries `detail`, built
 from the records when the server answers, with the views the queries of those
@@ -185,7 +185,7 @@ objects use:
 | `Release` | `Published(ReleaseDetail)`; an artifact whose `made_by` is this operation was built or pulled by it |
 | `Installation` | `InstallationCreated(InstallationSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
-| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` (D37: per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created |
+| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created |
 | `Check` | `Checked(CheckView)`: every check as it ran, up to the first that did not pass: service, command, outcome (passed, exit code, signal, timeout), duration and the newest 4 KiB of its output |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
@@ -200,7 +200,7 @@ Revisions and resources.
 
 | Query | Subject | Class | Answer |
 | --- | --- | --- | --- |
-| `InstallationLogs { installation, services, lines, filter, after }` | Installation | P | download: `LogsDownload { installation, plan, truncated, cursor, lost, payload }`, the newest `lines` (1 … 10 000) log lines of the active Plan's services (or of `services`) that `filter` selects (D32: sources, stream, `since`, `until`, pattern; the backend selects and counts), as UTF-8 text `TIME SERVICE MESSAGE` (UTC, RFC 3339), a line that is not the application's output starting its message with its source (`systemd: `, `podman: `); at most 1 MiB, keeping the newest bytes, with `truncated` set when lines were dropped. `cursor` is an opaque token (1 to 512 printable ASCII) naming where the answer ended; with `after` set to it, the next read answers every line since (D21: `since` and `lines` bound only a first read). `lost` says lines since `after` may be missing: the line it names is gone (the journal rotated) and the answer starts at the oldest line left, also when the backend cannot seek to it, or the cursor is not one of this backend's and the answer is the newest lines. Lines are oldest first in every answer, also with a pattern |
+| `InstallationLogs { installation, services, lines, filter, after }` | Installation | P | download: `LogsDownload { installation, plan, truncated, cursor, lost, payload }`, the newest `lines` (1 … 10 000) log lines of the active Plan's services (or of `services`) that `filter` selects ([decision 32](../decisions.md#d32-a-log-read-selects-in-the-backend): sources, stream, `since`, `until`, pattern; the backend selects and counts), as UTF-8 text `TIME SERVICE MESSAGE` (UTC, RFC 3339), a line that is not the application's output starting its message with its source (`systemd: `, `podman: `); at most 1 MiB, keeping the newest bytes, with `truncated` set when lines were dropped. `cursor` is an opaque token (1 to 512 printable ASCII) naming where the answer ended; with `after` set to it, the next read answers every line since ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor): `since` and `lines` bound only a first read). `lost` says lines since `after` may be missing: the line it names is gone (the journal rotated) and the answer starts at the oldest line left, also when the backend cannot seek to it, or the cursor is not one of this backend's and the answer is the newest lines. Lines are oldest first in every answer, also with a pattern |
 
 Bounded logs are refused while nothing is active, and with the remedy when the
 host keeps no persistent user journal. The CLI asks for 200 lines unless told
@@ -209,15 +209,15 @@ otherwise.
 `RevisionCreate` gains `settings: InstallationSettings` (the Revision's ports,
 [domain](../domain.md#revision-immutable)); `ConfigDownload` and `RevisionSummary`
 carry the Revision's settings. `RevisionCreate.allow_stale` pushes although a
-Revision was created since `base` (D29).
+Revision was created since `base` ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)).
 
 `RevisionCopy { installation, from, newest }` creates a Revision that repeats
-`from` (D36): no content is put, `newest` is the newest Revision number the
+`from` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)): no content is put, `newest` is the newest Revision number the
 client saw, and a Revision created since refuses the copy. `Promote` has
 `allow_downgrade` (a Release older than the Installation's baseline, which
 becomes the baseline once it is ready) and `restart`.
 
-**Selectors, prefixes and numbers (D27a, D35).** `InstallationSelector` is an
+**Selectors, prefixes and numbers ([decision 27a](../decisions.md#d27a-object-references-prefixes-resolved-in-scope-before-submitting), [decision 35](../decisions.md#d35-what-a-person-types-for-an-object-an-id-a-prefix-or-a-number)).** `InstallationSelector` is an
 ID, an `IdPrefix` or a name. An `IdPrefix` has 4 to 32 hex digits (dashes
 ignored, case folded); a `ReleaseRef` or `RevisionRef` is a number of 1 to 7
 decimal digits or else an `IdPrefix`;
@@ -234,14 +234,14 @@ reach another Installation that took the name meanwhile.
 | --- | --- | --- |
 | `Release(Named(ref) \| Newest)` | the Project | by ID, prefix or number; the newest Release |
 | `Installation(selector)` | the Project | by ID, prefix or name |
-| `Revision { installation, revision: Named(ref) \| Newest \| Previous }` | the Installation the lookup selects | by ID, prefix or number; the newest Revision not removed; the Revision that ran last before the active one and still exists (D36) |
+| `Revision { installation, revision: Named(ref) \| Newest \| Previous }` | the Installation the lookup selects | by ID, prefix or number; the newest Revision not removed; the Revision that ran last before the active one and still exists ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) |
 | `Plan { installation, plan: Named(prefix) \| Prepared }` | that Installation | by ID or prefix; the prepared Plan |
 | `Operation { installation, operation }` | the Project, or one Installation | by ID or prefix |
 
 Each answer is a `Found`: the `Reference` with the full ID (and the
 Installation of a Revision or Plan) and a `Label`, what a person calls the
 object: a Release's number and version; an Installation's name and its newest
-Revision number (the base of a new Revision, D29); a Revision's number with
+Revision number (the base of a new Revision, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); a Revision's number with
 its Release and that Release's label; a Plan's Revision with the same. The
 first lookup that matches nothing fails the query with `NotFound` (a number
 that was given and whose Revision is gone says "was removed"; a default the
@@ -283,5 +283,5 @@ each file in the Revision.
 `ErrorReply { code, message, candidates }` carries candidates only for
 `AmbiguousPrefix`.
 The server maps its errors to these codes in one place. Session authorization
-(D13) is not designed yet; until then the server only answers `AccessDenied`
+([decision 13](../decisions.md#d13-configurable-session-authorization)) is not designed yet; until then the server only answers `AccessDenied`
 where a later policy refuses.

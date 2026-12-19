@@ -20,13 +20,13 @@ one line. Everything else waits for its design.
 ## Managed state: drivers, backups, migrations, checkpoints
 
 - **Hook.** The manifest parser refuses `[management]` and `[management.driver]`.
-  Resource management is an enum with one variant, `Unmanaged`. Check and Promote
-  each contain a data-transition step that calls a `DataTransition` trait; its only
-  implementation, `ApplicationManaged`, plans "no transition" and does nothing.
+  Resource management is an enum with one variant, `Unmanaged`. Each Check
+  records a `DataTransition` value with one variant, `ApplicationManaged`: the
+  application migrates its own data, and vsd plans no transition.
   Journal steps have a kind with one value, `Repeatable`. The downgrade guard
-  (the Installation's baseline, D36) protects data meanwhile.
-- **Plan.** Add `Managed { kind, provider }`; implement `DataTransition` with the
-  application state driver ([contract 1](contracts/state-driver.md)): Check stores
+  (the Installation's baseline, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) protects data meanwhile.
+- **Plan.** Add `Managed { kind, provider }` and a `DataTransition` variant for
+  the application state driver ([state driver contract](contracts/state-driver.md)): Check stores
   the state plan with its check, Promote re-plans after stopping writers, backs up
   and migrates. Add the `NonRepeatable` step kind: such a step stores a marker
   before it starts, and an interruption inside it flags the Installation for
@@ -34,17 +34,16 @@ one line. Everything else waits for its design.
   Restore (selects an existing Revision as prepared; needs a new Check).
 - **Start with.** The SQLite example `examples/web-sqlite/state.py` already implements
   the contract; implement `inspect` and `plan` first (read-only), then backup and
-  migrate. Legacy reference *(tag)*: `server/src/vsdeploy_server/application/state.py`
-  and the Promote sequence in `docs/design.md`.
+  migrate.
 
 ## Blue/green, rolling and canary deployment
 
 Prepare records `Strategy::Replace` and its per-service effects in the Plan.
 Replace already keeps unaffected services running and records why a dependency
-change restarts a service (D23, D37). Promote executes this sequence in the
+change restarts a service ([decision 23](decisions.md#d23-what-a-deploy-does-to-each-service), [decision 37](decisions.md#d37-a-deploy-records-what-it-does-to-each-service)). Promote executes this sequence in the
 server core. An Installation has one active and one prepared selection.
 Observation reports actual service health. Native object names reserve an
-instance component, currently `0` (D14).
+instance component, currently `0` ([decision 14](decisions.md#d14-native-names-reserve-an-instance-component)).
 
 After 0.8.0, compare models for running a candidate alongside the installed
 version. Each model needs a traffic switch, draining, safe use of volumes
@@ -66,7 +65,7 @@ independent of the strategy choice.
 
 ## Deployment groups and interaction between Installations
 
-- **Hook.** Client shortcuts (D11) and tickets: a shortcut can hold several
+- **Hook.** Client shortcuts ([decision 11](decisions.md#d11-only-the-client-chains-operations)) and tickets: a shortcut can hold several
   operation tickets and report each outcome.
 - **Plan.** First a client-side group definition (a local file listing exact
   Installations and order) executed as a shortcut. A server-side Group aggregate
@@ -77,14 +76,14 @@ independent of the strategy choice.
 ## Networks between Installations
 
 - **Hook.** Each Installation has one network that all its containers join with
-  their service names as aliases (B8 in [server](server.md#backend-port)); the
+  their service names as aliases ([server](server.md#backend-port)); the
   backend keeps the networks of a service as a list; services declare named
   ports.
 - **Plan.** Which Installations talk to each other is deployment topology, not
   part of a Release: it is set on the server for an Installation (like its
   published ports) or by a deployment group, never in `project.toml`. A service
   could later also declare what it consumes, next to the ports it offers.
-- **Start with.** A Store-level shared network an operator attaches chosen
+- **Start with.** A Store-level shared network an administrator attaches chosen
   services of an Installation to, with an alias per Installation.
 
 ## Recovery beyond "interrupted"
@@ -92,7 +91,7 @@ independent of the strategy choice.
 - **Hook.** Operations store their phase; an interrupted operation is reported
   with its last phase; the backend answers "is this operation's native work
   quiescent" (invariant 10 in [architecture](architecture.md)); the backend may use
-  systemd cgroups to contain its work (D6).
+  systemd cgroups to contain its work ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
 - **Plan.** A read-only `operation diagnose` (last phase plus backend
   observations), then strategy-specific "continue" or "abort" actions per phase.
   No automatic proof of completion.
@@ -142,7 +141,7 @@ independent of the strategy choice.
   (Podman/Quadlet); the Store records its backend kind; the manifest has one
   `[deployments.<backend>]` section per backend, parsed by that backend's parser
   trait. Artifacts have a source enum, `Build` (from the sources, on the
-  server) and `Image` (a registry image pinned by digest, D22); a Release
+  server) and `Image` (a registry image pinned by digest, [decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)); a Release
   references images by content, never by where they were made.
 - **Plan.** Docker, Podman without Quadlet or rootful Podman implement the same
   traits with their own deployment section (`vsdeploy-backend-*` crates). Where
@@ -157,7 +156,7 @@ independent of the strategy choice.
   Options for vsd, in order:
   1. **Local build**: the client builds and uploads an image archive with the
      publish (the same operation, another payload), verified on intake; with
-     D24 it uploads only images whose build key the server does not have.
+     [decision 24](decisions.md#d24-a-build-whose-inputs-did-not-change-is-not-run-again) it uploads only images whose build key the server does not have.
      The client's architecture must match the server's.
   2. **Images built elsewhere** (CI): a publish option that sets an
      artifact's image by digest for this Release
@@ -166,7 +165,7 @@ independent of the strategy choice.
   3. **A build Remote**: another server builds, and its images move to the
      Store as in 1 (related to Release transfer between Stores).
 
-  Observation is one model for every backend (D26): required fields any
+  Observation is one model for every backend ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)): required fields any
   backend gives, optional fields filled when it can; a Docker backend without
   systemd leaves the systemd ones empty.
 
@@ -179,8 +178,8 @@ independent of the strategy choice.
 
 ## Socket protocols for backends
 
-- **Hook.** Backends reach the host only through the core's `Work` (P2,
-  [server](server.md#backend-port)); today `Work` runs commands. Backend crates
+- **Hook.** Backends reach the host only through the core's `Work`
+  ([server](server.md#backend-port)); today `Work` runs commands. Backend crates
   will forbid opening sockets themselves, so a socket can only be added to `Work`.
 - **Plan.** `Work::connect(target)` returns a connected stream: the core checks
   the path (inside the runtime account's directories or declared by the backend),
@@ -195,7 +194,7 @@ independent of the strategy choice.
 ## Other transports, and how a server is started
 
 - **Hook.** The client reaches a server through the trait `Transport`
-  ([transport](contracts/transport.md), T0; D38): start `vsd-server` with
+  ([transport](contracts/transport.md); [decision 38](decisions.md#d38-a-transport-carries-a-session-a-launch-starts-the-server)): start `vsd-server` with
   these arguments as the runtime account and give its standard input and
   output. OpenSSH as a child process is its one implementation; the session
   and the protocol know nothing of SSH. How `vsd-server` runs on the host
@@ -210,7 +209,7 @@ independent of the strategy choice.
 - **Start with.** The profile's form for a transport other than SSH (a
   `kind` beside `[connection]`), and a way to test a local server that does
   not write into the developer's own Stores: the server takes them from the
-  account database on purpose (D18).
+  account database on purpose ([decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)).
 
 ## Completion of object names
 
@@ -219,7 +218,7 @@ independent of the strategy choice.
   The tree already says which values are objects: every value that is
   neither a listed choice nor a path is marked as such in one place
   (`help::hinted`). What would name the candidates exists locally: the
-  Remote profiles, the context journal (D31) and the operation tickets.
+  Remote profiles, the context journal ([decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) and the operation tickets.
   Nothing else is kept for this: no cache, no registry, no hidden command.
 - **Plan.** Candidates are computed by `vsd` itself when TAB is pressed, in
   the CLI layer over `vsdeploy-workspace`: Targets from the Remote profiles;
@@ -245,8 +244,8 @@ independent of the strategy choice.
 ## TUI, Web UI, automation
 
 - **Hook.** The client library exposes operations, tickets, sessions and log
-  reads after a cursor (D21); the CLI is one frontend of it. Authorization is a policy over access
-  classes (D13).
+  reads after a cursor ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); the CLI is one frontend of it. Authorization is a policy over access
+  classes ([decision 13](decisions.md#d13-configurable-session-authorization)).
 - **Plan.** The TUI is a second frontend. A Web
   UI or HTTP API is a gateway acting as a long-lived client; it needs its own
   authentication and delegation policy before exposure. Unattended automation (CI)
@@ -256,10 +255,10 @@ independent of the strategy choice.
 ## Hosts without systemd
 
 - **Hook.** Operations are crash-only and reach the host through a `Launcher`
-  port probed at start (D5, [architecture](architecture.md#server-process-model));
-  the core does not require systemd (D6).
+  port probed at start ([decision 5](decisions.md#d5-server-process-model), [architecture](architecture.md#server-process-model));
+  the core does not require systemd ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
 - **Plan.** A backend without systemd (for example Podman without Quadlet) with a
-  launcher that outlives sessions there, both measured in A1/A1b:
+  launcher that outlives sessions there, both measured in the process-model experiments:
   - `detached`: `setsid` after changing into the server's directory. Valid only
     where logind does not kill the login user's session: no logind, or
     `KillUserProcesses=no`, or the login user (the administrator in sudo mode,
@@ -270,16 +269,15 @@ independent of the strategy choice.
     needs `at` installed and allowed, which hardening guides often disable.
   - OpenRC user services (0.60+, experimental).
   Qualify it on a non-systemd base (Alpine with OpenRC) in the VM runner.
-- **Start with.** The non-systemd VM base, a repeat of A1 on it, and `detached`.
+- **Start with.** The non-systemd VM base, a repeat of the process-model experiment on it, and `detached`.
 
 ## Password-prompt sudo
 
-- **Hook.** Access modes are an enum (`sudo`, `direct`; [transport](contracts/transport.md#remote-profile), T2); the
+- **Hook.** Access modes are an enum (`sudo`, `direct`; [transport](contracts/transport.md#remote-profile)); the
   transport adapter is the only code that knows how a session is opened.
 - **Plan.** Add a mode in which sudo asks for a password on a terminal, keeping
-  protocol bytes off the PTY. The 0.7 design (separate PTY channel, broker, Unix
-  socket, `SCM_RIGHTS`) is in *(tag)* `crates/vsdeploy-client/assets/bridge.py`
-  and `docs/transport.md`.
+  protocol bytes off the PTY: a separate PTY channel and a broker that passes
+  the session's descriptors over a Unix socket (`SCM_RIGHTS`).
 - **Start with.** Only if a host cannot use keys or NOPASSWD rules.
 
 ## Project lifecycle and naming

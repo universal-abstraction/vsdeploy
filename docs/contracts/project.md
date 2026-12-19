@@ -1,6 +1,6 @@
 # Project directory and manifest
 
-Status: **current**. The manifest parser is `crates/vsdeploy-domain/src/manifest/`,
+The manifest parser is `crates/vsdeploy-domain/src/manifest/`,
 shared by client and server; the backend section is parsed by
 `crates/vsdeploy-backend-podman-quadlet`. `crates/vsdeploy-project` owns
 discovery, initialization and source capture; the copies under `.vsd/` are
@@ -9,8 +9,8 @@ discovery, initialization and source capture; the copies under `.vsd/` are
 ## Identity
 
 - `deploy/.project-id` is the Project identity: one UUID in the lowercase
-  hyphenated form (D19) followed by one LF. Copying or cloning the directory keeps
-  the UUID. Other forms, including the 32-character form of 0.7, are refused.
+  hyphenated form ([decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form)) followed by one LF. Copying or cloning the directory keeps
+  the UUID. Other forms are refused.
 - `deploy/project.toml` holds the name and the application definition. It must not
   contain `project.id`.
 - Identity regeneration (fork) and Project rename are not implemented.
@@ -21,7 +21,7 @@ discovery, initialization and source capture; the copies under `.vsd/` are
 | --- | --- |
 | `vsd -C DIR project init --name NAME` | Adds identity and a minimal, incomplete manifest to an existing directory. The identity file is written first; an identity-only result can be completed later with the same UUID. Existing files are never replaced. |
 | `vsd project scaffold DEST --template NAME --backend podman-quadlet` | Copies a repository example (`examples/NAME`, with its README) into an absent destination with a fresh identity. The templates and what each shows are listed by `vsd help project scaffold` and in the [guide](../guide/examples.md). |
-| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port) B3) and prints the manifest's warnings as `diagnostics` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. |
+| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port)) and prints the manifest's warnings as `diagnostics` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. |
 | `vsd project bundle --file FILE` | Builds the source archive locally. |
 | `vsd release publish` | Builds the source archive, uploads it and waits while the server builds the images and records the Release. |
 
@@ -32,8 +32,8 @@ walk in `DIR`.
 
 ## Manifest (schema 4)
 
-Parsed by `crates/vsdeploy-domain/src/manifest/` (D20); there is no reader for
-schema 3 (D1). Services are typed fields; the backend generates every native
+Parsed by `crates/vsdeploy-domain/src/manifest/` ([decision 20](../decisions.md#d20-services-are-described-by-a-neutral-schema)); there is no reader for
+schema 3 ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). Services are typed fields; the backend generates every native
 file. One file, `deploy/project.toml`, holds only what is the same
 for every Installation (values that differ per Installation are the settings of
 a Revision, [domain](../domain.md#revision-immutable)). `deploy/project.d/` is
@@ -50,9 +50,9 @@ string of whole hours, minutes and seconds, largest first (`"30s"`, `"2m"`,
   pinned by digest (`"docker.io/library/postgres:17.9-alpine@sha256:…"`: a
   registry host with a dot, a port or `localhost`, a lowercase path, an
   optional tag, `@sha256:` and 64 lowercase hex digits). Artifacts of the same
-  content share one image on the server (D22);
+  content share one image on the server ([decision 22](../decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store));
   `[configs."FILE"]`: a safe basename with a delivered `example` file,
-  `required` (default true) and `secret` (an operator hint only: every config
+  `required` (default true) and `secret` (a hint for people only: every config
   byte is private); `[resources.NAME]` with `storage = { type = "volume" }`;
   `[services.NAME]`.
 - **Packaging.** `[sources]`: `include` / `exclude` patterns (below) and
@@ -85,7 +85,7 @@ the meaning matches):
 
 | Field | Value and default |
 | --- | --- |
-| `on_change` | `restart` (default) or `confirm`: what a deploy may do when the service's definition changes (D23); with `confirm`, it refuses until the service is named with `--restart SERVICE` |
+| `on_change` | `restart` (default) or `confirm`: what a deploy may do when the service's definition changes ([decision 23](../decisions.md#d23-what-a-deploy-does-to-each-service)); with `confirm`, it refuses until the service is named with `--restart SERVICE` |
 | `artifact` | required |
 | `command` | argument list; default the image's CMD |
 | `user` | `"UID[:GID]"`, root allowed; default the image's USER |
@@ -160,7 +160,7 @@ digests, the autostart target, the volume guard.
 ## The context journal inside the project
 
 `.vsd/context.toml` (schema 1) is the journal of where the working copy's
-commands acted (D31, [CLI arguments](cli-arguments.md)): `project`, the
+commands acted ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy), [CLI arguments](cli-arguments.md)): `project`, the
 Project's UUID, which the file is bound to; `next_serial`; and `[[entries]]`
 newest first, each with its `serial`, the `target` and its `store` ID, and
 optionally `installation` (`id`, `name`), `release` (`id`, `number`,
@@ -200,7 +200,7 @@ to it (schema 6): the Installation's ID, the Release the files are for,
 `choices` (how often a person chose the copy's Release: `config init
 --release`, a pull, a push for a named Release),
 `base` and `base_release` (the newest Revision number when the copy was
-pulled or pushed, named by the next push, D29, and that Revision's Release),
+pulled or pushed, named by the next push, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), and that Revision's Release),
 the SHA-256 of each file of that Revision and of the settings file as pulled
 or pushed. A directory whose state names another Installation (the name was
 used again after a removal) is refused. `.vsd/` is excluded from Git before
@@ -211,17 +211,17 @@ Revision; `push` sends every file of the copy for the copy's Release and
 refuses anything but regular files with config names; `pull` replaces the
 copy with a Revision's files and refuses while the copy has changes that
 were never pushed, unless `--discard-local`; a deploy or Prepare of the
-newest Revision refuses the same, unless `--allow-unpushed` (D30). A change
+newest Revision refuses the same, unless `--allow-unpushed` ([decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)). A change
 is a file, the settings, or the Release: a copy whose Release is not its
 base's has one until it is pushed.
 
-The copy owns the Release of a push (D31): a new copy is for the context's
+The copy owns the Release of a push ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)): a new copy is for the context's
 Release, else the Project's newest; `config init --release`, `config push
 --release` and `config pull` move it; and `release publish` moves the copy
 of the context's Installation on that Target to the new Release. What a push
 or a publish changes in the copy is recorded in the operation's ticket and
 applied when its outcome is known, by the command that waited or by a later
-`operation show`, `operation log` or `operation list` (D33), to the copy as it is then: a
+`operation show`, `operation log` or `operation list` ([decision 33](../decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries)), to the copy as it is then: a
 publish moves it forward only and never away from a Release chosen since, a
 push changes its base only from the base it named and leaves a Release
 chosen since. The ticket records where the copy was (its Release,

@@ -1,65 +1,59 @@
 # Decisions
 
 Short records of decisions that shape the project. Each entry says what was decided,
-why, and what follows. Change a decision by editing its entry (status, date and
-reason); Git keeps the history. Status values: **Accepted**, **Proposed**, **Reopened**,
-**Superseded**.
+why, and what follows. Change a decision by editing its entry (status and
+reason); Git keeps the history. Status values: **Accepted**, **Proposed**,
+**Superseded**. Code comments refer to entries by their number, such as `D3`.
 
-## D1. Pre-release: no backward compatibility
+## D1. Compatibility: Stores migrate forward from 0.8.0
 
-**Accepted** (standing policy). vsdeploy has no users or deployments. Internal
-APIs, CLI, configuration, protocol and persistent formats may break when that
-simplifies the design. No legacy readers, shims, deprecated fields or data
-migrations for earlier development versions. Correctness, authorization and
-crash safety are not relaxed.
+**Accepted**. 0.8.0 is the compatibility baseline. A later release that
+changes the Store's schema migrates Stores written by earlier releases
+forward and documents the upgrade. Every other published format (the
+manifest, Remote profiles, local state, CLI JSON) carries a schema number; a
+release that changes one says how to upgrade. Client and server versions stay
+equal. Correctness, authorization and crash safety are never relaxed for
+compatibility.
 
-Consequence: the rewrite starts with a new Store format. The current executor's
-readers for older Store/D1/D2 formats and their continuity tests are not carried over.
-
-The forward migration policy was settled on 2026-11-27. The first supported
-Rust release, 0.8.0, establishes the Store compatibility baseline. A later
-release that changes a published schema migrates earlier released Stores
-forward and documents the upgrade. The 0.8.0 qualification preserves fixtures
-for the first such migration.
+Consequence: the bytes 0.8.0 writes are kept as fixtures in
+`fixtures/compatibility/0.8.0/`, and every migration is tested against them.
 [Release qualification](native-testing.md#release-qualification)
 
 ## D2. Design lives in a few documents
 
-**Accepted**, 2026-11-11. The design is described by
-[architecture](architecture.md), [domain](domain.md) and this file; the
-earlier per-subsystem plans and records were retired with the 0.7 line.
+**Accepted**. The design is described by [architecture](architecture.md),
+[domain](domain.md) and this file, not by per-subsystem plans.
 
 ## D3. One adapter per boundary, validation once at the edge
 
-**Accepted**, 2026-11-11. Every external boundary (project directory, local vsd
+**Accepted**. Every external boundary (project directory, local vsd
 state, user-supplied files, wire protocol, Store, native backend) has exactly one
 adapter. Reading is `bytes → parse → validate → model`; writing is
 `model → encode → atomic write`. Inside the core only typed models circulate; no raw
 dictionaries, wire types or paths. Rules live in the model or the use case that owns
 them, not in persistence code.
 
-## D4. Server rewritten in Rust with shared crates
+## D4. A Rust server with shared crates
 
-**Accepted**, 2026-11-11. The server becomes a Rust binary in the same workspace.
+**Accepted**. The server is a Rust binary in the same workspace as the client.
 Domain models, IDs, the project manifest parser and the protocol are defined once
-in shared crates and used by both client and server. This removes the duplicated
-Rust/Python rules (manifest, patterns, receipts, framing) and lets the type system
-enforce D3. The server ships as one static binary; the host no longer needs Python.
+in shared crates and used by both client and server. No rule (manifest, patterns,
+receipts, framing) exists twice, and the type system enforces D3. The server
+ships as one static binary; the host needs no language runtime.
 Backends are separate crates behind one port crate (`vsdeploy-backend`);
 Podman/Quadlet is one of them (`vsdeploy-backend-podman-quadlet`). Layout in
 [server](server.md).
 
 ## D5. Server process model
 
-**Accepted**, 2026-11-15 (reopened on 2026-11-12; was an on-demand singleton
-daemon). A detached worker per operation: a session accepts and records an
+**Accepted**. A detached worker per operation: a session accepts and records an
 operation and starts `vsd-server worker` through a `Launcher`; the worker runs the
 pipeline and exits. Operations are crash-only, so a lost worker means
 `Interrupted`, never an inconsistent Store. The first release has one launcher, a
 transient unit of the runtime account's user manager offered by the Podman/Quadlet
 backend, and requires linger. The daemon's specific advantages were mostly
 deferred features, while it added critical invariants (single instance, memory
-equal to disk) and a Store-wide blast radius. Comparison and experiments A1/A1b:
+equal to disk) and a Store-wide blast radius. Comparison and experiments:
 [architecture](architecture.md#server-process-model).
 
 Still settled: the server side is reached only by starting `vsd-server` as the
@@ -71,7 +65,7 @@ connection.
 
 ## D6. The core does not depend on systemd
 
-**Accepted**, 2026-11-11; refined 2026-11-12. The core and the lifecycle of the
+**Accepted**. The core and the lifecycle of the
 vsd server process never require systemd. A backend may use systemd and its
 mechanisms; the Podman/Quadlet backend does, and may use it to contain and observe
 its own native work (for example to guarantee that no child process keeps
@@ -80,7 +74,7 @@ operation's native work is quiescent.
 
 ## D7. Operations are tickets
 
-**Accepted** (direction), 2026-11-11. The client generates the operation ID and
+**Accepted** (direction). The client generates the operation ID and
 records it locally before sending. A mutation returns *accepted* with that ticket;
 progress is a stream that can be left and re-joined; the final outcome is a separate
 fact available by ID. Request/response stays honest: "accepted" and "finished" are
@@ -88,7 +82,7 @@ two different answers.
 
 ## D8. One operation pipeline in the client
 
-**Accepted** (direction), 2026-11-11. Every operation is a type that declares its
+**Accepted** (direction). Every operation is a type that declares its
 properties next to its definition (query or mutation, access class, scope, output
 model, encoding and decoding). One fixed pipeline executes all of them; steps are
 selected by those properties. No per-operation knowledge in scattered `match`
@@ -96,7 +90,7 @@ statements, and no pluggable middleware chain.
 
 ## D9. Scope of the first release
 
-**Accepted**, 2026-11-12 (proposed 2026-11-11); changed 2026-11-15. Keep the full
+**Accepted**. Keep the full
 Project / Release / Installation / Revision / Config / Resource model.
 Configuration is sent as a whole set from the working copy (`config push`,
 `RevisionCreate`). One domain rule creates every Revision and guards its base
@@ -107,7 +101,7 @@ downgrade (D36, `--allow-downgrade`). Live log follow is included.
 Deferred items and their hooks are in
 [extensions](extensions.md).
 
-Change of 2026-11-15: the reduced server Draft (create, put, remove, show, list,
+The reduced server Draft (create, put, remove, show, list,
 private get, commit; Draft generation) moved to the next stage. Why: a whole set
 from the working copy needs no server-side editing state and no Draft commands
 in the protocol, and gives the same immutable Revisions; the Draft, when it
@@ -115,7 +109,7 @@ comes, commits through the same rule and `config push` stays.
 
 ## D10. SQLite for Store metadata
 
-**Accepted**, 2026-11-12 (proposed 2026-11-12). Store records (Releases,
+**Accepted**. Store records (Releases,
 Installations, Revisions, operations, changes) live in SQLite through `rusqlite`
 with the bundled, statically linked library; large payloads (sources, config
 snapshots, logs) stay files written before the transaction that references them.
@@ -129,25 +123,25 @@ Cost: an embedded C dependency and records that are not readable with `cat`
 
 ## D11. Only the client chains operations
 
-**Accepted**, 2026-11-12. Shortcuts such as "publish and redeploy" or a deployment
+**Accepted**. Shortcuts such as "publish and redeploy" or a deployment
 group are sequences of ordinary operations run by the client. A server operation
 may be complex (for example a future blue/green deploy with several phases), but it
 is always one operation of one Installation.
 
 ## D12. Several servers are aggregated by the client
 
-**Accepted**, 2026-11-12. Each server has its own Store. A CLI or TUI that shows
+**Accepted**. Each server has its own Store. A CLI or TUI that shows
 several servers holds one session per server. No server-to-server operations.
 
 ## D13. Configurable session authorization
 
-**Accepted** (direction), 2026-11-12. One SSH + sudo authorization opens a session.
+**Accepted** (direction). One SSH + sudo authorization opens a session.
 The server enforces a configurable policy: a session lifetime and/or a separate
 approval for chosen operation classes. The exact policy shape is open.
 
 ## D14. Native names reserve an instance component
 
-**Accepted**, 2026-11-12. Names of native runtime objects (containers, units,
+**Accepted**. Names of native runtime objects (containers, units,
 targets) are derived only from IDs and include an instance component after the
 Installation ID; the first release always uses instance `0`. Installation-level
 objects that hold data or shared infrastructure (volumes, networks) carry no
@@ -159,36 +153,32 @@ each backend.
 
 ## D15. Per-service definition digests
 
-**Accepted**, 2026-11-12. A Plan lists its services, each with a service definition
+**Accepted**. A Plan lists its services, each with a service definition
 digest computed by the backend from everything that affects the running service
 (image digest, normalized unit, mounted configuration content, environment,
 volume bindings, dependencies) and never from Plan or Revision IDs. Mounted
-configuration files are named by a keyed digest of their content (refined
-2026-11-16: HMAC-SHA256 with the Store's key, so a shown Plan never reveals the
+configuration files are named by a keyed digest of their content (HMAC-SHA256 with the Store's key, so a shown Plan never reveals the
 digest of a short secret), so unchanged configuration gives the same path. Running containers and units carry the digest as a label, not
 the Plan ID, and observation reports the digest each service runs with.
 Why: a later selective strategy can restart only services whose digest changed;
 already now status can show services that run an outdated definition, and
 Prepare can detect a changed dependency service.
 
-Refined 2026-11-16: the image part of the digest is the image's content (its
+The image part of the digest is the image's content (its
 layers and its configuration without the labels vsd adds), not the image ID.
 Every build labels its image with its Release and operation, so the image ID
-changes with every publication even when nothing else does; 0.7 excluded these
-labels for the same reason. The backend reports each service's digest by part
+changes with every publication even when nothing else does; the digest
+leaves these labels out for that reason. The backend reports each service's digest by part
 (image, configuration, the rest of the definition), so a refusal can name what
 changed.
 
-## D16. The 0.7 line is removed when the rewrite starts
+## D16. Superseded
 
-**Accepted**, 2026-11-12. No compatibility of any kind with the 0.7 line: no data,
-protocol or CLI continuity. Its Python executor, tests, Protobuf tooling, v5
-protocol code in the client and historical VM tests are deleted at the start of the
-rewrite; client and server are rebuilt together.
+**Superseded** by D1.
 
 ## D17. Protocol messages are Rust types, not Protobuf
 
-**Accepted** (direction), 2026-11-12. Both sides are Rust and released together, so
+**Accepted** (direction). Both sides are Rust and released together, so
 the protocol is a set of Rust enums and structs in `vsdeploy-protocol`, encoded with
 `serde`. Frames keep a length prefix and carry a frame kind; binary payloads
 (uploads, downloads, log bytes) travel as raw chunk frames, never inside encoded
@@ -201,14 +191,14 @@ external `protoc` dependency and the generated code.
 
 ## D18. Server access: SSH as the runtime user, or `sudo -n`
 
-**Accepted**, 2026-11-12. Two access modes:
+**Accepted**. Two access modes:
 
 - **direct**: SSH with a key straight to the runtime account;
 - **sudo**: SSH to an administrator account and `sudo -n -u RUNTIME` (a NOPASSWD
   rule limited to the server binary).
 
-The password-prompt bridge of 0.7 (separate PTY channel, descriptor passing) is
-deferred ([extensions](extensions.md)). Note: a runtime account with a `nologin`
+A password-prompt bridge (separate PTY channel, descriptor passing) is
+planned ([extensions](extensions.md)). Note: a runtime account with a `nologin`
 shell cannot run commands over direct SSH. It either uses the sudo mode, or gets a
 shell that only runs the server (for example the server binary as a restricted
 login shell, like `git-shell`, together with `restrict` in `authorized_keys`).
@@ -227,7 +217,7 @@ Host requirements and server behavior, whatever the host:
 
 ## D19. UUIDs in the standard hyphenated form
 
-**Accepted**, 2026-11-12. Every UUID is written in the standard lowercase
+**Accepted**. Every UUID is written in the standard lowercase
 hyphenated form (`123e4567-e89b-12d3-a456-426614174000`) in the CLI, protocol,
 Store, files and native names. Native names embed full UUIDs, never truncated
 parts. A frontend may later display abbreviations, resolved to full IDs by the
@@ -236,11 +226,11 @@ client before a request is sent.
 
 ## D20. Services are described by a neutral schema
 
-**Accepted** (direction), 2026-11-16. A service is described in the common part
+**Accepted** (direction). A service is described in the common part
 of the Project definition by typed fields with the names Compose uses where the
 meaning matches (ports, environment, health check, read-only root, added
 capabilities, limits); the backend generates its native files completely. Raw
-native templates with placeholders (the Quadlet templates of schema 3) go away.
+native templates with placeholders are not accepted.
 Why: accepting an open native format and refusing its unsafe parts is an
 allowlist of keys and values, that is a schema anyway, written in a foreign
 syntax and checked after the fact, against D3. A typed schema is safe by
@@ -254,13 +244,13 @@ it"); a backend's own section holds an allowlist of extra
 native keys per service, passed through as written, as the way out for rare
 options; the generated native files stay readable, so a Plan can be shown and
 used without vsd. Cost: a schema users learn instead of a standard, and every
-field implemented by every backend or refused (B1). The fields are schema 4 in
+field implemented by every backend or refused
+([backend port rules](server.md#backend-port)). The fields are in
 [project](contracts/project.md#manifest-schema-4).
 
 ## D21. Live logs and operation progress by polling with a cursor
 
-**Accepted**, 2026-11-18; built (`logs --follow` on 2026-11-28, protocol
-29: journald's cursor, read with `--cursor`). `logs --follow`, watching an operation (`vsd operation log --follow`) and the
+**Accepted**. `logs --follow`, watching an operation (`vsd operation log --follow`) and the
 progress a waiting command prints are polled: the client repeats a query, about
 once a second, that returns what came after a cursor. For application logs the
 cursor is an opaque token the backend issues with each answer: the client and
@@ -280,14 +270,13 @@ resident daemon, and a poll is one short native log read or file read. An opaque
 token keeps the protocol free of any backend's log model and still continues
 exactly; a neutral time cursor would repeat or lose entries that share a
 timestamp. Cost: about a second of latency and one native log read per poll and
-viewer. Considered: the whole session on tokio (the earlier plan in
-[server](server.md)) and a synchronous session with one thread per stream; both
+viewer. Considered: the whole session on tokio and a synchronous session with one thread per stream; both
 need a shared writer, stream closing and back-pressure for slow clients. To be revisited
 after the first release.
 
 ## D22. Artifacts are content-addressed objects of the Store
 
-**Accepted**, 2026-11-18; implemented. Replaces the ownership part of B3. An image is identified by its
+**Accepted**. An image is identified by its
 content (layers and configuration without vsd's labels, as D15 already
 compares it). The Store keeps one native image per content and records which
 Releases reference it; Releases reference images, they do not own them.
@@ -305,8 +294,7 @@ Releases reference it; Releases reference images, they do not own them.
   publish built) go at the collection that starts every publish and follows
   every Release removal.
 - An unchanged service therefore renders a byte-identical unit in every
-  Release. The exception that lets `start` replace `Image=` in a running unit
-  (B8) is removed.
+  Release. `start` never replaces `Image=` in a running unit.
 
 Why: a dependency service outlives Releases, but its image was owned by one.
 The core compared images by content (D15) while units ran images by
@@ -324,7 +312,7 @@ against removing an image in use (records and host keep disagreeing, and the
 
 ## D23. What a deploy does to each service
 
-**Accepted**, 2026-11-18. Replaces `role = "dependency"` and
+**Accepted**. Replaces `role = "dependency"` and
 `--restart-dependencies`.
 
 1. **A deploy replaces exactly the services whose definition digest changed
@@ -354,7 +342,7 @@ applies and leaves room for `defer`.
 
 ## D24. A build whose inputs did not change is not run again
 
-**Accepted**, 2026-11-19; implemented (Store schema 6, protocol 12). The
+**Accepted**. The
 manifest does not change.
 
 Today every publish builds every artifact. Buildah's layer cache makes an
@@ -404,7 +392,7 @@ archive (any change to any file rebuilds every artifact).
 
 ## D25. A finished operation answers with what it did
 
-**Accepted**, 2026-11-19; implemented (Store schema 7, protocol 13).
+**Accepted**.
 
 The client polls `Status` in the session that submitted the operation; the
 last answer is the result. Results held IDs only, and some of what a person
@@ -447,9 +435,7 @@ progress within a phase (one artifact of a publish) would be a `progress` text t
 
 ## D26. What the server reports about a running service
 
-**Accepted** as the direction, 2026-11-19; built on 2026-11-28 (protocol
-30, CLI JSON schema 12) except `installation stats`, which follows after
-the first release (show already has memory and tasks). The optional fields
+**Accepted** (direction). `vsd installation stats` is planned. The optional fields
 are `ServiceFacts` in `vsdeploy-domain::status`; the Podman/Quadlet backend
 reads `podman ps --all` (JSON) for the names and one `podman container
 inspect` of them, and `Result`, `ExecMainStatus`, `MemoryCurrent`,
@@ -488,9 +474,7 @@ health and start from the text `podman ps` prints for a person ("Up 2 minutes
 
 ## D27a. Object references: prefixes resolved in scope before submitting
 
-**Accepted**, 2026-11-19 (split from the first D27); amended
-2026-11-27 by D35 (numbers beside prefixes, the grammar of names, every
-reference and default resolved in the one `Resolve`). The client resolves
+**Accepted**. The client resolves
 every reference a person types before it builds a request; requests, tickets
 and the journal hold full IDs only.
 
@@ -519,10 +503,9 @@ and the journal hold full IDs only.
   of a UUIDv4, so a second object with the same
   start is rare (about one in 400 000 IDs needs more), and a prefix that
   matches several is refused with the candidates, never resolved to the
-  wrong one. Change of 2026-11-24: a server query `Abbreviate` that
-  computed the shortest unique prefix per ID (2026-11-23) was removed; it
-  cost a request per command and a list of the IDs of every view, for
-  almost always the same 8 digits.
+  wrong one. A server query for the shortest unique prefix per ID was
+  considered and rejected: it costs a request per command and a list of the
+  IDs of every view, for almost always the same 8 digits.
 - **Local tickets** use the same prefix rules to select a ticket for
   `operation show|cancel`, without the server.
 - Prefixes are for people. Scripts use full IDs (`-o id`, `--json`): a prefix
@@ -539,7 +522,7 @@ more request for scripts, and the Store can change before submission anyway).
 
 ## D27b. Admission: every reference checked, refusal certified by types
 
-**Accepted**, 2026-11-19.
+**Accepted**.
 
 - **Declared references.** Each command declares the objects it refers to
   next to its subject (`Command::references`): the Revision of a Prepare, the
@@ -572,7 +555,7 @@ written twice).
 
 ## D27c. Tickets record their attempts and are marked, not deleted
 
-**Accepted**, 2026-11-19. A ticket (D7) is written ahead of every send, by
+**Accepted**. A ticket (D7) is written ahead of every send, by
 `workspace::operations` (D33):
 
 - `attempts` counts the sends of the submission and is saved before each one;
@@ -590,7 +573,7 @@ written twice).
 
 ## D28. Content before intent
 
-**Accepted**, 2026-11-19. Bytes a command consumes (a source archive, a
+**Accepted**. Bytes a command consumes (a source archive, a
 configuration set) are uploaded and stored by their digest before the command
 is submitted; the command refers to them. Three primitives, each with its own
 key and its own owner:
@@ -645,13 +628,13 @@ as an operation, only abandoned with its connection.
 
 ## D29. A push is guarded by the Installation's Revision number
 
-**Accepted**, 2026-11-20. Every Revision gets a number within its
+**Accepted**. Every Revision gets a number within its
 Installation (1, 2, 3, …), assigned when it is created and never reused; the
 Installation keeps the newest number given, and removing Revisions never
 lowers it. A copy records the number it is based on: the newest number when
 it was pulled or last pushed (none for a new copy). A push names that number
-and is refused unless it is still the newest number given or the operator
-chooses `--allow-stale` (D34).
+and is refused unless it is still the newest number given or the person
+pushing chooses `--allow-stale` (D34).
 
 - The guard asks what it means to ask: did anybody push since this copy was
   taken? Removing Revisions (`revision rm`, `revision prune`, a rollback and a
@@ -665,7 +648,7 @@ chooses `--allow-stale` (D34).
   the Revision that was newest when it was pushed, recorded by the server.
 - Numbers are also shown with Revisions (`RevisionSummary.number`), as Release
   sequence numbers are; IDs stay the references. `text` names a Revision by
-  its number ("Revision #3"), `wide` adds its ID (2026-11-23). A number is
+  its number ("Revision #3"), `wide` adds its ID. A number is
   also an argument (D35).
 
 Considered: requiring a pull after any removal of the copy's base (the guard
@@ -675,7 +658,7 @@ fail); comparing creation times (two pushes can share a millisecond).
 
 ## D30. The client keeps as little state as it can
 
-**Accepted**, 2026-11-24. What a command shows
+**Accepted**. What a command shows
 about objects of the server, the server answers: their state, history and
 what runs. The client keeps only what is its own or short-lived:
 
@@ -697,10 +680,7 @@ says so before it acts (a deploy with unpushed local changes).
 
 ## D31. The local context of a working copy
 
-**Accepted**, 2026-11-26, its open points settled 2026-11-27, after a
-usability test in which `--target` was written in 78 of 93 commands and
-whole UUIDs for `--revision` and `--release`; built (CLI JSON schema 11, no
-change of the protocol). D30 holds: the context keeps choices, never the
+**Accepted**. D30 holds: the context keeps choices, never the
 state of a server object.
 
 **What it is.** A journal of the contexts commands of one working copy ran
@@ -749,8 +729,7 @@ Release, a Revision, an operation) is written, an `@` form or the top's.
   entry for good (as `!57` in a shell's history). A value taken from an entry
   brings its ancestors from the same entry, and an ancestor written in the
   command that does not match is an error; an environment variable, weaker
-  than the `@` form, fills only what the entry leaves open (settled
-  2026-11-27). A Release belongs to the Target, so its `@` does
+  than the `@` form, fills only what the entry leaves open. A Release belongs to the Target, so its `@` does
   not look at the Installation. It brings nothing that lies under it: `-t
   @N` is that entry's Target and no more. `vsd context use -` returns to the
   entry below the top.
@@ -874,8 +853,7 @@ entry to a terminal with `VSD_CONTEXT=@N` (no need seen).
 
 ## D32. A log read selects in the backend
 
-**Accepted**, 2026-11-24, after a usability test where a tail of 12 lines held one line of the application and
-the rest were Podman events and systemd messages). `vsd logs` sends a
+**Accepted**. `vsd logs` sends a
 `LogFilter` (domain `logs`): which sources (`Application` by default,
 `Failures`, `Events`, `Raw`: `--failures`, `-v`, `-vv`), optionally one
 output stream, `since` and `until` as a
@@ -901,7 +879,7 @@ lines that match, and the 1 MiB bound holds lines the person asked for.
   typed entry per line is not needed for this or for `--follow` (D21: the
   cursor belongs to the answer); `-o json` keeps the text.
 - **The contract between core and backend** is the `Logs` port of
-  [server](server.md#backend-port) (B8): what a request means for every
+  [server](server.md#backend-port): what a request means for every
   backend, the text it answers, what it refuses. How a backend collects and
   selects its logs is its own; the Podman/Quadlet realization is described
   there too.
@@ -915,8 +893,7 @@ honour rather than answer more than was asked.
 
 ## D33. The client talks to the server; local state is its own libraries
 
-**Accepted**, 2026-11-26 (option B of three); order and the open points of the mutation path
-settled 2026-11-27; built. `vsdeploy-client` also found and read local state: the
+**Accepted**. `vsdeploy-client` also found and read local state: the
 Project directory and its source capture, `.vsd/local.toml` (the default
 Target), the configuration copies under `.vsd/config/`, Remote profiles under
 `XDG_CONFIG_HOME`, tickets under `XDG_STATE_HOME`, and it started `$EDITOR`.
@@ -963,8 +940,7 @@ profiles and stores are given to it.
   to a person's choices in the journal (D31) follows the same rule by its
   own record: the journal entry keeps the last operation sent with it, and
   the command that learns that operation's outcome advances the entry.
-- **An outcome learned late never undoes a later choice** (settled
-  2026-11-27). An effect is applied to local state
+- **An outcome learned late never undoes a later choice.** An effect is applied to local state
   as it is when the outcome is learned, under that state's lock, and only
   while it still follows from what the operation was sent from: a push
   moves the copy's base only from the base it named, and changes the copy's
@@ -1009,7 +985,7 @@ gets a second owner).
 
 ## D34. The CLI's argument model
 
-**Accepted**, 2026-11-27; built.
+**Accepted**.
 
 - **Scope is named, the object is positional.** An argument is positional
   only when it is the object the command or its group is named after
@@ -1047,7 +1023,7 @@ gets a second owner).
   `release publish`; `--revision` always means a Revision.
 - **Groups.** `vsd --help` lists its commands in sections in the order a
   new user needs them (Set up, Ship, Run, History, Deploy step by step,
-  Diagnose; changed 2026-12-18 after a usability test). `vsd context` replaces `project target`;
+  Diagnose). `vsd context` replaces `project target`;
   `vsd server install|upgrade` replaces `remote install|upgrade`, which
   leaves `remote` for profile commands; `vsd version` prints the
   client's version and the Target's server's and replaces `tool version`;
@@ -1065,9 +1041,7 @@ and an option elsewhere (two spellings of one parameter).
 
 ## D35. What a person types for an object: an ID, a prefix or a number
 
-**Accepted**, 2026-11-27 (left open by D29 and D31); built
-(protocol 26, Store schema 9), the one batch per command with the session
-of D33. Amends D27a.
+**Accepted**. Amends D27a.
 
 - **Three forms that cannot be confused.** A whole ID; a prefix of 4 to 31
   hex digits; a number: a Release's number in its Project, a Revision's in
@@ -1076,10 +1050,9 @@ of D33. Amends D27a.
   numbers, so there every hex text is a prefix. `text` shows an ID by its
   first 8 digits, so what is shown is always typed back as a prefix. A
   number is typed bare (`--revision 6`): `#6` starts a comment in a shell.
-  Change of 2026-11-30: a prefix needed a letter a–f and the
-  display grew until one appeared; an ID shown as `80038501` was then
-  printed as `8003850170e`, and eight digits copied from elsewhere were
-  refused. Release and Revision numbers above 9 999 999 are typed by ID.
+  A prefix is not required to contain a letter: such a rule makes the
+  display grow until one appears and refuses eight digits copied from
+  elsewhere. Release and Revision numbers above 9 999 999 are typed by ID.
 - **Names.** An Installation name follows the grammar of the other typed
   names, `[a-z][a-z0-9-]{0,47}`, and still never looks like a prefix; it
   needs no quoting and cannot collide with an `@` form, an option or a
@@ -1107,8 +1080,7 @@ every prefix (above).
 
 ## D36. A rollback is a copy of an earlier Revision
 
-**Accepted**, 2026-11-27; built (protocol
-27, Store schema 10, CLI JSON schema 9), its confirmation with D31. Amends
+**Accepted**. Amends
 D9.
 
 - **`RevisionCopy { installation, from, newest }`** creates a new Revision
@@ -1136,8 +1108,8 @@ D9.
   it pushed, not whichever is newest by then. It refuses a downgrade and
   names `vsd rollback`.
 
-Settled 2026-11-27: a declined rollback keeps its copy as the
-newest Revision, and the guide says how to drop it. Changed 2026-11-30: a downgrade sets the
+A declined rollback keeps its copy as the
+newest Revision, and the guide says how to drop it. A downgrade sets the
 baseline only once it is ready. One whose readiness fails leaves the
 baseline where it was, so a Release between them still needs the flag; a
 second try of the same downgrade needs it again (`vsd rollback` says so by
@@ -1150,7 +1122,7 @@ then not what runs, and two more commands repair the copy).
 
 ## D37. A deploy records what it does to each service
 
-**Accepted**, 2026-11-27; built (protocol 28, Store schema 11, CLI JSON schema 10). Refines D23 and
+**Accepted**. Refines D23 and
 D25.
 
 - **Difference and effect are two things.** How a service of a Plan differs
@@ -1178,7 +1150,7 @@ D25.
 
 ## D38. A transport carries a session; a launch starts the server
 
-**Accepted**, 2026-11-27.
+**Accepted**.
 
 - **`Transport`** is one trait of the client: start `vsd-server` with these
   arguments as the runtime account and give its standard input and output.
@@ -1200,8 +1172,7 @@ D25.
 
 ## D39. What the first release ships and promises
 
-**Accepted**, 2026-11-27; the archive built
-on 2026-11-28 (`make archive`, `scripts/build_archive.sh`).
+**Accepted**.
 
 - **One archive** of the release: `vsd` and `vsd-server` of one version,
   both statically linked for Linux (musl), so the server binary runs on any

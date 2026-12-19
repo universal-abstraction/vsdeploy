@@ -7,10 +7,14 @@
 
 **v**ery **s**imple. **v**ery **s**afe. **v**ery **s**ure.
 
-`vsd` deploys your own containerized applications with a clear status,
-explicit actions and changes you can undo. Today it deploys to your own Linux
-server over SSH, as rootless Podman containers under systemd (Quadlet): no
-daemon, no agent, no open port on the server.
+`vsd` deploys trusted containerized applications to your own server.
+Releases and configurations are immutable. Every change is a recorded
+operation with an ID you can inspect later. Going back to an earlier version
+is one command.
+
+The first backend runs rootless Podman containers under systemd (Quadlet) on a
+Linux server reached over SSH. Other runtimes and places are planned
+([roadmap](ROADMAP.md)).
 
 ```text
 $ vsd release publish
@@ -27,109 +31,115 @@ Continue? [y/N] y
 web runs Revision #1 · Release 1 (1.0.0)
 ```
 
-## Why
+## Why vsd
 
-For one server, Kubernetes is too much and `docker compose` over SSH is too
-little: nothing records what was deployed, a failed update leaves you
-guessing, and a rollback means remembering what ran before. vsd sits in
-between.
-
-- **Immutable Releases and Revisions.** A Release is your sources plus the
-  images built from them. A Revision is a Release plus one Installation's
-  configuration. Neither ever changes, so a rollback is exact.
-- **Every change is an operation.** Publish, push, deploy and remove each get
-  an ID and a recorded outcome you can inspect later (`vsd operation show`).
-  An interrupted operation is reported as interrupted, never half-applied.
-- **Deploy in three checked steps.** Prepare renders the systemd units,
-  Check runs your readiness checks against them, Promote stops the old
-  version and starts the new one. A service that did not change is left alone.
-- **Rootless and contained.** Services run as rootless Podman containers of
-  one runtime account. vsd only touches objects it created (labelled with its
-  Store and Installation IDs), and volumes are deleted only with their
-  Installation.
-- **Several environments, one Project.** Staging and production are two
-  Installations of the same Project, each with its own configuration and
-  ports, on one server or on two.
+- **You see what runs and what will change.** Before a deploy stops
+  anything, vsd checks the new version and shows what happens to each
+  service. It asks before it changes what runs when you did not name the
+  Target and Installation yourself, and always on a protected Target.
+- **Every step is explicit.** Publish, push, prepare, check and promote are
+  separate operations with a recorded outcome. An interrupted operation is
+  reported as interrupted, never as done.
+- **There is a way back.** A rollback deploys an earlier Revision: exactly
+  the earlier code and configuration. Data in volumes stays as it is.
 
 ### Compared to
 
-| | vsd | Compose over SSH | Kamal, Dokku | Kubernetes |
-| --- | --- | --- | --- | --- |
-| Server-side daemon | none | Docker | Docker, plus a proxy or platform | many |
-| Runs as | rootless Podman under systemd | root Docker | root Docker | cluster |
-| Deploy history and receipts | yes | no | partial | yes |
-| Exact rollback | yes | by hand | image-based | yes |
-| Zero-downtime switch | no ([limitations](docs/guide/limitations.md)) | no | yes | yes |
+| | vsd | Compose over SSH | Kamal | Dokku, Coolify | Ansible |
+| --- | --- | --- | --- | --- | --- |
+| Record of every deploy | yes | no | audit log | deploy log | run output |
+| Rollback | code and config | by hand | earlier image | earlier image | you write it |
+| Plan shown before the switch | yes | no | no | no | check mode |
+| Zero-downtime switch | planned | no | yes | yes | you write it |
+| TLS and domains | planned | by hand | yes | yes | you write it |
+| Several servers | planned | by hand | yes | Coolify | yes |
+| Where images are built | on the server; elsewhere planned | anywhere | locally or in CI | on the server | anywhere |
+| Web UI | planned | no | no | Coolify | no |
+
+## Concepts
+
+- **Project**: your application, a directory with `deploy/project.toml`.
+- **Release**: an immutable published version of a Project: its sources and
+  the images built from them.
+- **Installation**: one running copy of a Project on a server, with its own
+  configuration, ports and volumes. Staging and production are two
+  Installations.
+- **Revision**: an immutable Release plus the configuration of one
+  Installation.
+- **Operation**: one recorded change, with an ID and a final outcome.
+- **Remote**: a local profile that says how to reach one server account.
+- **Store**: the directory on the server where vsd keeps everything it owns.
+- **Target**: one Store on one Remote, written `REMOTE/STORE`.
+
+[Concepts](docs/guide/concepts.md) explains them in full.
 
 ## Quick start
 
-You need a Linux client and a Linux server with systemd and Podman 5, and an
-SSH login to that server.
+First install vsd, then create the runtime account on the server and the
+`box` Remote profile on your machine ([install](docs/guide/install.md),
+sections 1 to 3). When
+`server install` prints administrator commands, run them on the server. When
+`store init` prints a `[stores.main]` entry, add it to the profile.
 
 ```sh
-# 1. Install vsd and vsd-server into ~/.local/bin (from a release archive or a checkout)
-./install.sh
-
-# 2. Create a Project from a template and check it locally
 vsd project scaffold ./hello --template single --backend podman-quadlet
-cd hello && vsd project check
-
-# 3. Prepare the server once: it prints the administrator commands to run there
-vsd server install box
-vsd store init box/main
-
-# 4. Publish, configure and deploy
-vsd context use box/main
-vsd release publish
-vsd installation create web
-vsd config init && vsd config push
-vsd deploy
+cd hello
+vsd project check                # local validation, no SSH
+vsd server install box           # once per server: prints the administrator's commands
+vsd store init box/main          # once: prints the [stores.main] entry for the profile
+vsd context use box/main         # where this working copy's commands act
+vsd release publish              # sources up, images built on the server
+vsd installation create web      # the context now has the Installation
+vsd config init && vsd config edit && vsd config edit --settings
+vsd config push                  # configuration and ports become a Revision
+vsd deploy                       # prepare, check, promote
 ```
 
-The [user guide](docs/guide/README.md) walks through every step:
-[install](docs/guide/install.md) sets up the Remote profile and the server's
-runtime account, and [first deploy](docs/guide/first-deploy.md) explains what
-each command does and prints.
-
-Templates (`vsd help project scaffold`): `single`, `web-sqlite`,
-`web-postgres`, `worker-queue`, `static-site`; see
-[examples](docs/guide/examples.md). Every command has detailed help
-(`vsd help COMMAND`), and `--json` gives versioned machine-readable output.
+[First deploy](docs/guide/first-deploy.md) explains each step and its
+output. Templates (`vsd help project scaffold`): `single`, `web-sqlite`,
+`web-postgres`, `worker-queue`, `static-site`. Every command has detailed
+help (`vsd help COMMAND`), and `--json` gives versioned machine-readable
+output.
 
 ## Status
 
-0.8.0 is the first public release. vsdeploy was developed privately before
-that, first as a Python prototype (0.7) and then rewritten in Rust; this
-repository starts at 0.8.0. It covers the whole lifecycle of an
-application on one server: publish, configure, deploy, update, roll back,
-logs, start and stop, and removal. It is tested end to end on disposable
-Debian 13 VMs with Podman 5. Formats may still change before 1.0; from 0.8.0
-on, a release that changes the server's Store migrates it forward.
-
-Not there yet: zero-downtime deploys, building images outside the server,
-volume backups, a view over several servers, macOS clients. See
-[limitations](docs/guide/limitations.md) for the workarounds. What comes next is
-in the [roadmap](ROADMAP.md).
+0.8.0 is the first public release. It covers the lifecycle of an application
+on one server: publish, configure, deploy, update, roll back, logs, start,
+stop and removal. A deploy can interrupt the services it replaces;
+zero-downtime strategies are planned ([limitations](docs/guide/limitations.md),
+[release notes](docs/releases/0.8.0.md)).
 
 ## Documentation
 
-- [User guide](docs/guide/README.md): install, deploy, update, roll back,
-  operate, troubleshoot.
-- [Architecture](docs/architecture.md) and [design decisions](docs/decisions.md).
-- [Contracts](docs/contracts/): the manifest, CLI, protocol and Store formats.
-- [Development](docs/development.md): build, tests, VM test suites.
+| Document | Content |
+| --- | --- |
+| [User guide](docs/guide/README.md) | install, deploy, update, roll back, operate, troubleshoot |
+| [Roadmap](ROADMAP.md) | vision, principles, what comes next |
+| [Release notes](docs/releases/0.8.0.md) | platform, formats, upgrade policy, known issues |
+| [Architecture](docs/architecture.md) | components, operations, safety invariants |
+| [Domain](docs/domain.md) | the models and their operations |
+| [Server code](docs/server.md) | crates, layout, backend port, rules |
+| [Decisions](docs/decisions.md) | design decisions and why they were taken |
+| [Extensions](docs/extensions.md) | how planned capabilities fit the code |
+| [Contracts](docs/contracts/) | manifest, Remote profile, protocol, CLI, Store, state driver |
+| [Development](docs/development.md) | build, tests, VM suites |
+| [Contributing](CONTRIBUTING.md) | how to propose a change |
 
 ## Building from source
 
+Install the Rust toolchain pinned in `rust-toolchain.toml`, cargo-deny, and
+uv for the Python lint in `make check`
+([prerequisites](docs/development.md#prerequisites)).
+
 ```sh
-make check    # format, lint, dependency policy, tests
-make build    # target/release/vsd and target/release/vsd-server
-make archive  # the statically linked release archive
+git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
+make check        # format, lint, dependency policy, tests
+make build        # target/release/vsd and target/release/vsd-server
+./install.sh      # installs both into ~/.local/bin, building them if needed
 ```
 
-Requires the Rust toolchain pinned in `rust-toolchain.toml`;
-[development](docs/development.md#prerequisites) lists the rest.
-Contributions are welcome, see [CONTRIBUTING](CONTRIBUTING.md).
+`make archive` builds the release archive, with both binaries linked
+statically.
 
 ## License
 

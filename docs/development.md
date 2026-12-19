@@ -35,7 +35,7 @@ CARGO_HOME="$PWD/.cargo-home" cargo install --locked cargo-deny
 | `make deny` | the dependencies' licenses, sources and duplicates against `deny.toml`, offline |
 | `make advisories` | the dependencies against the RustSec advisories (fetches the database); before a release and when `Cargo.lock` changes |
 | `make build` | the release binaries `target/release/vsd` and `vsd-server` (`scripts/build_release.sh`); `./install.sh [PREFIX]` installs both into `PREFIX/bin` |
-| `make archive` | the release archive of D39: `vsd` and `vsd-server` linked statically for `x86_64-unknown-linux-musl` (`VSDEPLOY_ARCHIVE_TARGET` another), with `install.sh`, LICENSE, README and the documents it links to, as `.out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz` and its `.sha256`; reproducible from the commit; needs `rustup target add x86_64-unknown-linux-musl` and musl-gcc (Debian: `musl-tools`) |
+| `make archive` | the release archive of [decision 39](decisions.md#d39-what-the-first-release-ships-and-promises): `vsd` and `vsd-server` linked statically for `x86_64-unknown-linux-musl` (`VSDEPLOY_ARCHIVE_TARGET` another), with `install.sh`, LICENSE, README and the documents it links to, as `.out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz` and its `.sha256`; reproducible from the commit; needs `rustup target add x86_64-unknown-linux-musl` and musl-gcc (Debian: `musl-tools`) |
 | `make vm-base` | one-time preparation of the frozen QEMU base (below) |
 | `make vm-test` | native check of the operation families in a new clone of the frozen base (below) |
 | `make vm-examples` | every scaffold template deployed in a new clone of the frozen base, with the guide's update and rollback (below) |
@@ -86,8 +86,7 @@ fixtures/                   manifest and source-pattern cases shared by Rust tes
 
 ## Native tests (disposable QEMU VMs)
 
-The native suite of the 0.7 line was removed with it (D16); the checks of the
-Rust server run on the VM base below. What to run, in which stages and for
+The native checks run on the VM base below. What to run, in which stages and for
 which change is in [native testing](native-testing.md).
 
 The host needs Linux, QEMU/qemu-img and OpenSSH. Podman, user systemd, test
@@ -113,7 +112,7 @@ modifying a published base.
 
 **Experiments.** `make vm-experiment-a1` boots a new clone of the frozen base
 (new keys and machine ID, checked before anything runs), installs a probe and the
-narrow sudo rule, and runs the A1 matrix of [architecture](architecture.md#server-process-model):
+narrow sudo rule, and runs the process-model experiment of [architecture](architecture.md#server-process-model):
 sudo and direct access, `KillUserProcesses` off and on, `setsid` and a transient
 unit of the runtime user manager, the SSH command returning and
 `loginctl terminate-session`. About 20 minutes with KVM; the report is written to
@@ -136,8 +135,7 @@ clone of the frozen base (new keys and machine ID, hostname checked before
 anything runs). Releases (suite `step3`): `vsd server install` with the printed administrator
 commands, `store init`, publish, list and show through both access modes, a
 publish interrupted while it builds by a cancel, by stopping its worker unit
-and by a reboot (A3 for the Release family; the report records what each leaves
-behind), prune and remove, `store backup` and `restore`, and the refusal without
+and by a reboot (the report records what each leaves behind), prune and remove, `store backup` and `restore`, and the refusal without
 linger. Installations and configuration (`step4`): a web-sqlite Project, Installation create (a taken name refused),
 list and show through both access modes, `config init`, `config edit --push`
 with a scripted editor, the files on the server (mode 0600, the same bytes), a
@@ -163,13 +161,13 @@ vsd units, read before the VM stops.
 installs the server and a Store as `vm-test` does, then scaffolds, publishes,
 configures and deploys every template of `examples/`, checks each answer on
 its published port, publishes the single example again and requires its image
-to be reused (D24), walks the update with a new migration and the rollback of
+to be reused ([decision 24](decisions.md#d24-a-build-whose-inputs-did-not-change-is-not-run-again)), walks the update with a new migration and the rollback of
 [the guide](guide/update-and-rollback.md) with web-postgres (the database
 keeps running and its data; the Revision found with `revision list`, a
 `deploy --revision` of it refused as a downgrade, then `rollback`, which
 deploys a copy of it), restarts it, prunes the other Revisions and then the
 update's Release, publishes a third Release and removes the first one while
-the database keeps running on the shared image (D22), reads the Project's operation history and a publish's log, processes a queued job with worker-queue, checks
+the database keeps running on the shared image ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)), reads the Project's operation history and a publish's log, processes a queued job with worker-queue, checks
 the prepare step's output and a configuration refused by `nginx -t` with
 static-site, and removes every Installation. The guest needs network for base
 images and PyPI. The report is `.out/vm-runs/examples-*/examples-report.json`.
@@ -183,7 +181,7 @@ durations, prune, the CI recipe and a failing health check. The report is
 suites after `make check`.
 
 **Host profiles for the rewrite.** Native tests of the new server cover both
-access modes of D18 (direct SSH to the runtime account; administrator plus
+access modes of [decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n) (direct SSH to the runtime account; administrator plus
 `sudo -n` with a narrow NOPASSWD rule) and a common service-account setup: runtime
 account with a `nologin` shell, locked password, a home outside `/home`, linger
 enabled. The guest is prepared for the test; real servers are never used.

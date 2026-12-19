@@ -126,12 +126,15 @@ variable is named. Then:
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks for its name |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
-what happens to each service and nothing runs differently yet. Answering no
-leaves what runs as it is, and what was done before the question: the Plan
-stays prepared and checked (`vsd promote` runs it later), and after a
-rollback the copy of the earlier Revision is the newest one, so a plain
-`vsd deploy` would deploy it (`vsd revision rm N` removes it). Without a
-terminal such a command fails before its first step.
+what happens to each service and nothing runs differently yet. If you answer no:
+
+- what runs stays as it is;
+- the Plan stays prepared and checked, and `vsd promote` runs it later;
+- after a rollback, the copy of the earlier Revision stays the newest
+  Revision, so a plain `vsd deploy` would deploy it; `vsd revision rm N`
+  removes it.
+
+Without a terminal such a command fails before its first step.
 
 Your setting in `~/.config/vsdeploy/config.toml` changes the first two rows:
 
@@ -189,13 +192,17 @@ OPERATION  KIND   TICKET        CREATED     ATTEMPTS
 4c71d2e8   start  not received  1 hour ago  1
 ```
 
-vsd keeps a ticket for every operation this machine sends, in
-`~/.local/state/vsdeploy/tickets/`, written before the request goes out
-(D30: the only operation state the client keeps). A ticket the server has
-no record of is listed apart: the request was lost on the way (`operation
-show` asks again) or, with `--all`, refused before anything was recorded (a
-mistyped Revision, a busy Installation); one the server has is marked
-confirmed and not asked about again. Inside a Project, `operation show` and
+vsd keeps a local note of each operation this machine sends: a ticket, in
+`~/.local/state/vsdeploy/tickets/`. It is written before the request goes
+out, and it is the only operation state the client keeps. A ticket the
+server has a record of is marked confirmed and not asked about again. One
+the server has no record of is listed apart, for one of two reasons:
+
+- the request was lost on the way; `operation show` asks again;
+- with `--all`: it was refused before anything was recorded (a mistyped
+  Revision, a busy Installation).
+
+Inside a Project, `operation show` and
 `cancel` ask the server of its Target first and fall back to a ticket of
 that Project and Target; outside a Project they find any ticket of this
 machine. If you pass `-t` outside a Project, it must match the selected
@@ -205,7 +212,7 @@ lists this machine's tickets of every Project.
 
 ## A shell or a one-off command
 
-vsd has no `exec` yet. Use SSH and Podman as the runtime account. With an
+`vsd exec` is [planned](../../ROADMAP.md#smaller-features). Until then, use SSH and Podman as the runtime account. With an
 administrator login that has full sudo:
 
 ```sh
@@ -228,7 +235,7 @@ missing. Reading, `exec` and `pg_dump` are fine.
 
 ## Backups
 
-vsd does not back up application data yet. Two separate things to back up:
+Backups of application data are [planned](../../ROADMAP.md#later) with managed state. Until then, there are two separate things to back up:
 
 **Your data (volumes).** Use the application's own tool, for example a
 nightly `pg_dump` through the route above:
@@ -264,10 +271,10 @@ images (a new publish rebuilds them) or volumes. Restore refuses an existing
 name and keeps the Store's ID, so Remote profiles stay valid.
 
 A restore is for another host, or for the same host after the original Store
-is gone. Restored next to the original under the same runtime account, as
-above, it is **not** an independent copy: both Stores keep the same IDs and
-see and control the same running services, so a `stop` through one stops
-the services of the other. To rehearse a restore, use a separate host or VM.
+is gone. **A restore next to the original, under the same runtime account, is
+not an independent copy.** Both Stores keep the same IDs and see and control
+the same running services, so a `stop` through one stops the services of the
+other. To rehearse a restore, use a separate host or VM.
 
 ## Disk
 
