@@ -1,11 +1,11 @@
 # vsdeploy
 
-[![Check](https://github.com/universal-abstraction/vsdeploy/actions/workflows/check.yml/badge.svg)](https://github.com/universal-abstraction/vsdeploy/actions/workflows/check.yml)
+[![Check](https://github.com/universal-abstraction/vsdeploy/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/universal-abstraction/vsdeploy/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Deploys you can see, check and undo.**
 
-*__v__ery __s__imple. __v__ery __s__afe. __v__ery __s__ure.*
+**v**ery **s**imple. **v**ery **s**afe. **v**ery **s**ure.
 
 `vsd` deploys your own containerized applications with a clear status,
 explicit actions and changes you can undo. Today it deploys to your own Linux
