@@ -21,19 +21,19 @@ in [domain](domain.md).
 
 ```text
 crates/
-  vsdeploy-domain       IDs, models, project manifest, domain rules (shared)
-  vsdeploy-protocol     wire messages, framing, codec (shared)
-  vsdeploy-client       the session with a server: transport, protocol commands and
-                        queries by full ID, one resolve per command
-  vsdeploy-project      a Project's root and identity, manifest check, source capture
-  vsdeploy-workspace    local state: .vsd (configuration copies, context journal),
-                        tickets, Remote profiles, the user's configuration; runs each
-                        mutation through the client and keeps that state in step
-  vsdeploy-cli          `vsd` binary: arguments, context syntax, presentation, terminal
-  vsdeploy-backend      backend port: traits and types
-  vsdeploy-backend-podman-quadlet   one backend: Podman/Quadlet
-  vsdeploy-server-core  Store, operation pipeline, use cases, sessions
-  vsdeploy-server       `vsd-server` binary: wiring only
+  vsdeploy-domain                  IDs, models, project manifest, domain rules (shared)
+  vsdeploy-protocol                wire messages, framing, codec (shared)
+  vsdeploy-client                  the session with a server: transport, protocol commands and
+                                   queries by full ID, one resolve per command
+  vsdeploy-project                 a Project's root and identity, manifest check, source capture
+  vsdeploy-workspace               local state: .vsd (configuration copies, context journal),
+                                   tickets, Remote profiles, the user's configuration; runs each
+                                   mutation through the client and keeps that state in step
+  vsdeploy-cli                     `vsd` binary: arguments, context syntax, presentation, terminal
+  vsdeploy-backend                 backend port: traits and types
+  vsdeploy-backend-podman-quadlet  one backend: Podman/Quadlet
+  vsdeploy-server-core             Store, operation pipeline, use cases, sessions
+  vsdeploy-server                  `vsd-server` binary: wiring only
 ```
 
 Dependency rules, the layout inside the server core, coding rules and the
@@ -43,14 +43,14 @@ development order are in [server](server.md).
 
 ```text
  local machine                          server (runtime user)
- ┌──────────────┐                       ┌───────────────────────────────────┐
- │ vsd (CLI)    │── ssh (direct/sudo) ─▶│ vsd-server session (one per       │
- │  └ client lib│                       │   connection: requests, polling)  │
- └──────────────┘                       │ vsd-server worker (one detached   │
-                                        │   process per operation)          │
-                                        │ Store: SQLite metadata + files    │
-                                        │ backend: Podman / Quadlet         │
-                                        └───────────────────────────────────┘
+ +--------------+                       +-----------------------------------+
+ | vsd (CLI)    |-- ssh (direct/sudo) ->| vsd-server session (one per       |
+ |  + client lib|                       |   connection: requests, polling)  |
+ +--------------+                       | vsd-server worker (one detached   |
+                                        |   process per operation)          |
+                                        | Store: SQLite metadata + files    |
+                                        | backend: Podman / Quadlet         |
+                                        +-----------------------------------+
 ```
 
 Access is SSH straight to the runtime account or SSH plus `sudo -n` ([decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)).

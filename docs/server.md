@@ -10,20 +10,20 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
 
 ```text
               vsdeploy-domain              models, IDs, manifest, rules (pure)
-               ▲       ▲       ▲
-               │       │       │
-  vsdeploy-protocol    │    vsdeploy-backend           backend port: traits and types
-      ▲        ▲       │       ▲          ▲
-      │        │       │       │          │
-      │     vsdeploy-server-core     vsdeploy-backend-podman-quadlet   (one backend)
-      │                ▲                     ▲   ▲
- vsdeploy-client       └── vsdeploy-server ──┘   └── vsdeploy-project
-      ▲  the session       binary `vsd-server`:       a Project directory
-      │                    wiring only                    ▲
- vsdeploy-workspace                                       │
-      ▲  local state and the commands                     │
-      │                                                   │
- vsdeploy-cli ────────────────────────────────────────────┘
+               ^       ^       ^
+               |       |       |
+  vsdeploy-protocol    |    vsdeploy-backend           backend port: traits and types
+      ^        ^       |       ^          ^
+      |        |       |       |          |
+      |     vsdeploy-server-core     vsdeploy-backend-podman-quadlet   (one backend)
+      |                ^                     ^   ^
+ vsdeploy-client       +-- vsdeploy-server --+   +-- vsdeploy-project
+      ^  the session       binary `vsd-server`:       a Project directory
+      |                    wiring only                    ^
+ vsdeploy-workspace                                       |
+      ^  local state and the commands                     |
+      |                                                   |
+ vsdeploy-cli --------------------------------------------+
 ```
 
 | Crate | Owns | Must not depend on |
