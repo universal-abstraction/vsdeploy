@@ -103,7 +103,9 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   print the Store ID and you add it as `[stores.NAME]`. A Remote wizard
   in vsd is an open question and would revisit this rule.
 - **T5. `vsd server install` and `vsd server upgrade`** upload a `vsd-server` of
-  the client's own version (`--server-binary`, default: next to `vsd`) over SSH
+  the client's own version (`--server-binary`, default: the one `install.sh` put
+  in `PREFIX/libexec/vsdeploy`, else the one next to `vsd`), first checked
+  against `FILE.sha256` beside it (required for the installed one), over SSH
   as the login user into `~/.cache/vsdeploy/vsd-server-VERSION`, check its
   SHA-256 and `--version` there, and print the commands an administrator runs
   once: `sudo install -o root -g root -m 0755` into the profile's `server.binary`

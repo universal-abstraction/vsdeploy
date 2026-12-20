@@ -19,6 +19,7 @@ pub mod pruning;
 pub mod references;
 pub mod releases;
 pub mod remote;
+pub mod server_binary;
 pub mod target;
 pub mod ticket;
 pub mod user;

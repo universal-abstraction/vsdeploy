@@ -8,14 +8,14 @@ use crate::{
     VERSION,
     error::{Result, WorkspaceError},
     remote::Remote,
+    server_binary::ServerBinary,
     target::Target,
 };
 use serde::Serialize;
-use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vsdeploy_client::transport::{Access, Connection, Failure, Transport, ssh::quote};
 use vsdeploy_domain::{
-    Digest, Hasher,
+    Digest,
     host::{Finding, HostFact},
 };
 use vsdeploy_protocol::{HostReport, StoreFacts};
@@ -85,20 +85,12 @@ pub struct Installation {
     pub commands: Vec<String>,
 }
 
-/// Upload `binary` to `~/.cache/vsdeploy/` of the login user, check its
-/// SHA-256 and version there, and list the commands that install it, allow
-/// it in sudo (sudo mode) and enable linger.
-pub async fn install(remote: &Remote, binary: &Path) -> Result<Installation> {
-    let bytes = tokio::fs::read(binary)
-        .await
-        .map_err(|source| WorkspaceError::LocalIo {
-            operation: "read",
-            path: binary.to_path_buf(),
-            source,
-        })?;
-    let mut hasher = Hasher::default();
-    hasher.update(&bytes);
-    let digest = hasher.finish();
+/// Check `binary` against its checksum file, upload it to
+/// `~/.cache/vsdeploy/` of the login user, check its SHA-256 and version
+/// there, and list the commands that install it, allow it in sudo (sudo
+/// mode) and enable linger.
+pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
+    let (bytes, digest) = binary.read().await?;
     let staged = format!("vsd-server-{VERSION}");
     let script = format!(
         "set -e; umask 077; dir=\"$HOME/.cache/vsdeploy\"; mkdir -p \"$dir\"; \
@@ -127,14 +119,15 @@ pub async fn install(remote: &Remote, binary: &Path) -> Result<Installation> {
         )));
     };
     if *sha256 != digest.to_string() {
-        return Err(WorkspaceError::Transport(
-            "the uploaded binary differs from the local one".into(),
-        ));
+        return Err(WorkspaceError::Transport(arrived_damaged(
+            remote, uploaded, sha256, &digest,
+        )));
     }
     if *version != VERSION {
         return Err(WorkspaceError::Input(format!(
-            "{} is vsd-server {version}, this client is {VERSION}",
-            binary.display()
+            "{} is vsd-server {version}, this client is {VERSION}; nothing was installed, \
+             install vsd and vsd-server of one version with install.sh",
+            binary.path.display()
         )));
     }
     Ok(Installation {
@@ -144,6 +137,16 @@ pub async fn install(remote: &Remote, binary: &Path) -> Result<Installation> {
         sha256: digest,
         installed_version: None,
     })
+}
+
+/// The copy on the server is not the file sent: say where, both digests,
+/// and that nothing was installed.
+fn arrived_damaged(remote: &Remote, uploaded: &str, there: &str, here: &Digest) -> String {
+    format!(
+        "{uploaded} on {} differs from the file sent (SHA-256 {there} there, {here} here); \
+         nothing was installed, run the command again",
+        remote.connection().destination()
+    )
 }
 
 /// An upload that `ssh` ended: why, how the client reached the Remote, and
@@ -239,7 +242,7 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
 }
 
 /// [`install`], reporting the version installed before.
-pub async fn upgrade(remote: &Remote, binary: &Path) -> Result<Installation> {
+pub async fn upgrade(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
     let installed = server_version(remote).await.ok();
     let mut installation = install(remote, binary).await?;
     installation.installed_version = installed;
@@ -296,6 +299,25 @@ mod tests {
         );
         let error = upload_failed(&remote, SshFailure::Other.into()).to_string();
         assert!(error.contains("a partial copy may remain"), "{error}");
+    }
+
+    #[test]
+    fn a_copy_damaged_on_the_way_names_both_digests() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let here = Digest::of(b"sent");
+        let error = arrived_damaged(
+            &remote,
+            "/home/admin/.cache/vsdeploy/vsd-server-1",
+            "00ff",
+            &here,
+        );
+        assert_eq!(
+            error,
+            format!(
+                "/home/admin/.cache/vsdeploy/vsd-server-1 on unused.invalid differs from the file sent \
+                 (SHA-256 00ff there, {here} here); nothing was installed, run the command again"
+            )
+        );
     }
 
     #[test]
