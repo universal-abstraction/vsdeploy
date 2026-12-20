@@ -558,6 +558,88 @@ fn checks_name_a_declared_service() {
     assert_eq!(field_of(check("db")), "checks[0].service");
 }
 
+/// The base manifest with a second service and these checks, each with its
+/// name if given and its service.
+fn with_checks(entries: &[(Option<&str>, &str)]) -> Result<ProjectManifest, ManifestError> {
+    let mut text = BASE.replace(
+        "[resources.data]",
+        "[services.worker]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n[resources.data]",
+    );
+    for (name, service) in entries {
+        text.push_str("\n[[checks]]\n");
+        if let Some(name) = name {
+            text.push_str("name = \"");
+            text.push_str(name);
+            text.push_str("\"\n");
+        }
+        text.push_str("service = \"");
+        text.push_str(service);
+        text.push_str("\"\ncommand = [\"check\"]\n");
+    }
+    parse(&text)
+}
+
+fn check_names(result: Result<ProjectManifest, ManifestError>) -> Vec<String> {
+    result
+        .unwrap()
+        .sections()
+        .checks()
+        .iter()
+        .map(|check| check.name().to_string())
+        .collect()
+}
+
+/// A check's name (D40): the one given, or its service's, numbered among
+/// that service's checks.
+#[test]
+fn checks_have_names_given_or_after_their_service() {
+    assert_eq!(
+        check_names(with_checks(&[
+            (None, "app"),
+            (Some("files"), "app"),
+            (None, "worker"),
+            (None, "app"),
+            (Some("2fa-token"), "worker"),
+        ])),
+        ["app", "files", "worker", "app-3", "2fa-token"]
+    );
+    assert_eq!(check_names(with_checks(&[])), Vec::<String>::new());
+    let longest = "a".repeat(32);
+    assert_eq!(
+        check_names(with_checks(&[(Some(&longest), "app")])),
+        [longest]
+    );
+}
+
+/// A given name is 1 to 32 lowercase letters, digits and `-`, and unique
+/// within the manifest; a refusal names the field of the name a person
+/// wrote.
+#[test]
+fn check_names_out_of_rule_or_taken_twice_are_refused() {
+    for bad in [
+        "",
+        "Files",
+        "bot_token",
+        "-files",
+        "bot token",
+        &"a".repeat(33),
+    ] {
+        let refused = with_checks(&[(None, "app"), (Some(bad), "app")]);
+        assert_eq!(field_of(refused), "checks[1].name", "{bad:?}");
+    }
+    let twice = with_checks(&[(Some("files"), "app"), (Some("files"), "worker")]);
+    assert_eq!(field_of(twice), "checks[1].name");
+    // A given name that is another check's default names the given one.
+    let default = with_checks(&[(None, "app"), (None, "app"), (Some("app-2"), "worker")]);
+    let Err(ManifestError::Invalid { field, reason }) = default else {
+        panic!("a duplicate name is refused");
+    };
+    assert_eq!(field, "checks[2].name");
+    assert!(reason.contains("checks[1]"), "{reason}");
+    let first = with_checks(&[(Some("app"), "worker"), (None, "app")]);
+    assert_eq!(field_of(first), "checks[0].name");
+}
+
 #[test]
 fn optional_configs_and_secret_hints_are_kept() {
     let extra = "\n[configs.\"optional.env\"]\nexample = \"config/optional.env.example\"\nrequired = false\nsecret = true\n";

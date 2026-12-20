@@ -5,8 +5,8 @@ mod deploy;
 mod work;
 
 pub use deploy::{
-    ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, Observed,
-    PlanInput, Plans, Rendered, Resources, VolumeRef,
+    CheckProgress, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation,
+    Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
 };
 pub use work::{
     CAPTURE_MAX_BYTES, Capture, Completed, DEFAULT_TIMEOUT, NativeCommand, RunError, Work,

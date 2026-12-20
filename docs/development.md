@@ -173,7 +173,7 @@ static-site, and removes every Installation. The guest needs network for base
 images and PyPI. The report is `.out/vm-runs/examples-*/examples-report.json`.
 
 **Feature checks.** `make vm-features` runs the suite `features`
-(`scripts/vm_suite_features.py`): the checks F1–F17 of [native
+(`scripts/vm_suite_features.py`): the checks F1–F18 of [native
 testing](native-testing.md#stage-3-feature-checks) — output forms, IDs,
 lists, observed state, operations and tickets, unpushed changes, errors,
 durations, prune, the CI recipe and a failing health check. The report is

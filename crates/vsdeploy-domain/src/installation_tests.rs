@@ -121,17 +121,23 @@ fn check(installation: &Installation, plan: &Plan, result: CheckResult, millis: 
 }
 
 fn passed() -> CheckResult {
-    CheckResult::new(Vec::new())
+    CheckResult::new(Vec::new(), Vec::new())
 }
 
 fn failed() -> CheckResult {
-    CheckResult::new(vec![crate::check::CheckRun {
-        service: name("app"),
-        command: vec!["check".into()],
-        outcome: crate::check::CheckRunOutcome::Exited { code: 1 },
-        duration_ms: 20,
-        output: "config invalid\n".into(),
-    }])
+    let check = crate::check::CheckName::new("app").unwrap();
+    CheckResult::new(
+        vec![check],
+        vec![crate::check::CheckRun {
+            name: check,
+            service: name("app"),
+            command: vec!["check".into()],
+            outcome: crate::check::CheckRunOutcome::Exited { code: 1 },
+            duration_ms: 20,
+            output: "config invalid\n".into(),
+            output_cut: false,
+        }],
+    )
 }
 
 /// A Revision of `release` whose resources exist, prepared with a new Plan

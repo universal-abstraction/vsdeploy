@@ -190,7 +190,7 @@ are your rollback window.
 
 | What you see | What happened | What to do |
 | --- | --- | --- |
-| `deploy` stops: `check_failed` | the new configuration or code failed its checks | nothing was replaced; `vsd operation log ID` prints the check's output; fix, push, deploy |
+| `deploy` stops: `check_failed` | the new configuration or code failed its checks | nothing was replaced; the error names the check and shows what it printed (all of it: `vsd operation log ID`); fix, push, deploy |
 | `service api (…) did not start or become healthy` or `service api is not ready …; see vsd logs` | the new version did not start or did not become ready | `vsd logs --service api`; fix forward or roll back ([deploying](deploying.md#when-promote-fails)) |
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |

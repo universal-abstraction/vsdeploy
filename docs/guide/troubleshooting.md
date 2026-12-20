@@ -3,7 +3,7 @@
 Errors print as `Error [CODE]: what failed and where`, then one line per
 detail: the `reason`, the `operation` with its whole ID and the command to
 read its `log`, and a `try` line when the code has one remedy. With `-o
-json`: `{"schema": 12, "error": {"code": …, "message": …}}`. Find the message
+json`: `{"schema": 13, "error": {"code": …, "message": …}}`. Find the message
 or code below.
 
 ## Setting up
@@ -80,7 +80,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | Message | Cause and fix |
 | --- | --- |
 | `Installation web has no Revision yet; run vsd config push first` | push a configuration |
-| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. `vsd operation log OPERATION_ID` prints the check's output |
+| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port in the settings |
 | `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |

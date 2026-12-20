@@ -11,7 +11,7 @@ use vsdeploy_domain::{
     effect::Effects,
     operation::{Operation, OperationRequest, OperationResult, OperationState},
 };
-use vsdeploy_protocol::{OperationDetail, OperationView};
+use vsdeploy_protocol::{CheckRunsView, OperationDetail, OperationView};
 
 /// The view of `operation` with the name of its Installation and, when
 /// `detailed` and it succeeded, its detail.
@@ -27,8 +27,41 @@ pub(crate) fn operation_view(
     }
     if detailed && let OperationState::Succeeded { result } = operation.state() {
         view.detail = detail(db, store, operation, result)?.map(Box::new);
+    } else if detailed && let OperationRequest::Check(command) = operation.request() {
+        view.detail = checking(db, operation, command.plan)?.map(Box::new);
     }
     Ok(view)
+}
+
+/// A Check operation without a verdict: the checks its Plan's Release
+/// declares and the runs recorded so far (D40). `None` when its Plan is
+/// gone.
+fn checking(
+    db: &Connection,
+    operation: &Operation,
+    plan: PlanId,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let Some(plan) = plans::get(db, plan)? else {
+        return Ok(None);
+    };
+    let Some(revision) = revisions::get(db, plan.revision_id())? else {
+        return Ok(None);
+    };
+    let Some(release) = releases::get(db, revision.release_id())? else {
+        return Ok(None);
+    };
+    let declared = release
+        .definition()
+        .sections()
+        .checks()
+        .iter()
+        .map(vsdeploy_domain::manifest::CheckSpec::name)
+        .collect();
+    Ok(Some(OperationDetail::Checking(CheckRunsView {
+        plan: plan.id(),
+        declared,
+        runs: checks::runs_of(db, operation.id())?,
+    })))
 }
 
 fn detail(

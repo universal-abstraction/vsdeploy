@@ -4,7 +4,7 @@
 use crate::{
     deploy::Chain,
     home::HomeError,
-    operations::{OperationAnswer, description, negative_check, outcome_text},
+    operations::{OperationAnswer, negative_check, outcome_text},
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
     target::{InvalidTarget, Target},
     user::UserConfigError,
@@ -87,7 +87,7 @@ pub enum WorkspaceError {
     // How an operation ended, or how following it ended.
     /// A waited-for operation ended without success; the error carries its
     /// state, so one answer says what happened.
-    #[error("{} {}", description(.operation, .target), outcome_text(&.operation.state))]
+    #[error("{}", crate::operations::failure(.operation, .target))]
     OperationFailed {
         target: Target,
         operation: Box<OperationView>,

@@ -1,6 +1,6 @@
 # Session protocol
 
-The session protocol, version 30 in 0.8.0 (`crates/vsdeploy-protocol`). Application
+The session protocol, version 31 (30 in 0.8.0) (`crates/vsdeploy-protocol`). Application
 logs support polling after a backend cursor ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)). Background: [decision 7](../decisions.md#d7-operations-are-tickets) (tickets), [decision 13](../decisions.md#d13-configurable-session-authorization)
 (session authorization), [decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf) (Rust types, `postcard`, equal versions), [decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form) (UUID
 text form), the session rules in [architecture](../architecture.md#sessions).
@@ -75,7 +75,7 @@ overlap.
 | --- | --- |
 | `Put { project, content }`, then its chunks | `Stored(Content)`, the same answer whether or not the Store had the content (below) |
 | `Submit(Submission { operation, expected_project, request })` | `Accepted(OperationView)`; same detailed view as `Status`, including on replay with the same request digest. `NotAccepted(ErrorReply)`: refused before anything was recorded (below) |
-| `Status { operation }` | `Status(OperationView)`: kind, access class, scope, the Installation's name, state with phase or result, cancel request, server version, times, and once it succeeded its `detail` (below) |
+| `Status { operation }` | `Status(OperationView)`: kind, access class, scope, the Installation's name, state with phase or result, cancel request, server version, times, and once it succeeded its `detail` (below); a Check that has not succeeded has `Checking(CheckRunsView)`: its Plan, the declared check names and the runs recorded so far. A running Check's phase is `RunningCheck { index, total, name }`, `index` counting from 1 |
 | `Changes { project, since, limit }` | `Changes(ChangePage { records, next })`; `limit` is 1 … 500 |
 | `Query { project, query }` | `Query(QueryResult)`: the answer type the query declares |
 | any | `Error(ErrorReply { code, message, candidates })` |
@@ -186,7 +186,7 @@ objects use:
 | `Installation` | `InstallationCreated(InstallationSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
 | `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created |
-| `Check` | `Checked(CheckView)`: every check as it ran, up to the first that did not pass: service, command, outcome (passed, exit code, signal, timeout), duration and the newest 4 KiB of its output |
+| `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
 | `Done` of `cancel` | `Cancelled(OperationView)` of the target |

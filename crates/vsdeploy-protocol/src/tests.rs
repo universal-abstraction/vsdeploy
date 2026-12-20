@@ -11,7 +11,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "18486fc983288d05e300a9aedd6c1eef750765c4e7b1a62a9a16f9d2d9469637";
+const MESSAGES_SCHEMA: &str = "56fe55be6cb9b9f5d09c43fcb5386b8a3d7c579ea0105d24001fad103650d47f";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -44,6 +44,7 @@ fn tracer() -> (Tracer, Samples) {
         Reason::new("reason").unwrap(),
         ConfigName::new("settings.json").unwrap(),
         LogicalName::new("app").unwrap(),
+        vsdeploy_domain::check::CheckName::new("files").unwrap(),
         vsdeploy_domain::logs::LogPattern::new("error").unwrap(),
         vsdeploy_domain::logs::LogCursor::new("s=1;i=2").unwrap(),
         GitCommit::new(&"a".repeat(40)).unwrap(),

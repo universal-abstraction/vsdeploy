@@ -113,6 +113,7 @@ pub(super) struct Limits {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Check {
+    pub(super) name: Option<String>,
     pub(super) service: String,
     pub(super) command: Vec<String>,
     pub(super) timeout: Option<DurationText>,

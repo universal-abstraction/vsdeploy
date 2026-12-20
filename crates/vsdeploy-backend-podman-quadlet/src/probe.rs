@@ -9,8 +9,8 @@ use crate::{
 use serde::Deserialize;
 use std::{collections::BTreeMap, time::Duration};
 use vsdeploy_backend::{
-    BackendError, ConfigFile, InstanceStatus, LogRequest, LogText, NativeCommand, Observed,
-    RunError, Work,
+    BackendError, CheckProgress, ConfigFile, InstanceStatus, LogRequest, LogText, NativeCommand,
+    Observed, RunError, Work,
 };
 use vsdeploy_domain::{
     Digest, LogicalName, PlanId, Timestamp,
@@ -26,61 +26,73 @@ const PODMAN_ERROR: i32 = 125;
 const PODMAN_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Run the declared checks in order until one does not pass; each run keeps
-/// its outcome, duration and the newest output (D25).
+/// its outcome, duration and the newest output (D25), also of a run that
+/// timed out, and is told to `progress` as it ends (D40).
 pub(crate) fn check(
     native: &Native,
     plan: &Plan,
     configs: &[ConfigFile<'_>],
     work: &mut dyn Work,
+    progress: &mut dyn CheckProgress,
 ) -> Result<CheckResult, BackendError> {
     let units = NativePlan::of(plan)?;
+    let names = units.check_names();
     if units.checks.is_empty() {
         work.note("the Release declares no checks");
-        return Ok(CheckResult::new(Vec::new()));
+        return Ok(CheckResult::new(names, Vec::new()));
     }
     write_configs(native, plan.installation_id(), configs, work)?;
+    let total = u16::try_from(units.checks.len()).unwrap_or(u16::MAX);
     let mut runs = Vec::new();
-    for check in &units.checks {
+    for ((check, name), index) in units.checks.iter().zip(&names).zip(1..=total) {
+        progress.starting(index, total, *name)?;
         let command = native
             .podman()
             .args(check.arguments.iter().cloned())
             .timeout(Duration::from_secs(check.timeout))
-            .keep_log_tail(CHECK_OUTPUT_MAX);
-        work.note(&format!("check of service {}", check.service));
-        let (outcome, duration, output) = match work.run(&command) {
-            Ok(completed) => {
-                let outcome = match completed.code {
-                    Some(0) => CheckRunOutcome::Passed,
-                    Some(PODMAN_ERROR) => {
-                        return Err(BackendError::failed("podman run of a check"));
-                    }
-                    Some(code) => CheckRunOutcome::Exited { code },
-                    None => CheckRunOutcome::Signalled,
-                };
-                (outcome, completed.elapsed, completed.log_tail)
-            }
+            .keep_log_tail(CHECK_OUTPUT_MAX)
+            .complete_on_timeout();
+        work.note(&format!(
+            "check {index}/{total} {name} of service {}",
+            check.service
+        ));
+        let completed = match work.run(&command) {
+            Ok(completed) => completed,
+            // A runner that keeps nothing of a stopped command.
+            Err(RunError::TimedOut) => vsdeploy_backend::Completed {
+                timed_out: true,
+                elapsed: Duration::from_secs(check.timeout),
+                ..vsdeploy_backend::Completed::new(None, Vec::new())
+            },
             Err(RunError::Cancelled) => return Err(BackendError::Cancelled),
-            Err(RunError::TimedOut) => (
-                CheckRunOutcome::TimedOut,
-                Duration::from_secs(check.timeout),
-                String::new(),
-            ),
             Err(other) => return Err(BackendError::failed(format!("podman run: {other}"))),
         };
-        let run = CheckRun {
+        let outcome = match completed.code {
+            _ if completed.timed_out => CheckRunOutcome::TimedOut,
+            Some(0) => CheckRunOutcome::Passed,
+            Some(PODMAN_ERROR) => {
+                return Err(BackendError::failed("podman run of a check"));
+            }
+            Some(code) => CheckRunOutcome::Exited { code },
+            None => CheckRunOutcome::Signalled,
+        };
+        let run = CheckResult::kept_run(CheckRun {
+            name: *name,
             service: check.service.clone(),
             command: check.command.clone(),
             outcome,
-            duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-            output,
-        };
+            duration_ms: u64::try_from(completed.elapsed.as_millis()).unwrap_or(u64::MAX),
+            output: completed.log_tail,
+            output_cut: completed.log_tail_cut,
+        });
+        progress.finished(index, &run)?;
         let passed = run.passed();
         runs.push(run);
         if !passed {
             break;
         }
     }
-    Ok(CheckResult::new(runs))
+    Ok(CheckResult::new(names, runs))
 }
 
 fn state_of(load: &str, active: &str) -> RunState {

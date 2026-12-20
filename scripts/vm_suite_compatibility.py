@@ -124,7 +124,7 @@ def same_snapshot(before, after):
 def error(c, *command, code, status):
     out, _ = c.cli(*command, "--json", expected=status)
     answer = json.loads(out)
-    require(answer["schema"] == 12 and answer["error"]["code"] == code, f"{command}: {answer}")
+    require(answer["schema"] == 13 and answer["error"]["code"] == code, f"{command}: {answer}")
     c.errors[f"error-{code.replace('_', '-')}"] = out
     return answer["error"]
 
@@ -147,7 +147,7 @@ def history(c, store, installation, first_release, first_revision):
     write_message(c.root, NAME, DIRTY)
     state = snapshot(c)
     releases = state["releases"]["releases"]
-    require(state["store"]["id"] == store and state["store"]["schema"] == 11, "Store identity or schema")
+    require(state["store"]["id"] == store and state["store"]["schema"] == 12, "Store identity or schema")
     require(state["installation"]["id"] == installation, "Installation identity")
     require(
         [(entry["id"], entry["sequence"]) for entry in releases] == [(second_release, 2), (first_release, 1)],

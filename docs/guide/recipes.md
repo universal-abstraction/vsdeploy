@@ -164,8 +164,8 @@ the context holds for staging.
   operations of a deploy, the rows of a list, the objects a prune removes.
   A command without one (`logs`, `project files`, …) refuses `-o id` before
   it runs (exit 2).
-- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 12, "result": …}`
-  or `{"schema": 12, "error": {"code": …, "message": …}}`. Exit 0 means success,
+- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 13, "result": …}`
+  or `{"schema": 13, "error": {"code": …, "message": …}}`. Exit 0 means success,
   1 an error and 2 a usage error. A completed Check that reports a failed test
   exits 3 (`check_failed`). A stopped deploy includes every accepted step in
   `.error.steps`, in submission order. Reading a ticket with `operation show`

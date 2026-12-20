@@ -263,11 +263,12 @@ fn unpack(staging: &StoreRoot, source: &Path) -> Result<(), StoreError> {
         written.insert(name, digest);
     }
     let manifest = manifest.ok_or_else(|| invalid(format!("{MANIFEST} is missing")))?;
-    if manifest.format != FORMAT || manifest.schema != schema::SCHEMA {
+    if manifest.format != FORMAT || !(schema::OLDEST..=schema::SCHEMA).contains(&manifest.schema) {
         return Err(invalid(format!(
-            "backup format {} of Store schema {}; this server reads format {FORMAT} of schema {}",
+            "backup format {} of Store schema {}; this server reads format {FORMAT} of schema {} to {}",
             manifest.format,
             manifest.schema,
+            schema::OLDEST,
             schema::SCHEMA
         )));
     }
@@ -315,12 +316,14 @@ fn copy_member(content: &mut impl Read, path: &Path) -> Result<Digest, StoreErro
     Ok(hasher.finish())
 }
 
-/// The restored database must open as a Store of this schema, every source
+/// The restored database must open as a Store of this schema, after the
+/// migration of an older one (D1), every source
 /// payload must carry its own digest, and every Release's package must be
 /// present.
 fn check_restored(root: &StoreRoot) -> Result<StoreInfo, StoreError> {
-    let db = Connection::open(root.database())?;
+    let mut db = Connection::open(root.database())?;
     schema::configure(&db)?;
+    schema::migrate(&mut db)?;
     schema::check(&db)?;
     let (info, _) = load_info(&db)?;
     for digest in referenced_sources(&db)? {

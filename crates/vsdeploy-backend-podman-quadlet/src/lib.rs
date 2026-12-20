@@ -16,9 +16,9 @@ pub use document::{ExtraKey, PodmanQuadletDeployment};
 pub use launcher::{PodmanHost, UserManagerLauncher, check_host};
 
 use vsdeploy_backend::{
-    Artifacts, BackendError, BuildRequest, Built, ConfigFile, Definitions, InstanceStatus,
-    Lifecycle, LogRequest, LogText, Logs, Observation, PlanInput, Plans, Rendered, Resources,
-    RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
+    Artifacts, BackendError, BuildRequest, Built, CheckProgress, ConfigFile, Definitions,
+    InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, PlanInput, Plans, Rendered,
+    Resources, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,8 +108,9 @@ impl Plans for PodmanRuntime {
         plan: &Plan,
         configs: &[ConfigFile<'_>],
         work: &mut dyn Work,
+        progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
-        probe::check(&self.native, plan, configs, work)
+        probe::check(&self.native, plan, configs, work, progress)
     }
 }
 impl Resources for PodmanRuntime {

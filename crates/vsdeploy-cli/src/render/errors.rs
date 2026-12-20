@@ -1,14 +1,14 @@
 //! Errors on standard error: the first line says what failed and where,
 //! the lines below give every detail to act on (docs/contracts/cli-output.md,
 //! "Errors"). Plain on purpose: whole IDs, every fact, no abbreviation.
-use super::operations::check_findings;
+use super::{checks::Checks, operations::check_findings};
 use crate::error::CliError;
 use vsdeploy_domain::operation::{OperationState, Phase, PromotePhase};
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::{
     WorkspaceError,
-    operations::{description, negative_check, outcome_text},
+    operations::{description, failed_run, failure, negative_check, outcome_text},
     target::Target,
 };
 
@@ -27,6 +27,11 @@ pub(crate) fn human(error: &CliError) -> String {
         | CliError::Problems { .. } => String::new(),
     };
     let head = match (error, error.cause()) {
+        (_, Some((WorkspaceError::OperationFailed { target, operation }, _)))
+            if negative_check(&operation.state) =>
+        {
+            format!("{stopped}{}", failure(operation, target))
+        }
         (_, Some((WorkspaceError::OperationFailed { target, operation }, _))) => format!(
             "{stopped}{} {}",
             description(operation, target),
@@ -39,6 +44,7 @@ pub(crate) fn human(error: &CliError) -> String {
         (_, None) => error.to_string(),
     };
     let mut lines = vec![format!("Error [{}]: {head}", error.code())];
+    lines.extend(failed_checks(error, !stopped.is_empty()));
     lines.extend(
         error
             .candidates()
@@ -53,6 +59,29 @@ pub(crate) fn human(error: &CliError) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+/// A negative Check answers why it failed (D40): its checks, unless a
+/// chain's step lines showed them, and the newest lines of the check that
+/// failed, cleaned.
+fn failed_checks(error: &CliError, in_chain: bool) -> Vec<String> {
+    let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause() else {
+        return Vec::new();
+    };
+    if !negative_check(&operation.state) {
+        return Vec::new();
+    }
+    let Some(checks) = Checks::of(operation) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if !in_chain {
+        lines.extend(super::checks::listed(&checks.lines(None)));
+    }
+    if let Some(run) = checks.failed() {
+        lines.extend(super::checks::output(run, operation.operation));
+    }
+    lines
 }
 
 /// "failed while rendering the plan", without the reason, which gets a line
@@ -109,7 +138,10 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
 fn operation_facts(view: &OperationView, target: &Target) -> Vec<(&'static str, String)> {
     let reason = match &view.state {
         OperationState::Failed { error, .. } => Some(error.to_string()),
-        OperationState::Succeeded { .. } if negative_check(&view.state) => check_findings(view),
+        // The first line names the check that failed and how.
+        OperationState::Succeeded { .. } if negative_check(&view.state) => {
+            failed_run(view).is_none().then(|| check_findings(view)).flatten()
+        }
         OperationState::Interrupted { .. } => Some(
             "the server stopped while it ran; nothing was repeated, check what runs before you run it again"
                 .to_owned(),

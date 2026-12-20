@@ -1188,3 +1188,48 @@ D25.
   separate runtime accounts. Session policies (D13) are designed after the
   first release.
 
+## D40. A check is named, recorded as it ends, and shown when it fails
+
+**Accepted**. Refines D25 and D37 for the Check.
+
+A deploy that stopped at its Check said "2 checks ran · the check of api
+exited with 1" and sent the reader to the operation log for the reason. A
+person needs three things at that moment: which check, how it ended, and
+what it printed.
+
+- **A check has a name.** `[[checks]]` takes an optional `name` (1–32
+  lowercase letters, digits and `-`); without one a check is named after its
+  service, `app`, `app-2`, and so on, so a Release of 0.8.0 and a manifest
+  that never names a check read the same. Names are unique in the manifest,
+  and the parser refuses a second one with its field. The name is the
+  check's identity on screen, in JSON and in the Store; the service stays,
+  because it says where the check runs. The field is additive, so the
+  manifest stays schema 4: an older vsd refuses an unknown field, and that
+  refusal is the upgrade message.
+- **Each run is recorded when it ends.** The backend reports the start and
+  the end of each check to the Check operation, which enters
+  `RunningCheck { index, total, name }` before a check and writes its
+  `CheckRun` in its own transaction after it (`check_runs`), as a progress
+  step that ignores a cancel request. The final `CheckResult` still holds
+  every run and the declared names, and decides the verdict as before: the
+  verdict, exit 3 and Promote's rule do not change. So a Check that is
+  running, interrupted or failed shows the checks that ended, and the
+  client draws every form of the Check, live or after the fact, from the
+  same records. A Store of 0.8.0 gets the table by a forward migration
+  (D1); its Checks keep their results.
+- **What a failed check printed is shown once.** The failed run's newest 20
+  lines follow the error, with how to read the rest; a timed-out check keeps
+  what it printed until the limit; a passed check's output is shown only on
+  request (`--verbose`). Checks after the failed one are listed as not run,
+  because a Check stops there. A Release without checks passes with zero
+  runs and says so.
+- **Output is cleaned before it is stored.** A check prints whatever the
+  application prints, and the text reaches a terminal. Control sequences
+  and control characters other than newline and tab are dropped and invalid
+  UTF-8 replaced, once, in the domain, so the Store, the protocol, JSON and
+  the terminal carry the same text. The operation log keeps every line, as
+  it keeps any command's output.
+
+Not part of this decision: a check with network and a check that sees the
+data before the switch are designs of their own
+([extensions](extensions.md#a-check-that-needs-the-network)).

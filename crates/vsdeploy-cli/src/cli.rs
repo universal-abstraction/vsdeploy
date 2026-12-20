@@ -281,6 +281,34 @@ Then, once per server and Store:
 }
 
 impl Command {
+    /// `--verbose` of a command that runs checks: the output of the checks
+    /// that passed, too (D40).
+    pub(crate) fn verbose_checks(&self) -> bool {
+        match self {
+            Self::Deploy(args) => args.verbose,
+            Self::Rollback(args) => args.verbose,
+            Self::Check(args) => args.verbose,
+            Self::Prepare(_)
+            | Self::Promote(_)
+            | Self::Start(_)
+            | Self::Stop(_)
+            | Self::Restart(_)
+            | Self::Logs(_)
+            | Self::Release { .. }
+            | Self::Installation { .. }
+            | Self::Config { .. }
+            | Self::Revision { .. }
+            | Self::Operation { .. }
+            | Self::Project { .. }
+            | Self::Context { .. }
+            | Self::Server { .. }
+            | Self::Store { .. }
+            | Self::Version(_)
+            | Self::Doctor(_)
+            | Self::Completions(_) => false,
+        }
+    }
+
     /// The chain of operations this command runs, if it is one (D11).
     pub(crate) fn chain(&self) -> Option<Chain> {
         match self {

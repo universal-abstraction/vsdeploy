@@ -258,7 +258,7 @@ fn a_finished_deploy_step_is_one_readable_line() {
     screen.update(&op, Instant::now(), &mut out);
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "  ✓ prepare  replaces api, keeps db  3.0s\n"
+        "  ✓ prepare  replaces api, keeps db           3.0s\n"
     );
 }
 
@@ -370,4 +370,139 @@ fn local_notes_are_told_unless_the_answer_says_them() {
     };
     let line = note_line(id, &unapplied).unwrap();
     assert!(line.contains("disk full") && line.contains(&format!("`vsd operation show {id}`")));
+}
+
+/// Plain output of a deploy's Check (D40): no spinner and no redraw; a
+/// first line once its checks are known, each check once as its run is
+/// known, the rest and the step line at the end.
+#[test]
+fn plain_output_prints_each_check_once_as_it_is_known() {
+    use crate::render::checks::tests::{files_failed, passed, running};
+    let mut screen = Screen::new(false, Some(Chain::Deploy), false);
+    let now = Instant::now();
+    let mut out = Vec::new();
+    screen.update(&running(1, Vec::new()), now, &mut out);
+    assert!(out.is_empty(), "nothing ended yet");
+    screen.update(
+        &running(2, vec![passed("config", 800)]),
+        now + DELAY,
+        &mut out,
+    );
+    screen.update(
+        &running(2, vec![passed("config", 800)]),
+        now + 2 * DELAY,
+        &mut out,
+    );
+    screen.tick(now + 3 * DELAY, &mut out);
+    screen.update(&files_failed(), now + 3 * DELAY, &mut out);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "  · check    runs 4 checks\n\
+         \x20            ├ ✓ config                       0.8s\n\
+         \x20            ├ ✗ files  exited with 2         0.6s\n\
+         \x20            ├ ○ declarations  not run\n\
+         \x20            └ ○ token  not run\n\
+         \x20 ✗ check    files failed · 2 of 4 ran        1.4s\n"
+    );
+}
+
+/// On a terminal the Check is redrawn after two seconds: its line with the
+/// spinner and the check that runs, the checks that ended and the running
+/// one; once it ends, its line and every check under it.
+#[test]
+fn interactive_output_redraws_the_running_check_and_ends_with_the_list() {
+    use crate::render::checks::tests::{DECLARED, checked, passed, running};
+    let mut screen = Screen::new(true, Some(Chain::Deploy), false);
+    let now = Instant::now();
+    let mut out = Vec::new();
+    screen.update(&running(1, Vec::new()), now, &mut out);
+    assert!(out.is_empty(), "the spinner waits two seconds");
+    screen.update(
+        &running(2, vec![passed("config", 800)]),
+        now + DELAY,
+        &mut out,
+    );
+    let frame = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert_eq!(
+        frame,
+        "  ⠋ check    2/4 files\n\
+         \x20            ├ ✓ config                       0.8s\n\
+         \x20            └ ⠋ files                          0s"
+    );
+    screen.tick(now + DELAY + Duration::from_secs(3), &mut out);
+    let next = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert!(
+        next.starts_with(&format!(
+            "{CLEAR}{UP}{CLEAR}{UP}{CLEAR}  ⠙ check    2/4 files\n"
+        )),
+        "the three lines are replaced: {next:?}"
+    );
+    assert!(
+        next.ends_with("└ ⠙ files                          3s"),
+        "{next:?}"
+    );
+    let all = checked(
+        &DECLARED,
+        DECLARED.iter().map(|name| passed(name, 800)).collect(),
+        3_900,
+    );
+    screen.update(&all, now + 3 * DELAY, &mut out);
+    let end = String::from_utf8(out).unwrap();
+    assert_eq!(
+        end,
+        format!(
+            "{CLEAR}{UP}{CLEAR}{UP}{CLEAR}\
+             \x20 ✓ check    4 checks passed                  3.9s\n\
+             \x20            ├ ✓ config                       0.8s\n\
+             \x20            ├ ✓ files                        0.8s\n\
+             \x20            ├ ✓ declarations                 0.8s\n\
+             \x20            └ ✓ token                        0.8s\n"
+        )
+    );
+}
+
+/// No checks: the stage passes and says so, with no time of its own.
+#[test]
+fn a_check_without_checks_says_so_in_its_step() {
+    use crate::render::checks::tests::checked;
+    for redraw in [false, true] {
+        let mut screen = Screen::new(redraw, Some(Chain::Deploy), false);
+        let mut out = Vec::new();
+        screen.update(&checked(&[], Vec::new(), 10), Instant::now(), &mut out);
+        assert_eq!(out, "  ✓ check    no checks declared · passed\n".as_bytes());
+    }
+}
+
+/// `--verbose`: what the passed checks printed follows the step.
+#[test]
+fn verbose_output_adds_what_passed_checks_printed() {
+    use crate::render::checks::tests::{checked, run};
+    use vsdeploy_domain::check::CheckRunOutcome;
+    let view = checked(
+        &["config", "files"],
+        vec![
+            run(
+                "config",
+                CheckRunOutcome::Passed,
+                800,
+                "config: 12 keys ok\n",
+            ),
+            run("files", CheckRunOutcome::Passed, 600, ""),
+        ],
+        1_400,
+    );
+    let mut quiet = Vec::new();
+    Screen::new(false, Some(Chain::Deploy), false).update(&view, Instant::now(), &mut quiet);
+    assert!(!String::from_utf8(quiet).unwrap().contains("12 keys"));
+    let mut out = Vec::new();
+    Screen::new(false, Some(Chain::Deploy), false)
+        .verbose(true)
+        .update(&view, Instant::now(), &mut out);
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.ends_with(
+            "└ ✓ files                        0.6s\n  output of config:\n    config: 12 keys ok\n"
+        ),
+        "{text}"
+    );
 }

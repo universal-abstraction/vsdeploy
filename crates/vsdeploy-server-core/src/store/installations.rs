@@ -65,6 +65,11 @@ pub(crate) fn delete_contents(tx: &mut Tx<'_>, id: InstallationId) -> Result<(),
     let id = id.to_string();
     tx.execute("DELETE FROM checks WHERE installation_id = ?1", [&id])?;
     tx.execute(
+        "DELETE FROM check_runs WHERE operation_id IN \
+         (SELECT id FROM operations WHERE installation_id = ?1)",
+        [&id],
+    )?;
+    tx.execute(
         "DELETE FROM plan_ports WHERE plan_id IN (SELECT id FROM plans WHERE installation_id = ?1)",
         [&id],
     )?;

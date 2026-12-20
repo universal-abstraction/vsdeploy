@@ -57,6 +57,26 @@ without network. The result (passed or failed) is recorded for that Plan. A
 Plan whose latest check failed cannot be promoted; checking again after a
 fix is a new Check of a new Plan, because the fix is a new Revision.
 
+The checks run one by one, in the order of the manifest, and the first that
+does not pass ends the Check. The step shows each check by its name as it
+ends:
+
+```text
+  ✗ check    files failed · 2 of 3 ran        1.5s
+             ├ ✓ config                       0.9s
+             ├ ✗ files  exited with 2         0.7s
+             └ ○ token  not run
+Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+  credential-master: the file is missing or empty.
+  …
+```
+
+Below the error come the last 20 lines the failed check printed; `vsd
+operation log ID` has all of it, and `vsd operation show ID` lists the
+checks again. What passed checks printed is shown with `--verbose`. A
+Release without checks passes the step: `✓ check    no checks declared ·
+passed`. [The Check step](../contracts/cli-output.md#the-check-step)
+
 A Check that ran and found a problem has operation state `Succeeded` and
 Check result `passed: false`. In a script, read the verdict with
 `vsd operation show ID -o json` or use `vsd operation show ID --wait` in a

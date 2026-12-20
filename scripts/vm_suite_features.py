@@ -1,4 +1,4 @@
-"""Native feature checks F1-F17 of docs/native-testing.md, on a new clone of
+"""Native feature checks F1-F18 of docs/native-testing.md, on a new clone of
 the frozen base, through vm_suite_step3.run.
 
 The setup follows the `step3` suite (Remote profiles, `server install` with
@@ -90,7 +90,7 @@ class Commands:
     def data(self, *args, **kwargs):
         out, _ = self.cli(*args, "--json", **kwargs)
         document = json.loads(out)
-        require(document["schema"] == 12, "expected schema 12")
+        require(document["schema"] == 13, "expected schema 13")
         return document["result"]
 
     def guest(self, command, expected=0, runtime=True):
@@ -151,7 +151,7 @@ def f1(c):
     matches(wide, "PACKAGE", "CREATED BY", "ARTIFACTS", c.first)
     require(c.first not in text, "text should use an abbreviated ID")
     forms = [json.loads(c.cli("release", "ls", *flags)[0]) for flags in (("-o", "json"), ("--json",))]
-    require(forms[0] == forms[1] and forms[0]["schema"] == 12, "JSON forms should agree on schema 12")
+    require(forms[0] == forms[1] and forms[0]["schema"] == 13, "JSON forms should agree on schema 13")
     for flags in (("-o", "id"), ("-q",)):
         require(c.cli("release", "ls", *flags)[0].splitlines() == [c.first], "one whole ID per row")
     _, err = c.cli("logs", "-i", NAME, "-t", "unconfigured/main", "-q", expected=2)
@@ -706,6 +706,60 @@ def f17(c):
     matches(err, "Error [host_problems]")
 
 
+SINGLE_CHECK = '[[checks]]\nservice = "app"\ncommand = ["python", "/app/app.py", "check"]\n'
+THREE_CHECKS = """[[checks]]
+name = "config"
+service = "app"
+command = ["python", "-c", "print('config: ok')"]
+
+[[checks]]
+name = "files"
+service = "app"
+command = ["python", "-c", 'print("\\x1b[1mcredential-master\\x1b[0m: missing"); print("create it"); raise SystemExit(2)']
+
+[[checks]]
+name = "token"
+service = "app"
+command = ["python", "-c", "print('token: ok')"]
+"""
+
+
+def f18(c):
+    """Three named checks, the second fails: each check's line under the step,
+    the third not run, the failed check's cleaned output after the error."""
+    root = c.directory / "checks"
+    shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
+    c.cli("context", "use", TARGET, project=root)
+    manifest = root / "deploy/project.toml"
+    original = manifest.read_text()
+    require(SINGLE_CHECK in original, "the single template's check changed")
+    manifest.write_text(original.replace(SINGLE_CHECK, THREE_CHECKS))
+    c.cli("release", "publish", project=root)
+    c.installation("checked", 18207, project=root)
+    _, err = c.cli("deploy", "-i", "checked", project=root, expected=3)
+    matches(
+        err,
+        "  · check    runs 3 checks\n",
+        "├ ✓ config ",
+        "├ ✗ files  exited with 2 ",
+        "└ ○ token  not run\n",
+        "  ✗ check    files failed · 2 of 3 ran ",
+        'Error [check_failed]: deploy stopped: check "files" of checked on ',
+        "\n  credential-master: missing\n  create it\n",
+    )
+    require("\x1b" not in err, f"the check's output is cleaned: {err!r}")
+    operations = c.data("operation", "ls", "-i", "checked", project=root)["operations"]
+    failed = next(entry["operation"] for entry in operations if entry["kind"] == "Check")
+    checked = c.data("operation", "show", failed, project=root)["operation"]["detail"]["Checked"]
+    require(checked["declared"] == ["config", "files", "token"], f"declared checks: {checked}")
+    require(
+        [(run["name"], run["outcome"]) for run in checked["runs"]]
+        == [("config", "Passed"), ("files", {"Exited": {"code": 2}})],
+        f"recorded runs: {checked['runs']}",
+    )
+    c.cli("installation", "remove", "checked", "--yes", "-t", TARGET, project=root)
+
+
 def diagnostics(c):
     # Collecting evidence must not stop the failure report from being written.
     try:
@@ -746,7 +800,7 @@ def setup(vsd, booted, directory, report):
 def cases(vsd, booted, directory, report):
     c = setup(vsd, booted, directory, report)
     failures = []
-    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17):
+    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18):
         name = check.__name__.upper()
         c.entries = []
         entry = report[name] = dict(commands=c.entries)

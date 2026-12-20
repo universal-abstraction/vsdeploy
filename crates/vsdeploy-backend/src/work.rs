@@ -16,6 +16,7 @@ pub struct NativeCommand {
     timeout: Duration,
     capture: Capture,
     log_tail: usize,
+    complete_on_timeout: bool,
 }
 
 /// What happens to a command's standard output.
@@ -40,6 +41,7 @@ impl NativeCommand {
             timeout: DEFAULT_TIMEOUT,
             capture: Capture::Log,
             log_tail: 0,
+            complete_on_timeout: false,
         }
     }
     #[must_use]
@@ -98,6 +100,17 @@ impl NativeCommand {
     pub fn log_tail_bytes(&self) -> usize {
         self.log_tail
     }
+    /// A command stopped at its time limit completes with
+    /// [`Completed::timed_out`] and what it wrote until then, instead of
+    /// [`RunError::TimedOut`]: for a check, whose output says why it hung.
+    #[must_use]
+    pub fn complete_on_timeout(mut self) -> Self {
+        self.complete_on_timeout = true;
+        self
+    }
+    pub fn completes_on_timeout(&self) -> bool {
+        self.complete_on_timeout
+    }
     pub fn program(&self) -> &str {
         &self.program
     }
@@ -131,6 +144,11 @@ pub struct Completed {
     /// The newest lines the command wrote to the log, at most what
     /// [`NativeCommand::keep_log_tail`] asked for; empty otherwise.
     pub log_tail: String,
+    /// Earlier lines of the log tail were dropped to keep its size.
+    pub log_tail_cut: bool,
+    /// It was stopped at its time limit
+    /// ([`NativeCommand::complete_on_timeout`]); `code` is `None`.
+    pub timed_out: bool,
     /// How long the command ran.
     pub elapsed: Duration,
 }
@@ -142,6 +160,8 @@ impl Completed {
             output,
             truncated: false,
             log_tail: String::new(),
+            log_tail_cut: false,
+            timed_out: false,
             elapsed: Duration::ZERO,
         }
     }

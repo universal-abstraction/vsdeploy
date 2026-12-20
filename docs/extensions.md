@@ -36,6 +36,45 @@ one line. Everything else waits for its design.
   the contract; implement `inspect` and `plan` first (read-only), then backup and
   migrate.
 
+### The data before the switch
+
+A check sees no volume, so it cannot tell whether the new version can work
+with the data the running version left: a migration that has not run, or
+data written by a newer version after a rollback. This is a question for
+managed state, and vsd will answer it there rather than with a flag that
+lends a check the volumes.
+
+- **Hook.** The Check records its `DataTransition` (above); a check never
+  mounts a volume.
+- **Plan.** At Check time the server runs the state driver's `inspect` and
+  `plan` (read-only, [state driver contract](contracts/state-driver.md)). A `migrate` plan
+  shows as a pending migration in the Check, with its reasons; an
+  `unsupported` one fails the Check like a check that did not pass, and
+  names the resource. Promote re-plans after stopping writers as the
+  contract says, so the Check's answer is a preview, never a permit. A
+  Project without a driver keeps today's behavior: the application migrates
+  its own data on start.
+- **Start with.** Show `inspect` and `plan` in the Check's lines, as one
+  more row under the step, before backup and migrate exist.
+
+## A check that needs the network
+
+A check runs without network, so a Project cannot check that a token it
+was given works, for example a bot that asks the Telegram API who it is
+(`getMe`) before the old version stops.
+
+- **Hook.** A check is a one-off container whose network is chosen in one
+  place of the backend (none today); `CheckSpec` is a struct, so a field is
+  added without changing its users.
+- **Plan.** An opt-in `network = true` on one `[[checks]]` entry gives that
+  check outbound network and nothing else: no other service of the
+  Installation, no published port. The Plan shows it (`check token
+  · with network`), so a person who confirms a deploy sees which checks
+  reach outside, and `vsd project check` warns about it like other
+  exposures. The rest of the checks stay offline.
+- **Start with.** The manifest field, its line in the Plan, and the backend
+  passing the network to that one container.
+
 ## Blue/green, rolling and canary deployment
 
 Prepare records `Strategy::Replace` and its per-service effects in the Plan.

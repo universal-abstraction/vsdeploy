@@ -34,12 +34,7 @@ pub(super) fn manifest(
         configs: configs(document.configs)?,
         resources: resources(document.resources)?,
         prepare: document.prepare.map(prepare).transpose()?,
-        checks: document
-            .checks
-            .into_iter()
-            .enumerate()
-            .map(|(index, check)| service::check(index, check))
-            .collect::<Result<_, _>>()?,
+        checks: service::checks(document.checks)?,
     };
     relations(&sections)?;
     Ok(ProjectManifest {

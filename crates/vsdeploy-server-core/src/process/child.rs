@@ -60,6 +60,8 @@ pub(super) struct Running {
     /// The newest logged lines, at most `keep` bytes.
     tail: String,
     keep: usize,
+    /// Earlier lines of `tail` were dropped.
+    cut: bool,
 }
 impl Running {
     pub(super) fn start(mut child: Child, capture: Capture, keep: usize) -> Result<Self, RunError> {
@@ -100,6 +102,7 @@ impl Running {
             kill_at: None,
             tail: String::new(),
             keep,
+            cut: false,
         })
     }
 
@@ -131,14 +134,16 @@ impl Running {
                         cut += 1;
                     }
                     self.tail.drain(..cut);
+                    self.cut = true;
                 }
             }
         }
     }
 
-    /// The newest logged lines kept for the caller.
-    pub(super) fn take_tail(&mut self) -> String {
-        std::mem::take(&mut self.tail)
+    /// The newest logged lines kept for the caller, and whether earlier
+    /// ones were dropped.
+    pub(super) fn take_tail(&mut self) -> (String, bool) {
+        (std::mem::take(&mut self.tail), self.cut)
     }
 
     /// Ask the group to stop; it is killed after `grace`.
@@ -161,8 +166,9 @@ impl Running {
     }
 
     /// Reap the leader, collect the rest of the output; returns the exit code
-    /// (`None` after a signal) and the captured output.
-    pub(super) fn finish(mut self, log: &mut OperationLog) -> (Option<i32>, Vec<u8>, String) {
+    /// (`None` after a signal), the captured output and the log tail with
+    /// whether it was cut.
+    pub(super) fn finish(mut self, log: &mut OperationLog) -> (Option<i32>, Vec<u8>, String, bool) {
         let code = self.child.wait().ok().and_then(|status| status.code());
         let deadline = Instant::now() + PIPE_GRACE;
         let open = |s: &Self| {
@@ -190,7 +196,8 @@ impl Running {
             .filter(JoinHandle::is_finished)
             .and_then(|capture| capture.join().ok())
             .unwrap_or_default();
-        (code, output, self.take_tail())
+        let (tail, cut) = self.take_tail();
+        (code, output, tail, cut)
     }
 }
 

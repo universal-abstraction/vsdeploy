@@ -5,7 +5,7 @@ use crate::{BackendError, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
     ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, PlanId, ResourceId,
-    check::CheckResult,
+    check::{CheckName, CheckResult, CheckRun},
     logs::{LogCursor, LogFilter},
     manifest::ProjectDefinition,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort},
@@ -52,15 +52,39 @@ pub trait Plans {
     /// Render the native files of a Plan and check them (for Podman/Quadlet
     /// with the Quadlet generator); creates nothing on the host.
     fn render(&self, input: &PlanInput<'_>, work: &mut dyn Work) -> Result<Rendered, BackendError>;
-    /// Run the Release's declared checks against `plan`, each as a one-off
-    /// container of its service without volumes. A check command that fails
-    /// is a failed Check; a native failure is an error.
+    /// Run the Release's declared checks against `plan` in their order, each
+    /// as a one-off container of its service without volumes, until one does
+    /// not pass; tell `progress` as each starts and ends (D40). A check
+    /// command that fails is a failed Check; a native failure is an error.
     fn check(
         &self,
         plan: &Plan,
         configs: &[ConfigFile<'_>],
         work: &mut dyn Work,
+        progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError>;
+}
+
+/// What the core records of a Check while it runs (D40): the check that
+/// runs, and each run once it ended, so a client sees every check apart.
+pub trait CheckProgress {
+    /// The check at place `index` (from 1) of the `total` declared starts;
+    /// an error (a cancel) stops the Check before it.
+    fn starting(&mut self, index: u16, total: u16, name: CheckName) -> Result<(), BackendError>;
+    /// It ended: `run` is what the Check's record keeps of it.
+    fn finished(&mut self, index: u16, run: &CheckRun) -> Result<(), BackendError>;
+}
+
+/// Progress nobody records, for a caller that only wants the result.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Unobserved;
+impl CheckProgress for Unobserved {
+    fn starting(&mut self, _: u16, _: u16, _: CheckName) -> Result<(), BackendError> {
+        Ok(())
+    }
+    fn finished(&mut self, _: u16, _: &CheckRun) -> Result<(), BackendError> {
+        Ok(())
+    }
 }
 
 /// One recorded volume of an Installation.

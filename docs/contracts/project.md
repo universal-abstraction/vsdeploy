@@ -66,11 +66,21 @@ string of whole hours, minutes and seconds, largest first (`"30s"`, `"2m"`,
   are not supported yet". The [state driver contract](state-driver.md) describes
   the later design.
 - **Checks.** `[[checks]]`: `service`, `command`, `timeout` (default 30 s,
-  1–300 s). Optional. A check runs as a one-off container with that service's
+  1–300 s) and an optional `name`. Optional. A check runs as a one-off container with that service's
   user, environment and configs, without its volumes and without network (no
   other service is reachable). It is the last gate before Promote stops the
   running version, so a check per process of the Release ("import every entry
-  point") catches more than one for the main service.
+  point") catches more than one for the main service. The checks run in the
+  order they are written and stop at the first that does not pass.
+  A `name` is what the deploy, `vsd check` and `vsd operation show` call the
+  check: 1–32 lowercase letters, digits and `-`, starting with a letter or a
+  digit, and unique in the manifest. Without one, a check is named after its
+  service: `app` for the first check of `app`, `app-2` for the second, and
+  so on. A given name may not be the name another check gets this way.
+  `project check` and a publish refuse a name out of this rule, or one that
+  two checks share, with its field (`checks[1].name`). `name` is an
+  additive field of schema 4: a manifest without it reads as before, and one
+  that uses it needs vsd 0.9.0 or later ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)).
 - **Backend.** Optional, at most one. `[deployments.podman-quadlet]` (schema 2): per service an
   allowlist of extra `[Container]` keys passed through as written
   (`services.NAME.container = { ShmSize = "256m" }`): `ShmSize`, `Ulimit`,

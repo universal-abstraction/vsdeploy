@@ -109,6 +109,12 @@ Planned, with the design still open:
 - **Cleanup policies:** batch cleanup, retention of old Releases and
   Revisions, and per-resource deletion.
 - **Configuration checks** against a schema the Project declares.
+- **A check with network:** an opt-in `network = true` for one check, such
+  as one that tries a token against its API, shown in the Plan
+  ([design](docs/extensions.md#a-check-that-needs-the-network)).
+- **The data before the switch:** the Check asks the state driver whether
+  the data needs a migration and shows it before anything stops
+  ([design](docs/extensions.md#the-data-before-the-switch)).
 - **Provenance:** the Git commit of a publish from a plain directory.
 - **Shell completion of object names,** and installing completion scripts
   for you.

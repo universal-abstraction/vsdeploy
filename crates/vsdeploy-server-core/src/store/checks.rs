@@ -3,13 +3,14 @@
 use super::{StoreError, Tx, encoding};
 use rusqlite::Connection;
 use vsdeploy_domain::{
-    PlanId,
-    check::{Check, CheckRecord},
+    OperationId, PlanId,
+    check::{Check, CheckRecord, CheckRun},
     id::CheckId,
     installation::Selection,
 };
 
 const RECORD: &str = "check";
+const RUN: &str = "check run";
 
 pub(crate) fn insert(tx: &mut Tx<'_>, check: &Check) -> Result<(), StoreError> {
     let record = check.to_record();
@@ -71,4 +72,44 @@ pub(crate) fn of_plan(db: &Connection, plan: PlanId) -> Result<Vec<Check>, Store
         }))
     })
     .collect()
+}
+
+/// Record the run at `position` (from 1) of a Check operation that still
+/// runs (D40); writing the same run again changes nothing.
+pub(crate) fn record_run(
+    tx: &mut Tx<'_>,
+    operation: OperationId,
+    position: u16,
+    run: &CheckRun,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR REPLACE INTO check_runs (operation_id, position, run) VALUES (?1, ?2, ?3)",
+        (
+            operation.to_string(),
+            i64::from(position),
+            encoding::to_json(RUN, run)?,
+        ),
+    )?;
+    Ok(())
+}
+
+/// The runs a Check operation recorded so far, in their order; none once
+/// its Check is recorded, which holds them.
+pub(crate) fn runs_of(
+    db: &Connection,
+    operation: OperationId,
+) -> Result<Vec<CheckRun>, StoreError> {
+    let mut statement =
+        db.prepare_cached("SELECT run FROM check_runs WHERE operation_id = ?1 ORDER BY position")?;
+    let rows = statement.query_map([operation.to_string()], |row| row.get::<_, String>(0))?;
+    rows.map(|row| encoding::from_json(RUN, &row?)).collect()
+}
+
+/// Drop the runs of an operation whose Check now holds them.
+pub(crate) fn forget_runs(tx: &mut Tx<'_>, operation: OperationId) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM check_runs WHERE operation_id = ?1",
+        [operation.to_string()],
+    )?;
+    Ok(())
 }
