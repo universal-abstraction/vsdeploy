@@ -197,7 +197,7 @@ Doctor of box/main · vsd 0.8.0 · vsd-server 0.8.0
   ok       user manager  runs for vsd
   ok       podman        Podman 5.4.2
   ok       journal       /var/log/journal keeps the journal
-  ok       store         Store main 4b1e3c1a-…, schema 11
+  ok       store         Store main 4b1e3c1a-…, schema 12
   ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
 ```
 

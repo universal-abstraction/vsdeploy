@@ -3,10 +3,10 @@ use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
     store::{checks, installations, plans},
 };
-use vsdeploy_backend::{PlanInput, VolumeRef};
+use vsdeploy_backend::{BackendError, CheckProgress, PlanInput, VolumeRef};
 use vsdeploy_domain::{
     InstallationId, PlanId, RuleError,
-    check::Check,
+    check::{Check, CheckName, CheckRun},
     id::CheckId,
     installation::{Installation, Preparation},
     operation::{
@@ -240,19 +240,61 @@ pub(in crate::operations) fn check(
         .verify(id, &volumes, ports.work)
         .map_err(|error| backend(error, cancel))?;
     let files = Files::load(steps.root(), steps.key(), &context.revision)?;
-    let result = deploy
+    let mut progress = Progress {
+        steps: &mut steps,
+        stopped: None,
+    };
+    let checked = deploy
         .plans
-        .check(&plan, &files.refs(), ports.work)
-        .map_err(|error| backend(error, cancel))?;
+        .check(&plan, &files.refs(), ports.work, &mut progress);
+    if let Some(stopped) = progress.stopped.take() {
+        return Err(stopped);
+    }
+    let cancel = steps.cancel_requested()?.or(cancel);
+    let result = checked.map_err(|error| backend(error, cancel))?;
     let check_id = CheckId::from_operation(steps.operation());
+    let operation = steps.operation();
     let now = steps.now();
     steps.record(|tx| {
         let current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
         let check = Check::new(check_id, &current, &plan, result, now)?;
         checks::insert(tx, &check)?;
+        checks::forget_runs(tx, operation)?;
         Ok(CheckOutcome {
             check: check_id,
             passed: check.passed(),
         })
     })
+}
+
+/// Records a Check as it runs (D40): the phase names the check that runs,
+/// and each run is written when it ends. A step that cannot be written (a
+/// cancel, a Store error) stops the backend and is the operation's error.
+struct Progress<'s, 'p, 'a> {
+    steps: &'s mut Steps<'p, 'a, CheckCommand>,
+    stopped: Option<StepError>,
+}
+impl Progress<'_, '_, '_> {
+    fn stop(&mut self, error: StepError) -> BackendError {
+        let cancelled = matches!(error, StepError::Cancelled(_));
+        self.stopped = Some(error);
+        if cancelled {
+            BackendError::Cancelled
+        } else {
+            BackendError::failed("recording the check")
+        }
+    }
+}
+impl CheckProgress for Progress<'_, '_, '_> {
+    fn starting(&mut self, index: u16, total: u16, name: CheckName) -> Result<(), BackendError> {
+        self.steps
+            .enter(CheckPhase::RunningCheck { index, total, name })
+            .map_err(|error| self.stop(error))
+    }
+    fn finished(&mut self, index: u16, run: &CheckRun) -> Result<(), BackendError> {
+        let operation = self.steps.operation();
+        self.steps
+            .progress(|tx| Ok(checks::record_run(tx, operation, index, run)?))
+            .map_err(|error| self.stop(error))
+    }
 }

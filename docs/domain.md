@@ -79,7 +79,7 @@ ProjectDefinition
   resources: Map<LogicalName, ResourceSpec { storage: Storage, management: Management }>
       Storage::Volume                    Management::Unmanaged
   prepare: Option<PrepareStep { command: Argv, outputs, timeout }>
-  checks: Vec<CheckSpec { service, command: Argv, timeout }>
+  checks: Vec<CheckSpec { name: CheckName, service, command: Argv, timeout }>
   deployment: Option<BackendDeployment> (at most one backend section, parsed by that backend)
 ```
 
@@ -309,7 +309,8 @@ Check
   id: CheckId, installation_id, plan_id
   active_at_check: Option<Selection>             what was running when checked
   data_transition: DataTransition::ApplicationManaged
-  result: CheckResult { runs: Vec<CheckRun { service, command, outcome, duration_ms, output }> }
+  result: CheckResult { declared: Vec<CheckName>,
+                        runs: Vec<CheckRun { name, service, command, outcome, duration_ms, output, output_cut }> }
           passed when every run passed; the first run that does not pass ends the Check;
           output keeps the newest 4 KiB
   checked_at

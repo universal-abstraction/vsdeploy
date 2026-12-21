@@ -11,7 +11,7 @@ use vsdeploy_domain::{
     effect::Effects,
     operation::{Operation, OperationRequest, OperationResult, OperationState},
 };
-use vsdeploy_protocol::{OperationDetail, OperationView};
+use vsdeploy_protocol::{CheckRunsView, OperationDetail, OperationView};
 
 /// The view of `operation` with the name of its Installation and, when
 /// `detailed` and it succeeded, its detail.
@@ -27,8 +27,75 @@ pub(crate) fn operation_view(
     }
     if detailed && let OperationState::Succeeded { result } = operation.state() {
         view.detail = detail(db, store, operation, result)?.map(Box::new);
+    } else if detailed && let OperationRequest::Check(command) = operation.request() {
+        view.detail = checking(db, operation, command.plan)?.map(Box::new);
     }
     Ok(view)
+}
+
+/// The output a Check without a verdict carries in its status, over all
+/// its runs: well under a frame's 1 MiB.
+const CHECKING_OUTPUT: usize = 256 * 1024;
+
+/// A Check operation without a verdict: the checks its Plan's Release
+/// declares and the runs recorded so far (D40). The runs stay visible when
+/// the Plan, its Revision or its Release was removed since; then only the
+/// checks that ran are known. `None` when nothing is known.
+fn checking(
+    db: &Connection,
+    operation: &Operation,
+    plan: PlanId,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let mut runs = checks::runs_of(db, operation.id())?;
+    // The status of an operation is one message: the output of the newest
+    // runs is kept up to a budget, so no number of checks makes it too
+    // large to send. The older ones say their output was cut.
+    let mut budget = CHECKING_OUTPUT;
+    for run in runs.iter_mut().rev() {
+        if run.output.len() <= budget {
+            budget -= run.output.len();
+        } else {
+            run.output.clear();
+            run.output_cut = true;
+            budget = 0;
+        }
+    }
+    let declared = match declared_checks(db, plan)? {
+        Some(declared) => declared,
+        None if runs.is_empty() => return Ok(None),
+        None => runs.iter().map(|run| run.name).collect(),
+    };
+    Ok(Some(OperationDetail::Checking(CheckRunsView {
+        plan,
+        declared,
+        runs,
+    })))
+}
+
+/// The names of the checks the Release of this Plan declares, if the Plan,
+/// its Revision and its Release are still there.
+fn declared_checks(
+    db: &Connection,
+    plan: PlanId,
+) -> Result<Option<Vec<vsdeploy_domain::check::CheckName>>, PipelineError> {
+    let Some(plan) = plans::get(db, plan)? else {
+        return Ok(None);
+    };
+    let Some(revision) = revisions::get(db, plan.revision_id())? else {
+        return Ok(None);
+    };
+    let Some(release) = releases::get(db, revision.release_id())? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        release
+            .definition()
+            .sections()
+            .checks()
+            .iter()
+            .map(vsdeploy_domain::manifest::CheckSpec::name)
+            .collect(),
+    ))
 }
 
 fn detail(

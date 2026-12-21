@@ -10,7 +10,7 @@ use std::{
 use tokio::sync::Notify;
 use vsdeploy_domain::{
     OperationId,
-    operation::{OperationKind, OperationState, Phase},
+    operation::{CheckPhase, OperationKind, OperationState, Phase},
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
@@ -24,6 +24,8 @@ const DELAY: Duration = Duration::from_secs(2);
 const FRAME: Duration = Duration::from_millis(100);
 const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const CLEAR: &str = "\r\x1b[2K";
+/// One line up, for a frame of more than one line.
+const UP: &str = "\x1b[1A";
 
 pub(crate) struct Ui {
     pub(crate) format: crate::output::Format,
@@ -184,15 +186,19 @@ impl OperationObserver for Progress {
 
 pub(crate) async fn run(cli: Cli) -> Result<()> {
     let chain = cli.command.chain();
+    let verbose = cli.command.verbose_checks();
     let redraw = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let format = cli.format();
     let ui = Ui {
         format,
-        progress: Arc::new(Progress::new(Screen::new(
-            redraw,
-            chain,
-            format == crate::output::Format::Json,
-        ))),
+        progress: Arc::new(Progress::new(
+            Screen::new(redraw, chain, format == crate::output::Format::Json)
+                .verbose(verbose)
+                .columns(
+                    terminal_size::terminal_size_of(io::stderr())
+                        .map(|(width, _)| usize::from(width.0)),
+                ),
+        )),
     };
     let progress = &ui.progress;
     let command = commands::run(cli, &ui);
@@ -229,6 +235,10 @@ struct Screen {
     /// one.
     chain: Option<Chain>,
     json: bool,
+    /// `--verbose`: what each check that passed printed, too (D40).
+    verbose: bool,
+    /// The terminal's width, when known: redrawn lines are cut to it.
+    columns: Option<usize>,
     pending: Option<Pending>,
     active: Option<Active>,
     steps: Vec<OperationAnswer>,
@@ -258,7 +268,48 @@ struct Active {
     since: Instant,
     shown: Vec<Phase>,
     frame: usize,
-    painted: bool,
+    /// Lines on the terminal that the next frame replaces.
+    painted: usize,
+    /// The check that runs and when it was first seen running.
+    check_since: Option<(u16, Instant)>,
+    /// Plain output: the step's first line and the checks already printed.
+    plain_head: bool,
+    plain_rows: usize,
+}
+
+/// A redrawn line cut to one character less than the terminal is wide, so
+/// it stays on one row; the characters vsd draws are one column each.
+fn fit(line: String, columns: Option<usize>) -> String {
+    match columns {
+        Some(columns) if line.chars().count() >= columns => {
+            line.chars().take(columns.saturating_sub(1)).collect()
+        }
+        Some(_) | None => line,
+    }
+}
+
+/// What plain output printed of a Check while it ran: its first line and
+/// how many of its check lines.
+#[derive(Clone, Copy, Default)]
+struct Printed {
+    head: bool,
+    rows: usize,
+}
+
+/// The first line of a Check in plain output: `· check    runs 3 checks`.
+fn plain_head(
+    view: &OperationView,
+    width: usize,
+    checks: &crate::render::checks::Checks,
+) -> String {
+    format!(
+        "  · {:<width$}  runs {}",
+        crate::render::operations::command_name(view.kind),
+        crate::render::operations::count(
+            u64::try_from(checks.declared.len()).unwrap_or(u64::MAX),
+            "check"
+        )
+    )
 }
 
 impl Screen {
@@ -267,6 +318,8 @@ impl Screen {
             redraw,
             chain,
             json,
+            verbose: false,
+            columns: None,
             pending: None,
             active: None,
             steps: Vec::new(),
@@ -279,37 +332,159 @@ impl Screen {
             stage: Stage::Accepted,
         });
         if view.finished_at.is_some() {
+            let printed = self
+                .active
+                .as_ref()
+                .filter(|active| active.view.operation == view.operation)
+                .map_or_else(Printed::default, |active| Printed {
+                    head: active.plain_head,
+                    rows: active.plain_rows,
+                });
             self.end(succeeded(view), out);
             if let Some(chain) = self.chain {
                 if !self.json {
-                    let _ = writeln!(out, "{}", step_line(view, step_width(chain)));
+                    let width = step_width(chain);
+                    self.finished_step(view, width, printed, out);
                 }
                 self.steps.push(OperationAnswer {
                     operation: view.clone(),
                 });
+            } else if self.verbose && !self.json {
+                Self::passed_output(view, out);
             }
             return;
         }
+        match &mut self.active {
+            Some(active) if active.view.operation == view.operation => {
+                active.view.clone_from(view);
+            }
+            Some(_) | None => {
+                self.active = Some(Active {
+                    view: view.clone(),
+                    since: now,
+                    shown: Vec::new(),
+                    frame: 0,
+                    painted: 0,
+                    check_since: None,
+                    plain_head: false,
+                    plain_rows: 0,
+                });
+            }
+        }
         if let Some(active) = &mut self.active {
-            active.view.clone_from(view);
-        } else {
-            self.active = Some(Active {
-                view: view.clone(),
-                since: now,
-                shown: Vec::new(),
-                frame: 0,
-                painted: false,
-            });
+            active.note_check(now);
+        }
+        if !self.redraw
+            && !self.json
+            && let Some(chain) = self.chain
+        {
+            self.plain_checks(step_width(chain), out);
         }
         self.tick(now, out);
     }
 
+    /// A finished step of a chain: its line and, for a Check, a line per
+    /// check under it (D40). Plain output has one order whatever was seen
+    /// while the Check ran: its first line, each check, then the step
+    /// line; only what was not printed yet is printed now.
+    fn finished_step(
+        &self,
+        view: &OperationView,
+        width: usize,
+        printed: Printed,
+        out: &mut impl Write,
+    ) {
+        let checks = crate::render::checks::Checks::of(view);
+        let rows = checks
+            .as_ref()
+            .map_or_else(Vec::new, |checks| checks.lines(None));
+        let indent = text_column(width);
+        if self.redraw || rows.is_empty() {
+            let _ = writeln!(out, "{}", step_line(view, width));
+            for line in crate::render::checks::tree(indent, &rows) {
+                let _ = writeln!(out, "{line}");
+            }
+        } else {
+            if !printed.head
+                && let Some(checks) = &checks
+            {
+                let _ = writeln!(out, "{}", plain_head(view, width, checks));
+            }
+            for line in crate::render::checks::tree(indent, &rows)
+                .iter()
+                .skip(printed.rows)
+            {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = writeln!(out, "{}", step_line(view, width));
+        }
+        if self.verbose {
+            Self::passed_output(view, out);
+        }
+    }
+
+    fn passed_output(view: &OperationView, out: &mut impl Write) {
+        if let Some(checks) = crate::render::checks::Checks::of(view) {
+            for line in crate::render::checks::passed_output(&checks) {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+    }
+
+    /// Plain output of a chain's Check: once its checks are known, a first
+    /// line, then each check once, as its run is known (D40).
+    fn plain_checks(&mut self, width: usize, out: &mut impl Write) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let Some(checks) = crate::render::checks::Checks::of(&active.view) else {
+            return;
+        };
+        let rows = checks.lines(None);
+        if rows.len() <= active.plain_rows {
+            return;
+        }
+        let indent = text_column(width);
+        if !active.plain_head {
+            let _ = writeln!(out, "{}", plain_head(&active.view, width, &checks));
+            active.plain_head = true;
+        }
+        // The guide of a check depends on what follows it in the
+        // declaration, not on what is known yet.
+        let total = checks.declared.len();
+        for (place, row) in rows.iter().enumerate().skip(active.plain_rows) {
+            let guide = if place + 1 == total { '└' } else { '├' };
+            let text = format!("{guide} {}", row.text);
+            let line = crate::render::checks::aligned(indent, &text, row.took.as_deref());
+            let _ = writeln!(out, "{line}");
+        }
+        active.plain_rows = rows.len();
+    }
+
+    /// The width of the terminal the redrawn lines are drawn on.
+    #[must_use]
+    fn columns(mut self, columns: Option<usize>) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    #[must_use]
+    fn verbose(mut self, verbose: bool) -> Self {
+        self.verbose = verbose;
+        self
+    }
+
     fn needs_tick(&self) -> bool {
         self.active.as_ref().is_some_and(|active| {
-            active
-                .phase()
-                .is_some_and(|phase| self.redraw || !active.shown.contains(&phase))
+            active.phase().is_some_and(|phase| {
+                self.redraw || (!active.shown.contains(&phase) && !self.checks_of_chain(active))
+            })
         })
+    }
+
+    /// A chain's Check shows its checks instead of its phases.
+    fn checks_of_chain(&self, active: &Active) -> bool {
+        self.chain.is_some() && active.view.kind == OperationKind::Check
     }
 
     fn tick(&mut self, now: Instant, out: &mut impl Write) {
@@ -327,20 +502,39 @@ impl Screen {
         if first {
             active.shown.push(phase);
         }
-        if self.redraw {
-            // The time since the operation was first seen: a long readiness
-            // wait shows that it is still waiting, not stuck.
-            let seconds = now.duration_since(active.since).as_secs();
-            let _ = write!(
-                out,
-                "{CLEAR}{} {phase}  {}",
-                FRAMES[active.frame],
-                crate::render::span(seconds)
+        let check_block =
+            self.chain.is_some() || crate::render::checks::Checks::of(&active.view).is_some();
+        let block = if check_block && active.view.kind == OperationKind::Check {
+            let width = self.chain.map_or(
+                crate::render::operations::command_name(OperationKind::Check).len(),
+                step_width,
             );
+            Some(check_block_lines(active, width, now))
+        } else {
+            None
+        };
+        if self.redraw {
+            let lines = block.unwrap_or_else(|| {
+                // The time since the operation was first seen: a long readiness
+                // wait shows that it is still waiting, not stuck.
+                let seconds = now.duration_since(active.since).as_secs();
+                vec![format!(
+                    "{} {phase}  {}",
+                    FRAMES[active.frame],
+                    crate::render::span(seconds)
+                )]
+            });
+            // A redrawn line never wraps, so clearing it clears its row.
+            let lines: Vec<String> = lines
+                .into_iter()
+                .map(|line| fit(line, self.columns))
+                .collect();
+            active.clear(out);
+            let _ = write!(out, "{}", lines.join("\n"));
             let _ = out.flush();
             active.frame = (active.frame + 1) % FRAMES.len();
-            active.painted = true;
-        } else if first {
+            active.painted = lines.len();
+        } else if first && !(self.chain.is_some() && active.view.kind == OperationKind::Check) {
             let _ = writeln!(out, "{phase}");
         }
     }
@@ -348,7 +542,9 @@ impl Screen {
     fn end(&mut self, success: bool, out: &mut impl Write) {
         if let Some(mut active) = self.active.take() {
             active.clear(out);
-            if self.redraw && !success {
+            // A Check's lines say where it got; its phases would repeat them.
+            let lines = crate::render::checks::Checks::of(&active.view).is_some();
+            if self.redraw && !success && !lines {
                 for phase in active.shown {
                     let _ = writeln!(out, "  {phase}");
                 }
@@ -404,13 +600,54 @@ impl Active {
         }
     }
 
+    /// Remove the painted lines: the cursor stays on the last of them.
     fn clear(&mut self, out: &mut impl Write) {
-        if self.painted {
+        if self.painted > 0 {
             let _ = write!(out, "{CLEAR}");
+            for _ in 1..self.painted {
+                let _ = write!(out, "{UP}{CLEAR}");
+            }
             let _ = out.flush();
-            self.painted = false;
+            self.painted = 0;
         }
     }
+
+    /// Remember when the running check was first seen, for its seconds.
+    fn note_check(&mut self, now: Instant) {
+        if let OperationState::Running {
+            phase: Phase::Check(CheckPhase::RunningCheck { index, .. }),
+        } = self.view.state
+            && self.check_since.is_none_or(|(seen, _)| seen != index)
+        {
+            self.check_since = Some((index, now));
+        }
+    }
+}
+
+/// The column a step's text starts in: after the mark and the command.
+fn text_column(width: usize) -> usize {
+    width + 6
+}
+
+/// A Check while it runs: its step line with the spinner and the check
+/// that runs, and a line per check that ended and the one that runs (D40).
+fn check_block_lines(active: &Active, width: usize, now: Instant) -> Vec<String> {
+    let frame = FRAMES[active.frame];
+    let name = crate::render::operations::command_name(active.view.kind);
+    let checks = crate::render::checks::Checks::of(&active.view);
+    let summary = checks
+        .and_then(|checks| checks.summary())
+        .or_else(|| active.phase().map(|phase| phase.to_string()))
+        .unwrap_or_default();
+    let mut lines = vec![format!("  {frame} {name:<width$}  {summary}")];
+    if let Some(checks) = checks {
+        let seconds = active
+            .check_since
+            .map_or(0, |(_, since)| now.duration_since(since).as_secs());
+        let rows = checks.lines(Some((frame, seconds)));
+        lines.extend(crate::render::checks::tree(text_column(width), &rows));
+    }
+    lines
 }
 
 /// The widest command name among a chain's steps, which aligns their lines.
@@ -430,13 +667,20 @@ fn step_line(view: &OperationView, width: usize) -> String {
             .unix_millis()
             .saturating_sub(view.accepted_at.unix_millis())
     });
-    let seconds = Duration::from_millis(took).as_secs_f64();
-    format!(
-        "  {mark} {:<width$}  {}  {seconds:.1}s",
-        crate::render::operations::command_name(view.kind),
-        summary(view)
-    )
+    let head = format!(
+        "  {mark} {:<width$}  ",
+        crate::render::operations::command_name(view.kind)
+    );
+    let summary = summary(view);
+    // A Check that declares none ran nothing: no time to tell.
+    let took = (summary != NO_CHECKS)
+        .then(|| format!("{:.1}s", Duration::from_millis(took).as_secs_f64()));
+    let column = text_column(width);
+    let line = crate::render::checks::aligned(column, &summary, took.as_deref());
+    format!("{head}{}", &line[column..])
 }
+
+const NO_CHECKS: &str = "no checks declared · passed";
 
 fn summary(view: &OperationView) -> String {
     if let Some(findings) = crate::render::operations::check_findings(view) {
@@ -463,6 +707,7 @@ fn summary(view: &OperationView) -> String {
             OperationDetail::Published(_)
             | OperationDetail::InstallationCreated(_)
             | OperationDetail::Checked(_)
+            | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
             | OperationDetail::Gone,

@@ -59,6 +59,9 @@ pub(crate) struct PlanArgs {
     /// The Plan to check, by ID or ID prefix [default: the prepared one]
     #[arg(long, value_name = "PLAN")]
     plan: Option<IdPrefix>,
+    /// Also print what the checks that passed printed
+    #[arg(short = 'v', long)]
+    pub(crate) verbose: bool,
     #[command(flatten)]
     waiting: Waiting,
     #[command(flatten)]
@@ -103,6 +106,9 @@ pub(crate) struct DeployArgs {
     /// Allow replacing this service with on_change = "confirm" (repeatable)
     #[arg(long = "restart", value_name = "SERVICE")]
     restart: Vec<LogicalName>,
+    /// Also print what the checks that passed printed
+    #[arg(short = 'v', long)]
+    pub(crate) verbose: bool,
     #[command(flatten)]
     agreed: Agreed,
 }
@@ -118,6 +124,9 @@ pub(crate) struct RollbackArgs {
     /// Allow replacing this service with on_change = "confirm" (repeatable)
     #[arg(long = "restart", value_name = "SERVICE")]
     restart: Vec<LogicalName>,
+    /// Also print what the checks that passed printed
+    #[arg(short = 'v', long)]
+    pub(crate) verbose: bool,
     #[command(flatten)]
     agreed: Agreed,
 }

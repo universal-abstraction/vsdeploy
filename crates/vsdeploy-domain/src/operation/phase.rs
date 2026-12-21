@@ -22,7 +22,16 @@ pub enum PreparePhase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CheckPhase {
+    /// Before the first check: the volumes are verified and the configs
+    /// written; also the only phase of a Check recorded by 0.8.0.
     RunningChecks,
+    /// The check at place `index` (from 1) of the `total` the Release
+    /// declares runs (D40).
+    RunningCheck {
+        index: u16,
+        total: u16,
+        name: crate::check::CheckName,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -79,6 +88,9 @@ impl Phase {
 /// What the operation is doing, for people: "building images".
 impl std::fmt::Display for Phase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::Check(CheckPhase::RunningCheck { index, total, name }) = self {
+            return write!(f, "running check {index}/{total} {name}");
+        }
         f.write_str(match self {
             Self::Recording => "recording the result",
             Self::Publish(PublishPhase::ReceivingSources) => "receiving sources",
@@ -86,6 +98,7 @@ impl std::fmt::Display for Phase {
             Self::Prepare(PreparePhase::Rendering) => "rendering the plan",
             Self::Prepare(PreparePhase::CreatingResources) => "creating resources",
             Self::Check(CheckPhase::RunningChecks) => "running checks",
+            Self::Check(CheckPhase::RunningCheck { .. }) => "running a check",
             Self::Promote(PromotePhase::StoppingApplication)
             | Self::Control(ControlPhase::Stopping) => "stopping the application",
             Self::Promote(PromotePhase::StartingApplication)

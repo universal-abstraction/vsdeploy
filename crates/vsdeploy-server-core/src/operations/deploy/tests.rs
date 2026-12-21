@@ -73,6 +73,21 @@ example = "deploy/settings.json.example"
 
 [resources.data]
 storage = { type = "volume" }
+
+[[checks]]
+name = "config"
+service = "app"
+command = ["check", "config"]
+
+[[checks]]
+name = "files"
+service = "app"
+command = ["check", "files"]
+
+[[checks]]
+name = "token"
+service = "app"
+command = ["check", "token"]
 "#;
 
 struct Deploying {
@@ -394,6 +409,108 @@ fn a_failed_check_or_a_missing_volume_blocks_promote() {
     assert!(refusal(&deploying.check(id, plan)).contains("missing"));
     assert!(refusal(&deploying.promote(id, plan, none())).contains("missing"));
     assert!(deploying.get(id).attention().is_none(), "nothing stopped");
+}
+
+/// Each check's run is recorded as it ends (D40): the Check's record holds
+/// every run with its name, the checks after a failed one are only declared,
+/// and a Check whose backend broke after its first check still shows that
+/// run, cleaned, with the phase of the check it was in.
+#[test]
+fn a_check_records_each_run_as_it_ends() {
+    use vsdeploy_domain::operation::{CheckPhase, Phase};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, revision, none()));
+    deploying.backend.check_fails.set(true);
+    let failed: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(!failed.passed);
+    let vsdeploy_protocol::OperationDetail::Checked(check) = deploying.detail() else {
+        panic!("a completed Check has its record");
+    };
+    let names = |runs: &[vsdeploy_domain::check::CheckRun]| -> Vec<String> {
+        runs.iter().map(|run| run.name.to_string()).collect()
+    };
+    assert_eq!(names(&check.runs), ["config", "files"]);
+    let declared: Vec<String> = check.declared.iter().map(ToString::to_string).collect();
+    assert_eq!(declared, ["config", "files", "token"]);
+    assert_eq!(
+        check.runs[1].reason().as_deref(),
+        Some("files exited with 2")
+    );
+    deploying.backend.check_fails.set(false);
+    deploying.backend.check_breaks.set(true);
+    let broken = deploying.check(id, plan);
+    let OperationState::Failed { phase, .. } = broken else {
+        panic!("the backend failed: {broken:?}");
+    };
+    let Some(Phase::Check(CheckPhase::RunningCheck { index, total, name })) = phase else {
+        panic!("it failed in the second check: {phase:?}");
+    };
+    assert_eq!((index, total, name.as_str()), (2, 3, "files"));
+    let view = deploying.view();
+    let Some(vsdeploy_protocol::OperationDetail::Checking(checking)) = view.detail.as_deref()
+    else {
+        panic!("a Check without a verdict shows its runs: {view:?}");
+    };
+    assert_eq!(names(&checking.runs), ["config"]);
+    assert_eq!(
+        checking.runs[0].output, "config: the example password is refused\n",
+        "the output is cleaned"
+    );
+    assert_eq!(checking.declared.len(), 3);
+}
+
+/// The runs of a Check without a verdict stay visible after its Plan and
+/// Revision were removed; then only the checks that ran are known.
+#[test]
+fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, first, none()));
+    deploying.backend.check_breaks.set(true);
+    let broken = deploying.check(id, plan);
+    assert!(
+        matches!(broken, OperationState::Failed { .. }),
+        "{broken:?}"
+    );
+    let check = deploying.last.unwrap();
+    deploying.backend.check_breaks.set(false);
+    let second = deploying.push(id, release, None);
+    let _ = prepared(&deploying.prepare(id, second, none()));
+    let _: RemovedRevision = output(&deploying.run(
+        RevisionRemove {
+            installation: id,
+            revision: first,
+        },
+        None,
+    ));
+    let db = deploying.fixture.store.read().unwrap();
+    assert!(
+        crate::store::plans::get(&db, plan).unwrap().is_none(),
+        "the Plan went"
+    );
+    let store = deploying.fixture.store.info().id;
+    let operation = crate::store::operations::get(&db, store, check)
+        .unwrap()
+        .unwrap();
+    let view = crate::queries::operation_view(&db, store, &operation, true).unwrap();
+    let Some(vsdeploy_protocol::OperationDetail::Checking(checking)) = view.detail.as_deref()
+    else {
+        panic!("the runs stay: {view:?}");
+    };
+    let names: Vec<String> = checking
+        .runs
+        .iter()
+        .map(|run| run.name.to_string())
+        .collect();
+    assert_eq!(names, ["config"]);
+    let declared: Vec<String> = checking.declared.iter().map(ToString::to_string).collect();
+    assert_eq!(declared, ["config"], "only the checks that ran are known");
 }
 
 #[test]
@@ -839,7 +956,7 @@ fn publish_push_prepare_and_check_answer_with_their_objects() {
     assert_eq!(view.created, [LogicalName::new("data").unwrap()]);
     deploying.backend.check_fails.set(true);
     let _: CheckOutcome = output(&deploying.check(id, plan));
-    let OperationDetail::Checked(check) = deploying.detail() else {
+    let vsdeploy_protocol::OperationDetail::Checked(check) = deploying.detail() else {
         panic!("a check shows its runs");
     };
     assert!(!check.passed);
@@ -1001,6 +1118,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
             | OperationDetail::InstallationCreated(_)
             | OperationDetail::RevisionCreated(_)
             | OperationDetail::Checked(_)
+            | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
             | OperationDetail::Gone) => panic!("neither a Plan nor what runs: {other:?}"),

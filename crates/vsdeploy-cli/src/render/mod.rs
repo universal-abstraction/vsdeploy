@@ -6,6 +6,7 @@ mod details;
 pub(crate) use context::version;
 pub(crate) use details::{described, kept_because};
 pub(crate) use table::span;
+pub(crate) mod checks;
 pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
@@ -200,8 +201,11 @@ impl Render for OperationAnswer {
     fn ids(&self) -> Option<Vec<String>> {
         Some(one(&subject(&self.operation)))
     }
+    /// A Check adds a line per declared check (D40).
     fn text(&self, style: &Style<'_>) -> Result<String> {
-        Ok(operations::line(&self.operation, style))
+        let mut lines = vec![operations::line(&self.operation, style)];
+        lines.extend(operations::check_lines(&self.operation));
+        Ok(lines.join("\n"))
     }
 }
 
@@ -213,6 +217,7 @@ fn subject(view: &OperationView) -> String {
         Some(OperationDetail::Prepared(plan)) => plan.plan.to_string(),
         Some(
             OperationDetail::Checked(_)
+            | OperationDetail::Checking(_)
             | OperationDetail::Started { .. }
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)

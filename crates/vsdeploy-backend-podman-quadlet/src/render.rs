@@ -44,6 +44,10 @@ pub(crate) struct NativePlan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NativeCheck {
+    /// Its name (D40); a Plan prepared by 0.8.0 has none, and its checks
+    /// take the default names ([`NativePlan::check_names`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<vsdeploy_domain::check::CheckName>,
     pub(crate) service: LogicalName,
     /// The command as the manifest declares it, for the Check's record.
     pub(crate) command: Vec<String>,
@@ -64,6 +68,12 @@ pub(crate) struct NativeService {
 }
 
 impl NativePlan {
+    /// The names of the declared checks, in their order.
+    pub(crate) fn check_names(&self) -> Vec<vsdeploy_domain::check::CheckName> {
+        let given: Vec<_> = self.checks.iter().map(|check| check.name).collect();
+        vsdeploy_domain::check::names(&given, self.checks.iter().map(|check| &check.service))
+    }
+
     /// Decode and check the plan text of a stored Plan.
     pub(crate) fn of(plan: &Plan) -> Result<Self, BackendError> {
         let native: Self = serde_json::from_str(plan.backend().as_str()).map_err(|error| {
@@ -226,6 +236,7 @@ impl Context<'_> {
         arguments.push(image.id.to_string());
         arguments.extend(check.command().args().iter().cloned());
         Ok(NativeCheck {
+            name: Some(check.name()),
             service: name.clone(),
             command: check.command().words().to_vec(),
             arguments,

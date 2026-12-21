@@ -539,6 +539,44 @@ pub fn description(view: &OperationView, target: &Target) -> String {
     }
 }
 
+/// What a failed operation is, in one line: its description and outcome; a
+/// negative Check names the check that ended it and how (D40):
+/// `check "files" of staging on box/main failed (exited with 2)`.
+pub fn failure(view: &OperationView, target: &Target) -> String {
+    if negative_check(&view.state)
+        && let Some(run) = failed_run(view)
+    {
+        let place = match &view.installation_name {
+            Some(name) => format!(" of {name} on {target}"),
+            None => format!(" on {target}"),
+        };
+        return format!("check \"{}\"{place} failed ({})", run.name, run.ended());
+    }
+    format!(
+        "{} {}",
+        description(view, target),
+        outcome_text(&view.state)
+    )
+}
+
+/// The run that ended a Check without passing, when the view has its runs.
+pub fn failed_run(view: &OperationView) -> Option<&vsdeploy_domain::check::CheckRun> {
+    use vsdeploy_protocol::OperationDetail;
+    let runs = match view.detail.as_deref()? {
+        OperationDetail::Checked(check) => &check.runs,
+        OperationDetail::Checking(checking) => &checking.runs,
+        OperationDetail::Published(_)
+        | OperationDetail::InstallationCreated(_)
+        | OperationDetail::RevisionCreated(_)
+        | OperationDetail::Prepared(_)
+        | OperationDetail::Started { .. }
+        | OperationDetail::Stopped(_)
+        | OperationDetail::Cancelled(_)
+        | OperationDetail::Gone => return None,
+    };
+    runs.iter().find(|run| !run.passed())
+}
+
 /// A completed Check can report a failed test while the operation succeeded.
 pub fn negative_check(state: &OperationState) -> bool {
     matches!(state, OperationState::Succeeded { result: OperationResult::Check(check) } if !check.passed)

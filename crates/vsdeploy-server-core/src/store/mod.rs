@@ -211,7 +211,7 @@ impl Store {
     }
 
     /// Open an existing Store: its directory must be private, its schema the
-    /// one of this server.
+    /// one of this server, or an older one it migrates forward (D1).
     pub fn open(stores: &StoresDir, name: &StoreName) -> Result<Self, StoreError> {
         let root = stores.root(name);
         if !root.path().exists() {
@@ -219,8 +219,9 @@ impl Store {
         }
         files::check_private_dir(root.path())?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(root.database(), flags)?;
+        let mut db = Connection::open_with_flags(root.database(), flags)?;
         schema::configure(&db)?;
+        schema::migrate(&mut db)?;
         schema::check(&db)?;
         let (info, key) = load_info(&db)?;
         Ok(Self {

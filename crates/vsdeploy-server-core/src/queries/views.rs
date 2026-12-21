@@ -248,6 +248,7 @@ pub(super) fn check_view(check: &Check) -> CheckView {
         check: check.id(),
         plan: check.plan_id(),
         passed: check.passed(),
+        declared: check.result().declared().to_vec(),
         runs: check.result().runs().to_vec(),
         checked_at: check.checked_at(),
     }

@@ -224,6 +224,7 @@ mod tests {
         let completed = work.run(&command).unwrap();
         let tail = &completed.log_tail;
         assert!(tail.len() <= 64, "{tail:?}");
+        assert!(completed.log_tail_cut, "earlier lines were dropped");
         assert!(
             tail.ends_with("200\n") || tail.ends_with("example\n"),
             "{tail:?}"
@@ -233,6 +234,7 @@ mod tests {
             .args(["-c", "echo out; echo err >&2"])
             .keep_log_tail(64);
         let short = work.run(&both).unwrap();
+        assert!(!short.log_tail_cut);
         assert!(
             short.log_tail.contains("out\n") && short.log_tail.contains("err\n"),
             "{:?}",
@@ -241,6 +243,21 @@ mod tests {
         assert!(setup.log().iter().any(|line| line.ends_with("| 200")));
         let plain = work.run(&NativeCommand::new("echo").arg("x")).unwrap();
         assert!(plain.log_tail.is_empty(), "nothing is kept unless asked");
+    }
+
+    /// A check that hangs keeps what it printed until its time limit (D40).
+    #[test]
+    fn a_command_may_complete_at_its_time_limit_with_its_output() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let command = shell("echo 'waiting for the database'; sleep 30")
+            .timeout(Duration::from_millis(500))
+            .keep_log_tail(64)
+            .complete_on_timeout();
+        let completed = work.run(&command).unwrap();
+        assert!(completed.timed_out && completed.code.is_none());
+        assert_eq!(completed.log_tail, "waiting for the database\n");
+        assert!(completed.elapsed < Duration::from_secs(15));
     }
 
     #[test]

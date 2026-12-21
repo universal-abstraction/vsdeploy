@@ -46,7 +46,7 @@ check is a function of that file and a row here.
 
 | ID | Check | Expected |
 | --- | --- | --- |
-| F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 12, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
+| F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 13, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
 | F2 | Result lines: publish, `installation create`, `config push`, `prepare`, `check`, `promote`, `stop`, `start`, `restart`, `deploy` (step lines on stderr, the result on stdout), a removal, `--no-wait`; a `deploy` between the second publish and its push | one line each as in the [CLI contract](contracts/cli-output.md#forms-by-group); Revisions as `#N`; `--no-wait` prints 8 hex digits and a hint with the whole ID; the deploy before the push exits 1 with `unpushed_changes` naming `the Release` (the publish moved the copy of the context's Installation, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) |
 | F3 | IDs: the 8 digits `text` shows typed back to `release show`, `revision show`, `deploy --revision … --allow-downgrade`, `operation show`, `operation log` | each resolves to the shown object |
 | F4 | Lists: `release ls` (an Installation using a Release only through a Revision is marked `(revision)`), `revision ls` (`#`, CHANGES `first`/`changed …`, STATUS), `operation ls` | as in the contract; `release ls --after N` and `revision ls --after N` page |
@@ -63,6 +63,7 @@ check is a function of that file and a row here.
 | F15 | An optional config (`required = false`, in `configs` and `env_file`) on a copy of the single template: an Installation whose copy leaves it out is pushed and deployed; then the file is pushed and deployed | the first deploy succeeds and the container has neither the file nor its variable; after the push the deploy replaces the service, which has both |
 | F16 | `vsd logs -i NAME --follow` started, then a request with a unique path to the Installation's port in the guest, then SIGINT | the request's line (the single template logs every request) is printed while it follows |
 | F17 | `vsd doctor` on the suite's Target, as text and JSON; `vsd doctor -t vm-sudo/absent` | every fact (`server`, `linger`, `user manager`, `podman`, `journal`, `store`, `free space`) `ok`; for the absent Store exit 1, `problem  store  Store absent does not exist`, `Error [host_problems]` on standard error |
+| F18 | Named checks: a copy of the single template with three `[[checks]]` (`config` passes, `files` prints a colored line and exits 2, `token`), published and deployed without a terminal; `operation show` of the Check as JSON | the deploy exits 3; under `· check    runs 3 checks` come `├ ✓ config`, `├ ✗ files  exited with 2` and `└ ○ token  not run`, then `✗ check    files failed · 2 of 3 ran`; the error names `check "files"` and is followed by the output without escape sequences; JSON has `declared` with the three names and two runs |
 
 ## Which stages a change needs
 
@@ -91,7 +92,7 @@ if review or the final version changes it. Use fresh guest credentials and the
 runner's machine-ID and hostname checks for every lifecycle test.
 [Build and VM commands](development.md)
 
-1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F17). Inspect the
+1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F18). Inspect the
    reports for all five templates, update and rollback, refusal of a bad
    Check, volume ownership, interrupted publishes, Store restore, live logs
    and doctor. Also run `make advisories` with the current advisory database.

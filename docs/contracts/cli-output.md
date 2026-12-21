@@ -206,11 +206,13 @@ which also works outside the Project.
 ```text
 $ vsd deploy -i staging
 deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
-  ✓ prepare  replaces api, keeps db  3.0s
-  ✓ check    2 checks passed  5.0s
+  ✓ prepare  replaces api, keeps db           3.0s
+  ✓ check    2 checks passed                  5.0s
+             ├ ✓ migrate                      3.1s
+             └ ✓ worker                       1.9s
 Promote of Revision #3: replaces api (image), keeps db
 Continue? [y/N] y
-  ✓ promote  replaced api, kept db  12.0s
+  ✓ promote  replaced api, kept db           12.0s
 staging runs Revision #3 · Release 5 (1.0.1)
 ```
 
@@ -221,23 +223,120 @@ the Promote does to each service and why ([decision 37](../decisions.md#d37-a-de
 ```text
 $ vsd rollback -i staging --yes
 rollback of staging on box/main (context) · to Revision #2 · Release 4 (1.0.0)
-  ✓ revision copy  Revision #4, a copy of #2  0.1s
-  ✓ prepare        replaces api, keeps db  3.0s
-  ✓ check          2 checks passed  5.0s
-  ✓ promote        replaced api, kept db  12.0s
+  ✓ revision copy  Revision #4, a copy of #2        0.1s
+  ✓ prepare        replaces api, keeps db           3.0s
+  ✓ check          2 checks passed                  5.0s
+                   ├ ✓ migrate                      3.1s
+                   └ ✓ worker                       1.9s
+  ✓ promote        replaced api, kept db           12.0s
 staging runs Revision #4 · Release 4 (1.0.0)
 ```
 
-A check that does not pass (exit 3). A Check stops at the first check that
-does not pass, so the count is of the checks that ran:
+Durations end in one column, for the step lines and the lines under them.
+
+### The Check step
+
+The Check step shows every check the Release declares, by its name
+([manifest](project.md#manifest-schema-4)) and in the order the checks run,
+on lines that hang under the step's text. A check that passed is one short
+line; one that did not pass says how it ended; the checks after it, which a
+Check does not run, are listed as `not run`. A Release without checks passes
+the step and says so:
 
 ```text
-  ✓ prepare  replaces api, keeps db  3.0s
-  ✗ check    2 checks ran · the check of api exited with 1  4.0s
-Error [check_failed]: deploy stopped: check of staging on box/main reported a failed check
-  reason     2 checks ran · the check of api exited with 1
-  operation  …
+  ✓ check    no checks declared · passed
 ```
+
+On a terminal, after two seconds the step shows which check runs and for how
+long, and redraws as each check ends:
+
+```text
+  ⠙ check    3/3 token
+             ├ ✓ config                       0.9s
+             ├ ✓ files                        0.7s
+             └ ⠙ token                          1s
+```
+
+When the Check ends, the step line says how, and the lines stay:
+
+```text
+  ✓ prepare  keeps app                        0.0s
+  ✓ check    3 checks passed                  2.7s
+             ├ ✓ config                       0.9s
+             ├ ✓ files                        0.7s
+             └ ✓ token                        1.3s
+  ✓ promote  kept app                         0.0s
+```
+
+A check that does not pass (exit 3). The error names the check, and what
+the failed check printed follows it once, cleaned (below): its newest 20
+lines, with `… 14 earlier lines: vsd operation log ID` above them when
+there were more. A check that ran out of time keeps what it printed until
+then; one ended by a signal says `ended by a signal (a memory limit?)`:
+
+```text
+  ✓ prepare  keeps app                        0.0s
+  ✗ check    files failed · 2 of 3 ran        1.5s
+             ├ ✓ config                       0.9s
+             ├ ✗ files  exited with 2         0.7s
+             └ ○ token  not run
+Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+  credential-master: the file is missing or empty.
+  It encrypts the groups' model keys. Create it with:
+    openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master
+  then run: vsd config push && vsd deploy
+  operation  dc42f6d6-4101-454d-babc-950bede3ec99 (accepted 2026-12-20T20:29:04.221Z, took 1s)
+  log        vsd operation log dc42f6d6-4101-454d-babc-950bede3ec99
+```
+
+Other endings read `✗ token  timed out after 60s` and `✗ token  ended by a
+signal (a memory limit?)`. What checks that passed printed is shown only with
+`--verbose` (`deploy`, `rollback`, `check`), after the step, as `output of
+config:` and its lines.
+
+Without a terminal nothing is redrawn and every line is printed once, when it
+is known: the step's first line says how many checks run, each check's line
+follows when the check ends, and the step line comes last:
+
+```text
+  ✓ prepare  keeps app                        0.0s
+  · check    runs 3 checks
+             ├ ✓ config                       0.9s
+             ├ ✗ files  exited with 2         0.7s
+             └ ○ token  not run
+  ✗ check    files failed · 2 of 3 ran        1.5s
+Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+  credential-master: the file is missing or empty.
+  …
+```
+
+A standalone `vsd check` prints its result line on standard output and a
+line per check under it, two spaces in and without the tree guide; a
+Check that did not pass lists them under its error instead. `vsd operation
+show` of a Check lists them under `Checks`, the same way:
+
+```text
+$ vsd check
+Check of Plan 26525311 passed · 1 check
+  ✓ app                            2.8s
+```
+
+The lines come from
+the runs the server records as each check ends ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)),
+so a Check that failed, was interrupted or still runs shows the checks that
+ended, also after its Plan was removed (then only the checks that ran are
+known). In JSON, `detail.Checked` (or `detail.Checking` before the Check
+succeeded) carries `declared`, the names of every check, and `runs`: per
+check that ran its `name`, `service`, `command`, `outcome`, `duration_ms`,
+`output` and `output_cut`.
+
+**Cleaned output.** A check's output is the application's text, so it is
+cleaned before it is stored: terminal control sequences (colors, cursor
+movement, titles) and every other control character except newline and tab
+are dropped, and bytes that are not UTF-8 are replaced with `�`. Only the newest
+4 KiB are kept (`output_cut` says when more was printed); the whole output is
+in the operation log. Text and JSON carry the cleaned text. It is printed on
+standard error, with the error, never on standard output.
 
 A standalone operation prints a single result on stdout, for example
 `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password`:
@@ -249,7 +348,7 @@ A standalone operation prints a single result on stdout, for example
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db` |
-| check | `Check of Plan 1a2b3c4d passed · 2 checks`; not passed: `Check of Plan 1a2b3c4d failed · 2 checks ran · the check of api exited with 1` |
+| check | `Check of Plan 1a2b3c4d passed · 2 checks`; no checks: `Check of Plan 1a2b3c4d passed · no checks declared`; not passed: `Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4 checks ran` |
 | promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db` |
 | stop | `staging stopped` |
 | removals | `Release 4 (1.0.0) removed · 2 images freed`, `Revision 77d0e1f2 of staging removed · Release 4 (1.0.0)`, `Installation staging removed · 3 Revisions, 1 volume` |

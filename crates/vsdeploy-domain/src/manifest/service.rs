@@ -1,6 +1,7 @@
 //! Services of manifest schema 4 (D20, docs/contracts/project.md): how each
 //! process runs, as typed fields the backend turns into its native files.
 use super::{CpuLimit, ManifestError, MemoryLimit, document, invalid, value};
+use crate::check::{CheckName, DECLARED_CHECK_NAME_MAX};
 use crate::value::{
     Argv, ConfigName, ContainerUser, EnvName, LogicalName, MountPath, parse_duration,
 };
@@ -210,11 +211,16 @@ impl Service {
 /// A configuration check run before Promote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckSpec {
+    name: CheckName,
     service: LogicalName,
     command: Argv,
     timeout: Duration,
 }
 impl CheckSpec {
+    /// Its name in the manifest, or the default after its service (D40).
+    pub fn name(&self) -> CheckName {
+        self.name
+    }
     /// The service whose user, environment and configs the check runs with.
     pub fn service(&self) -> &LogicalName {
         &self.service
@@ -478,10 +484,63 @@ fn unique_mounts(field: &str, service: &Service) -> Result<(), ManifestError> {
     Ok(())
 }
 
-pub(super) fn check(index: usize, raw: document::Check) -> Result<CheckSpec, ManifestError> {
+/// The checks in their order, each with its name (D40): the one the
+/// manifest gives, 1 to 32 lowercase letters, digits and `-`, or the default
+/// after its service; unique within the manifest.
+pub(super) fn checks(raw: Vec<document::Check>) -> Result<Vec<CheckSpec>, ManifestError> {
+    let mut checks = Vec::with_capacity(raw.len());
+    let mut given = Vec::with_capacity(raw.len());
+    for (index, raw) in raw.into_iter().enumerate() {
+        let field = format!("checks[{index}].name");
+        let name = raw
+            .name
+            .as_deref()
+            .map(|text| declared_name(&field, text))
+            .transpose()?;
+        given.push(name);
+        checks.push(check(index, raw)?);
+    }
+    for (index, name) in given.iter().enumerate() {
+        let Some(name) = name else {
+            continue;
+        };
+        if let Some(earlier) = given[..index]
+            .iter()
+            .position(|other| other == &Some(*name))
+        {
+            return Err(invalid(
+                format!("checks[{index}].name"),
+                format!(
+                    "the check name {name} is also the name of checks[{earlier}]; give one of them another name"
+                ),
+            ));
+        }
+    }
+    let named = crate::check::names(
+        &given,
+        checks.iter().map(|check: &CheckSpec| &check.service),
+    );
+    for (check, name) in checks.iter_mut().zip(named) {
+        check.name = name;
+    }
+    Ok(checks)
+}
+
+fn declared_name(field: &str, text: &str) -> Result<CheckName, ManifestError> {
+    let rule =
+        "expected 1 to 32 lowercase letters, digits and '-', starting with a letter or digit";
+    if text.len() > DECLARED_CHECK_NAME_MAX {
+        return Err(invalid(field, rule));
+    }
+    CheckName::new(text).map_err(|_| invalid(field, rule))
+}
+
+fn check(index: usize, raw: document::Check) -> Result<CheckSpec, ManifestError> {
     let field = format!("checks[{index}]");
+    let service = value(format!("{field}.service"), LogicalName::new(raw.service))?;
     Ok(CheckSpec {
-        service: value(format!("{field}.service"), LogicalName::new(raw.service))?,
+        name: CheckName::default_for(&service, 1),
+        service,
         command: value(format!("{field}.command"), Argv::new(raw.command))?,
         timeout: duration(
             &format!("{field}.timeout"),

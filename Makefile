@@ -80,7 +80,7 @@ vm-test: vm-binaries
 vm-examples: vm-binaries
 	uv run --offline python scripts/local_vm.py --disposable --suite examples --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
 
-# The feature checks F1-F17 of docs/native-testing.md on a new clone of the
+# The feature checks F1-F18 of docs/native-testing.md on a new clone of the
 # frozen base.
 vm-features: vm-binaries
 	uv run --offline python scripts/local_vm.py --disposable --suite features --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"

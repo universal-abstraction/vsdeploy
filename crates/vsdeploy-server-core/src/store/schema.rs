@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(super) const SCHEMA: i64 = 11;
+pub(super) const SCHEMA: i64 = 12;
+
+/// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
+pub(super) const OLDEST: i64 = 11;
 
 /// How long a writer waits for another process's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,6 +201,21 @@ CREATE TABLE changes (
 CREATE INDEX changes_project ON changes(project_id, cursor);
 ";
 
+/// The runs of a Check operation while it runs (D40): one row per check
+/// that ended, written when it ends; the Check's record replaces them.
+/// Schema 12; also the migration from 11.
+const CHECK_RUNS: &str = "
+CREATE TABLE check_runs (
+  operation_id TEXT NOT NULL REFERENCES operations(id),
+  position INTEGER NOT NULL CHECK (position >= 1),
+  run TEXT NOT NULL,
+  PRIMARY KEY (operation_id, position)
+) STRICT;
+";
+
+/// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
+const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS)];
+
 /// Settings of every connection; WAL itself is persistent and set at creation.
 pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {
     db.busy_timeout(BUSY_TIMEOUT)?;
@@ -218,7 +236,30 @@ pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
     }
     let tx = db.transaction()?;
     tx.execute_batch(TABLES)?;
+    tx.execute_batch(CHECK_RUNS)?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Move a Store of an older schema forward to [`SCHEMA`] (D1), in one write
+/// transaction; a Store of this schema is left alone, one of another is
+/// refused by [`check`].
+pub(super) fn migrate(db: &mut Connection) -> Result<(), StoreError> {
+    let version = |db: &Connection| -> Result<i64, StoreError> {
+        Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    };
+    if !(OLDEST..SCHEMA).contains(&version(db)?) {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Another process may have migrated it meanwhile.
+    let mut found = version(&tx)?;
+    while let Some((_, step)) = MIGRATIONS.iter().find(|(from, _)| *from == found) {
+        tx.execute_batch(step)?;
+        found += 1;
+        tx.pragma_update(None, "user_version", found)?;
+    }
     tx.commit()?;
     Ok(())
 }

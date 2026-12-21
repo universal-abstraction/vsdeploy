@@ -431,7 +431,7 @@ mod tests {
         assert!(stdout.contains("config push"), "{stdout}");
         assert!(!stdout.contains("revision copy"), "{stdout}");
         let (stdout, _) = bench.ok(&["release", "list", "--json"]);
-        assert!(stdout.contains("\"schema\": 12"), "{stdout}");
+        assert!(stdout.contains("\"schema\": 13"), "{stdout}");
         assert!(stdout.contains("\"target\": \"box/main\""), "{stdout}");
         let (stdout, _) = bench.ok(&["installation", "create", "api", "-q"]);
         assert_eq!(stdout.trim().len(), 36, "an ID: {stdout}");
@@ -500,7 +500,7 @@ mod tests {
     fn recorded_check(stdout: &str) -> (Option<bool>, Option<String>) {
         use vsdeploy_domain::operation::{OperationResult, OperationState};
         let document: Document = serde_json::from_str(stdout).unwrap();
-        assert_eq!(document.schema, 12, "{stdout}");
+        assert_eq!(document.schema, 13, "{stdout}");
         let code = document.error.as_ref().map(|error| error.code.clone());
         let view = match (document.result, document.error) {
             (Some(answered), None) => answered.operation,
@@ -545,18 +545,37 @@ mod tests {
         let (code, stdout, stderr) = outcome(bench, &["check"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         assert!(stdout.starts_with("Check of Plan "), "{stdout}");
-        assert!(stdout.ends_with(" passed · 2 checks\n"), "{stdout}");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(lines[0].ends_with(" passed · 2 checks"), "{stdout}");
+        assert_eq!(
+            lines[1..],
+            [
+                "  ✓ app                            0.1s",
+                "  ✓ app-2                          0.1s"
+            ],
+            "a line per check: {stdout}"
+        );
         let passed = newest_operation(bench);
         let (stdout, _) = bench.ok(&["operation", "show", &passed]);
         assert!(stdout.contains("  state      succeeded\n"), "{stdout}");
         assert!(stdout.contains(" passed · 2 checks\n"), "{stdout}");
+        assert!(stdout.contains("\n\nChecks\n  ✓ app  "), "{stdout}");
         let (code, _, stderr) = outcome(bench, &["operation", "show", &passed, "--wait"]);
         assert_eq!(code, Some(0), "{stderr}");
 
         support::deploy_with(home, support::CheckMode::None);
         let (code, stdout, stderr) = outcome(bench, &["check"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-        assert!(stdout.ends_with(" passed · 0 checks\n"), "{stdout}");
+        assert!(
+            stdout.ends_with(" passed · no checks declared\n"),
+            "{stdout}"
+        );
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert!(
+            stderr.contains("  ✓ check    no checks declared · passed\n"),
+            "{stderr}"
+        );
 
         support::deploy_with(home, support::CheckMode::Pass);
         let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
@@ -580,10 +599,18 @@ mod tests {
         let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
         assert_eq!(stdout, "", "{stderr}");
-        let ran = "2 checks ran · the check of app exited with 1";
+        let ran = "app-2 failed · 2 of 3 ran";
         assert!(
             stderr.contains(&format!("  ✗ check    {ran}  ")),
             "{stderr}"
+        );
+        assert!(
+            stderr.contains(
+                "             ├ ✓ app                          0.1s\n\
+                 \x20            ├ ✗ app-2  exited with 1         0.1s\n\
+                 \x20            └ ○ token  not run\n"
+            ),
+            "a line per check under the step: {stderr}"
         );
         assert!(
             !stderr.contains("promote"),
@@ -591,14 +618,13 @@ mod tests {
         );
         assert!(
             stderr.contains(
-                "Error [check_failed]: deploy stopped: check of web on box/main reported a failed check\n"
+                "Error [check_failed]: deploy stopped: check \"app-2\" of web on box/main failed (exited with 1)\n\
+                 \x20 the example token is refused\n\
+                 \x20 operation  "
             ),
-            "{stderr}"
+            "the output of the failed check follows the error: {stderr}"
         );
-        assert!(
-            stderr.contains(&format!("  reason     {ran}\n")),
-            "{stderr}"
-        );
+        assert!(!stderr.contains("  reason  "), "{stderr}");
         let failed = newest_operation(bench);
         // The Promote was never submitted: Revision #1 still runs.
         let (list, _) = bench.ok(&["operation", "list"]);
@@ -629,7 +655,7 @@ mod tests {
             let (stdout, _) = bench.ok(&[&["operation", "show", failed][..], format].concat());
             assert!(stdout.contains("  state      check failed\n"), "{stdout}");
             assert!(
-                stdout.contains(" failed · 2 checks ran · the check of app exited with 1\n"),
+                stdout.contains(" failed · app-2 exited with 1 · 2 of 3 checks ran\n"),
                 "{stdout}"
             );
             assert!(!stdout.contains("passed"), "{stdout}");
@@ -844,5 +870,162 @@ mod tests {
         assert!(!read(&stdout), "pushed: {stdout}");
         let (stdout, _) = bench.ok_with(&["config", "edit", "-o", "json"], &editor);
         assert!(read(&stdout), "edited only: {stdout}");
+    }
+
+    /// The checks of the Project of [`checks_run_one_by_one_in_a_deploy`]:
+    /// `config` and `token` pass after a moment; `files` fails as for a
+    /// missing private file when the flag file `broken` exists. Each runs
+    /// as a command on this host. A TOML literal string keeps the script as
+    /// written.
+    fn three_checks(flags: &Path) -> String {
+        let broken = flags.join("broken");
+        let check = |name: &str, script: &str| {
+            format!(
+                "\n[[checks]]\nname = \"{name}\"\nservice = \"app\"\ncommand = [\"sh\", \"-c\", '''{script}''']\n"
+            )
+        };
+        let files = format!(
+            "sleep 0.6; if [ -e \"{}\" ]; then \
+             printf '\\033[1mcredential-master\\033[0m: the file is missing or empty.\\n'; \
+             echo \"It encrypts the groups' model keys. Create it with:\"; \
+             echo \"  openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master\"; \
+             echo 'then run: vsd config push && vsd deploy'; exit 2; fi",
+            broken.display()
+        );
+        [
+            check("config", "sleep 0.8; echo 'config: 14 keys, schema 3'"),
+            check("files", &files),
+            check("token", "sleep 1.2; echo 'token: format ok'"),
+        ]
+        .concat()
+    }
+
+    /// A deploy whose checks run on the server one by one (D40), with the
+    /// server core's own process runner and clock: each check gets its
+    /// line under the Check step, and a failed one its output after the
+    /// error; a Release without checks says so. `VSD_CAPTURE_DIR` keeps
+    /// what the terminal showed, plain and on a terminal.
+    #[test]
+    fn checks_run_one_by_one_in_a_deploy() {
+        let bench = scaffolded();
+        let flags = bench.root().join("flags");
+        std::fs::create_dir_all(&flags).unwrap();
+        let manifest_path = bench.app().join("deploy/project.toml");
+        let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+        let (declared, _) = manifest.split_once("\n[[checks]]").unwrap();
+        let declared = declared.to_owned();
+        let with_checks = format!("{declared}{}", three_checks(&flags));
+        std::fs::write(&manifest_path, with_checks).unwrap();
+        first_revision(&bench);
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Run);
+        let capture = std::env::var_os("VSD_CAPTURE_DIR").map(PathBuf::from);
+        let keep = |name: &str, text: &str| {
+            if let Some(dir) = &capture {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(dir.join(name), text).unwrap();
+            }
+        };
+        three_pass(&bench, capture.is_some(), &keep);
+        std::fs::write(flags.join("broken"), "").unwrap();
+        one_fails(&bench, capture.is_some(), &keep);
+
+        // No checks: the stage passes and says so.
+        std::fs::remove_file(flags.join("broken")).unwrap();
+        std::fs::write(&manifest_path, &declared).unwrap();
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["config", "push", "--allow-stale"]);
+        let (code, stdout, stderr) = outcome(&bench, &["deploy", "--yes"]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        keep(
+            "none-plain.txt",
+            &format!("$ vsd deploy --yes\n{stderr}{stdout}"),
+        );
+        assert!(
+            stderr.contains("  ✓ check    no checks declared · passed\n"),
+            "{stderr}"
+        );
+    }
+
+    /// Pass, pass, pass: a line per check, no output unless `--verbose`.
+    fn three_pass(bench: &Bench, terminal: bool, keep: &dyn Fn(&str, &str)) {
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        keep(
+            "passed-plain.txt",
+            &format!("$ vsd deploy --yes\n{stderr}{stdout}"),
+        );
+        // Plain output: each check once as it is known, then the step.
+        let lines: Vec<&str> = stderr.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| *line == "  · check    runs 3 checks")
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let names = ["├ ✓ config ", "├ ✓ files ", "└ ✓ token "];
+        assert!(lines.len() >= at + 5, "{stderr}");
+        for (line, name) in lines[at + 1..at + 4].iter().zip(names) {
+            assert!(
+                line.starts_with(&format!("             {name}")),
+                "{stderr}"
+            );
+        }
+        assert!(
+            lines[at + 4].starts_with("  ✓ check    3 checks passed "),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("14 keys"),
+            "passed output only with --verbose"
+        );
+        let (_, _, verbose) = outcome(bench, &["deploy", "--yes", "--verbose"]);
+        assert!(
+            verbose.contains("  output of config:\n    config: 14 keys, schema 3\n"),
+            "{verbose}"
+        );
+        if terminal {
+            let (_, screen) = on_terminal(bench, &["deploy", "--yes"], "");
+            keep("passed-terminal.typescript", &screen);
+        }
+    }
+
+    /// Pass, fail: the third does not run; the output follows the error.
+    fn one_fails(bench: &Bench, terminal: bool, keep: &dyn Fn(&str, &str)) {
+        bench.ok(&["revision", "copy", "1", "--yes"]);
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+        keep(
+            "failed-plain.txt",
+            &format!("$ vsd deploy --yes\n{stderr}{stdout}"),
+        );
+        for line in [
+            "  ✗ check    files failed · 2 of 3 ran ",
+            "             ├ ✗ files  exited with 2 ",
+            "             └ ○ token  not run\n",
+            "Error [check_failed]: deploy stopped: check \"files\" of web on box/main failed (exited with 2)\n\
+             \x20 credential-master: the file is missing or empty.\n",
+        ] {
+            assert!(stderr.contains(line), "{line:?} in {stderr}");
+        }
+        let (code, stdout, stderr) = outcome(bench, &["check"]);
+        assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+        keep(
+            "failed-check-plain.txt",
+            &format!("$ vsd check\n{stderr}{stdout}"),
+        );
+        assert!(
+            stderr.contains("  ✗ files  exited with 2 "),
+            "a standalone check lists its checks in the error: {stderr}"
+        );
+        if terminal {
+            let (_, screen) = on_terminal(bench, &["deploy", "--yes"], "");
+            keep("failed-terminal.typescript", &screen);
+            let failed = newest_operation(bench);
+            let (stdout, _) = bench.ok(&["operation", "show", &failed]);
+            keep(
+                "failed-operation-show.txt",
+                &format!("$ vsd operation show {failed}\n{stdout}"),
+            );
+            let (_, stdout, _) = outcome(bench, &["check", "-o", "json"]);
+            keep("failed-check.json", &stdout);
+        }
     }
 }

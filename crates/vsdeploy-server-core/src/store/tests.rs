@@ -80,13 +80,78 @@ fn open_refuses_a_store_directory_others_can_read() {
 #[test]
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
-    fixture
-        .store
-        .db
-        .pragma_update(None, "user_version", 10)
+    for (found, after) in [
+        (10, "Store schema 10, this server needs 12"),
+        (13, "Store schema 13, this server needs 12"),
+    ] {
+        fixture
+            .store
+            .db
+            .pragma_update(None, "user_version", found)
+            .unwrap();
+        let error = Store::open(&fixture.stores(), &name()).err().unwrap();
+        assert_eq!(error.to_string(), after);
+    }
+}
+
+/// The Store 0.8.0 wrote (schema 11, the compatibility fixture) opens
+/// migrated to schema 12 (D1): it gains the table of check runs and its
+/// negative Check reads with the default name of its check (D40).
+#[test]
+fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
+    let home = tempfile::tempdir().unwrap();
+    let stores = StoresDir::of_home(home.path());
+    let root = stores.root(&name()).path().to_path_buf();
+    std::fs::create_dir_all(stores.path()).unwrap();
+    files::create_private_dir(&root).unwrap();
+    let archive = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/compatibility/0.8.0/guest/compatibility-store.tar"
+    );
+    let mut tar = tar::Archive::new(std::fs::File::open(archive).unwrap());
+    for entry in tar.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        if entry.path().unwrap().to_str() == Some("store.sqlite3") {
+            entry.unpack(root.join("store.sqlite3")).unwrap();
+        }
+    }
+    let old = rusqlite::Connection::open(root.join("store.sqlite3")).unwrap();
+    let version: i64 = old
+        .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    let error = Store::open(&fixture.stores(), &name()).err().unwrap();
-    assert_eq!(error.to_string(), "Store schema 10, this server needs 11");
+    assert_eq!(version, 11);
+    drop(old);
+    let store = Store::open(&stores, &name()).unwrap();
+    let version: i64 = store
+        .db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 12);
+    let results: Vec<String> = store
+        .db
+        .prepare("SELECT result FROM checks")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let results: Vec<vsdeploy_domain::check::CheckResult> = results
+        .iter()
+        .map(|result| serde_json::from_str(result).unwrap())
+        .collect();
+    let failed: Vec<_> = results.iter().filter(|result| !result.passed()).collect();
+    assert_eq!(failed.len(), 1, "the fixture has one negative Check");
+    assert_eq!(failed[0].reason().unwrap().as_str(), "app exited with 1");
+    assert!(
+        results
+            .iter()
+            .all(|result| result.declared().len() == result.runs().len())
+    );
+    let runs: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM check_runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 0);
 }
 
 #[test]

@@ -778,13 +778,16 @@ fn a_check_receipt_follows_its_recorded_outcome() {
     };
     let check = CheckId::from_operation(fixed_id::<OperationId>(1));
     let run = |outcome| CheckRun {
+        name: vsdeploy_domain::check::CheckName::new("api").unwrap(),
         service: LogicalName::new("api").unwrap(),
         command: vec!["check".to_owned()],
         outcome,
         duration_ms: 5,
         output: String::new(),
+        output_cut: false,
     };
     let view = |passed: bool, runs: Vec<CheckRun>| {
+        let declared = runs.iter().map(|run| run.name).collect();
         let mut view = succeeded(
             OperationKind::Check,
             OperationResult::Check(CheckOutcome { check, passed }),
@@ -794,6 +797,7 @@ fn a_check_receipt_follows_its_recorded_outcome() {
                 check,
                 plan: fixed_id::<PlanId>(8),
                 passed,
+                declared,
                 runs,
                 checked_at: Timestamp::from_unix_millis(1),
             },
@@ -805,7 +809,7 @@ fn a_check_receipt_follows_its_recorded_outcome() {
     let passed = view(true, vec![run(CheckRunOutcome::Passed)]);
     assert!(operations::line(&passed, &style).ends_with(" passed · 1 check"));
     let none = view(true, Vec::new());
-    assert!(operations::line(&none, &style).ends_with(" passed · 0 checks"));
+    assert!(operations::line(&none, &style).ends_with(" passed · no checks declared"));
     assert_eq!(operations::failed_check(&none), None);
 
     let failed = view(
@@ -814,7 +818,7 @@ fn a_check_receipt_follows_its_recorded_outcome() {
     );
     let line = operations::line(&failed, &style);
     assert!(
-        line.ends_with(" failed · 2 checks ran · the check of api timed out"),
+        line.ends_with(" failed · api timed out after 1s · 2 of 2 checks ran"),
         "{line}"
     );
     let shown = answer(failed.clone());

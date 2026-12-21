@@ -181,9 +181,22 @@ impl Work for ProcessWork<'_> {
         let mut running = self.spawn(command)?;
         let stop = self.supervise(&mut running, command.time_limit());
         let truncated = running.dropped();
-        let (code, output, log_tail) = running.finish(&mut self.log);
+        let (code, output, log_tail, log_tail_cut) = running.finish(&mut self.log);
         let elapsed = started.elapsed();
         let seconds = elapsed.as_secs_f64();
+        if stop == Some(Stop::TimedOut) && command.completes_on_timeout() {
+            self.log
+                .line(&format!("stopped at its time limit after {seconds:.1} s"));
+            return Ok(Completed {
+                code: None,
+                output,
+                truncated,
+                log_tail,
+                log_tail_cut,
+                timed_out: true,
+                elapsed,
+            });
+        }
         if let Some(stop) = stop {
             return Err(stop.error());
         }
@@ -196,6 +209,8 @@ impl Work for ProcessWork<'_> {
             output,
             truncated,
             log_tail,
+            log_tail_cut,
+            timed_out: false,
             elapsed,
         })
     }

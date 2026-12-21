@@ -558,6 +558,94 @@ fn checks_name_a_declared_service() {
     assert_eq!(field_of(check("db")), "checks[0].service");
 }
 
+/// The base manifest with a second service and these checks, each with its
+/// name if given and its service.
+fn with_checks(entries: &[(Option<&str>, &str)]) -> Result<ProjectManifest, ManifestError> {
+    let mut text = BASE.replace(
+        "[resources.data]",
+        "[services.worker]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n\
+         [services.app-2]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n[resources.data]",
+    );
+    for (name, service) in entries {
+        text.push_str("\n[[checks]]\n");
+        if let Some(name) = name {
+            text.push_str("name = \"");
+            text.push_str(name);
+            text.push_str("\"\n");
+        }
+        text.push_str("service = \"");
+        text.push_str(service);
+        text.push_str("\"\ncommand = [\"check\"]\n");
+    }
+    parse(&text)
+}
+
+fn check_names(result: Result<ProjectManifest, ManifestError>) -> Vec<String> {
+    result
+        .unwrap()
+        .sections()
+        .checks()
+        .iter()
+        .map(|check| check.name().to_string())
+        .collect()
+}
+
+/// A check's name (D40): the one given, or its service's, numbered among
+/// that service's checks.
+#[test]
+fn checks_have_names_given_or_after_their_service() {
+    assert_eq!(
+        check_names(with_checks(&[
+            (None, "app"),
+            (Some("files"), "app"),
+            (None, "worker"),
+            (None, "app"),
+            (Some("2fa-token"), "worker"),
+        ])),
+        ["app", "files", "worker", "app-3", "2fa-token"]
+    );
+    assert_eq!(check_names(with_checks(&[])), Vec::<String>::new());
+    let longest = "a".repeat(32);
+    assert_eq!(
+        check_names(with_checks(&[(Some(&longest), "app")])),
+        [longest]
+    );
+}
+
+/// A given name is 1 to 32 lowercase letters, digits and `-`, and unique
+/// within the manifest; a refusal names the field of the name a person
+/// wrote.
+#[test]
+fn check_names_out_of_rule_or_taken_twice_are_refused() {
+    for bad in [
+        "",
+        "Files",
+        "bot_token",
+        "-files",
+        "bot token",
+        &"a".repeat(33),
+    ] {
+        let refused = with_checks(&[(None, "app"), (Some(bad), "app")]);
+        assert_eq!(field_of(refused), "checks[1].name", "{bad:?}");
+    }
+    let twice = with_checks(&[(Some("files"), "app"), (Some("files"), "worker")]);
+    assert_eq!(field_of(twice), "checks[1].name");
+    // A given name is never refused for being another check's default:
+    // that check takes the next free name of its service.
+    let given = with_checks(&[(None, "app"), (None, "app"), (Some("app-2"), "worker")]);
+    assert_eq!(check_names(given), ["app", "app-3", "app-2"]);
+    let first = with_checks(&[(Some("app"), "worker"), (None, "app")]);
+    assert_eq!(check_names(first), ["app", "app-2"]);
+}
+
+/// A manifest of 0.8.0 whose plain defaults would collide stays valid:
+/// unnamed checks of `app`, `app` and `app-2` get one name each.
+#[test]
+fn unnamed_checks_whose_defaults_would_collide_get_one_name_each() {
+    let manifest = with_checks(&[(None, "app"), (None, "app"), (None, "app-2")]);
+    assert_eq!(check_names(manifest), ["app", "app-2", "app-2-2"]);
+}
+
 #[test]
 fn optional_configs_and_secret_hints_are_kept() {
     let extra = "\n[configs.\"optional.env\"]\nexample = \"config/optional.env.example\"\nrequired = false\nsecret = true\n";

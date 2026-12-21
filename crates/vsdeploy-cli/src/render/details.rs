@@ -764,7 +764,14 @@ pub(super) fn operation(
         "log",
         format!("vsd operation log {}", style.id(view.operation)),
     ));
-    fields(header, &rows)
+    // A Check lists its checks as the command did (D40).
+    let checks = super::operations::check_lines(view);
+    let checks = if checks.is_empty() {
+        String::new()
+    } else {
+        format!("Checks\n{}", checks.join("\n"))
+    };
+    sections(vec![fields(header, &rows), checks])
 }
 
 /// "4 (1.0.0)" of a Release, "#3" of a Revision: the number a person knows.

@@ -6,11 +6,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use vsdeploy_domain::{
     LogicalName, PlanId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, Timestamp,
-    Version, check::CheckRun, effect::Effects, id::CheckId, plan::PublishedPort,
+    Version,
+    check::{CheckName, CheckRun},
+    effect::Effects,
+    id::CheckId,
+    plan::PublishedPort,
 };
 
 /// The detail of a succeeded operation, by what its result names. Removals
-/// carry what they removed in their result and have none.
+/// carry what they removed in their result and have none. A Check that has
+/// not succeeded, running or not, has the runs it recorded so far
+/// ([`OperationDetail::Checking`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OperationDetail {
     /// The published Release; each artifact's `made_by` tells whether this
@@ -22,6 +28,9 @@ pub enum OperationDetail {
     RevisionCreated(RevisionEntry),
     Prepared(PlanView),
     Checked(CheckView),
+    /// A Check operation that has no verdict (yet): the checks the Release
+    /// declares and those that ended (D40).
+    Checking(CheckRunsView),
     /// What runs after a Promote, start or restart, and what it did to each
     /// service and why (D37): the effects the Promote recorded, or what the
     /// command asked of every service.
@@ -63,7 +72,19 @@ pub struct CheckView {
     pub check: CheckId,
     pub plan: PlanId,
     pub passed: bool,
+    /// The names of the checks the Release declares, in order (D40).
+    pub declared: Vec<CheckName>,
     /// In declaration order, up to the first that did not pass.
     pub runs: Vec<CheckRun>,
     pub checked_at: Timestamp,
+}
+
+/// The checks of a Check operation as far as it got (D40).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRunsView {
+    pub plan: PlanId,
+    /// The names of the checks the Release declares, in order.
+    pub declared: Vec<CheckName>,
+    /// The checks that ended, in order.
+    pub runs: Vec<CheckRun>,
 }

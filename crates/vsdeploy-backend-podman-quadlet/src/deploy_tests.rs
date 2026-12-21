@@ -136,6 +136,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_manifest(MANIFEST)
+    }
+    fn with_manifest(manifest: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let account = RuntimeAccount {
             name: "vsd".into(),
@@ -145,7 +148,7 @@ impl Fixture {
         let name = |text: &str| LogicalName::new(text).unwrap();
         Self {
             runtime: PodmanRuntime::new(&account, StoreId::generate()),
-            definition: ProjectManifest::parse(MANIFEST.as_bytes())
+            definition: ProjectManifest::parse(manifest.as_bytes())
                 .unwrap()
                 .into_definition()
                 .unwrap(),
@@ -784,7 +787,9 @@ fn check_outcomes_separate_the_application_from_podman() {
                 ok("")
             }
         });
-        fixture.runtime.check(&plan, &[], &mut work)
+        fixture
+            .runtime
+            .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
     };
     let passed = outcome(ok("")).unwrap();
     assert!(passed.passed() && !passed.runs().is_empty());
@@ -808,6 +813,124 @@ fn check_outcomes_separate_the_application_from_podman() {
         outcome(Err(RunError::Cancelled)),
         Err(BackendError::Cancelled)
     );
+}
+
+/// What the core is told while a Check runs.
+#[derive(Default)]
+struct Told(Vec<String>);
+impl vsdeploy_backend::CheckProgress for Told {
+    fn starting(
+        &mut self,
+        index: u16,
+        total: u16,
+        name: vsdeploy_domain::check::CheckName,
+    ) -> Result<(), BackendError> {
+        self.0.push(format!("start {index}/{total} {name}"));
+        Ok(())
+    }
+    fn finished(
+        &mut self,
+        index: u16,
+        run: &vsdeploy_domain::check::CheckRun,
+    ) -> Result<(), BackendError> {
+        self.0.push(format!("end {index} {}", run.ended()));
+        Ok(())
+    }
+}
+
+/// Three checks, the second fails (D40): each is announced before it runs
+/// and told when it ended, the third never starts, and the failed run keeps
+/// its name and its output, cleaned.
+#[test]
+fn the_second_of_three_checks_fails_and_ends_the_check() {
+    let manifest = format!(
+        "{MANIFEST}\n[[checks]]\nname = \"files\"\nservice = \"web\"\ncommand = [\"check-files\"]\n\n\
+         [[checks]]\nname = \"token\"\nservice = \"web\"\ncommand = [\"check-token\"]\n"
+    );
+    let fixture = Fixture::with_manifest(&manifest);
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(|line: &str| {
+        if line.contains("check-files") {
+            Ok(Completed {
+                log_tail: "\u{1b}[1mcredential-master\u{1b}[0m: the file is missing\n".to_owned(),
+                ..Completed::new(Some(2), Vec::new())
+            })
+        } else {
+            ok("")
+        }
+    });
+    let mut told = Told::default();
+    let result = fixture
+        .runtime
+        .check(&plan, &[], &mut work, &mut told)
+        .unwrap();
+    assert_eq!(
+        told.0,
+        [
+            "start 1/3 web",
+            "end 1 passed",
+            "start 2/3 files",
+            "end 2 exited with 2"
+        ]
+    );
+    let names: Vec<&str> = result
+        .declared()
+        .iter()
+        .map(vsdeploy_domain::check::CheckName::as_str)
+        .collect();
+    assert_eq!(names, ["web", "files", "token"]);
+    assert_eq!(result.runs().len(), 2);
+    let failed = result.failed().unwrap();
+    assert_eq!(failed.output, "credential-master: the file is missing\n");
+    assert_eq!(result.reason().unwrap().as_str(), "files exited with 2");
+    assert!(!work.commands.iter().any(|c| c.contains("check-token")));
+}
+
+/// A check stopped at its time limit keeps what it printed until then.
+#[test]
+fn a_timed_out_check_keeps_its_output() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(|line: &str| {
+        if line.starts_with("podman run") {
+            Ok(Completed {
+                log_tail: "waiting for the database\n".to_owned(),
+                timed_out: true,
+                elapsed: Duration::from_secs(30),
+                ..Completed::new(None, Vec::new())
+            })
+        } else {
+            ok("")
+        }
+    });
+    let result = fixture
+        .runtime
+        .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
+        .unwrap();
+    let run = result.failed().unwrap();
+    assert_eq!(run.outcome, CheckRunOutcome::TimedOut);
+    assert_eq!(run.ended(), "timed out after 30s");
+    assert_eq!(run.output, "waiting for the database\n");
+}
+
+/// A Plan prepared by 0.8.0 has unnamed checks: they take the default names.
+#[test]
+fn a_plan_of_080_names_its_checks_after_their_services() {
+    let fixture = Fixture::new();
+    let mut native: crate::render::NativePlan =
+        serde_json::from_str(fixture.render().backend.as_str()).unwrap();
+    native.checks.push(native.checks[0].clone());
+    for check in &mut native.checks {
+        check.name = None;
+    }
+    let names: Vec<String> = native
+        .check_names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(names, ["web", "web-2"]);
+    let text = serde_json::to_string(&native).unwrap();
+    assert!(!text.contains("\"name\""), "{text}");
 }
 
 #[test]

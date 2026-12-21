@@ -351,6 +351,7 @@ pub(crate) struct FakeDeploy {
     pub(crate) application_image: RefCell<Vec<u8>>,
     pub(crate) missing_volumes: Cell<bool>,
     pub(crate) check_fails: Cell<bool>,
+    pub(crate) check_breaks: Cell<bool>,
     pub(crate) not_ready: Cell<bool>,
 }
 impl FakeDeploy {
@@ -394,28 +395,51 @@ impl vsdeploy_backend::Plans for FakeDeploy {
             services,
         })
     }
+    /// Three checks, `config`, `files` and `token`; with `check_fails` the
+    /// second exits with 2 and ends the Check, with `check_breaks` the
+    /// backend fails after the first. Each is told to `progress`.
     fn check(
         &self,
         _: &vsdeploy_domain::plan::Plan,
         configs: &[vsdeploy_backend::ConfigFile<'_>],
         _: &mut dyn Work,
+        progress: &mut dyn vsdeploy_backend::CheckProgress,
     ) -> Result<vsdeploy_domain::check::CheckResult, BackendError> {
+        use vsdeploy_domain::check::{CheckName, CheckResult, CheckRun, CheckRunOutcome};
         self.call(format!("check with {} configs", configs.len()));
-        let outcome = if self.check_fails.get() {
-            vsdeploy_domain::check::CheckRunOutcome::Exited { code: 1 }
-        } else {
-            vsdeploy_domain::check::CheckRunOutcome::Passed
-        };
-        Ok(vsdeploy_domain::check::CheckResult::new(vec![
-            vsdeploy_domain::check::CheckRun {
+        let names: Vec<CheckName> = ["config", "files", "token"]
+            .into_iter()
+            .map(|name| CheckName::new(name).unwrap())
+            .collect();
+        let mut runs = Vec::new();
+        for (index, name) in (1..=3).zip(&names) {
+            progress.starting(index, 3, *name)?;
+            if index == 2 && self.check_breaks.get() {
+                return Err(BackendError::failed("podman run of a check"));
+            }
+            let outcome = if index == 2 && self.check_fails.get() {
+                CheckRunOutcome::Exited { code: 2 }
+            } else {
+                CheckRunOutcome::Passed
+            };
+            let run = CheckResult::kept_run(CheckRun {
+                name: *name,
                 service: vsdeploy_domain::LogicalName::new("app")
                     .map_err(|error| BackendError::failed(error.to_string()))?,
-                command: vec!["check".to_owned()],
+                command: vec!["check".to_owned(), name.to_string()],
                 outcome,
                 duration_ms: 5,
-                output: "the example password is refused\n".to_owned(),
-            },
-        ]))
+                output: format!("\u{1b}[31m{name}\u{1b}[0m: the example password is refused\n"),
+                output_cut: false,
+            });
+            progress.finished(index, &run)?;
+            let passed = run.passed();
+            runs.push(run);
+            if !passed {
+                break;
+            }
+        }
+        Ok(CheckResult::new(names, runs))
     }
 }
 impl vsdeploy_backend::Resources for FakeDeploy {

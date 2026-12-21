@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 11 in 0.8.0. The tables, durability and repositories below
+The Store format, schema 12 (11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -84,8 +84,12 @@ the recovery of a later session or worker
   refers to and configuration sets no unfinished push refers to, once they are a
   day old ([decision 28](../decisions.md#d28-content-before-intent)).
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
-  another number ("Store schema N, this server needs M"); there are no migrations
-  before the first release ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)).
+  another number ("Store schema N, this server needs M"), except an older
+  schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)): opening a Store of schema 11
+  (0.8.0) adds the `check_runs` table in one write transaction and sets
+  schema 12, and `store restore` of a backup of schema 11 does the same to
+  the restored database. A migrated Store keeps its Checks; their runs
+  are read from `checks.result`, named after their services.
 
 ## Private data
 
@@ -323,6 +327,12 @@ CREATE TABLE checks (
     REFERENCES plans(installation_id, revision_id, id)
 ) STRICT;
 CREATE INDEX checks_plan ON checks(plan_id, checked_at);
+CREATE TABLE check_runs (
+  operation_id TEXT NOT NULL REFERENCES operations(id),  -- the Check operation
+  position INTEGER NOT NULL CHECK (position >= 1),       -- 1 for the first check
+  run TEXT NOT NULL,               -- JSON CheckRun, written when the check ends
+  PRIMARY KEY (operation_id, position)
+) STRICT;
 CREATE TABLE changes (
   cursor INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id TEXT NOT NULL,
@@ -377,8 +387,14 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 
 What an operation's answer shows ([decision 25](../decisions.md#d25-a-finished-operation-answers-with-what-it-did)) and nothing else records:
 
-- `checks.result` is every check as it ran: service, command, outcome,
-  duration and the newest 4 KiB of its output.
+- `checks.result` is every check as it ran: name, service, command, outcome,
+  duration and the newest 4 KiB of its output, cleaned of terminal control
+  sequences, and the names of every declared check.
+- `check_runs` holds the same runs one by one while the Check works: each
+  is written in its own transaction when its check ends, so a Check that
+  fails, is interrupted or still runs shows the checks that ended
+  ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)). The rows go when the Check's Installation is
+  removed.
 - `plans.effects` is what a Promote of the Plan does to each service and why,
   recorded when the Plan was prepared against the Plan then active
   (`plans.prepared_against`, which may be removed since), so it is shown

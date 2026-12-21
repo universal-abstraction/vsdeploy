@@ -13,14 +13,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 use vsdeploy_backend::{
-    Artifacts, BackendError, BuildRequest, Built, Completed, ConfigFile, Definitions, Launcher,
-    Lifecycle, NativeCommand, PlanInput, Plans, Rendered, Resources, RunError, SnapshotFiles,
-    StoredImage, VolumeRef, Work,
+    Artifacts, BackendError, BuildRequest, Built, CheckProgress, Completed, ConfigFile,
+    Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Rendered, Resources,
+    RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
     StoreId, StoreName, Timestamp, Version,
-    check::{CheckResult, CheckRun, CheckRunOutcome},
+    check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
     manifest::{BackendKind, IDENTITY_PATH, MANIFEST_PATH, ProjectDefinition, identity_file},
     plan::{BackendPlan, DigestParts, Plan},
     release::{ArtifactIdentity, SourceProvenance},
@@ -128,6 +128,10 @@ pub(crate) enum CheckMode {
     Fail,
     /// The backend cannot run the checks: the operation fails.
     Error,
+    /// The declared checks run on this host, each command as written, in
+    /// the Store's directory, by the server core's own process runner;
+    /// times are the system's. Only the container runtime is left out.
+    Run,
 }
 impl CheckMode {
     fn word(self) -> &'static str {
@@ -136,6 +140,7 @@ impl CheckMode {
             Self::None => "none",
             Self::Fail => "fail",
             Self::Error => "error",
+            Self::Run => "run",
         }
     }
 }
@@ -153,6 +158,7 @@ fn deploy_mode(home: &Path) -> Option<CheckMode> {
         CheckMode::None,
         CheckMode::Fail,
         CheckMode::Error,
+        CheckMode::Run,
     ]
     .into_iter()
     .find(|mode| mode.word() == word.trim())
@@ -176,40 +182,127 @@ impl Plans for FakeDeploy {
                 (name.clone(), parts)
             })
             .collect();
+        let declared: Vec<Declared> = input
+            .definition
+            .sections()
+            .checks()
+            .iter()
+            .map(|check| Declared {
+                name: check.name(),
+                service: check.service().clone(),
+                command: check.command().words().to_vec(),
+                timeout: check.timeout().as_secs(),
+            })
+            .collect();
         Ok(Rendered {
-            backend: BackendPlan::new("{}".to_owned()).unwrap(),
+            backend: BackendPlan::new(serde_json::to_string(&declared).unwrap()).unwrap(),
             services,
         })
     }
     fn check(
         &self,
-        _: &Plan,
+        plan: &Plan,
         _: &[ConfigFile<'_>],
-        _: &mut dyn Work,
+        work: &mut dyn Work,
+        progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
-        let run = |command: &str, outcome| CheckRun {
+        if self.0 == CheckMode::Run {
+            return run_declared(plan, work, progress);
+        }
+        let name = |text: &str| CheckName::new(text).unwrap();
+        let run = |check: &str, command: &str, outcome| CheckRun {
+            name: name(check),
             service: LogicalName::new("app").unwrap(),
             command: vec![command.to_owned()],
             outcome,
             duration_ms: 5,
             output: "the example token is refused\n".to_owned(),
+            output_cut: false,
         };
-        let runs = match self.0 {
-            CheckMode::Pass => vec![
-                run("first", CheckRunOutcome::Passed),
-                run("second", CheckRunOutcome::Passed),
-            ],
-            CheckMode::None => Vec::new(),
-            CheckMode::Fail => vec![
-                run("first", CheckRunOutcome::Passed),
-                run("second", CheckRunOutcome::Exited { code: 1 }),
-            ],
+        let (declared, runs) = match self.0 {
+            CheckMode::Pass => (
+                vec![name("app"), name("app-2")],
+                vec![
+                    run("app", "first", CheckRunOutcome::Passed),
+                    run("app-2", "second", CheckRunOutcome::Passed),
+                ],
+            ),
+            CheckMode::None | CheckMode::Run => (Vec::new(), Vec::new()),
+            CheckMode::Fail => (
+                vec![name("app"), name("app-2"), name("token")],
+                vec![
+                    run("app", "first", CheckRunOutcome::Passed),
+                    run("app-2", "second", CheckRunOutcome::Exited { code: 1 }),
+                ],
+            ),
             CheckMode::Error => {
                 return Err(BackendError::failed("the check container did not start"));
             }
         };
-        Ok(CheckResult::new(runs))
+        let total = u16::try_from(declared.len()).unwrap();
+        for ((index, run), name) in (1..).zip(&runs).zip(&declared) {
+            progress.starting(index, total, *name)?;
+            progress.finished(index, run)?;
+        }
+        Ok(CheckResult::new(declared, runs))
     }
+}
+
+/// One declared check as [`FakeDeploy`] renders it into its plan text.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Declared {
+    name: CheckName,
+    service: LogicalName,
+    command: Vec<String>,
+    timeout: u64,
+}
+
+/// [`CheckMode::Run`]: each declared check's command on this host, in
+/// order until one does not pass, as the real backend runs its containers.
+fn run_declared(
+    plan: &Plan,
+    work: &mut dyn Work,
+    progress: &mut dyn CheckProgress,
+) -> Result<CheckResult, BackendError> {
+    let declared: Vec<Declared> = serde_json::from_str(plan.backend().as_str())
+        .map_err(|error| BackendError::refused(error.to_string()))?;
+    let names = declared.iter().map(|check| check.name).collect();
+    let total = u16::try_from(declared.len()).unwrap();
+    let mut runs = Vec::new();
+    for (index, check) in (1..).zip(&declared) {
+        progress.starting(index, total, check.name)?;
+        let (program, args) = check.command.split_first().unwrap();
+        let command = NativeCommand::new(program.clone())
+            .args(args.iter().cloned())
+            .timeout(std::time::Duration::from_secs(check.timeout))
+            .keep_log_tail(vsdeploy_domain::check::CHECK_OUTPUT_MAX)
+            .complete_on_timeout();
+        let completed = work
+            .run(&command)
+            .map_err(|error| BackendError::failed(error.to_string()))?;
+        let outcome = match completed.code {
+            _ if completed.timed_out => CheckRunOutcome::TimedOut,
+            Some(0) => CheckRunOutcome::Passed,
+            Some(code) => CheckRunOutcome::Exited { code },
+            None => CheckRunOutcome::Signalled,
+        };
+        let run = CheckResult::kept_run(CheckRun {
+            name: check.name,
+            service: check.service.clone(),
+            command: check.command.clone(),
+            outcome,
+            duration_ms: u64::try_from(completed.elapsed.as_millis()).unwrap(),
+            output: completed.log_tail,
+            output_cut: completed.log_tail_cut,
+        });
+        progress.finished(index, &run)?;
+        let passed = run.passed();
+        runs.push(run);
+        if !passed {
+            break;
+        }
+    }
+    Ok(CheckResult::new(names, runs))
 }
 impl Resources for FakeDeploy {
     fn create(
@@ -277,9 +370,32 @@ impl Lifecycle for FakeDeploy {
 /// Run an accepted operation as its worker process would.
 fn work(home: &Path, operation: OperationId) {
     let mut store = Store::open(&StoresDir::of_home(home), &store_name()).unwrap();
-    let mut pipeline = Pipeline::new(&mut store, &Clock100, version());
+    let mode = deploy_mode(home);
+    let root = store.root().clone();
+    let mut pipeline = Pipeline::new(&mut store, clock(mode), version());
     let mut notes = Notes;
-    let fake = deploy_mode(home).map(FakeDeploy);
+    let account = vsdeploy_backend::RuntimeAccount {
+        name: "vsd".to_owned(),
+        uid: std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(home).unwrap()),
+        home: home.to_path_buf(),
+    };
+    let mut process = match mode {
+        Some(CheckMode::Run) => Some(
+            vsdeploy_server_core::process::ProcessWork::for_operation(
+                &account,
+                &root,
+                operation,
+                &vsdeploy_server_core::process::NeverCancelled,
+            )
+            .unwrap(),
+        ),
+        _ => None,
+    };
+    let work: &mut dyn Work = match &mut process {
+        Some(process) => process,
+        None => &mut notes,
+    };
+    let fake = mode.map(FakeDeploy);
     let deploy = fake.as_ref().map(|fake| Deploy {
         plans: fake,
         resources: fake,
@@ -289,9 +405,18 @@ fn work(home: &Path, operation: OperationId) {
         artifacts: &Backend,
         definitions: &Backend,
         deploy,
-        work: &mut notes,
+        work,
     };
     pipeline.run(operation, &mut ports).unwrap();
+}
+
+/// The fixed clock of the tests, or the system's for [`CheckMode::Run`].
+fn clock(mode: Option<CheckMode>) -> &'static dyn Clock {
+    if mode == Some(CheckMode::Run) {
+        &vsdeploy_server_core::pipeline::SystemClock
+    } else {
+        &Clock100
+    }
 }
 
 /// Starts each accepted operation's worker as a thread.
@@ -378,7 +503,7 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
     let mut work_for = |_| Ok::<Box<dyn Work>, PipelineError>(Box::new(Notes));
     let serving = ServerSession {
         store: &mut store,
-        clock: &Clock100,
+        clock: clock(deploy_mode(home)),
         version: version(),
         launcher: &launcher,
         work_for: &mut work_for,

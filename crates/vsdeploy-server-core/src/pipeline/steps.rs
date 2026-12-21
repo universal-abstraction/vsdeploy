@@ -130,6 +130,27 @@ impl<'p, 'a, C: Command> Steps<'p, 'a, C> {
         self.commit_step(Some(phase), effects)
     }
 
+    /// Write what the operation learned while it runs, such as a check's
+    /// run (D40), in a transaction of its own; a cancel request does not stop
+    /// it, so what ran is kept.
+    pub(crate) fn progress(
+        &mut self,
+        effects: impl FnOnce(&mut Tx<'_>) -> Result<(), StepError>,
+    ) -> Result<(), StepError> {
+        let store = self.pipeline.store.info().id;
+        let mut tx = self.pipeline.store.write()?;
+        let operation = load(&tx, store, self.operation)?;
+        if operation.finished_at().is_some() {
+            return Err(StepError::Failed(format!(
+                "operation {} already finished",
+                self.operation
+            )));
+        }
+        effects(&mut tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Write Store effects as a commit point of their own, for a command
     /// without phases; a cancel request stops the operation before them.
     pub(crate) fn intend(

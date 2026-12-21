@@ -4,6 +4,7 @@ use super::Style;
 use std::collections::BTreeMap;
 use vsdeploy_domain::{
     LogicalName, ReleaseSequence, RevisionId, RevisionNumber, Version,
+    check::CheckRun,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
 };
@@ -33,39 +34,34 @@ fn completed_check(view: &OperationView) -> Option<(CheckOutcome, Option<&CheckV
     Some((*outcome, detail))
 }
 
-/// Why a completed Check did not pass: the reason of the run that ended it,
-/// when the runs are known. `None` when it passed or is no completed Check.
+/// Why a completed Check did not pass: the check that ended it and how
+/// ("files exited with 2"), when the runs are known. `None` when it passed
+/// or is no completed Check.
 pub(crate) fn failed_check(view: &OperationView) -> Option<String> {
     let (outcome, detail) = completed_check(view)?;
     if outcome.passed {
         return None;
     }
-    let reason = detail.and_then(|check| {
-        check
-            .runs
-            .iter()
-            .find_map(vsdeploy_domain::check::CheckRun::reason)
-    });
+    let reason = detail.and_then(|check| check.runs.iter().find_map(CheckRun::reason));
     Some(reason.unwrap_or_else(|| "a check did not pass".to_owned()))
 }
 
-/// What a completed Check found: "2 checks passed", or "2 checks ran · the
-/// check of api exited with 1". The runs are those that ran: a Check stops
-/// at the first that does not pass.
+/// What a Check found, for its step line: "4 checks passed", "files failed
+/// · 2 of 4 ran", "no checks declared · passed" (D40). `None` for any other
+/// operation, and for a Check without a verdict.
 pub(crate) fn check_findings(view: &OperationView) -> Option<String> {
     let (outcome, detail) = completed_check(view)?;
-    let ran =
-        detail.map(|check| count(u64::try_from(check.runs.len()).unwrap_or(u64::MAX), "check"));
-    if outcome.passed {
-        return Some(ran.map_or_else(|| "passed".to_owned(), |ran| format!("{ran} passed")));
+    let summary = super::checks::Checks::of(view).and_then(|checks| checks.summary());
+    match (summary, detail) {
+        (Some(summary), Some(_)) => Some(summary),
+        _ if outcome.passed => Some("passed".to_owned()),
+        _ => failed_check(view),
     }
-    let reason = failed_check(view)?;
-    Some(ran.map_or_else(|| reason.clone(), |ran| format!("{ran} ran · {reason}")))
 }
 
-/// The result line of a completed Check: "Check of Plan 1a2b3c4d passed · 2
-/// checks", "Check of Plan 1a2b3c4d failed · 2 checks ran · the check of api
-/// exited with 1".
+/// The result line of a completed Check: "Check of Plan 1a2b3c4d passed · 4
+/// checks", "Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4
+/// checks ran", "Check of Plan 1a2b3c4d passed · no checks declared".
 fn checked(
     view: &OperationView,
     outcome: CheckOutcome,
@@ -76,18 +72,32 @@ fn checked(
         || format!("Check {}", style.id(outcome.check)),
         |check| format!("Check of Plan {}", style.id(check.plan)),
     );
+    let Some(check) = detail else {
+        let verdict = if outcome.passed {
+            "passed"
+        } else {
+            "failed · a check did not pass"
+        };
+        return format!("{subject} {verdict}");
+    };
+    let ran = u64::try_from(check.runs.len()).unwrap_or(u64::MAX);
     if outcome.passed {
-        let ran =
-            detail.map(|check| count(u64::try_from(check.runs.len()).unwrap_or(u64::MAX), "check"));
-        return ran.map_or_else(
-            || format!("{subject} passed"),
-            |ran| format!("{subject} passed · {ran}"),
-        );
+        if check.runs.is_empty() {
+            return format!("{subject} passed · no checks declared");
+        }
+        return format!("{subject} passed · {}", count(ran, "check"));
     }
-    match check_findings(view) {
-        Some(findings) => format!("{subject} failed · {findings}"),
-        None => format!("{subject} failed"),
-    }
+    let reason = failed_check(view).unwrap_or_else(|| "a check did not pass".to_owned());
+    let total = check.declared.len().max(check.runs.len());
+    format!("{subject} failed · {reason} · {ran} of {total} checks ran")
+}
+
+/// The lines of a Check's checks under its result: one per declared check
+/// (D40); none for any other operation or a Check that declares none.
+pub(crate) fn check_lines(view: &OperationView) -> Vec<String> {
+    super::checks::Checks::of(view).map_or_else(Vec::new, |checks| {
+        super::checks::listed(&checks.lines(None))
+    })
 }
 
 /// The word of an action, as planned and as done. With [`why`], the only
@@ -229,6 +239,12 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             };
             checked(view, outcome, Some(check), style)
         }
+        OperationDetail::Checking(_) => format!(
+            "{} {} {}",
+            command_name(view.kind),
+            style.id(view.operation),
+            outcome_text(&view.state)
+        ),
         OperationDetail::Started {
             installation,
             effects,

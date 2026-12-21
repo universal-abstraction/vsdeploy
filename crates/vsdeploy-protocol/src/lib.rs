@@ -14,7 +14,7 @@ mod transfer;
 mod view;
 
 pub use bootstrap::{HostReport, StoreFacts, StoreNames};
-pub use detail::{CheckView, OperationDetail, PlanView};
+pub use detail::{CheckRunsView, CheckView, OperationDetail, PlanView};
 pub use error::{ErrorCode, ErrorReply};
 pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};
 pub use handshake::{Hello, HelloReply};
@@ -38,7 +38,7 @@ pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationV
 
 /// The protocol number both sides must share. Raise it with every change of a
 /// message after the handshake; the schema test enforces it.
-pub const PROTOCOL: u32 = 30;
+pub const PROTOCOL: u32 = 31;
 
 #[cfg(test)]
 mod tests;
