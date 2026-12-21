@@ -910,7 +910,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vsdeploy-backend"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "thiserror 2.0.21",
  "vsdeploy-domain",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-backend-podman-quadlet"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "serde",
  "serde_json",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-cli"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "clap",
  "clap_complete",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-client"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "serde",
  "tar",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-domain"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "postcard",
  "serde",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-project"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "regex",
  "rustix",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-protocol"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "postcard",
  "serde",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-server"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "clap",
  "nix",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-server-core"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "vsdeploy-workspace"
-version = "0.8.0"
+version = "0.9.0-dev"
 dependencies = [
  "rustix",
  "serde",
