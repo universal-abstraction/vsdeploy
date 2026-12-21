@@ -299,7 +299,7 @@ pub(crate) fn lines(
                     .find_map(|container| by_container.get(container.as_str()).copied())
             })
             .map_or("-", LogicalName::as_str);
-        let message = entry.message.as_ref().map(Field::text).unwrap_or_default();
+        let message = entry.message.as_ref().map_or_default(Field::text);
         let message = message.strip_suffix('\n').unwrap_or(&message);
         let shown = match entry.source() {
             Source::Application => message.to_owned(),

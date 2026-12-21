@@ -755,7 +755,8 @@ mod tests {
             build(&podman(), &unpinned.request(), &mut untouched),
             Err(BackendError::Refused { .. })
         ));
-        assert!(untouched.commands.is_empty());
+        let left = untouched.commands;
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

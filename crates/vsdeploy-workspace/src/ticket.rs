@@ -498,7 +498,8 @@ mod tests {
     fn tickets_are_private_unique_and_listed_oldest_first() {
         let state = tempfile::tempdir().unwrap();
         let tickets = Tickets::new(state.path());
-        assert!(tickets.list(true).unwrap().tickets.is_empty());
+        let left = tickets.list(true).unwrap().tickets;
+        assert!(left.is_empty(), "{left:?}");
         let (late, early) = (ticket(20), ticket(10));
         tickets.save(&late).unwrap();
         tickets.save(&early).unwrap();

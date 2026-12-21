@@ -278,8 +278,7 @@ fn value_endings(arg: &Arg) -> (String, String) {
     let name = arg
         .get_value_names()
         .and_then(|names| names.first())
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(ToString::to_string);
     if let Some(values) = listed(arg) {
         let fish = values
             .iter()

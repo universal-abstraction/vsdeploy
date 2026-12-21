@@ -89,7 +89,8 @@ fn a_complete_manifest_becomes_a_typed_definition() {
     assert_eq!(service.limits().pids(), 512);
     assert_eq!(service.stop_grace_period(), Duration::from_secs(10));
     assert_eq!(service.ports()[&LogicalName::new("http").unwrap()], 8080);
-    assert!(definition.sections().checks().is_empty());
+    let left = definition.sections().checks();
+    assert!(left.is_empty(), "{left:?}");
     assert!(
         definition
             .sections()
@@ -539,7 +540,8 @@ fn services_take_compose_like_fields() {
     assert_eq!(health.interval(), Duration::from_secs(10));
     assert_eq!(health.retries(), 3);
     assert_eq!(health.deadline(), Duration::from_secs(20 + 3 * 15));
-    assert!(manifest.sections().warnings().is_empty());
+    let left = manifest.sections().warnings();
+    assert!(left.is_empty(), "{left:?}");
     let unchecked = parse(BASE).unwrap();
     assert_eq!(unchecked.sections().warnings().len(), 1);
 }

@@ -49,7 +49,8 @@ fn releases_are_listed_newest_first_in_pages() {
     assert_eq!(rest.releases[0].id, ids[0]);
     assert_eq!(rest.next, None);
     assert_eq!(first.releases[0].version.as_str(), "1.0.0");
-    assert!(first.releases[0].used_by.is_empty());
+    let left = &first.releases[0].used_by;
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(first.releases[0].last_started_at, None);
     let other = answer(
         &fixture.store,
@@ -80,7 +81,8 @@ fn a_release_is_shown_with_what_it_declares() {
     assert_eq!(detail.summary.id, ids[0]);
     assert!(detail.artifacts.contains_key(&app));
     assert_eq!(detail.services[&app], OnChange::Restart);
-    assert!(detail.summary.used_by.is_empty());
+    let left = &detail.summary.used_by;
+    assert!(left.is_empty(), "{left:?}");
 
     let error = answer(&fixture.store, ProjectId::generate(), &query.into(), None).unwrap_err();
     assert_eq!(error.code(), ErrorCode::ProjectMismatch);

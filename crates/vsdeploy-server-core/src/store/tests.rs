@@ -65,7 +65,8 @@ fn a_store_is_listed_only_under_a_valid_name() {
     std::fs::create_dir(fixture.stores().path().join("Not-A-Name")).unwrap();
     assert_eq!(fixture.stores().names().unwrap(), [name()]);
     let empty = tempfile::tempdir().unwrap();
-    assert!(StoresDir::of_home(empty.path()).names().unwrap().is_empty());
+    let left = StoresDir::of_home(empty.path()).names().unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -186,11 +187,8 @@ fn an_operation_round_trips_through_its_record() {
     let snapshot = fixture.store.read().unwrap();
     let loaded = operations::get(&snapshot, info.id, operation.id()).unwrap();
     assert_eq!(loaded.as_ref(), Some(&operation));
-    assert!(
-        operations::unfinished(&snapshot, info.id)
-            .unwrap()
-            .is_empty()
-    );
+    let left = operations::unfinished(&snapshot, info.id).unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -477,10 +475,12 @@ fn changes_page_by_project_and_cursor_and_vanish_with_a_rollback() {
     let rest = changes::page(&snapshot, PROJECT, first.next, two).unwrap();
     assert_eq!(rest.records.len(), 1);
     let end = changes::page(&snapshot, PROJECT, rest.next, two).unwrap();
-    assert!(end.records.is_empty());
+    let left = end.records;
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(end.next, rest.next);
     let other = changes::page(&snapshot, ProjectId::generate(), ChangeCursor::START, two).unwrap();
-    assert!(other.records.is_empty());
+    let left = &other.records;
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]

@@ -152,12 +152,16 @@ macro_rules! numbered_reference {
 numbered_reference!(
     /// A Release as a person names it: by ID, prefix or its number in the
     /// Project.
-    ReleaseRef, ReleaseSequence, "Release"
+    ReleaseRef,
+    ReleaseSequence,
+    "Release"
 );
 numbered_reference!(
     /// A Revision as a person names it: by ID, prefix or its number in the
     /// Installation.
-    RevisionRef, RevisionNumber, "Revision"
+    RevisionRef,
+    RevisionNumber,
+    "Revision"
 );
 
 impl fmt::Display for IdPrefix {

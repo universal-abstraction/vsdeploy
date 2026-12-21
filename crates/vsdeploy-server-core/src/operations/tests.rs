@@ -167,7 +167,8 @@ fn refusals_before_the_build_leave_nothing_behind() {
     let (_, state) = publish.run(PROJECT, "fixture", None);
     assert_eq!(failure(&state), "FROM must name a pinned image");
     assert!(publish.artifacts.built.borrow().is_empty());
-    assert!(publish.releases().is_empty());
+    let left = publish.releases();
+    assert!(left.is_empty(), "{left:?}");
     let snapshot = publish.fixture.store.read().unwrap();
     assert!(projects::get(&snapshot, PROJECT).unwrap().is_none());
 }
@@ -196,8 +197,10 @@ fn a_failed_build_records_no_release() {
         failure(&state),
         "podman build failed; see the operation log"
     );
-    assert!(publish.releases().is_empty());
-    assert!(publish.artifacts.on_host().is_empty());
+    let left = publish.releases();
+    assert!(left.is_empty(), "{left:?}");
+    let left = publish.artifacts.on_host();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 impl Publish {
