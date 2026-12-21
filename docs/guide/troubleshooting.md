@@ -29,7 +29,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
 | `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
-| `version_mismatch` | client and server versions differ (`vsd version` shows both): `vsd server upgrade box` and the printed install command |
+| `version_mismatch` | client and server builds differ, in version or protocol (`vsd version` shows both): `vsd server upgrade box` and the printed install command |
 | `linger is not enabled for vsd; an administrator runs loginctl enable-linger vsd` | as it says |
 | `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
 | `Podman … found; Podman 5.0 or later is needed` | upgrade Podman on the server |

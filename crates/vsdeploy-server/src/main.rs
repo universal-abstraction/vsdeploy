@@ -18,7 +18,8 @@ use vsdeploy_domain::{OperationId, StoreName};
     disable_help_subcommand = true
 )]
 struct Cli {
-    /// Print the bare version, which the client compares with its own.
+    /// Print the version and the protocol (`0.8.0 protocol 31`), which the
+    /// client compares with its own.
     #[arg(long)]
     version: bool,
     #[command(subcommand)]
@@ -71,7 +72,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = match (cli.version, cli.command) {
         (true, None) => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "{}",
+                vsdeploy_protocol::ServerBuild::current(env!("CARGO_PKG_VERSION")).line()
+            );
             return ExitCode::SUCCESS;
         }
         (false, Some(command)) => command,

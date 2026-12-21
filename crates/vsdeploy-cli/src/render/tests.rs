@@ -704,7 +704,9 @@ fn doctor_prints_one_line_per_fact() {
     let report = vsdeploy_workspace::bootstrap::Doctor {
         target: "box/main".parse().unwrap(),
         client_version: "0.8.0-dev",
+        client_protocol: 31,
         server_version: Some("0.8.0-dev".to_owned()),
+        server_protocol: Some(31),
         findings: vec![
             Finding::ok(HostFact::Server, "vsd-server 0.8.0-dev"),
             Finding::problem(
@@ -718,7 +720,7 @@ fn doctor_prints_one_line_per_fact() {
     let (text, _) = both(&report);
     assert_eq!(
         text,
-        "Doctor of box/main · vsd 0.8.0-dev · vsd-server 0.8.0-dev\n\
+        "Doctor of box/main · vsd 0.8.0-dev (protocol 31) · vsd-server 0.8.0-dev (protocol 31)\n\
          \x20 ok       server      vsd-server 0.8.0-dev\n\
          \x20 problem  linger      linger is not enabled for vsd; an administrator runs `loginctl enable-linger vsd`\n\
          \x20 ok       free space  9000 MiB free"
@@ -860,4 +862,49 @@ fn a_check_that_did_not_complete_has_no_verdict() {
             "{text}"
         );
     }
+}
+
+/// `vsd server upgrade` names the protocol of both builds and prints only
+/// the commands still needed, then what is already in place.
+#[test]
+fn an_upgrade_prints_only_the_steps_still_needed() {
+    let mut installed = vsdeploy_workspace::bootstrap::Installation {
+        version: "0.8.0".to_owned(),
+        protocol: 31,
+        uploaded: "/home/admin/.cache/vsdeploy/vsd-server-0.8.0".to_owned(),
+        sha256: vsdeploy_domain::Digest::of(b"server"),
+        installed_version: Some("0.8.0".to_owned()),
+        installed_protocol: None,
+        commands: vec!["sudo install -o root -g root -m 0755 'A' 'B'".to_owned()],
+        in_place: vec![
+            "the sudo rule lets admin run it as runtime".to_owned(),
+            "linger is enabled for runtime".to_owned(),
+        ],
+    };
+    let sha = installed.sha256;
+    let (text, _) = both(&installed);
+    assert_eq!(
+        text,
+        format!(
+            "vsd-server 0.8.0 (protocol 31) uploaded to /home/admin/.cache/vsdeploy/vsd-server-0.8.0\n\
+             \x20 sha256  {sha}\n\
+             \x20 before  0.8.0 (protocol 30 or older)\n\
+             \n\
+             An administrator runs, in this order:\n\
+             \n\
+             \x20 sudo install -o root -g root -m 0755 'A' 'B'\n\
+             \n\
+             Already in place:\n\
+             \n\
+             \x20 the sudo rule lets admin run it as runtime\n\
+             \x20 linger is enabled for runtime"
+        )
+    );
+    installed.commands.clear();
+    installed.in_place.insert(0, "B is this build".to_owned());
+    let (text, _) = both(&installed);
+    assert!(
+        text.contains("\n\nNothing for an administrator to do: this build is installed.\n\nAlready in place:\n\n  B is this build\n"),
+        "{text}"
+    );
 }

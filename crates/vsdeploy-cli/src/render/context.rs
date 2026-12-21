@@ -14,6 +14,7 @@ use crate::{
     error::Result,
     scope::{INSTALLATION_VARIABLE, Origin, TARGET_VARIABLE},
 };
+use vsdeploy_protocol::ServerBuild;
 use vsdeploy_workspace::workdir::context::Entry;
 
 fn or_none<T>(value: Option<&T>, show: impl FnOnce(&T) -> String) -> String {
@@ -115,12 +116,12 @@ pub(super) fn entries(list: &ContextList, style: &Style<'_>) -> Result<String> {
 /// line per fact: `ok` or `problem`, its name, what was found.
 pub(crate) fn doctor(view: &vsdeploy_workspace::bootstrap::Doctor) -> String {
     let server = view
-        .server_version
-        .as_ref()
-        .map_or_else(|| "no answer".to_owned(), ToString::to_string);
+        .server()
+        .map_or_else(|| "no answer".to_owned(), |build| build.to_string());
     let mut lines = vec![format!(
         "Doctor of {} · vsd {} · vsd-server {server}",
-        view.target, view.client_version
+        view.target,
+        view.client()
     )];
     let width = view
         .findings
@@ -140,18 +141,23 @@ pub(crate) fn doctor(view: &vsdeploy_workspace::bootstrap::Doctor) -> String {
 }
 
 pub(crate) fn version(view: &Version) -> String {
-    let mut lines = vec![format!("vsd {}", view.client_version)];
+    let client = ServerBuild {
+        version: view.client.to_owned(),
+        protocol: Some(view.client_protocol),
+    };
+    let mut lines = vec![format!("vsd {client}")];
     if let Some(server) = &view.server {
         let from = match server.origin {
             Origin::Written | Origin::Default => String::new(),
             Origin::Variable(variable) => format!(" ({variable})"),
             Origin::Entry(_) => " (context)".to_owned(),
         };
-        lines.push(format!(
-            "vsd-server {} on {}{from}",
-            server.version, server.target
-        ));
-        if server.version != view.client_version {
+        let build = ServerBuild {
+            version: server.version.clone(),
+            protocol: server.protocol,
+        };
+        lines.push(format!("vsd-server {build} on {}{from}", server.target));
+        if build != client {
             lines.push(format!(
                 "The versions differ: vsd server upgrade {}",
                 server.target.remote()

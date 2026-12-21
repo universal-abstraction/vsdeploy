@@ -799,6 +799,10 @@ def setup(vsd, booted, directory, report):
         c.guest(command, runtime=False)
     upgraded = c.data("server", "upgrade", "vm-sudo", project=False)
     require(upgraded["installed_version"] == installation["version"], "upgrade sees installed version")
+    require(upgraded["installed_protocol"] == installation["protocol"], "upgrade sees the installed protocol")
+    require(
+        upgraded["commands"] == [], f"upgrade over the same build needs no admin step: {upgraded['commands']}"
+    )
     c.store = c.data("store", "init", TARGET, project=False)["id"]
     suite.profiles(directory, booted, c.store)
     c.cli("project", "scaffold", c.root, "--template", "single", "--backend", "podman-quadlet", project=False)

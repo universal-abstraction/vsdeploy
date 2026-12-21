@@ -17,7 +17,7 @@ use vsdeploy_project::{
 };
 use vsdeploy_protocol::{
     InstallationDetail, ReleaseDetail, ReleaseUseKind, ResourceView, RevisionEntry, RuntimeView,
-    ServiceView,
+    ServerBuild, ServiceView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -489,28 +489,52 @@ pub(super) fn store(answer: &StoreAnswer) -> String {
 }
 
 pub(super) fn server(installed: &Installation) -> String {
+    let build = |version: &String, protocol| {
+        ServerBuild {
+            version: version.clone(),
+            protocol,
+        }
+        .to_string()
+    };
     let head = fields(
         format!(
             "vsd-server {} uploaded to {}",
-            installed.version, installed.uploaded
+            build(&installed.version, Some(installed.protocol)),
+            installed.uploaded
         ),
         &[
             ("sha256", installed.sha256.to_string()),
             (
                 "before",
-                or_none(installed.installed_version.as_ref(), ToString::to_string),
+                or_none(installed.installed_version.as_ref(), |version| {
+                    build(version, installed.installed_protocol)
+                }),
             ),
         ],
     );
-    let commands: Vec<String> = installed
-        .commands
-        .iter()
-        .map(|command| format!("  {command}"))
-        .collect();
-    format!(
-        "{head}\n\nAn administrator runs, in this order:\n\n{}",
-        commands.join("\n")
-    )
+    let mut parts = vec![head];
+    if installed.commands.is_empty() {
+        parts.push("Nothing for an administrator to do: this build is installed.".to_owned());
+    } else {
+        let commands: Vec<String> = installed
+            .commands
+            .iter()
+            .map(|command| format!("  {command}"))
+            .collect();
+        parts.push(format!(
+            "An administrator runs, in this order:\n\n{}",
+            commands.join("\n")
+        ));
+    }
+    if !installed.in_place.is_empty() {
+        let lines: Vec<String> = installed
+            .in_place
+            .iter()
+            .map(|fact| format!("  {fact}"))
+            .collect();
+        parts.push(format!("Already in place:\n\n{}", lines.join("\n")));
+    }
+    parts.join("\n\n")
 }
 
 pub(super) fn pruned<Id: std::fmt::Display + Copy + PartialEq>(

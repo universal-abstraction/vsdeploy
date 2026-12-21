@@ -3,7 +3,7 @@
 use std::process::Command;
 
 #[test]
-fn version_matches_the_package() {
+fn version_names_the_package_and_the_protocol() {
     let output = Command::new(env!("CARGO_BIN_EXE_vsd-server"))
         .arg("--version")
         .output()
@@ -11,7 +11,11 @@ fn version_matches_the_package() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).expect("utf-8"),
-        format!("{}\n", env!("CARGO_PKG_VERSION"))
+        format!(
+            "{} protocol {}\n",
+            env!("CARGO_PKG_VERSION"),
+            vsdeploy_protocol::PROTOCOL
+        )
     );
 }
 
