@@ -170,10 +170,12 @@ vsd operation log [OPERATION_ID]      # its log
 vsd operation log OPERATION_ID --follow   # print new lines until it ends
 ```
 
-`operation show` of a Check lists every check under `Checks`, as the
-deploy showed them: passed, how it failed, or not run after the one that
-failed. What a failed check printed comes with the error of the command
-that waited for it; `operation log` has all of it.
+`operation show` of a Check lists its checks under `Checks`, as the deploy
+showed them: passed, how it failed, or not run after the one that failed.
+While the Check runs, the list has the checks that ended so far; once it
+ends, every check. What a failed check printed comes with the error of the
+command that waited for it, its last 20 lines; `operation log` has the
+rest, up to the log's limit of 16 MiB.
 
 ```text
 Checks

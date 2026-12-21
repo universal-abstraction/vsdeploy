@@ -159,14 +159,15 @@ SHA-256 and build there, and prints the commands an administrator runs
 once, for example (sudo mode):
 
 ```sh
-sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.8.0' '/usr/local/bin/vsd-server'
+sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.9.0-3f9c2a1b4c71' '/usr/local/bin/vsd-server'
 echo 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-vsd' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-vsd' && sudo visudo -c
 sudo loginctl enable-linger 'vsd'
 ```
 
 Run them on the server. vsd never changes the host itself. It prints only
-the steps the server still needs: a binary already installed, a sudo rule
-that already lets the server start, or linger already enabled is listed
+the steps the server still needs: this binary already installed and owned
+by root, a sudo rule that already lets you run the server as the runtime
+account, or linger already enabled is listed
 under `Already in place` instead, so running `vsd server install` again
 prints nothing new to run. Linger keeps the
 runtime account's systemd user manager running without a login; without it
@@ -246,7 +247,8 @@ vsd server upgrade box              # uploads the new vsd-server, prints the ins
 and run the printed `sudo install` line on the server. The sudo rule and
 linger stay as they were, so `upgrade` does not print them again. A
 `vsd-server` of another build than the client (one left from an earlier
-`install.sh`) is refused before the upload. If you use [shell
+`install.sh`) is refused once it is uploaded and asked for its build, before
+anything is installed. If you use [shell
 completion](#shell-completion), write its script again: it lists the
 commands of the vsd that printed it. An old client talking
 to a new server, or the other way round, is refused with `version_mismatch`;

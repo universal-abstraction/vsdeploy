@@ -94,10 +94,17 @@ pub struct Installation {
 /// What the server holds before the administrator acts.
 #[derive(Debug, Default)]
 struct HostState {
-    /// The SHA-256 of the profile's `server.binary`, when it exists.
+    /// The SHA-256 of the profile's `server.binary`, when it exists and the
+    /// login user can read it.
     installed_sha256: Option<String>,
-    /// The server ran through the launch (sudo in sudo mode): its rule works.
-    launches: bool,
+    /// `server.binary` is owned by root, writable by nobody else and
+    /// executable by others, as `sudo install -o root -g root -m 0755` leaves
+    /// it: the runtime account cannot replace what sudo runs.
+    installed_protected: bool,
+    /// In sudo mode: sudo lets the login user run `server.binary` with any
+    /// arguments as the runtime account, as the rule vsd prints does. A rule
+    /// for `--version` alone would not start a session.
+    sudo_rule: bool,
     /// Linger is enabled for the runtime account.
     linger: bool,
 }
@@ -109,22 +116,19 @@ struct HostState {
 pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
     let before = server_version(remote).await.ok();
     let (bytes, digest) = binary.read().await?;
-    let script = upload_script(remote);
-    let mut connection = remote.ssh().open_shell(&script)?;
-    let written = match connection.input.as_mut() {
-        Some(input) => match input.write_all(&bytes).await {
-            Ok(()) => input.shutdown().await,
-            Err(error) => Err(error),
-        },
-        None => Ok(()),
-    };
-    if written.is_err() {
-        // The write fails when ssh ended: say why it ended, not "Broken pipe".
-        return Err(upload_failed(remote, connection.failure().await));
-    }
-    let text = output(connection).await?;
+    let text = upload(remote, &upload_script(remote, &digest), &bytes).await?;
     let lines: Vec<&str> = text.lines().collect();
-    let [uploaded, login, sha256, version, installed, linger] = lines.as_slice() else {
+    let [
+        uploaded,
+        login,
+        sha256,
+        version,
+        installed,
+        protection,
+        sudo_rule,
+        linger,
+    ] = lines.as_slice()
+    else {
         return Err(WorkspaceError::Transport(format!(
             "unexpected installation answer: {text:?}"
         )));
@@ -142,7 +146,8 @@ pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installat
     }
     let state = HostState {
         installed_sha256: (*installed != "-").then(|| (*installed).to_owned()),
-        launches: before.is_some(),
+        installed_protected: protected(protection),
+        sudo_rule: *sudo_rule == "sudo-rule",
         linger: *linger == "linger",
     };
     let (commands, in_place) = steps(remote, uploaded, login, &digest, &state);
@@ -158,25 +163,76 @@ pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installat
     })
 }
 
+/// Run `script` with `bytes` on its standard input and return what it printed.
+async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
+    let mut connection = remote.ssh().open_shell(script)?;
+    let written = match connection.input.as_mut() {
+        Some(input) => match input.write_all(bytes).await {
+            Ok(()) => input.shutdown().await,
+            Err(error) => Err(error),
+        },
+        None => Ok(()),
+    };
+    if written.is_err() {
+        // The write fails when ssh ended: say why it ended, not "Broken pipe".
+        return Err(upload_failed(remote, connection.failure().await));
+    }
+    output(connection).await
+}
+
 /// The shell script that receives the binary on standard input: it prints
 /// where it put it, the login user, its SHA-256 and `--version`, then the
-/// SHA-256 of the profile's `server.binary` (`-` when absent) and whether
-/// linger is enabled for the runtime account.
-fn upload_script(remote: &Remote) -> String {
-    let staged = format!("vsd-server-{VERSION}");
+/// SHA-256 of the profile's `server.binary` (`-` when it is absent or the
+/// login user cannot read it), its owner and mode (`-` when absent),
+/// whether sudo lets the login user run it with any arguments as the
+/// runtime account (`-` in direct mode), and whether linger is enabled for
+/// the runtime account.
+///
+/// The upload is staged under a name of its version and SHA-256, so a
+/// later upload of another build never replaces the file a printed
+/// `sudo install` line names.
+fn upload_script(remote: &Remote, digest: &Digest) -> String {
+    let short: String = digest.to_string().chars().take(12).collect();
+    let staged = format!("vsd-server-{VERSION}-{short}");
     let runtime = runtime_account(remote);
+    let target = quote(remote.server());
+    // `sudo -l COMMAND ARGS` answers whether the rule allows exactly that,
+    // without running it; an argument the server never takes stands for any.
+    let sudo_rule = runtime.map_or_else(
+        || "echo -".to_owned(),
+        |runtime| {
+            format!(
+                "if sudo -n -l -u {runtime} -- {target} --vsdeploy-any-argument >/dev/null 2>&1; \
+                 then echo sudo-rule; else echo no-sudo-rule; fi",
+                runtime = quote(runtime),
+            )
+        },
+    );
     format!(
         "set -e; umask 077; dir=\"$HOME/.cache/vsdeploy\"; mkdir -p \"$dir\"; \
          cat > \"$dir\"/{part}; chmod 0755 \"$dir\"/{part}; mv -f \"$dir\"/{part} \"$dir\"/{name}; \
          echo \"$dir\"/{name}; id -un; sha256sum \"$dir\"/{name} | cut -d ' ' -f 1; \"$dir\"/{name} --version; \
-         if [ -f {target} ]; then sha256sum {target} | cut -d ' ' -f 1; else echo -; fi; \
+         if [ -f {target} ]; then {{ sha256sum {target} 2>/dev/null || echo -; }} | cut -d ' ' -f 1; else echo -; fi; \
+         if [ -e {target} ]; then stat -L -c '%u %a' {target}; else echo -; fi; \
+         {sudo_rule}; \
          if [ -e /var/lib/systemd/linger/{linger} ]; then echo linger; else echo no-linger; fi",
         part = quote(&format!("{staged}.partial")),
         name = quote(&staged),
-        target = quote(remote.server()),
         // The runtime account, or the login user in direct mode.
         linger = runtime.map_or_else(|| "\"$(id -un)\"".to_owned(), quote),
     )
+}
+
+/// `stat -c '%u %a'` of `server.binary` as `sudo install -o root -m 0755`
+/// leaves it: owned by root, writable by no one else, executable by others.
+fn protected(stat: &str) -> bool {
+    let Some((owner, mode)) = stat.split_once(' ') else {
+        return false;
+    };
+    let Ok(mode) = u32::from_str_radix(mode, 8) else {
+        return false;
+    };
+    owner == "0" && mode & 0o022 == 0 && mode & 0o001 != 0
 }
 
 /// The binary to upload is another build than this client: a `vsd-server`
@@ -334,9 +390,10 @@ fn runtime_account(remote: &Remote) -> Option<&str> {
 
 /// The administrator's commands that `state` still needs, and what is in
 /// place: install the binary owned by root (the runtime account must not be
-/// able to replace what sudo runs) unless the installed one is this upload,
-/// allow exactly it for the runtime account in sudo mode unless the server
-/// already launches through sudo, and enable linger unless it is (D5).
+/// able to replace what sudo runs) unless the installed one is this upload
+/// and protected so, allow exactly it for the runtime account in sudo mode
+/// unless sudo already allows it with any arguments, and enable linger
+/// unless it is (D5).
 fn steps(
     remote: &Remote,
     uploaded: &str,
@@ -346,7 +403,9 @@ fn steps(
 ) -> (Vec<String>, Vec<String>) {
     let target = remote.server();
     let (mut commands, mut in_place) = (Vec::new(), Vec::new());
-    if state.installed_sha256.as_deref() == Some(digest.to_string().as_str()) {
+    if state.installed_protected
+        && state.installed_sha256.as_deref() == Some(digest.to_string().as_str())
+    {
         in_place.push(format!("{target} is this build"));
     } else {
         commands.push(format!(
@@ -356,7 +415,7 @@ fn steps(
         ));
     }
     let runtime = match runtime_account(remote) {
-        Some(runtime_user) if state.launches => {
+        Some(runtime_user) if state.sudo_rule => {
             in_place.push(format!(
                 "the sudo rule lets {login} run it as {runtime_user}"
             ));
@@ -453,7 +512,8 @@ mod tests {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
         let state = HostState {
             installed_sha256: Some(Digest::of(b"old").to_string()),
-            launches: true,
+            installed_protected: true,
+            sudo_rule: true,
             linger: true,
         };
         let (commands, in_place) = steps(&remote, UPLOADED, "admin", &Digest::of(b"new"), &state);
@@ -478,7 +538,8 @@ mod tests {
         let digest = Digest::of(b"same");
         let state = HostState {
             installed_sha256: Some(digest.to_string()),
-            launches: true,
+            installed_protected: true,
+            sudo_rule: true,
             linger: true,
         };
         let (commands, in_place) = steps(&remote, UPLOADED, "admin", &digest, &state);
@@ -486,21 +547,72 @@ mod tests {
         assert_eq!(in_place[0], "/usr/local/bin/vsd-server is this build");
     }
 
-    /// A binary that is in place but does not launch through sudo needs the
-    /// rule; linger is asked on its own.
+    /// A binary that is in place but that sudo does not let the login user
+    /// run with any arguments (a rule for `--version` alone) needs the rule;
+    /// linger is asked on its own.
     #[test]
     fn a_server_that_does_not_launch_needs_the_sudo_rule_again() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
         let digest = Digest::of(b"same");
         let state = HostState {
             installed_sha256: Some(digest.to_string()),
-            launches: false,
+            installed_protected: true,
+            sudo_rule: false,
             linger: false,
         };
         let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, &state);
         assert_eq!(commands.len(), 2);
         assert!(commands[0].contains("sudo tee"), "{commands:?}");
         assert_eq!(commands[1], "sudo loginctl enable-linger 'runtime'");
+    }
+
+    /// The right bytes are not enough: a binary the runtime account could
+    /// replace, or that others cannot execute, is installed again.
+    #[test]
+    fn the_same_binary_unprotected_is_installed_again() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let digest = Digest::of(b"same");
+        let state = HostState {
+            installed_sha256: Some(digest.to_string()),
+            installed_protected: false,
+            sudo_rule: true,
+            linger: true,
+        };
+        let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, &state);
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].starts_with("sudo install -o root"),
+            "{commands:?}"
+        );
+        assert!(protected("0 755") && protected("0 555"));
+        for stat in ["0 644", "1101 755", "0 775", "0 757", "0 750", "-", "0 x"] {
+            assert!(!protected(stat), "{stat}");
+        }
+    }
+
+    /// The upload goes to a name of its version and SHA-256; the installed
+    /// binary is read without failing the script; sudo is asked for any
+    /// arguments, not `--version`.
+    #[test]
+    fn the_upload_script_stages_by_digest_and_asks_sudo_for_any_arguments() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let digest = Digest::of(b"new");
+        let short: String = digest.to_string().chars().take(12).collect();
+        let script = upload_script(&remote, &digest);
+        assert!(
+            script.contains(&format!("'vsd-server-{VERSION}-{short}'")),
+            "{script}"
+        );
+        assert!(
+            script.contains("{ sha256sum '/usr/local/bin/vsd-server' 2>/dev/null || echo -; }"),
+            "{script}"
+        );
+        assert!(
+            script.contains(
+                "sudo -n -l -u 'runtime' -- '/usr/local/bin/vsd-server' --vsdeploy-any-argument"
+            ),
+            "{script}"
+        );
     }
 
     #[test]

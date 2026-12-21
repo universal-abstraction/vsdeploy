@@ -106,7 +106,9 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   the client's own version (`--server-binary`, default: the one `install.sh` put
   in `PREFIX/libexec/vsdeploy`, else the one next to `vsd`), first checked
   against `FILE.sha256` beside it (required for the installed one), over SSH
-  as the login user into `~/.cache/vsdeploy/vsd-server-VERSION`, check its
+  as the login user into `~/.cache/vsdeploy/vsd-server-VERSION-SHA`
+  (`SHA` the first 12 hex digits of its SHA-256, so another build never
+  replaces a file a printed command names), check its
   SHA-256 and `--version` there (`VERSION protocol N`: both must be the
   client's, a server of protocol 30 or older prints only `VERSION`), and
   print those commands an administrator runs once that the server still
@@ -115,10 +117,13 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
   `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and `loginctl
   enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)). vsd itself never changes host policy. The
-  install is left out when `server.binary` has the upload's SHA-256, the sudo
-  rule when the server already answers `--version` through the launch, and
-  linger when `/var/lib/systemd/linger/RUNTIME` exists; each is listed as in
-  place instead. Both commands report the build installed before.
+  install is left out when `server.binary` has the upload's SHA-256 and is
+  owned by root, writable by no one else and executable by others; the sudo
+  rule when `sudo -n -l -u RUNTIME BINARY ARG` allows the server with an
+  argument it never takes, so a rule for `--version` alone does not count;
+  and linger when `/var/lib/systemd/linger/RUNTIME` exists; each is listed as
+  in place instead. A `server.binary` the login user cannot read counts as
+  another build. Both commands report the build installed before.
 
 ## Choosing a Target
 
