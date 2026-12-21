@@ -137,7 +137,8 @@ fn unpushed_changes_name_every_changed_added_or_removed_file() {
         (name("b.env"), b"2".to_vec()),
     ]
     .into();
-    assert!(unpushed(&same, &pushed).is_empty());
+    let left = unpushed(&same, &pushed);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// A deploy of the newest Revision must not leave local edits behind (D30):

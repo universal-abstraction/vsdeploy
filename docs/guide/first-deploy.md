@@ -114,7 +114,8 @@ vsd deploy
    missing volumes, checks the host port is free among vsd's Installations.
 2. **Check** runs `python /app/app.py check` (the manifest's `[[checks]]`)
    in a one-off container with the new configuration. A failed check ends
-   here; nothing running is touched.
+   here; nothing running is touched, and what the check printed follows the
+   error ([Check](deploying.md#check)).
 3. **Promote** stops the running version (none yet), starts the new one and
    waits until every service is ready: here, until its health check passes.
 
@@ -123,8 +124,9 @@ Promote, when the Plan is known and nothing runs differently yet:
 
 ```text
 deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0)
-  ✓ prepare  starts app  1.4s
-  ✓ check    1 check passed  0.9s
+  ✓ prepare  starts app                       1.4s
+  ✓ check    1 check passed                   0.9s
+             └ ✓ app                          0.9s
 Promote of Revision #1: starts app (new)
 Continue? [y/N]
 ```
@@ -132,8 +134,9 @@ Continue? [y/N]
 `vsd deploy -t box/main -i web` names everything and does not ask; `--yes`
 answers in advance, which a script needs ([confirmation](operations.md#confirmation)).
 
-Each step prints one line on stderr as it finishes, then the answer what
-runs: `web runs Revision #1 · Release 1 (1.0.0)`. On the server, `curl
+Each step prints one line on stderr as it finishes, the Check also a line
+per check under its own (here one, named after its service `app`), then
+the answer what runs: `web runs Revision #1 · Release 1 (1.0.0)`. On the server, `curl
 http://127.0.0.1:8080/` answers `Hello from web`.
 
 ## 6. Look at it

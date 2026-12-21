@@ -82,6 +82,10 @@ def install(vsd, booted):
         require(result.returncode == 0, f"{command}: {result.stderr.decode()[-300:]}")
     upgraded = vsd("server", "upgrade", "vm-sudo")
     require(upgraded["installed_version"] == installation["version"], "upgrade sees the installed version")
+    require(upgraded["installed_protocol"] == installation["protocol"], "upgrade sees the installed protocol")
+    require(
+        upgraded["commands"] == [], f"upgrade over the same build needs no admin step: {upgraded['commands']}"
+    )
     return installation
 
 

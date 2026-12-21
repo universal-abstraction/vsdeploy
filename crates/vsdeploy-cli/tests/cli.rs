@@ -90,7 +90,14 @@ fn version_needs_no_project_and_context_needs_one() {
     let version = run(&["version"]);
     assert!(version.status.success());
     let stdout = String::from_utf8(version.stdout).unwrap();
-    assert_eq!(stdout, format!("vsd {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        stdout,
+        format!(
+            "vsd {} (protocol {})\n",
+            env!("CARGO_PKG_VERSION"),
+            vsdeploy_protocol::PROTOCOL
+        )
+    );
     let context = run(&["context"]);
     assert_eq!(context.status.code(), Some(1));
     let stderr = String::from_utf8(context.stderr).unwrap();

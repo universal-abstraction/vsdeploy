@@ -1,0 +1,188 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings. Reference: https://docs.coderabbit.ai/reference/configuration
+language: en-US
+tone_instructions: >-
+  Be direct and brief. Name the rule, decision (such as D3) or document a
+  comment relies on. Skip praise and restating the diff.
+early_access: false
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+
+  # The author writes the pull request description; CodeRabbit keeps its
+  # summary in its own walkthrough comment. Put "@coderabbitai summary" in
+  # the description to have one written there instead.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: false
+  suggested_reviewers: false
+  poem: false
+  in_progress_fortune: false
+  enable_prompt_for_ai_agents: false
+  review_status: true
+  commit_status: true
+  fail_commit_status: false
+  abort_on_close: true
+
+  auto_review:
+    enabled: true
+    # Drafts are skipped; marking a pull request ready starts the review.
+    drafts: false
+    # Empty: only pull requests into the default branch (main).
+    base_branches: []
+    auto_incremental_review: true
+    ignore_title_keywords:
+      - "wip"
+      - "do not review"
+
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!uv.lock"
+    - "!target/**"
+    - "!.out/**"
+
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: |
+        Review against CONTRIBUTING.md (Code rules) and docs/server.md.
+        - No unwrap/expect/panic/unreachable/todo outside tests; errors are
+          typed (thiserror) and carry context.
+        - No serde_json::Value in core crates; data crossing the
+          client-server boundary is a typed model in a shared crate.
+        - No wildcard `_` arms on domain enums.
+        - Every #[allow] has a `reason`.
+        - Dependency direction follows docs/server.md; flag a crate that
+          starts depending on a backend or transport it should not know.
+        - Validation happens once at the boundary (D3); flag re-validation or
+          raw strings passed inward.
+        - Store format changes need a forward migration (D1); other published
+          formats need a schema bump and an upgrade note.
+        - Async only where docs/server.md justifies it.
+        - Flag unbounded waits, missing timeouts on process or network calls,
+          and anything that weakens crash safety or authorization.
+    - path: "crates/**/tests/**"
+      instructions: |
+        Tests must not weaken assertions or deadlines, add retries or sleeps
+        to pass, or touch the real host (no real SSH, systemd or Podman).
+        Prefer asserting on typed values over matching strings.
+    - path: "docs/**/*.md"
+      instructions: |
+        Docs describe the current product or the planned design, and say
+        which. Check that commands, flags, file paths and outputs match the
+        code in this pull request. One fact in one place: flag duplication
+        of what another document already states. Plain, short English.
+    - path: "fixtures/compatibility/**"
+      instructions: |
+        Frozen files written by earlier releases, checked by SHA256SUMS. They
+        must not change; a new release adds a new directory instead.
+    - path: "docs/contracts/**"
+      instructions: |
+        Contracts are stable public formats. Any change must be backward
+        compatible or come with a schema bump and an upgrade note.
+    - path: "examples/**"
+      instructions: |
+        Scaffold templates. They must stay in step with docs/guide/ and with
+        what the CLI generates; flag drift between them.
+    - path: "scripts/**/*.py"
+      instructions: |
+        Tooling for disposable VMs only. Every destructive step must keep its
+        machine-ID or disposable-VM guard. Standard library only unless
+        pyproject.toml adds a dependency.
+    - path: "**/*.sh"
+      instructions: |
+        Strict mode (`set -eu` or stricter), quoted expansions, no reliance
+        on the caller's working directory. install.sh runs on user machines:
+        flag anything that writes outside PREFIX or escalates privileges.
+    - path: ".github/workflows/**"
+      instructions: |
+        Third-party actions pinned to a full commit SHA with a version
+        comment. Least-privilege `permissions`, `persist-credentials: false`
+        on checkout, no untrusted `${{ }}` expansion inside `run:`. Job names
+        are required status checks: renaming one needs a matching ruleset
+        change, so call it out.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        Conventional Commits: type(optional scope): summary, such as
+        "fix(cli): ..." or "ci: ...". Imperative, lower case after the colon,
+        no trailing period, at most 72 characters.
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: No AI attribution
+        mode: error
+        instructions: |
+          Fail if the pull request title, description, or any added line in
+          the diff or in commit messages contains AI attribution: a
+          "Co-Authored-By" trailer naming an AI assistant, text such as
+          "Generated with" or "Generated by" followed by an AI tool name, or
+          links to AI chat or coding sessions. Pass otherwise.
+      - name: Docs follow behavior
+        mode: warning
+        instructions: |
+          If the diff changes user-visible CLI behavior (commands, flags,
+          output, exit codes, files written) under crates/, pass only if
+          docs/guide/ or examples/ change in the same pull request, or the
+          description says why no docs change is needed. Pass if the diff
+          touches no user-visible behavior.
+
+  tools:
+    clippy:
+      enabled: true
+    ruff:
+      enabled: true
+    shellcheck:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    github-checks:
+      enabled: true
+    languagetool:
+      enabled: false
+    # Python linters this repository does not use; Ruff covers them.
+    pylint:
+      enabled: false
+    flake8:
+      enabled: false
+
+chat:
+  auto_reply: true
+  art: false
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - "docs/server.md"
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local

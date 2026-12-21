@@ -149,7 +149,8 @@ fn a_session_with_another_protocol_or_store_is_refused_after_the_reply() {
     let mut host = Host::new();
     let (hello, messages, result) = host.serve(Script::default().hello(PROTOCOL + 1, None).ping(1));
     assert!(hello.refused.unwrap().contains("protocol"));
-    assert!(messages.is_empty());
+    let left = messages;
+    assert!(left.is_empty(), "{left:?}");
     assert!(result.is_ok());
     let (hello, _, _) = host.serve(Script::default().hello(PROTOCOL, Some(StoreId::generate())));
     assert!(hello.refused.unwrap().contains("not the expected"));

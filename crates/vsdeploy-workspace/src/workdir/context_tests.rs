@@ -66,7 +66,9 @@ fn a_working_copy_without_a_journal_stays_without_one_until_it_is_created() {
     assert_eq!(written, None, "a CI checkout gets no journal");
     assert!(!journal.path().exists());
     journal.create().unwrap();
-    assert!(journal.read().unwrap().unwrap().all().is_empty());
+    let entries = journal.read().unwrap().unwrap();
+    let left = entries.all();
+    assert!(left.is_empty(), "{left:?}");
     let entries = journal
         .apply(&[used(prod.context.clone())], false)
         .unwrap()

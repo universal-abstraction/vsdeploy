@@ -29,7 +29,7 @@ wheels = [
 
 [[package]]
 name = "vsdeploy-development"
-version = "0.8.0.dev0"
+version = "0.9.0.dev0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

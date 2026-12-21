@@ -12,7 +12,10 @@ changes the Store's schema migrates Stores written by earlier releases
 forward and documents the upgrade. Every other published format (the
 manifest, Remote profiles, local state, CLI JSON) carries a schema number; a
 release that changes one says how to upgrade. Client and server versions stay
-equal. Correctness, authorization and crash safety are never relaxed for
+equal. Between releases the version carries a `-dev` suffix, so a build
+between releases never reports the version of a release whose formats it does
+not speak. The version only names a build; `vsd` and `vsd-server` also
+compare the protocol number before they trust each other. Correctness, authorization and crash safety are never relaxed for
 compatibility.
 
 Consequence: the bytes 0.8.0 writes are kept as fixtures in

@@ -648,7 +648,8 @@ mod tests {
         ));
         // Learning it once more changes and tells nothing.
         operations::show(&mut link, push, true).await.unwrap();
-        assert!(notes.taken().is_empty());
+        let left = notes.taken();
+        assert!(left.is_empty(), "{left:?}");
         assert!(link.close(()).await.unclean.is_none());
         thread.join().unwrap();
     }

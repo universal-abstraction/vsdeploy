@@ -106,14 +106,24 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   the client's own version (`--server-binary`, default: the one `install.sh` put
   in `PREFIX/libexec/vsdeploy`, else the one next to `vsd`), first checked
   against `FILE.sha256` beside it (required for the installed one), over SSH
-  as the login user into `~/.cache/vsdeploy/vsd-server-VERSION`, check its
-  SHA-256 and `--version` there, and print the commands an administrator runs
-  once: `sudo install -o root -g root -m 0755` into the profile's `server.binary`
+  as the login user into `~/.cache/vsdeploy/vsd-server-VERSION-SHA`
+  (`SHA` the first 12 hex digits of its SHA-256, so another build never
+  replaces a file a printed command names), check its
+  SHA-256 and `--version` there (`VERSION protocol N`: both must be the
+  client's, a server of protocol 30 or older prints only `VERSION`), and
+  print those commands an administrator runs once that the server still
+  needs: `sudo install -o root -g root -m 0755` into the profile's `server.binary`
   (owned by root, so the runtime account cannot replace what sudo runs), in sudo
   mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
   `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and `loginctl
-  enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)). vsd itself never changes host policy. `upgrade`
-  also reports the version installed before.
+  enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)). vsd itself never changes host policy. The
+  install is left out when `server.binary` has the upload's SHA-256 and is
+  owned by root, writable by no one else and executable by others; the sudo
+  rule when `sudo -n -l -u RUNTIME BINARY ARG` allows the server with an
+  argument it never takes, so a rule for `--version` alone does not count;
+  and linger when `/var/lib/systemd/linger/RUNTIME` exists; each is listed as
+  in place instead. A `server.binary` the login user cannot read counts as
+  another build. Both commands report the build installed before.
 
 ## Choosing a Target
 
@@ -132,7 +142,7 @@ learn and check its ID before adding it; every other command is refused. Outside
 and `operation cancel` find an operation this machine started through its ticket
 and need no Target; in a Project they and `operation list` ask the command's
 Target, so they see every client's operations. `vsd version` asks a Remote for
-its server's version without a session, so it answers also when the versions
+its server's build (version and protocol) without a session, so it answers also when the versions
 differ.
 
 ## Current client code

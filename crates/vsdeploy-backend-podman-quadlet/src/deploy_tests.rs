@@ -427,7 +427,8 @@ fn stop_stops_exactly_the_named_services() {
         .runtime
         .stop(&plan, &std::collections::BTreeSet::new(), &mut idle)
         .unwrap();
-    assert!(idle.commands.is_empty());
+    let left = idle.commands;
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// A service killed after its stop grace period leaves its unit failed;

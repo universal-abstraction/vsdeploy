@@ -144,7 +144,8 @@ fn no_checks_declared_pass_and_say_so() {
     let view = checked(&[], Vec::new(), 10);
     let checks = Checks::of(&view).unwrap();
     assert_eq!(checks.summary().unwrap(), "no checks declared · passed");
-    assert!(checks.lines(None).is_empty());
+    let left = checks.lines(None);
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(
         standalone(&view),
         "Check of Plan a0000008 passed · no checks declared"

@@ -377,7 +377,7 @@ fn view_of(
                     current: observed
                         .and_then(|o| o.digest)
                         .map(|digest| digest == service.digest()),
-                    facts: observed.map(|o| o.facts.clone()).unwrap_or_default(),
+                    facts: observed.map_or_default(|o| o.facts.clone()),
                     ports: plan
                         .published()
                         .iter()

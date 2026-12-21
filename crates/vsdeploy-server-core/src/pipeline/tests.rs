@@ -206,7 +206,8 @@ fn a_remove_runs_to_success_and_records_its_effects_with_the_outcome() {
         RunOutcome::Finished(succeeded.clone())
     );
     assert_eq!(*artifacts.removed.borrow(), images_of(&release));
-    assert!(artifacts.on_host().is_empty());
+    let left = artifacts.on_host();
+    assert!(left.is_empty(), "{left:?}");
     assert!(!release_exists(&pipeline, release.id()));
     assert!(!pipeline.store.root().workspace(operation.id()).exists());
     let op = ChangedObject::Operation(operation.id());

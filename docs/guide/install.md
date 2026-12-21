@@ -49,7 +49,8 @@ make archive            # needs the pinned toolchain, its musl target and musl-g
 sha256sum .out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz
 ```
 
-`vsd-server` must be the same version as `vsd`. `vsd server install` takes
+`vsd-server` must be the same build as `vsd`: the same version and the
+same protocol, which `vsd-server --version` prints (`0.8.0 protocol 31`). `vsd server install` takes
 the one `install.sh` installed (in a build tree, the one next to `vsd`), or
 the file named with `--server-binary`, checked against `FILE.sha256` when
 that file exists. It runs on the server: a source build links
@@ -154,16 +155,21 @@ vsd server install box
 ```
 
 This uploads `vsd-server` into your login's `~/.cache/vsdeploy/`, checks its
-SHA-256 and version there, and prints the commands an administrator runs
+SHA-256 and build there, and prints the commands an administrator runs
 once, for example (sudo mode):
 
 ```sh
-sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.8.0' '/usr/local/bin/vsd-server'
+sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.9.0-3f9c2a1b4c71' '/usr/local/bin/vsd-server'
 echo 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-vsd' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-vsd' && sudo visudo -c
 sudo loginctl enable-linger 'vsd'
 ```
 
-Run them on the server. vsd never changes the host itself. Linger keeps the
+Run them on the server. vsd never changes the host itself. It prints only
+the steps the server still needs: this binary already installed and owned
+by root, a sudo rule that already lets you run the server as the runtime
+account, or linger already enabled is listed
+under `Already in place` instead, so running `vsd server install` again
+prints nothing new to run. Linger keeps the
 runtime account's systemd user manager running without a login; without it
 the server refuses every operation and says so.
 
@@ -229,17 +235,24 @@ Or pass `-t box/main` to a command, or set `VSD_TARGET=box/main`
 
 ## Upgrading vsd later
 
-Client and server versions must be equal. After installing a new `vsd`:
+Client and server must be the same build: version and protocol. Between
+releases the protocol can change while the version stays, so a `vsd` built
+from newer sources needs its own `vsd-server` too. After installing a new
+`vsd`:
 
 ```sh
 vsd server upgrade box              # uploads the new vsd-server, prints the install command
 ```
 
-and run the printed `sudo install` line on the server. If you use [shell
+and run the printed `sudo install` line on the server. The sudo rule and
+linger stay as they were, so `upgrade` does not print them again. A
+`vsd-server` of another build than the client (one left from an earlier
+`install.sh`) is refused once it is uploaded and asked for its build, before
+anything is installed. If you use [shell
 completion](#shell-completion), write its script again: it lists the
 commands of the vsd that printed it. An old client talking
 to a new server, or the other way round, is refused with `version_mismatch`;
-`vsd version` shows both versions also then. Everyone in a team uses the
+`vsd version` shows both builds also then. Everyone in a team uses the
 same version.
 
 ## Next

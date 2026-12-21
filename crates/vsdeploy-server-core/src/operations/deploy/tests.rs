@@ -1088,7 +1088,8 @@ fn a_list_observes_its_installations_together_and_records_alone_observe_nothing(
         panic!("a show answers with a detail");
     };
     assert_eq!(detail.runtime, None);
-    assert!(deploying.calls().is_empty());
+    let left = deploying.calls();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// D37: what a Prepare and a Promote say they do is their own record, so it

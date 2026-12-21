@@ -446,7 +446,12 @@ and what to do next; `project check` lists every problem with its field.
 then a line for each scope variable that is set, since it is read before the
 context; in JSON `context` (the entry, or `null`) and `variables`.
 **Setup** (`server install|upgrade`, `store init`): the commands for the
-administrator and the profile entry as blocks to copy. `version` prints the
-client's version and, with a Target, the version its server answers without
-a session (`client_version`, `server.target`, `server.version` in JSON), and
-how to upgrade when they differ.
+administrator that the server still needs and the profile entry as blocks to
+copy, then what is already in place; in JSON `commands`, `in_place`,
+`protocol` and `installed_protocol`. `version` prints the client's build and,
+with a Target, the build its server answers without a session, each as
+`VERSION (protocol N)` (`client_version`, `client_protocol`,
+`server.target`, `server.version`, `server.protocol` in JSON, `null` for a
+server of protocol 30 or older), and how to upgrade when they differ.
+`doctor` names both builds the same way (`client_protocol`,
+`server_protocol`).

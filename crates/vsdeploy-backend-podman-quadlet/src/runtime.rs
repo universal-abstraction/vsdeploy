@@ -229,7 +229,7 @@ pub(crate) fn start(
 fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> BackendError {
     let names: Vec<String> = units.services.values().map(|s| s.unit.clone()).collect();
     let down: Vec<(&LogicalName, String)> = show(native, &names, &["ActiveState"], work)
-        .map(|shown| {
+        .map_or_default(|shown| {
             units
                 .services
                 .keys()
@@ -237,8 +237,7 @@ fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> Back
                 .filter(|(_, unit)| unit.get("ActiveState") != "active")
                 .map(|(name, unit)| (name, unit.get("ActiveState").to_owned()))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let described: Vec<String> = down
         .iter()
         .map(|(name, state)| format!("{name} ({state})"))

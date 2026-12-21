@@ -1,31 +1,278 @@
 name: Check
+
+# Pull request: the fast gate, only the jobs the change touches.
+# Push to main: every job, plus the release archive build; refreshes caches.
+# Weekly: everything again, for new RustSec advisories and toolchain drift.
+# Pushes to other branches run nothing: open a pull request (a draft is fine).
 on:
+  pull_request:
   push:
     branches:
       - main
-  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+# A new push to a pull request cancels its older run; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: short
+  CARGO_DENY_VERSION: "0.22.3"
+
 jobs:
-  rust:
+  # Which parts of the tree a pull request touches. Every other event
+  # checks everything.
+  changes:
+    name: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust || 'true' }}
+      python: ${{ steps.filter.outputs.python || 'true' }}
+      deps: ${{ steps.filter.outputs.deps || 'true' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
-          components: clippy, rustfmt
-      - run: cargo fetch --locked
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-  python-tools:
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          filters: |
+            rust:
+              - "crates/**"
+              - "fixtures/**"
+              - "examples/**"
+              - "profiles/**"
+              - "**/Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - "**/clippy.toml"
+              - "**/rustfmt.toml"
+              - ".github/workflows/check.yml"
+            python:
+              - "**/*.py"
+              - "pyproject.toml"
+              - "uv.lock"
+              - ".python-version"
+              - ".github/workflows/check.yml"
+            deps:
+              - "**/Cargo.toml"
+              - "Cargo.lock"
+              - "deny.toml"
+              - ".github/workflows/check.yml"
+
+  fmt:
+    name: fmt
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the toolchain rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+
+  clippy:
+    name: clippy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main writes the cache, so pull requests cannot evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fetch --locked
+      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+  test:
+    name: test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fetch --locked
+      - run: cargo test --workspace --locked --offline --no-fail-fast
+      - name: Compatibility fixtures match their checksums
+        run: |
+          for sums in fixtures/compatibility/*/SHA256SUMS; do
+            [ -e "$sums" ] || continue
+            (cd "$(dirname "$sums")" && sha256sum --quiet --strict -c SHA256SUMS)
+          done
+
+  # Licenses, bans and sources from deny.toml, as `make deny`.
+  deny:
+    name: deny
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
+      - run: cargo deny --locked check licenses bans sources
+
+  # RustSec advisories and yanked crates, as `make advisories`. Runs on every
+  # event. It blocks a pull request that changes dependencies; on any other
+  # pull request a new advisory is reported here without blocking the merge.
+  # On main and in the weekly run a failure turns the run red.
+  advisories:
+    name: advisories
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: ${{ github.event_name == 'pull_request' && needs.changes.outputs.deps != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
+      - run: cargo deny --locked check advisories
+
+  python:
+    name: python
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.25"
           python-version: "3.11"
       - run: uv sync --locked
       - run: uv run --offline ruff check scripts examples
       - run: uv run --offline ruff format --check scripts examples
+
+  # actionlint over .github/workflows.
+  workflows:
+    name: workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          # The download script at the v1.7.12 commit.
+          ACTIONLINT_SCRIPT: https://raw.githubusercontent.com/rhysd/actionlint/914e7df21a07ef503a81201c76d2b11c789d3fca/scripts/download-actionlint.bash
+        run: |
+          bash <(curl -sSfL "$ACTIONLINT_SCRIPT") "$ACTIONLINT_VERSION"
+          ./actionlint -color
+
+  # The static release archive, as `make archive`; not on pull requests.
+  # Keeps the release build working between releases and publishes nothing.
+  archive:
+    name: archive
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VSDEPLOY_CARGO_HOME: /home/runner/.cargo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fetch --locked
+      - run: make archive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsdeploy-x86_64-linux-musl
+          path: |
+            .out/release/*.tar.gz
+            .out/release/*.tar.gz.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  # The one check the main ruleset requires. A job skipped by the path filter
+  # counts as passed; a failed or cancelled one fails this. Advisories count
+  # only where that job blocks (see above).
+  ci:
+    name: ci
+    if: always()
+    needs: [changes, fmt, clippy, test, deny, advisories, python, workflows, archive]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every required job passed or was skipped
+        env:
+          RESULTS: >-
+            changes=${{ needs.changes.result }}
+            fmt=${{ needs.fmt.result }}
+            clippy=${{ needs.clippy.result }}
+            test=${{ needs.test.result }}
+            deny=${{ needs.deny.result }}
+            python=${{ needs.python.result }}
+            workflows=${{ needs.workflows.result }}
+            archive=${{ needs.archive.result }}
+          ADVISORIES: ${{ needs.advisories.result }}
+          ADVISORIES_BLOCK: ${{ github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true' }}
+        run: |
+          failed=
+          for entry in $RESULTS; do
+            case "${entry#*=}" in
+              success|skipped) ;;
+              *) failed="$failed ${entry%%=*}" ;;
+            esac
+          done
+          if [ "$ADVISORIES" != success ]; then
+            if [ "$ADVISORIES_BLOCK" = true ]; then
+              failed="$failed advisories"
+            else
+              echo "::warning::advisories: $ADVISORIES (not blocking: this pull request does not change dependencies)"
+            fi
+          fi
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi

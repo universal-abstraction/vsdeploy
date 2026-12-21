@@ -467,7 +467,7 @@ impl FromStr for Digest {
             return Err(invalid());
         }
         let mut digest = [0; 32];
-        for (target, pair) in digest.iter_mut().zip(bytes.chunks_exact(2)) {
+        for (target, pair) in digest.iter_mut().zip(bytes.as_chunks::<2>().0) {
             let text = std::str::from_utf8(pair).map_err(|_| invalid())?;
             *target = u8::from_str_radix(text, 16).map_err(|_| invalid())?;
         }

@@ -107,7 +107,7 @@ pub enum RuleError {
         service: LogicalName,
         port: LogicalName,
     },
-    #[error("{binding} is already published{}", by.map(|id| format!(" by Installation {id}")).unwrap_or_default())]
+    #[error("{binding} is already published{}", by.map_or_else(String::new, |id| format!(" by Installation {id}")))]
     PortTaken {
         binding: crate::settings::HostBinding,
         by: Option<InstallationId>,

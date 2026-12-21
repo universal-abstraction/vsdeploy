@@ -49,8 +49,7 @@ fn sections(command: &Command) -> String {
         command
             .find_subcommand(name)
             .and_then(Command::get_about)
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     };
     let width = SECTIONS
         .iter()

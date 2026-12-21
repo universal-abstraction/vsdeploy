@@ -79,7 +79,8 @@ mod tests {
         let mut work = setup.work(&NeverCancelled);
         let completed = work.run(&shell("echo out; echo err >&2; exit 3")).unwrap();
         assert_eq!(completed.code, Some(3));
-        assert!(completed.output.is_empty());
+        let left = completed.output;
+        assert!(left.is_empty(), "{left:?}");
         work.note("a note");
         let log = setup.log();
         assert_eq!(log[0], "$ /bin/sh -c 'echo out; echo err >&2; exit 3'");

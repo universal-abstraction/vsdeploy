@@ -6,7 +6,7 @@ of truth; [CONTRIBUTING](../CONTRIBUTING.md) says when to run them.
 
 ## Prerequisites
 
-- Rust toolchain pinned by `rust-toolchain.toml` (1.97.1, with clippy and rustfmt).
+- Rust toolchain pinned by `rust-toolchain.toml` (1.100.1, with clippy and rustfmt).
 - Python 3.11+ and uv, only for the VM runner and the Ruff checks of `scripts/` and
   `examples/`. uv uses the repository cache `.uv-cache` (`[tool.uv]` in the root
   `pyproject.toml`); `.venv` stays in the workspace.

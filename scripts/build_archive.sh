@@ -29,7 +29,7 @@ done
 
 built="$client_target/$target/release"
 version="$("$built/vsd" --version | awk '{print $2}')"
-server_version="$("$built/vsd-server" --version)"
+server_version="$("$built/vsd-server" --version | awk '{print $1}')"
 if [[ "$version" != "$server_version" ]]; then
     printf 'vsd %s and vsd-server %s differ\n' "$version" "$server_version" >&2
     exit 1

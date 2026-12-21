@@ -23,11 +23,12 @@ $ vsd config push
 Revision #1 pushed to web · Release 1 (1.0.0) · settings.json
 $ vsd deploy
 deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0)
-  ✓ prepare  starts app  1.4s
-  ✓ check    1 check passed  0.9s
+  ✓ prepare  starts app                       1.4s
+  ✓ check    1 check passed                   0.9s
+             └ ✓ app                          0.9s
 Promote of Revision #1: starts app (new)
 Continue? [y/N] y
-  ✓ promote  started app  2.3s
+  ✓ promote  started app                      2.3s
 web runs Revision #1 · Release 1 (1.0.0)
 ```
 

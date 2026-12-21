@@ -170,6 +170,20 @@ vsd operation log [OPERATION_ID]      # its log
 vsd operation log OPERATION_ID --follow   # print new lines until it ends
 ```
 
+`operation show` of a Check lists its checks under `Checks`, as the deploy
+showed them: passed, how it failed, or not run after the one that failed.
+While the Check runs, the list has the checks that ended so far; once it
+ends, every check. What a failed check printed comes with the error of the
+command that waited for it, its last 20 lines; `operation log` has the
+rest, up to the log's limit of 16 MiB.
+
+```text
+Checks
+  ✓ config                         0.9s
+  ✗ files  exited with 2           0.7s
+  ○ token  not run
+```
+
 Without an ID, `show` and `log` take the context's last operation: the one
 this working copy sent last. After a command with `--no-wait`, or a Ctrl-C,
 `vsd operation show --wait` follows it to its outcome, and what it made (a

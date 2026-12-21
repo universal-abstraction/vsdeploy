@@ -130,9 +130,7 @@ struct ProfileShape {
 }
 
 fn target_profile(data: &[u8]) -> bool {
-    std::str::from_utf8(data)
-        .ok()
-        .is_some_and(|text| toml::from_str::<ProfileShape>(text).is_ok())
+    std::str::from_utf8(data).is_ok_and(|text| toml::from_str::<ProfileShape>(text).is_ok())
 }
 
 #[cfg(test)]

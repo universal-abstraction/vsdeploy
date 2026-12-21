@@ -126,8 +126,7 @@ impl ImageInfo {
             volumes: image
                 .config
                 .volumes
-                .map(|volumes| volumes.into_keys().collect())
-                .unwrap_or_default(),
+                .map_or_default(|volumes| volumes.into_keys().collect()),
         }
     }
 

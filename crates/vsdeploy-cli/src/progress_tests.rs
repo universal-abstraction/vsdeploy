@@ -53,7 +53,7 @@ fn short_operations_and_recording_alone_stay_quiet() {
         screen.update(&fast, now + 2 * DELAY, &mut out);
         assert!(!screen.needs_tick());
         screen.tick(now + 3 * DELAY, &mut out);
-        assert!(out.is_empty());
+        assert!(out.is_empty(), "{out:?}");
     }
 }
 

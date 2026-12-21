@@ -144,6 +144,8 @@ pub(crate) async fn doctor(args: &VersionArgs, format: Format) -> Result<()> {
 pub(crate) struct ServerVersion {
     pub(crate) target: Target,
     pub(crate) version: String,
+    /// `None` also for a server of protocol 30 or older, which does not say.
+    pub(crate) protocol: Option<u32>,
     /// Where the Target came from, for the text form.
     #[serde(skip)]
     pub(crate) origin: Origin,
@@ -153,7 +155,9 @@ pub(crate) struct ServerVersion {
 /// its server's.
 #[derive(Serialize)]
 pub(crate) struct Version {
-    pub(crate) client_version: &'static str,
+    #[serde(rename = "client_version")]
+    pub(crate) client: &'static str,
+    pub(crate) client_protocol: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) server: Option<ServerVersion>,
 }
@@ -171,8 +175,10 @@ pub(crate) async fn version(args: &VersionArgs, format: Format) -> Result<()> {
             let (_, remote) = Home::from_environment()?
                 .remotes()
                 .load(chosen.value.remote())?;
+            let build = bootstrap::server_version(&remote).await?;
             Some(ServerVersion {
-                version: bootstrap::server_version(&remote).await?,
+                version: build.version,
+                protocol: build.protocol,
                 target: chosen.value,
                 origin: chosen.origin,
             })
@@ -181,7 +187,8 @@ pub(crate) async fn version(args: &VersionArgs, format: Format) -> Result<()> {
         Err(error) => return Err(error),
     };
     let view = Version {
-        client_version: VERSION,
+        client: VERSION,
+        client_protocol: vsdeploy_protocol::PROTOCOL,
         server,
     };
     output::result(&view, format)
