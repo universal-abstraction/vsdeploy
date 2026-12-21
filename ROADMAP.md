@@ -31,41 +31,123 @@ These hold for every feature, now and later:
   untrusted tenants from each other is not its job: separate trust domains
   use separate runtime accounts.
 
-## Next (0.9)
+## How versions are planned
 
-- **A clear picture of the state.** `vsd status`: what runs, what is
-  prepared, what the local configuration copy is based on, side by side.
-- **Easier first connection.** `vsd remote list/show/example`, better SSH
-  diagnostics, `vsd doctor` reporting a wrong Store ID in the profile, and
-  sudo with a password prompt.
-- **Honest availability.** Say in the Plan preview when a deploy interrupts a
-  service, show a failed readiness as such, and study a blue/green switch for
-  stateless services.
-- **Backend-neutral client.** `vsd project check` works without
-  Podman-specific code in the client: the first step towards other backends.
+Each release below has one theme. The version numbers are a plan, not a
+promise: an item may move to a neighbouring release, and the order can
+change as people use vsd and report what they need. Until 1.0, a minor
+release may change a published format; the
+[release notes](docs/releases/) say what changed and how to upgrade.
 
-## Later
+## 0.9
+
+**A clear picture of the state and an easier start.**
+
+- **Named checks with their reasons.** Each check of a Release can have a
+  name; the Check step shows every check and prints the output of the one
+  that failed (done).
+- **An upgrade that sees a new server.** `vsd server upgrade` compares the
+  protocol as well as the version, and install and upgrade print only the
+  steps still needed (done).
+- **`vsd status`:** what runs, what is prepared, and what the local
+  configuration copy is based on, side by side.
+- **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store
+  ID in the profile, and a failed connection says whether SSH refused the
+  login, the server binary is missing or sudo does not work.
+- **`vsd remote list/show/example`:** the local profiles, shown without SSH.
+- **Honest availability.** The Plan preview says when a deploy interrupts a
+  service, and `vsd installation show` shows a failed readiness as such.
+
+## 0.10
+
+**Everyday operations.**
+
+- **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
+  operation whose output lands in the operation log.
+- **Single-service control:** restart or stop one service of an
+  Installation.
+- **One-off tasks of a deploy,** such as a migration run once before the
+  new services start.
+- **A diff of two Revisions:** configuration, settings and Release side by
+  side, with secret values hidden.
+- **A local transport:** reach a server on the same machine without SSH.
+- **Sudo with a password prompt.**
+
+## 0.11
+
+**Deploys without downtime.**
+
+- **Blue/green** for services that can run twice: the new version starts and
+  passes its readiness before the old one stops.
+- **Automatic rollback** after a failed readiness.
+- **A check with network:** an opt-in `network = true` for one check, such
+  as one that tries a token against its API, shown in the Plan
+  ([design](docs/extensions.md#a-check-that-needs-the-network)).
+
+## 0.12
+
+**A second backend.**
+
+- **Backend-neutral client and server:** `vsd project check` and
+  `vsd-server` choose the backend by the Store's kind and name no backend
+  in their own code.
+- **A test backend** that runs no containers, so the real `vsd` and
+  `vsd-server` can be tested end to end anywhere, and the backend port is
+  proven by a second implementation.
+- **Docker,** rootless and rootful.
+
+## 0.13
+
+**Images from elsewhere.**
+
+- **Builds outside the server:** on the client or in CI.
+- **Registry images by tag** with authentication, pinned at publish.
+- **Moving a built Release between Stores,** so staging and production run
+  the same image.
+
+## 0.14
+
+**Application data.**
+
+- **Backups and restore of volumes,** guided by an application state
+  driver, and backups of volumes no driver manages.
+- **A cold copy of the volumes during Promote.**
+- **The data before the switch:** the Check asks the state driver whether
+  the data needs a migration and shows it before anything stops
+  ([design](docs/extensions.md#the-data-before-the-switch)).
+
+## 0.15
+
+**Traffic into an Installation.**
+
+- **Ingress:** a reverse proxy with TLS, domains and ports below 1024,
+  attached to an Installation with its own lifecycle.
+- **Logging** as an Installation capability.
+
+## 1.0
+
+**Stable formats.**
+
+- **A JSON format documented on its own,** so it does not follow changes in
+  vsd's internal types.
+- **Compatibility promises** for the manifest, the wire protocol and the
+  Store: what a 1.x release may change, and how an upgrade carries the old
+  formats forward.
+- **Release archives built in CI,** with attestations a download can be
+  checked against.
+
+## After 1.0
 
 Planned, roughly in the order they build on each other:
 
-- **More backends and places:** Docker (rootless and rootful), rootful
-  Podman, hosts without systemd, a local transport without SSH, more unusual
-  sandboxes, backends that run as separate programs, and clients on macOS
-  and Windows.
-- **Builds and images from elsewhere:** builds on the client or in CI,
-  registry images by tag with authentication (pinned at publish), and moving
-  a built Release between Stores, so staging and production run the same
-  image.
-- **Activation strategies:** blue/green, then rolling (with replicas of a
-  service) and canary, for services that can run twice. Zero-downtime
-  deploys come with them.
-- **Managed state:** application state drivers for backups, migrations,
-  checkpoints and restore around a deploy, a cold copy of the volumes during
-  Promote, a guided backup and restore of application data, and backups of
-  volumes no driver manages.
-- **Installation capabilities:** logging, ingress (a reverse proxy with TLS,
-  domains and ports below 1024) and metrics, attached to an Installation
-  with their own lifecycle.
+- **More activation strategies:** rolling (with replicas of a service) and
+  canary.
+- **More backends and places:** rootful Podman, hosts without systemd, more
+  unusual sandboxes, backends that run as separate programs, and clients on
+  macOS and Windows.
+- **Managed state beyond backups:** migrations, checkpoints and restore
+  around a deploy, driven by the application state driver.
+- **Metrics** as an Installation capability.
 - **Deployment groups:** several Installations, also of different Projects,
   updated in a declared order with one result, and networks between them.
 - **Store-wide features:** facilities for every Installation of a Store, such
@@ -85,44 +167,26 @@ Planned, roughly in the order they build on each other:
 - **Project lifecycle:** fork, rename and aliases of a Project, and renaming
   native resources while keeping their identities.
 
-### Smaller features
+## Smaller features
 
-Planned, with the design still open:
+Planned, not yet given a release; each can land in any minor release:
 
-- **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
-  operation whose output lands in the operation log.
-- **One-off tasks of a deploy,** such as a migration run once before the new
-  services start.
 - **Scheduled jobs** (cron-like tasks of an Installation).
-- **Single-service control:** restart or stop one service of an Installation.
 - **Less repetition in the manifest:** service defaults or `extends`, and a
   manifest split over several files.
-- **A diff of two Revisions:** configuration, settings and Release side by
-  side, with secret values hidden, and a guided merge of two people's
-  configuration edits.
+- **A guided merge** of two people's configuration edits.
 - **Configuration editing on the server,** in a draft that becomes a
   Revision.
 - **`vsd installation stats`:** CPU, memory, network and disk use per service.
-- **Automatic rollback** after a failed deploy.
 - **A secret store** instead of private configuration files.
 - **Test runs and production clones** of an Installation.
 - **Cleanup policies:** batch cleanup, retention of old Releases and
   Revisions, and per-resource deletion.
 - **Configuration checks** against a schema the Project declares.
-- **A check with network:** an opt-in `network = true` for one check, such
-  as one that tries a token against its API, shown in the Plan
-  ([design](docs/extensions.md#a-check-that-needs-the-network)).
-- **The data before the switch:** the Check asks the state driver whether
-  the data needs a migration and shows it before anything stops
-  ([design](docs/extensions.md#the-data-before-the-switch)).
 - **Provenance:** the Git commit of a publish from a plain directory.
 - **Shell completion of object names,** and installing completion scripts
   for you.
 - **Lists sorted by the field you choose.**
-- **A JSON format documented on its own,** so it does not follow changes in
-  vsd's internal types.
-- **Release archives built in CI,** with attestations a download can be
-  checked against.
 
 Deferred capabilities and the hooks kept for them are in
 [docs/extensions.md](docs/extensions.md). Ideas and bugs are tracked as
