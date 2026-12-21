@@ -309,7 +309,9 @@ schema = 2
     }
 
     /// D27a over a real session: a prefix of the Revision resolves in its
-    /// Installation, which the lookup names by its name.
+    /// Installation, which the lookup names by its name. The prefix is as
+    /// long as an ID is shown: a shorter one of decimal digits alone, which
+    /// a random ID starts with now and then, is a Revision number (D35).
     async fn prefix_resolves(
         home: &Path,
         project: ProjectId,
@@ -320,9 +322,12 @@ schema = 2
             lookups: vec![vsdeploy_protocol::selector::Lookup::Revision {
                 installation: "main".parse().unwrap(),
                 revision: vsdeploy_protocol::selector::RevisionLookup::Named(
-                    vsdeploy_domain::reference::shortened(&revision.to_string(), 6)
-                        .parse()
-                        .unwrap(),
+                    vsdeploy_domain::reference::shortened(
+                        &revision.to_string(),
+                        vsdeploy_domain::reference::SHOWN_DIGITS,
+                    )
+                    .parse()
+                    .unwrap(),
                 ),
             }],
         };
