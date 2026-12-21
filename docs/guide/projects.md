@@ -87,7 +87,7 @@ build = { context = ".", file = "deploy/Containerfile", pull = "refresh", memory
 
   An image your CI builds can be used the same way. The cost: you edit the
   `image =` line for every build. Builds outside the server are
-  [planned](../../ROADMAP.md#later).
+  [planned for 0.13](../../ROADMAP.md#013).
   To add files to a registry image, build it from a Containerfile instead.
 - Several services may use one artifact
   ([worker-queue](../../examples/worker-queue/deploy/project.toml)).
@@ -200,7 +200,7 @@ prepared Plan, before Promote stops anything. Use checks to validate
 configuration and to prove each process can start (imports, templates, config
 syntax: `nginx -t`). They cannot reach the database or other services
 (a check with network and one that sees the data are
-[planned](../../ROADMAP.md#smaller-features)). Write
+planned for [0.11](../../ROADMAP.md#011) and [0.14](../../ROADMAP.md#014)). Write
 one per process: a process nobody checked can fail only after the old version
 has stopped.
 

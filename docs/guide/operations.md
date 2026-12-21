@@ -226,7 +226,7 @@ lists this machine's tickets of every Project.
 
 ## A shell or a one-off command
 
-`vsd exec` is [planned](../../ROADMAP.md#smaller-features). Until then, use SSH and Podman as the runtime account. With an
+`vsd exec` is [planned](../../ROADMAP.md#010). Until then, use SSH and Podman as the runtime account. With an
 administrator login that has full sudo:
 
 ```sh
@@ -249,7 +249,7 @@ missing. Reading, `exec` and `pg_dump` are fine.
 
 ## Backups
 
-Backups of application data are [planned](../../ROADMAP.md#later) with managed state. Until then, there are two separate things to back up:
+Backups of application data are [planned](../../ROADMAP.md#014) with managed state. Until then, there are two separate things to back up:
 
 **Your data (volumes).** Use the application's own tool, for example a
 nightly `pg_dump` through the route above:

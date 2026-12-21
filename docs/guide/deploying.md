@@ -108,7 +108,7 @@ from step 3 on, a failed Promote leaves the new Plan active. `vsd installation s
 A service that is stopped is down between step 2 and the end of step 4: the replace
 strategy never runs old and new code side by side. Expect a few seconds plus
 your slowest `stop_grace_period` and start time. Zero-downtime strategies are
-[planned](../../ROADMAP.md#later).
+[planned](../../ROADMAP.md#011).
 
 ### When Promote fails
 

@@ -4,7 +4,7 @@ vsd deploys an application you own to a server you own, and records every
 change as an operation with an ID. Today it does this with its first backend:
 it builds the images on a Linux server, and runs every service there as a
 rootless Podman container under systemd (Quadlet). Other backends are
-[planned](../../ROADMAP.md#later).
+[planned](../../ROADMAP.md#012).
 
 ## The words
 
