@@ -264,6 +264,20 @@ fn cut_output_keeps_the_newest_lines_and_says_where_the_rest_is() {
     assert_eq!(shown.last().unwrap(), "  2000");
     let silent = run("files", CheckRunOutcome::Exited { code: 1 }, 5, "");
     assert_eq!(super::output(&silent, id), ["  files printed nothing"]);
+    // An error, then more blank lines than the record keeps.
+    let blank = run(
+        "files",
+        CheckRunOutcome::Exited { code: 1 },
+        5,
+        &format!("the error\n{}", "\n".repeat(5_000)),
+    );
+    assert!(blank.output_cut);
+    assert_eq!(
+        super::output(&blank, id),
+        [format!(
+            "  files printed only blank lines at its end: vsd operation log {id}"
+        )]
+    );
 }
 
 #[test]

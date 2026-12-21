@@ -181,7 +181,8 @@ def f2(c):
         rf"Revision #2 pushed to {NAME} · Release \d+ .+",
     )
     result(c.cli("prepare", "-i", NAME), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+")
-    result(c.cli("check", "-i", NAME), rf"Check of Plan {SHORT} passed · \d+ checks?")
+    # The result line, then a line per check that ran (D40).
+    result(c.cli("check", "-i", NAME), rf"Check of Plan {SHORT} passed · 1 check\n  ✓ app +\d+\.\ds")
     for action in ("promote", "start", "restart"):
         result(c.cli(action, "-i", NAME), rf"{NAME} runs Revision #2 · Release \d+ .+")
         if action == "promote":
@@ -192,10 +193,18 @@ def f2(c):
         c.cli("installation", "remove", "removal-demo", "--yes", "-t", TARGET),
         r"Installation removal-demo removed · .+",
     )
-    out, hint = result(c.cli("release", "publish", "--no-wait"), SHORT)
-    ids = re.findall(ID, hint)
-    c.local_operation = next(value for value in ids if value.startswith(out))
-    c.cli("operation", "show", c.local_operation, "--wait")
+    local_operation(c)
+
+
+def local_operation(c):
+    """A publish sent from this machine, made once: F2 makes it, and a later
+    check makes it itself when F2 stopped before it."""
+    if getattr(c, "local_operation", None) is None:
+        out, hint = result(c.cli("release", "publish", "--no-wait"), SHORT)
+        ids = re.findall(ID, hint)
+        c.local_operation = next(value for value in ids if value.startswith(out))
+        c.cli("operation", "show", c.local_operation, "--wait")
+    return c.local_operation
 
 
 def f3(c):
@@ -211,6 +220,7 @@ def f3(c):
         "revision prefix should resolve to its whole ID",
     )
     deployed(c.cli("deploy", "-i", NAME, "--revision", newest[:8], "--allow-downgrade"))
+    local_operation(c)
     matches(c.cli("operation", "ls")[0], c.local_operation[:8])
     require(
         c.cli("operation", "show", c.local_operation[:8], "-q")[0] == c.local_operation,

@@ -210,7 +210,15 @@ pub(crate) fn output(run: &CheckRun, operation: OperationId) -> Vec<String> {
     let text = clean_output(&run.output);
     let lines: Vec<&str> = text.lines().collect();
     if lines.iter().all(|line| line.trim().is_empty()) {
-        return vec![format!("  {} printed nothing", run.name)];
+        // A blank tail of a longer output says where the rest is.
+        return vec![if run.output_cut {
+            format!(
+                "  {} printed only blank lines at its end: vsd operation log {operation}",
+                run.name
+            )
+        } else {
+            format!("  {} printed nothing", run.name)
+        }];
     }
     let kept = lines.len().min(OUTPUT_LINES);
     let earlier = lines.len() - kept;

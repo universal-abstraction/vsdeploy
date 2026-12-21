@@ -939,6 +939,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "terminal_size",
  "thiserror 2.0.21",
  "tokio",
  "vsdeploy-backend",

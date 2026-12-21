@@ -189,8 +189,9 @@ timeout = "30s"
 
 The deploy shows each check by its name. Without a `name`, a check is called
 after its service (`api`, then `api-2` for a second check of `api`). A name
-has up to 32 lowercase letters, digits and `-`, and two checks never share
-one. Print something useful when a check fails: the deploy shows the end of
+you give has 1 to 32 lowercase letters, digits and `-`, starts with a
+letter or a digit, and is not the name of another check. A check without a
+name takes the next free number when its default is already used. Print something useful when a check fails: the deploy shows the end of
 that output under the error.
 
 A check runs as a one-off container of the named service, with its user,

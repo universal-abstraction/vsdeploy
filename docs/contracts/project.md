@@ -76,9 +76,11 @@ string of whole hours, minutes and seconds, largest first (`"30s"`, `"2m"`,
   check: 1–32 lowercase letters, digits and `-`, starting with a letter or a
   digit, and unique in the manifest. Without one, a check is named after its
   service: `app` for the first check of `app`, `app-2` for the second, and
-  so on. A given name may not be the name another check gets this way.
-  `project check` and a publish refuse a name out of this rule, or one that
-  two checks share, with its field (`checks[1].name`). `name` is an
+  so on; when that name is given to another check or taken by an earlier
+  one, it takes the next free number (unnamed checks of `app`, `app` and `app-2` are
+  `app`, `app-2` and `app-2-2`). `project check` and a publish refuse a
+  name out of this rule, or one given to two checks, with its field
+  (`checks[1].name`). `name` is an
   additive field of schema 4: a manifest without it reads as before, and one
   that uses it needs vsd 0.9.0 or later ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)).
 - **Backend.** Optional, at most one. `[deployments.podman-quadlet]` (schema 2): per service an

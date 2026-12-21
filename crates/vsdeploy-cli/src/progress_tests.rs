@@ -406,6 +406,26 @@ fn plain_output_prints_each_check_once_as_it_is_known() {
     );
 }
 
+/// Plain output of a Check that ended before it was seen running (the
+/// checks finished between two polls): the same order, first line, each
+/// check, then the step line.
+#[test]
+fn plain_output_has_the_same_order_when_the_check_ends_unseen() {
+    use crate::render::checks::tests::files_failed;
+    let mut screen = Screen::new(false, Some(Chain::Deploy), false);
+    let mut out = Vec::new();
+    screen.update(&files_failed(), Instant::now(), &mut out);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "  · check    runs 4 checks\n\
+         \x20            ├ ✓ config                       0.8s\n\
+         \x20            ├ ✗ files  exited with 2         0.6s\n\
+         \x20            ├ ○ declarations  not run\n\
+         \x20            └ ○ token  not run\n\
+         \x20 ✗ check    files failed · 2 of 4 ran        1.4s\n"
+    );
+}
+
 /// On a terminal the Check is redrawn after two seconds: its line with the
 /// spinner and the check that runs, the checks that ended and the running
 /// one; once it ends, its line and every check under it.
@@ -461,6 +481,34 @@ fn interactive_output_redraws_the_running_check_and_ends_with_the_list() {
     );
 }
 
+/// On a terminal narrower than a line, a redrawn line is cut to the
+/// width, so clearing a frame clears every row it took.
+#[test]
+fn redrawn_lines_fit_a_narrow_terminal() {
+    use crate::render::checks::tests::{passed, running};
+    let mut screen = Screen::new(true, Some(Chain::Deploy), false).columns(Some(30));
+    let now = Instant::now();
+    let mut out = Vec::new();
+    screen.update(&running(1, Vec::new()), now, &mut out);
+    screen.update(
+        &running(2, vec![passed("config", 800)]),
+        now + DELAY,
+        &mut out,
+    );
+    let frame = String::from_utf8(out).unwrap();
+    assert_eq!(
+        frame,
+        "  ⠋ check    2/4 files\n\
+         \x20            ├ ✓ config      \n\
+         \x20            └ ⠋ files       "
+    );
+    assert!(
+        frame.lines().all(|line| line.chars().count() < 30),
+        "{frame}"
+    );
+    assert_eq!(super::fit("short".to_owned(), None), "short");
+}
+
 /// No checks: the stage passes and says so, with no time of its own.
 #[test]
 fn a_check_without_checks_says_so_in_its_step() {
@@ -501,7 +549,7 @@ fn verbose_output_adds_what_passed_checks_printed() {
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.ends_with(
-            "└ ✓ files                        0.6s\n  output of config:\n    config: 12 keys ok\n"
+            "└ ✓ files                        0.6s\n  ✓ check    2 checks passed                  1.4s\n  output of config:\n    config: 12 keys ok\n"
         ),
         "{text}"
     );

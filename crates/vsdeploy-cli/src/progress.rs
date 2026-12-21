@@ -192,7 +192,12 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
     let ui = Ui {
         format,
         progress: Arc::new(Progress::new(
-            Screen::new(redraw, chain, format == crate::output::Format::Json).verbose(verbose),
+            Screen::new(redraw, chain, format == crate::output::Format::Json)
+                .verbose(verbose)
+                .columns(
+                    terminal_size::terminal_size_of(io::stderr())
+                        .map(|(width, _)| usize::from(width.0)),
+                ),
         )),
     };
     let progress = &ui.progress;
@@ -232,6 +237,8 @@ struct Screen {
     json: bool,
     /// `--verbose`: what each check that passed printed, too (D40).
     verbose: bool,
+    /// The terminal's width, when known: redrawn lines are cut to it.
+    columns: Option<usize>,
     pending: Option<Pending>,
     active: Option<Active>,
     steps: Vec<OperationAnswer>,
@@ -270,6 +277,41 @@ struct Active {
     plain_rows: usize,
 }
 
+/// A redrawn line cut to one character less than the terminal is wide, so
+/// it stays on one row; the characters vsd draws are one column each.
+fn fit(line: String, columns: Option<usize>) -> String {
+    match columns {
+        Some(columns) if line.chars().count() >= columns => {
+            line.chars().take(columns.saturating_sub(1)).collect()
+        }
+        Some(_) | None => line,
+    }
+}
+
+/// What plain output printed of a Check while it ran: its first line and
+/// how many of its check lines.
+#[derive(Clone, Copy, Default)]
+struct Printed {
+    head: bool,
+    rows: usize,
+}
+
+/// The first line of a Check in plain output: `· check    runs 3 checks`.
+fn plain_head(
+    view: &OperationView,
+    width: usize,
+    checks: &crate::render::checks::Checks,
+) -> String {
+    format!(
+        "  · {:<width$}  runs {}",
+        crate::render::operations::command_name(view.kind),
+        crate::render::operations::count(
+            u64::try_from(checks.declared.len()).unwrap_or(u64::MAX),
+            "check"
+        )
+    )
+}
+
 impl Screen {
     fn new(redraw: bool, chain: Option<Chain>, json: bool) -> Self {
         Self {
@@ -277,6 +319,7 @@ impl Screen {
             chain,
             json,
             verbose: false,
+            columns: None,
             pending: None,
             active: None,
             steps: Vec::new(),
@@ -293,7 +336,10 @@ impl Screen {
                 .active
                 .as_ref()
                 .filter(|active| active.view.operation == view.operation)
-                .map_or(0, |active| active.plain_rows);
+                .map_or_else(Printed::default, |active| Printed {
+                    head: active.plain_head,
+                    rows: active.plain_rows,
+                });
             self.end(succeeded(view), out);
             if let Some(chain) = self.chain {
                 if !self.json {
@@ -338,27 +384,35 @@ impl Screen {
     }
 
     /// A finished step of a chain: its line and, for a Check, a line per
-    /// check under it (D40); in plain output only the checks not printed
-    /// while it ran come before the line.
+    /// check under it (D40). Plain output has one order whatever was seen
+    /// while the Check ran: its first line, each check, then the step
+    /// line; only what was not printed yet is printed now.
     fn finished_step(
         &self,
         view: &OperationView,
         width: usize,
-        printed: usize,
+        printed: Printed,
         out: &mut impl Write,
     ) {
         let checks = crate::render::checks::Checks::of(view);
-        let rows = checks.map_or_else(Vec::new, |checks| checks.lines(None));
+        let rows = checks
+            .as_ref()
+            .map_or_else(Vec::new, |checks| checks.lines(None));
         let indent = text_column(width);
-        if self.redraw || printed == 0 {
+        if self.redraw || rows.is_empty() {
             let _ = writeln!(out, "{}", step_line(view, width));
             for line in crate::render::checks::tree(indent, &rows) {
                 let _ = writeln!(out, "{line}");
             }
         } else {
+            if !printed.head
+                && let Some(checks) = &checks
+            {
+                let _ = writeln!(out, "{}", plain_head(view, width, checks));
+            }
             for line in crate::render::checks::tree(indent, &rows)
                 .iter()
-                .skip(printed)
+                .skip(printed.rows)
             {
                 let _ = writeln!(out, "{line}");
             }
@@ -392,15 +446,7 @@ impl Screen {
         }
         let indent = text_column(width);
         if !active.plain_head {
-            let _ = writeln!(
-                out,
-                "  · {:<width$}  runs {}",
-                crate::render::operations::command_name(active.view.kind),
-                crate::render::operations::count(
-                    u64::try_from(checks.declared.len()).unwrap_or(u64::MAX),
-                    "check"
-                )
-            );
+            let _ = writeln!(out, "{}", plain_head(&active.view, width, &checks));
             active.plain_head = true;
         }
         // The guide of a check depends on what follows it in the
@@ -413,6 +459,13 @@ impl Screen {
             let _ = writeln!(out, "{line}");
         }
         active.plain_rows = rows.len();
+    }
+
+    /// The width of the terminal the redrawn lines are drawn on.
+    #[must_use]
+    fn columns(mut self, columns: Option<usize>) -> Self {
+        self.columns = columns;
+        self
     }
 
     #[must_use]
@@ -471,6 +524,11 @@ impl Screen {
                     crate::render::span(seconds)
                 )]
             });
+            // A redrawn line never wraps, so clearing it clears its row.
+            let lines: Vec<String> = lines
+                .into_iter()
+                .map(|line| fit(line, self.columns))
+                .collect();
             active.clear(out);
             let _ = write!(out, "{}", lines.join("\n"));
             let _ = out.flush();

@@ -1198,10 +1198,15 @@ person needs three things at that moment: which check, how it ended, and
 what it printed.
 
 - **A check has a name.** `[[checks]]` takes an optional `name` (1–32
-  lowercase letters, digits and `-`); without one a check is named after its
-  service, `app`, `app-2`, and so on, so a Release of 0.8.0 and a manifest
-  that never names a check read the same. Names are unique in the manifest,
-  and the parser refuses a second one with its field. The name is the
+  lowercase letters, digits and `-`, starting with a letter or a digit);
+  without one a check is named after its service and its place among that
+  service's checks, `app`, `app-2`, and so on, so a Release of 0.8.0 and a
+  manifest that never names a check read the same. A default skips a name
+  that is given or taken by an earlier check (unnamed checks of `app`,
+  `app` and `app-2` are `app`, `app-2` and `app-2-2`), so every manifest
+  0.8.0 accepted still parses, and a Release it published still loads.
+  Only two given names that are the same are refused, with the field of
+  the second. A default is not held to the 32 characters of a given name. The name is the
   check's identity on screen, in JSON and in the Store; the service stays,
   because it says where the check runs. The field is additive, so the
   manifest stays schema 4: an older vsd refuses an unknown field, and that
@@ -1227,8 +1232,11 @@ what it printed.
   application prints, and the text reaches a terminal. Control sequences
   and control characters other than newline and tab are dropped and invalid
   UTF-8 replaced, once, in the domain, so the Store, the protocol, JSON and
-  the terminal carry the same text. The operation log keeps every line, as
-  it keeps any command's output.
+  the terminal carry the same text. A run of 0.8.0, stored before
+  cleaning, is cleaned when it is read. The record keeps the newest 4 KiB;
+  the operation log keeps the lines as it keeps any command's output, up
+  to its own limit of 16 MiB, so a check that prints more than both keep
+  loses lines in between.
 
 Not part of this decision: a check with network and a check that sees the
 data before the switch are designs of their own

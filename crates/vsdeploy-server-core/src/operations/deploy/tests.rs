@@ -462,6 +462,57 @@ fn a_check_records_each_run_as_it_ends() {
     assert_eq!(checking.declared.len(), 3);
 }
 
+/// The runs of a Check without a verdict stay visible after its Plan and
+/// Revision were removed; then only the checks that ran are known.
+#[test]
+fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    let plan = prepared(&deploying.prepare(id, first, none()));
+    deploying.backend.check_breaks.set(true);
+    let broken = deploying.check(id, plan);
+    assert!(
+        matches!(broken, OperationState::Failed { .. }),
+        "{broken:?}"
+    );
+    let check = deploying.last.unwrap();
+    deploying.backend.check_breaks.set(false);
+    let second = deploying.push(id, release, None);
+    let _ = prepared(&deploying.prepare(id, second, none()));
+    let _: RemovedRevision = output(&deploying.run(
+        RevisionRemove {
+            installation: id,
+            revision: first,
+        },
+        None,
+    ));
+    let db = deploying.fixture.store.read().unwrap();
+    assert!(
+        crate::store::plans::get(&db, plan).unwrap().is_none(),
+        "the Plan went"
+    );
+    let store = deploying.fixture.store.info().id;
+    let operation = crate::store::operations::get(&db, store, check)
+        .unwrap()
+        .unwrap();
+    let view = crate::queries::operation_view(&db, store, &operation, true).unwrap();
+    let Some(vsdeploy_protocol::OperationDetail::Checking(checking)) = view.detail.as_deref()
+    else {
+        panic!("the runs stay: {view:?}");
+    };
+    let names: Vec<String> = checking
+        .runs
+        .iter()
+        .map(|run| run.name.to_string())
+        .collect();
+    assert_eq!(names, ["config"]);
+    let declared: Vec<String> = checking.declared.iter().map(ToString::to_string).collect();
+    assert_eq!(declared, ["config"], "only the checks that ran are known");
+}
+
 #[test]
 fn start_and_stop_follow_the_active_plan_and_the_run_intent() {
     let mut deploying = Deploying::new();

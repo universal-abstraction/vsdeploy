@@ -563,7 +563,8 @@ fn checks_name_a_declared_service() {
 fn with_checks(entries: &[(Option<&str>, &str)]) -> Result<ProjectManifest, ManifestError> {
     let mut text = BASE.replace(
         "[resources.data]",
-        "[services.worker]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n[resources.data]",
+        "[services.worker]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n\
+         [services.app-2]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n\n[resources.data]",
     );
     for (name, service) in entries {
         text.push_str("\n[[checks]]\n");
@@ -629,15 +630,20 @@ fn check_names_out_of_rule_or_taken_twice_are_refused() {
     }
     let twice = with_checks(&[(Some("files"), "app"), (Some("files"), "worker")]);
     assert_eq!(field_of(twice), "checks[1].name");
-    // A given name that is another check's default names the given one.
-    let default = with_checks(&[(None, "app"), (None, "app"), (Some("app-2"), "worker")]);
-    let Err(ManifestError::Invalid { field, reason }) = default else {
-        panic!("a duplicate name is refused");
-    };
-    assert_eq!(field, "checks[2].name");
-    assert!(reason.contains("checks[1]"), "{reason}");
+    // A given name is never refused for being another check's default:
+    // that check takes the next free name of its service.
+    let given = with_checks(&[(None, "app"), (None, "app"), (Some("app-2"), "worker")]);
+    assert_eq!(check_names(given), ["app", "app-3", "app-2"]);
     let first = with_checks(&[(Some("app"), "worker"), (None, "app")]);
-    assert_eq!(field_of(first), "checks[0].name");
+    assert_eq!(check_names(first), ["app", "app-2"]);
+}
+
+/// A manifest of 0.8.0 whose plain defaults would collide stays valid:
+/// unnamed checks of `app`, `app` and `app-2` get one name each.
+#[test]
+fn unnamed_checks_whose_defaults_would_collide_get_one_name_each() {
+    let manifest = with_checks(&[(None, "app"), (None, "app"), (None, "app-2")]);
+    assert_eq!(check_names(manifest), ["app", "app-2", "app-2-2"]);
 }
 
 #[test]

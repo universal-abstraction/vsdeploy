@@ -885,7 +885,7 @@ mod tests {
             )
         };
         let files = format!(
-            "sleep 0.6; if [ -e {} ]; then \
+            "sleep 0.6; if [ -e \"{}\" ]; then \
              printf '\\033[1mcredential-master\\033[0m: the file is missing or empty.\\n'; \
              echo \"It encrypts the groups' model keys. Create it with:\"; \
              echo \"  openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master\"; \

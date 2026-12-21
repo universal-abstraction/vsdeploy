@@ -105,17 +105,46 @@ impl<'de> serde::Deserialize<'de> for CheckName {
     }
 }
 
-/// The default names of checks of these services, in their order: each
-/// the [`CheckName::default_for`] its service and its number among them.
+/// The names of checks of these services when none was given: after its
+/// service (D40); see [`names`].
 pub fn default_names<'a>(services: impl IntoIterator<Item = &'a LogicalName>) -> Vec<CheckName> {
+    let services: Vec<&LogicalName> = services.into_iter().collect();
+    names(&vec![None; services.len()], services)
+}
+
+/// The name of every check (D40): a given name as given; a check without
+/// one after its service and its place among that service's checks, `app`
+/// for the first check of `app`, `app-3` for the third, or the next number
+/// when that name is given or was taken by an earlier check. So a manifest of 0.8.0 whose plain defaults would
+/// collide still gets one name per check: unnamed checks of `app`, `app`
+/// and `app-2` are `app`, `app-2` and `app-2-2`. The same declaration
+/// always gets the same names. Two given names that are the same are the
+/// manifest's error, not this function's.
+pub fn names<'a>(
+    given: &[Option<CheckName>],
+    services: impl IntoIterator<Item = &'a LogicalName>,
+) -> Vec<CheckName> {
+    let mut taken: std::collections::BTreeSet<CheckName> =
+        given.iter().flatten().copied().collect();
     let mut seen: std::collections::BTreeMap<&LogicalName, usize> =
         std::collections::BTreeMap::new();
     services
         .into_iter()
-        .map(|service| {
-            let number = seen.entry(service).or_default();
-            *number += 1;
-            CheckName::default_for(service, *number)
+        .zip(given)
+        .map(|(service, given)| {
+            let place = seen.entry(service).or_default();
+            *place += 1;
+            if let Some(name) = given {
+                return *name;
+            }
+            let mut number = *place;
+            let mut name = CheckName::default_for(service, number);
+            while taken.contains(&name) {
+                number += 1;
+                name = CheckName::default_for(service, number);
+            }
+            taken.insert(name);
+            name
         })
         .collect()
 }
@@ -135,9 +164,10 @@ pub fn clean_output(text: &str) -> String {
         match c {
             '\n' | '\t' => clean.push(c),
             '\u{1b}' => skip_escape(&mut chars),
-            // C1 CSI and OSC introducers open a sequence as ESC [ and ESC ] do.
+            // C1 introducers open a sequence as their ESC forms do: CSI, then
+            // DCS, SOS, OSC, PM and APC, which run to a string terminator.
             '\u{9b}' => skip_csi(&mut chars),
-            '\u{9d}' => skip_string(&mut chars),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
             c if c.is_control() => {}
             c => clean.push(c),
         }
@@ -159,19 +189,15 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-/// Parameter and intermediate bytes up to the final byte `@`–`~`.
+/// Parameter and intermediate bytes up to the final byte `@`–`~`; a
+/// character that belongs to neither ends the sequence and is kept.
 fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    for c in chars.by_ref() {
-        if ('@'..='~').contains(&c) {
-            break;
-        }
-        if !(' '..='?').contains(&c) {
-            break;
-        }
-    }
+    while chars.next_if(|c| (' '..='?').contains(c)).is_some() {}
+    chars.next_if(|c| ('@'..='~').contains(c));
 }
 
-/// Up to BEL, ESC \ or the C1 string terminator.
+/// Up to BEL, ESC \ or the C1 string terminator. An ESC followed by
+/// anything else is part of the string, so its payload is never shown.
 fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     #[allow(
         clippy::while_let_on_iterator,
@@ -180,10 +206,7 @@ fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     while let Some(c) = chars.next() {
         match c {
             '\u{7}' | '\u{9c}' => break,
-            '\u{1b}' => {
-                chars.next_if_eq(&'\\');
-                break;
-            }
+            '\u{1b}' if chars.next_if_eq(&'\\').is_some() => break,
             _ => {}
         }
     }
@@ -240,7 +263,9 @@ impl StoredRun {
             command: self.command,
             outcome: self.outcome,
             duration_ms: self.duration_ms,
-            output: self.output,
+            // 0.8.0 stored output as printed: it is cleaned when read, so
+            // every reader gets the same clean text (D40).
+            output: clean_output(&self.output),
             output_cut: self.output_cut,
         }
     }
@@ -591,6 +616,18 @@ mod tests {
                    \u{1b}[2J\u{1b}[1;1Hmoved\u{1b}(B \u{9b}2Kc1 \u{8}bell\u{7}\n";
         assert_eq!(clean_output(raw), "red tab\there\nmoved c1 bell\n");
         assert_eq!(clean_output("plain\nlines\n"), "plain\nlines\n");
+        // C1 string introducers hide their payload as their ESC forms do.
+        for introducer in ['\u{90}', '\u{98}', '\u{9d}', '\u{9e}', '\u{9f}'] {
+            let text = format!("{introducer}payload\u{9c}error");
+            assert_eq!(clean_output(&text), "error", "{introducer:?}");
+        }
+        // Only ESC \\ ends a string; another ESC is part of it.
+        assert_eq!(
+            clean_output("\u{1b}Xhidden\u{1b}!more\u{1b}\\visible"),
+            "visible"
+        );
+        // A CSI cut short by a newline keeps the newline.
+        assert_eq!(clean_output("a\u{1b}[1\nb"), "a\nb");
         let kept = CheckResult::new(Vec::new(), vec![run(CheckRunOutcome::Passed, raw.into())]);
         assert_eq!(kept.runs()[0].output, "red tab\there\nmoved c1 bell\n");
     }
@@ -601,13 +638,14 @@ mod tests {
     fn a_result_of_080_reads_with_default_names() {
         let stored = r#"{"runs":[
             {"service":"app","command":["a"],"outcome":"Passed","duration_ms":5,"output":""},
-            {"service":"app","command":["b"],"outcome":{"Exited":{"code":1}},"duration_ms":5,"output":"no"}
+            {"service":"app","command":["b"],"outcome":{"Exited":{"code":1}},"duration_ms":5,"output":"\u001b[31mno\u001b[0m\n"}
         ]}"#;
         let result: CheckResult = serde_json::from_str(stored).unwrap();
         let names: Vec<&str> = result.runs().iter().map(|run| run.name.as_str()).collect();
         assert_eq!(names, ["app", "app-2"]);
         assert_eq!(result.declared(), [name("app"), name("app-2")]);
         assert_eq!(result.reason().unwrap().as_str(), "app-2 exited with 1");
+        assert_eq!(result.runs()[1].output, "no\n", "cleaned when read");
         let again: CheckResult =
             serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
         assert_eq!(again, result);

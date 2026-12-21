@@ -70,13 +70,8 @@ pub(crate) struct NativeService {
 impl NativePlan {
     /// The names of the declared checks, in their order.
     pub(crate) fn check_names(&self) -> Vec<vsdeploy_domain::check::CheckName> {
-        let defaults =
-            vsdeploy_domain::check::default_names(self.checks.iter().map(|check| &check.service));
-        self.checks
-            .iter()
-            .zip(defaults)
-            .map(|(check, default)| check.name.unwrap_or(default))
-            .collect()
+        let given: Vec<_> = self.checks.iter().map(|check| check.name).collect();
+        vsdeploy_domain::check::names(&given, self.checks.iter().map(|check| &check.service))
     }
 
     /// Decode and check the plan text of a stored Plan.

@@ -310,11 +310,22 @@ Error [check_failed]: deploy stopped: check "files" of web on box/main failed (e
   …
 ```
 
-A standalone `vsd check` lists the checks under its error, and `vsd
-operation show` of a Check under `Checks`, the same way. The lines come from
+A standalone `vsd check` prints its result line on standard output and a
+line per check under it, two spaces in and without the tree guide; a
+Check that did not pass lists them under its error instead. `vsd operation
+show` of a Check lists them under `Checks`, the same way:
+
+```text
+$ vsd check
+Check of Plan 26525311 passed · 1 check
+  ✓ app                            2.8s
+```
+
+The lines come from
 the runs the server records as each check ends ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)),
 so a Check that failed, was interrupted or still runs shows the checks that
-ended. In JSON, `detail.Checked` (or `detail.Checking` before the Check
+ended, also after its Plan was removed (then only the checks that ran are
+known). In JSON, `detail.Checked` (or `detail.Checking` before the Check
 succeeded) carries `declared`, the names of every check, and `runs`: per
 check that ran its `name`, `service`, `command`, `outcome`, `duration_ms`,
 `output` and `output_cut`.

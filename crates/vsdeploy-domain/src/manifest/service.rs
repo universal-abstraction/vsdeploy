@@ -1,7 +1,7 @@
 //! Services of manifest schema 4 (D20, docs/contracts/project.md): how each
 //! process runs, as typed fields the backend turns into its native files.
 use super::{CpuLimit, ManifestError, MemoryLimit, document, invalid, value};
-use crate::check::{CheckName, DECLARED_CHECK_NAME_MAX, default_names};
+use crate::check::{CheckName, DECLARED_CHECK_NAME_MAX};
 use crate::value::{
     Argv, ConfigName, ContainerUser, EnvName, LogicalName, MountPath, parse_duration,
 };
@@ -500,35 +500,28 @@ pub(super) fn checks(raw: Vec<document::Check>) -> Result<Vec<CheckSpec>, Manife
         given.push(name);
         checks.push(check(index, raw)?);
     }
-    let defaults = default_names(checks.iter().map(|check: &CheckSpec| &check.service));
-    for ((check, given), default) in checks.iter_mut().zip(&given).zip(defaults) {
-        check.name = given.unwrap_or(default);
-    }
-    for (index, check) in checks.iter().enumerate() {
-        let Some(earlier) = checks[..index]
-            .iter()
-            .position(|other| other.name == check.name)
-        else {
+    for (index, name) in given.iter().enumerate() {
+        let Some(name) = name else {
             continue;
         };
-        // Name the field a person wrote: a given name wins over a default.
-        let (at, other) = if given[index].is_some() {
-            (index, earlier)
-        } else {
-            (earlier, index)
-        };
-        let field = if given[at].is_some() {
-            format!("checks[{at}].name")
-        } else {
-            format!("checks[{at}]")
-        };
-        return Err(invalid(
-            field,
-            format!(
-                "the check name {} is also the name of checks[{other}]; give one of them another name",
-                check.name
-            ),
-        ));
+        if let Some(earlier) = given[..index]
+            .iter()
+            .position(|other| other == &Some(*name))
+        {
+            return Err(invalid(
+                format!("checks[{index}].name"),
+                format!(
+                    "the check name {name} is also the name of checks[{earlier}]; give one of them another name"
+                ),
+            ));
+        }
+    }
+    let named = crate::check::names(
+        &given,
+        checks.iter().map(|check: &CheckSpec| &check.service),
+    );
+    for (check, name) in checks.iter_mut().zip(named) {
+        check.name = name;
     }
     Ok(checks)
 }
