@@ -60,12 +60,7 @@ async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Resul
 /// Create the Store of `target` on its Remote (the Store need not be listed).
 pub async fn store_init(remote: &Remote, target: &Target) -> Result<StoreAnswer> {
     let name = target.store().as_str();
-    store_command(
-        remote,
-        target,
-        &["store", "init", name, "--backend", "podman-quadlet"],
-    )
-    .await
+    store_command(remote, target, &["store", "init", name]).await
 }
 
 pub async fn store_show(remote: &Remote, target: &Target) -> Result<StoreAnswer> {

@@ -13,7 +13,7 @@ mod render;
 mod runtime;
 
 pub use document::{ExtraKey, PodmanQuadletDeployment};
-pub use launcher::{PodmanHost, UserManagerLauncher, check_host};
+pub use launcher::{PodmanHost, UserManagerLauncher};
 
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, ConfigFile, Definitions,

@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 vsdeploy-domain.workspace = true
 vsdeploy-backend.workspace = true
-vsdeploy-backend-podman-quadlet.workspace = true
+vsdeploy-backends.workspace = true
 vsdeploy-protocol.workspace = true
 vsdeploy-server-core.workspace = true
 clap.workspace = true

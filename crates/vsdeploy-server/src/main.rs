@@ -6,9 +6,12 @@
 mod account;
 mod commands;
 
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use std::{path::PathBuf, process::ExitCode};
-use vsdeploy_domain::{OperationId, StoreName};
+use vsdeploy_domain::{OperationId, StoreName, manifest::BackendKind};
 
 #[derive(Parser)]
 #[command(
@@ -55,8 +58,9 @@ enum StoreCommand {
     /// Create a Store; prints its facts as JSON.
     Init {
         name: StoreName,
-        #[arg(long, value_parser = ["podman-quadlet"])]
-        backend: String,
+        /// The Store's backend.
+        #[arg(long, value_parser = backend_kinds(), default_value_t = vsdeploy_backends::DEFAULT)]
+        backend: BackendKind,
     },
     /// Print a Store's facts as JSON without changing anything.
     Show { name: StoreName },
@@ -66,6 +70,12 @@ enum StoreCommand {
     Backup { name: StoreName, file: PathBuf },
     /// Restore a backup as a new Store.
     Restore { name: StoreName, file: PathBuf },
+}
+
+/// Reads a backend by its key; help and errors list the known ones.
+fn backend_kinds() -> impl TypedValueParser<Value = BackendKind> {
+    PossibleValuesParser::new(BackendKind::ALL.iter().map(|kind| kind.key()))
+        .try_map(|key| key.parse::<BackendKind>())
 }
 
 fn main() -> ExitCode {
@@ -103,10 +113,36 @@ fn main() -> ExitCode {
 
 fn store(host: &account::RuntimeHost, command: StoreCommand) -> Result<(), commands::Error> {
     match command {
-        StoreCommand::Init { name, .. } => commands::store_init(host, &name),
+        StoreCommand::Init { name, backend } => commands::store_init(host, &name, backend),
         StoreCommand::Show { name } => commands::store_show(host, &name),
         StoreCommand::List => commands::store_list(host),
         StoreCommand::Backup { name, file } => commands::store_backup(host, &name, &file),
         StoreCommand::Restore { name, file } => commands::store_restore(host, &name, &file),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    fn init_backend(args: &[&str]) -> Result<BackendKind, clap::Error> {
+        let words = ["vsd-server", "store", "init", "main"];
+        match Cli::try_parse_from(words.iter().chain(args))?.command {
+            Some(Command::Store(StoreCommand::Init { backend, .. })) => Ok(backend),
+            _ => panic!("not store init"),
+        }
+    }
+
+    #[test]
+    fn a_store_is_created_for_the_named_backend_or_the_default() {
+        assert_eq!(init_backend(&[]).unwrap(), vsdeploy_backends::DEFAULT);
+        assert_eq!(
+            init_backend(&["--backend", "podman-quadlet"]).unwrap(),
+            BackendKind::PodmanQuadlet
+        );
+        let error = init_backend(&["--backend", "docker"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert_eq!(error.exit_code(), 2);
     }
 }

@@ -2,7 +2,7 @@
 //! transient unit of the runtime account's user manager, so it survives the
 //! SSH session in every logind setting tried (A1, A1b), and stopping or losing
 //! the unit stops every process of the worker. Needs linger and a running
-//! user manager, which [`check_host`] reports.
+//! user manager, which [`PodmanHost`] reports.
 use std::path::{Path, PathBuf};
 use vsdeploy_backend::{BackendError, Launcher, NativeCommand, RuntimeAccount, Work};
 use vsdeploy_domain::{
@@ -107,17 +107,14 @@ pub(crate) fn user_manager_env(account: &RuntimeAccount) -> [(String, String); 2
     ]
 }
 
+/// Where logind marks the accounts that have linger, by name.
+const LINGER: &str = "/var/lib/systemd/linger";
+/// The runtime directories of the running user managers, by user ID.
+const RUNTIME: &str = "/run/user";
+
 /// Linger and a running user manager, which rootless Podman, Quadlet and the
 /// launcher need (D5): without them no operation is accepted.
-pub fn check_host(account: &RuntimeAccount) -> Result<(), BackendError> {
-    check_host_at(
-        account,
-        Path::new("/var/lib/systemd/linger"),
-        Path::new("/run/user"),
-    )
-}
-
-fn check_host_at(
+fn accepts_operations_at(
     account: &RuntimeAccount,
     linger: &Path,
     runtime: &Path,
@@ -148,7 +145,7 @@ fn user_manager_at(account: &RuntimeAccount, runtime: &Path) -> Result<(), Backe
     )))
 }
 
-/// The host facts of this backend for `vsd doctor`.
+/// What this backend needs of the host.
 pub struct PodmanHost {
     account: RuntimeAccount,
 }
@@ -163,11 +160,14 @@ impl vsdeploy_backend::Host for PodmanHost {
     fn findings(&self, work: &mut dyn Work) -> Vec<Finding> {
         host_findings_at(
             &self.account,
-            Path::new("/var/lib/systemd/linger"),
-            Path::new("/run/user"),
+            Path::new(LINGER),
+            Path::new(RUNTIME),
             Path::new("/var/log/journal"),
             work,
         )
+    }
+    fn accepts_operations(&self) -> Result<(), BackendError> {
+        accepts_operations_at(&self.account, Path::new(LINGER), Path::new(RUNTIME))
     }
 }
 
@@ -316,16 +316,16 @@ mod tests {
         let (linger, runtime) = (root.path().join("linger"), root.path().join("run"));
         std::fs::create_dir_all(&linger).unwrap();
         std::fs::create_dir_all(runtime.join("1001")).unwrap();
-        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        let error = accepts_operations_at(&account(), &linger, &runtime).unwrap_err();
         assert!(
             error.to_string().contains("loginctl enable-linger vsd"),
             "{error}"
         );
         std::fs::write(linger.join("vsd"), "").unwrap();
-        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        let error = accepts_operations_at(&account(), &linger, &runtime).unwrap_err();
         assert!(error.to_string().contains("user manager"), "{error}");
         std::fs::write(runtime.join("1001/bus"), "").unwrap();
-        assert!(check_host_at(&account(), &linger, &runtime).is_ok());
+        assert!(accepts_operations_at(&account(), &linger, &runtime).is_ok());
     }
 
     /// `vsd doctor`'s facts of this backend: each one found or not, with

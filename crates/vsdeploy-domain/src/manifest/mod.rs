@@ -340,14 +340,31 @@ pub enum BackendKind {
     PodmanQuadlet,
 }
 impl BackendKind {
+    /// Every backend kind, in the order they were added.
+    pub const ALL: &'static [Self] = &[Self::PodmanQuadlet];
     /// The key under `[deployments]`.
     pub fn key(self) -> &'static str {
         match self {
             Self::PodmanQuadlet => "podman-quadlet",
         }
     }
-    fn from_key(key: &str) -> Option<Self> {
-        (key == Self::PodmanQuadlet.key()).then_some(Self::PodmanQuadlet)
+}
+impl std::fmt::Display for BackendKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key())
+    }
+}
+impl std::str::FromStr for BackendKind {
+    type Err = ValueError;
+    fn from_str(key: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.key() == key)
+            .ok_or(ValueError::new(
+                "deployment backend",
+                "expected the key of a known backend",
+            ))
     }
 }
 

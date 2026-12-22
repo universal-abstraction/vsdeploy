@@ -141,10 +141,14 @@ pub trait Artifacts {
 
 /// What `vsd doctor` reads of the host: the facts this backend
 /// needs (the runtime account's user manager, its container runtime, its
-/// log store). It changes nothing and never fails: a fact it cannot read is
-/// a finding too.
+/// log store), and whether operations can run on it. It changes nothing.
 pub trait Host {
+    /// Never fails: a fact it cannot read is a finding too.
     fn findings(&self, work: &mut dyn Work) -> Vec<vsdeploy_domain::host::Finding>;
+    /// Whether this host can run operations now; the refusal says what an
+    /// administrator does. Reads only what the runtime account may read and
+    /// runs nothing.
+    fn accepts_operations(&self) -> Result<(), BackendError>;
 }
 
 /// Starts and observes the detached worker of an accepted operation (D5, B7).
