@@ -5,9 +5,14 @@ use crate::{
     output::{self, Format},
     render::{self, Render},
 };
-use clap::{Args, Subcommand};
+use clap::{
+    Args, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use vsdeploy_backends::manifest_definitions;
+use vsdeploy_domain::manifest::BackendKind;
 use vsdeploy_project::{self as project, ProjectError};
 use vsdeploy_workspace::{ProjectId, workdir::WorkingCopy};
 
@@ -53,13 +58,13 @@ pub(crate) enum ProjectCommand {
         #[arg(value_name = "DIRECTORY", value_hint = clap::ValueHint::DirPath)]
         destination: PathBuf,
         /// Example application to create
-        #[arg(long, value_name = "TEMPLATE", value_parser = clap::builder::PossibleValuesParser::new(
+        #[arg(long, value_name = "TEMPLATE", value_parser = PossibleValuesParser::new(
             vsdeploy_project::TEMPLATES.iter().map(|template| template.name())
         ))]
         template: String,
         /// Deployment backend
-        #[arg(long, value_name = "BACKEND", value_parser = ["podman-quadlet"])]
-        backend: String,
+        #[arg(long, value_name = "BACKEND", value_parser = backend_kinds())]
+        backend: BackendKind,
     },
     /// Validate the Project definition locally
     #[command(after_help = "Examples:\n  vsd project check\n  \
@@ -82,6 +87,12 @@ pub(crate) enum ProjectCommand {
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         file: PathBuf,
     },
+}
+
+/// Reads a backend by its key; help and errors list the known ones.
+fn backend_kinds() -> impl TypedValueParser<Value = BackendKind> {
+    PossibleValuesParser::new(BackendKind::ALL.iter().map(|kind| kind.key()))
+        .try_map(|key| key.parse::<BackendKind>())
 }
 
 impl ProjectCommand {
@@ -142,18 +153,24 @@ pub(crate) async fn run(command: ProjectCommand, format: Format) -> Result<()> {
             template,
             backend,
         } => {
-            let done = project::scaffold(destination.clone(), template.parse()?, backend).await?;
+            let done = project::scaffold(
+                destination.clone(),
+                template.parse()?,
+                backend,
+                manifest_definitions(),
+            )
+            .await?;
             start_journal(&destination, &done);
             output::result(&done, format)
         }
         ProjectCommand::Init { name } => {
             let root = root()?;
-            let done = project::init(root.clone(), name).await?;
+            let done = project::init(root.clone(), name, manifest_definitions()).await?;
             start_journal(&root, &done);
             output::result(&done, format)
         }
         ProjectCommand::Bundle { source, file } => {
-            let bundle = project::bundle(root()?, source.into()).await?;
+            let bundle = project::bundle(root()?, source.into(), manifest_definitions()).await?;
             project::save_private(&bundle.path, &file).await?;
             let view = BundleView {
                 project_id: bundle.project.project_id(),
@@ -165,14 +182,16 @@ pub(crate) async fn run(command: ProjectCommand, format: Format) -> Result<()> {
             output::result(&view, format)
         }
         ProjectCommand::Check { source } => {
-            let inspection = project::inspect(root()?, source.into()).await?;
+            let inspection =
+                project::inspect(root()?, source.into(), manifest_definitions()).await?;
             if inspection.configuration.status != project::ConfigurationStatus::Configured {
                 return Err(ProjectError::Configuration(Box::new(inspection.configuration)).into());
             }
             output::result(&inspection, format)
         }
         ProjectCommand::Files { source } => {
-            let inspection = project::inspect(root()?, source.into()).await?;
+            let inspection =
+                project::inspect(root()?, source.into(), manifest_definitions()).await?;
             output::result(&render::Files(&inspection), format)
         }
     }

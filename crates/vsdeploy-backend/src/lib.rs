@@ -18,7 +18,7 @@ use std::{
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId,
-    manifest::{ArtifactSource, ProjectDefinition},
+    manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     release::ArtifactIdentity,
     source::SourceInventory,
 };
@@ -63,8 +63,15 @@ impl BackendError {
 /// Checks a definition before anything is built from it (D3: the intake
 /// validates once).
 pub trait Definitions {
-    /// Check the backend section of `definition`, its build recipes and the
-    /// files it names in the received snapshot.
+    /// Check the backend's section of a manifest, if it has one, against its
+    /// common sections; the manifest may still be incomplete.
+    fn check_section(
+        &self,
+        deployment: Option<&BackendDeployment>,
+        sections: &ProjectSections,
+    ) -> Result<(), BackendError>;
+    /// Check the backend section of `definition` (as `check_section`), its
+    /// build recipes and the files it names in the received snapshot.
     fn check(
         &self,
         definition: &ProjectDefinition,

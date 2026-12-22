@@ -3,7 +3,7 @@
 //! the capture without a retry.
 use super::{Budget, Capture, Files, Head, SourceFile};
 use crate::{
-    Result,
+    Checks, Result,
     error::source,
     filesystem::{Directory, Identity},
     policy, relative,
@@ -23,13 +23,17 @@ use vsdeploy_domain::{
 type Pass = BTreeMap<RelativePath, (SourceFile, Identity)>;
 
 /// `between_passes` runs after the first read; tests use it to change files.
-pub(super) fn capture(root: &Path, between_passes: impl FnOnce()) -> Result<Capture> {
+pub(super) fn capture(
+    root: &Path,
+    checks: Checks,
+    between_passes: impl FnOnce(),
+) -> Result<Capture> {
     let directory = Directory::open(root)?;
     let head = Head::new(
         directory.read(IDENTITY_PATH, IDENTITY_FILE_LEN as u64)?.0,
         directory.read(MANIFEST_PATH, MANIFEST_MAX_BYTES as u64)?.0,
     );
-    let (project_id, project) = head.parse()?;
+    let (project_id, project) = head.parse(checks)?;
     let (deploy, name) = RESERVED_MANIFEST_DIRECTORY
         .split_once('/')
         .unwrap_or(("", RESERVED_MANIFEST_DIRECTORY));
@@ -140,8 +144,9 @@ impl Walk<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Template, scaffold};
+    use crate::{Template, scaffold, tests::checks};
     use std::fs;
+    use vsdeploy_domain::manifest::BackendKind;
 
     #[tokio::test]
     async fn observed_changes_fail_the_capture_without_retry() {
@@ -159,12 +164,13 @@ mod tests {
             scaffold(
                 root.clone(),
                 Template::named("single").unwrap(),
-                "podman-quadlet".into(),
+                BackendKind::PodmanQuadlet,
+                checks(),
             )
             .await
             .unwrap();
             let file = root.join("app.py");
-            let result = capture(&root, || match change {
+            let result = capture(&root, checks(), || match change {
                 "modify" => fs::write(&file, "observed changed bytes").unwrap(),
                 "delete" => fs::remove_file(&file).unwrap(),
                 "replace" => {

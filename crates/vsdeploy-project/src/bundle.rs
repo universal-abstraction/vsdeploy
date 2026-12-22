@@ -2,7 +2,7 @@
 //! written as a reproducible tar file and hashed while it is written.
 use super::{
     capture::{Files, SourceFile, SourceOptions, capture},
-    description::{ConfigurationStatus, Publication},
+    description::{Checks, ConfigurationStatus, Publication},
     inspection::{check_definition, report},
     prepare,
 };
@@ -26,15 +26,15 @@ pub struct Bundle {
     pub inventory: SourceInventory,
 }
 
-pub async fn bundle(root: PathBuf, options: SourceOptions) -> Result<Bundle> {
-    tokio::task::spawn_blocking(move || bundle_sync(&root, &options))
+pub async fn bundle(root: PathBuf, options: SourceOptions, checks: Checks) -> Result<Bundle> {
+    tokio::task::spawn_blocking(move || bundle_sync(&root, &options, checks))
         .await
         .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
 }
 
-fn bundle_sync(root: &Path, options: &SourceOptions) -> Result<Bundle> {
-    let capture = capture(root, options)?;
-    let configuration = report(&capture)?;
+fn bundle_sync(root: &Path, options: &SourceOptions, checks: Checks) -> Result<Bundle> {
+    let capture = capture(root, options, checks)?;
+    let configuration = report(&capture, checks)?;
     if configuration.status != ConfigurationStatus::Configured {
         return Err(ProjectError::Configuration(Box::new(configuration)));
     }
@@ -48,7 +48,7 @@ fn bundle_sync(root: &Path, options: &SourceOptions) -> Result<Bundle> {
     if let Some(path) = required.iter().find(|path| !files.contains_key(*path)) {
         return Err(source(format!("The source snapshot misses {path}")));
     }
-    check_definition(&project, &files)?;
+    check_definition(&project, &files, checks)?;
     let entries = files
         .iter()
         .map(|(path, file)| (path.clone(), InventoryEntry::of(file.mode, &file.bytes)))

@@ -3,7 +3,7 @@
 mod directory;
 pub(crate) mod git;
 
-use super::description::Authoring;
+use super::description::{Authoring, Checks};
 use crate::{ProjectId, Result, error::source};
 use std::{collections::BTreeMap, path::Path};
 use vsdeploy_domain::{
@@ -34,11 +34,11 @@ pub(super) struct Capture {
     pub(super) source: SourceProvenance,
 }
 
-pub(crate) fn capture(root: &Path, options: &SourceOptions) -> Result<Capture> {
+pub(crate) fn capture(root: &Path, options: &SourceOptions, checks: Checks) -> Result<Capture> {
     let root = root.canonicalize()?;
     match &options.revision {
-        Some(revision) => git::capture(&root, revision),
-        None => directory::capture(&root, || {}),
+        Some(revision) => git::capture(&root, revision, checks),
+        None => directory::capture(&root, checks, || {}),
     }
 }
 
@@ -89,10 +89,10 @@ impl Head {
     pub(super) fn new(identity: Vec<u8>, document: Vec<u8>) -> Self {
         Self { identity, document }
     }
-    pub(super) fn parse(&self) -> Result<(ProjectId, Authoring)> {
+    pub(super) fn parse(&self, checks: Checks) -> Result<(ProjectId, Authoring)> {
         Ok((
             parse_identity_file(&self.identity)?,
-            Authoring::parse(&self.document)?,
+            Authoring::parse(&self.document, checks)?,
         ))
     }
     /// The members must carry the same identity and manifest bytes.

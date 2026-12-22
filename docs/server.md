@@ -13,17 +13,19 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
                ^       ^       ^
                |       |       |
   vsdeploy-protocol    |    vsdeploy-backend           backend port: traits and types
-      ^        ^       |       ^          ^
-      |        |       |       |          |
-      |     vsdeploy-server-core     vsdeploy-backend-podman-quadlet   (one backend)
-      |                ^                     ^   ^
- vsdeploy-client       +-- vsdeploy-server --+   +-- vsdeploy-project
-      ^  the session       binary `vsd-server`:       a Project directory
-      |                    wiring only                    ^
- vsdeploy-workspace                                       |
-      ^  local state and the commands                     |
-      |                                                   |
- vsdeploy-cli --------------------------------------------+
+      ^        ^       |       ^    ^    ^
+      |        |       |       |    |    |
+      |     vsdeploy-server-core    |  vsdeploy-backend-podman-quadlet   (one backend)
+      |                ^            |    ^
+      |                |            |  vsdeploy-backends               which backends there are
+      |                |            |    ^          ^
+      |                +------------|- vsdeploy-server                 binary `vsd-server`:
+      |                             |               |                  wiring only
+ vsdeploy-client                 vsdeploy-project   |                  a Project directory
+      ^  the session with a server          ^       |
+ vsdeploy-workspace                         |       |
+      ^  local state and the commands       |       |
+ vsdeploy-cli ------------------------------+-------+                  binary `vsd`
 ```
 
 | Crate | Owns | Must not depend on |
@@ -32,20 +34,25 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
 | `vsdeploy-protocol` | session messages as Rust types, framing, encoding ([decision 17](decisions.md#d17-protocol-messages-are-rust-types-not-protobuf)) | server or client internals |
 | `vsdeploy-backend` | the backend port: traits for artifacts (build or import), plans, start/stop, status with per-service digests, logs (bounded and after a cursor), quiescence; their input and output types | any concrete backend, the Store |
 | `vsdeploy-backend-podman-quadlet` | the Podman/Quadlet backend, one implementation of `vsdeploy-backend`, and the parser of its `[deployments.podman-quadlet]` section | `vsdeploy-server-core`, the Store |
+| `vsdeploy-backends` | the registry: which backends this build has, the default one, and the choice of one by its `BackendKind` | the Store, the core; holds no logic besides the choice |
 | `vsdeploy-server-core` | Store (SQLite), operation pipeline, use cases, sessions, process runner | any concrete backend |
-| `vsdeploy-server` | `main`: arguments, configuration, choice and wiring of the backend | domain rules, persistence, backend logic |
+| `vsdeploy-server` | `main`: arguments, configuration, wiring of the backend the Store names | a concrete backend, domain rules, persistence, backend logic |
+| `vsdeploy-project` | the Project directory, the manifest check, source capture | a concrete backend, the registry: its front end passes the checks |
 
 The compiler enforces the arrows: use cases cannot call Podman directly because
 the core does not depend on any backend crate; a backend cannot write the Store
 because it does not depend on the core. A second backend (Docker, Podman without
-Quadlet) is another `vsdeploy-backend-*` crate.
+Quadlet) is another `vsdeploy-backend-*` crate, one `BackendKind` and one
+branch in each `match` of `vsdeploy-backends`, the only crate that names a
+concrete backend.
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
 so the duplicated Rust/Python rules are gone ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:
 `vsdeploy-project` holds the Project directory, the manifest check and source
-capture; for the local `project check` and `project bundle` it depends on
-`vsdeploy-backend-podman-quadlet`, but only on its `Definitions` check (the
-same check the server runs at publish), never on code that runs commands. It
+capture. It knows no backend: its functions take the port's `Definitions`
+checks as a parameter (`Checks`), and `vsdeploy-cli` passes those of the
+registry, so the local `project check` and `project bundle` run the same
+check as the server at publish. It
 has its own error type (`ProjectError`), with a category for each thing a
 person must fix: the manifest, a source that cannot be captured, the prepare
 step, an initialization, the directory itself.
@@ -133,6 +140,9 @@ any effect; the backend never discovers it halfway through.
 
 ```rust
 pub trait Definitions {
+    /// Check the backend's section of a manifest that may still be incomplete.
+    fn check_section(&self, deployment: Option<&BackendDeployment>, sections: &ProjectSections)
+        -> Result<(), BackendError>;
     /// Check the backend section and its templates of a received snapshot (the intake
     /// validates once). The core never parses the section itself.
     fn check(&self, definition: &ProjectDefinition, files: &SnapshotFiles<'_>)

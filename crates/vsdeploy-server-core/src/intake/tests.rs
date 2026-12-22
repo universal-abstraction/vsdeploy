@@ -34,6 +34,13 @@ struct FakeDefinitions {
     refuse: bool,
 }
 impl Definitions for FakeDefinitions {
+    fn check_section(
+        &self,
+        _: Option<&vsdeploy_domain::manifest::BackendDeployment>,
+        _: &vsdeploy_domain::manifest::ProjectSections,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn check(&self, _: &ProjectDefinition, files: &SnapshotFiles<'_>) -> Result<(), BackendError> {
         self.seen
             .borrow_mut()

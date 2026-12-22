@@ -1,12 +1,14 @@
 //! The Project manifest as the client reads it: the shared domain parser plus
-//! the parser of its backend section (`vsdeploy-backend-podman-quadlet`).
+//! the backend checks its front end gives ([`Checks`]).
 use crate::{ProjectId, Result};
 use serde::Serialize;
-use vsdeploy_backend_podman_quadlet::PodmanQuadletDeployment;
 use vsdeploy_domain::{
     RelativePath,
     manifest::{ProjectDefinition, ProjectManifest},
 };
+
+/// The backend checks a front end gives this library, which knows no backend.
+pub type Checks = &'static (dyn vsdeploy_backend::Definitions + Sync);
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -44,23 +46,20 @@ pub fn configuration_problem(report: &ConfigurationReport) -> String {
     parts.join("; ")
 }
 
-/// A parsed manifest with its backend section; it may still be incomplete.
+/// A parsed manifest whose backend section is checked; it may still be
+/// incomplete.
 #[derive(Clone, Debug)]
 pub struct Authoring {
     manifest: ProjectManifest,
-    backend: PodmanQuadletDeployment,
 }
 impl Authoring {
-    pub fn parse(data: &[u8]) -> Result<Self> {
+    pub fn parse(data: &[u8], checks: Checks) -> Result<Self> {
         let manifest = ProjectManifest::parse(data)?;
-        let backend = PodmanQuadletDeployment::parse(manifest.deployment(), manifest.sections())?;
-        Ok(Self { manifest, backend })
+        checks.check_section(manifest.deployment(), manifest.sections())?;
+        Ok(Self { manifest })
     }
     pub fn manifest(&self) -> &ProjectManifest {
         &self.manifest
-    }
-    pub fn backend(&self) -> &PodmanQuadletDeployment {
-        &self.backend
     }
     /// Missing fields of the manifest, and advice that refuses nothing.
     pub fn report(&self) -> ConfigurationReport {
@@ -88,17 +87,15 @@ impl Authoring {
         Ok(Publication {
             project_id,
             definition: self.manifest.into_definition()?,
-            backend: self.backend,
         })
     }
 }
 
-/// A complete Project definition with its parsed backend section.
+/// A complete Project definition with the identity of its Project.
 #[derive(Clone, Debug)]
 pub struct Publication {
     project_id: ProjectId,
     definition: ProjectDefinition,
-    backend: PodmanQuadletDeployment,
 }
 impl Publication {
     pub fn project_id(&self) -> ProjectId {
@@ -106,8 +103,5 @@ impl Publication {
     }
     pub fn definition(&self) -> &ProjectDefinition {
         &self.definition
-    }
-    pub fn backend(&self) -> &PodmanQuadletDeployment {
-        &self.backend
     }
 }

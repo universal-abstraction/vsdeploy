@@ -12,7 +12,7 @@ use vsdeploy_domain::{
 
 /// A `[Container]` key a service may add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ExtraKey {
+pub(crate) enum ExtraKey {
     ShmSize,
     Ulimit,
     RunInit,
@@ -30,7 +30,7 @@ impl ExtraKey {
         Self::StopSignal,
     ];
     /// The Quadlet key.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ShmSize => "ShmSize",
             Self::Ulimit => "Ulimit",
@@ -47,12 +47,12 @@ impl ExtraKey {
 
 /// The validated section; without one, no service has extra keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PodmanQuadletDeployment {
+pub(crate) struct PodmanQuadletDeployment {
     extras: BTreeMap<LogicalName, BTreeMap<ExtraKey, String>>,
 }
 impl PodmanQuadletDeployment {
     /// Parse the section of a manifest, if it has one, against its services.
-    pub fn parse(
+    pub(crate) fn parse(
         deployment: Option<&BackendDeployment>,
         project: &ProjectSections,
     ) -> Result<Self, DeploymentError> {
@@ -77,7 +77,7 @@ impl PodmanQuadletDeployment {
         Ok(Self { extras })
     }
     /// The extra `[Container]` keys of `service`, in key order.
-    pub fn extras(&self, service: &LogicalName) -> impl Iterator<Item = (ExtraKey, &str)> {
+    pub(crate) fn extras(&self, service: &LogicalName) -> impl Iterator<Item = (ExtraKey, &str)> {
         self.extras
             .get(service)
             .into_iter()

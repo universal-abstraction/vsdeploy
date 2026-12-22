@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 vsdeploy-domain.workspace = true
 vsdeploy-backend.workspace = true
-vsdeploy-backend-podman-quadlet.workspace = true
 regex.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -21,6 +20,7 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+vsdeploy-backends.workspace = true
 serde_json.workspace = true
 
 # Strict lint set of the workspace; copied from crates/vsdeploy-server.

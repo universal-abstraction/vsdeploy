@@ -1,5 +1,8 @@
 //! Nearest identity/manifest candidates are independent of Git and readiness.
-use super::{description::Authoring, filesystem::Directory};
+use super::{
+    description::{Authoring, Checks},
+    filesystem::Directory,
+};
 use crate::{ProjectError, ProjectId, Result};
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::manifest::{IDENTITY_FILE_LEN, MANIFEST_MAX_BYTES, parse_identity_file};
@@ -49,7 +52,7 @@ pub fn selected_root(start: &Path, explicit: bool) -> Result<PathBuf> {
         }
     }
 }
-pub fn discover(start: &Path, explicit: bool) -> Result<DiscoveredProject> {
+pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
     let root = selected_root(start, explicit)?;
     if !candidate(&root)? {
         return Err(DiscoveryError::NotFound(root).into());
@@ -71,10 +74,11 @@ pub fn discover(start: &Path, explicit: bool) -> Result<DiscoveredProject> {
         .read("project.toml", MANIFEST_MAX_BYTES as u64)
         .map_err(|_| DiscoveryError::Unsafe(root.clone()))?
         .0;
-    let project = Authoring::parse(&document).map_err(|error| DiscoveryError::InvalidManifest {
-        path: root.clone(),
-        message: error.to_string(),
-    })?;
+    let project =
+        Authoring::parse(&document, checks).map_err(|error| DiscoveryError::InvalidManifest {
+            path: root.clone(),
+            message: error.to_string(),
+        })?;
     Ok(DiscoveredProject {
         root,
         project_id,

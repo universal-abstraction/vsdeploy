@@ -95,6 +95,13 @@ pub(crate) struct FakeDefinitions {
     pub(crate) refuse: bool,
 }
 impl Definitions for FakeDefinitions {
+    fn check_section(
+        &self,
+        _: Option<&vsdeploy_domain::manifest::BackendDeployment>,
+        _: &vsdeploy_domain::manifest::ProjectSections,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn check(&self, _: &ProjectDefinition, _: &SnapshotFiles<'_>) -> Result<(), BackendError> {
         if self.refuse {
             return Err(BackendError::refused("FROM must name a pinned image"));

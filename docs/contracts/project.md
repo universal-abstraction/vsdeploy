@@ -1,8 +1,9 @@
 # Project directory and manifest
 
 The manifest parser is `crates/vsdeploy-domain/src/manifest/`,
-shared by client and server; the backend section is parsed by
-`crates/vsdeploy-backend-podman-quadlet`. `crates/vsdeploy-project` owns
+shared by client and server. The backend section is checked by the backend it
+names (`crates/vsdeploy-backend-podman-quadlet`), which client and server get
+from `crates/vsdeploy-backends`. `crates/vsdeploy-project` owns
 discovery, initialization and source capture; the copies under `.vsd/` are
 `crates/vsdeploy-workspace`'s.
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::document::ExtraKey;
 use std::collections::BTreeMap;
 use vsdeploy_domain::{LogicalName, manifest::ProjectManifest};
 
@@ -159,4 +160,27 @@ fn a_backend_section_error_points_into_the_manifest() {
         message.contains("deployments.podman-quadlet.services.app.container.RunInit"),
         "{message}"
     );
+}
+
+/// The section alone, as `vsd` checks it when it reads an incomplete
+/// manifest: the refusal has the parser's words.
+#[test]
+fn a_section_is_checked_without_a_complete_definition() {
+    let incomplete = BASE.replace("version = \"1.0.0\"\n", "");
+    let section = |text: &str| {
+        let manifest = ProjectManifest::parse(text.as_bytes()).unwrap();
+        assert!(manifest.version().is_none());
+        PodmanQuadlet.check_section(manifest.deployment(), manifest.sections())
+    };
+    assert_eq!(section(&incomplete), Ok(()));
+    let without = &incomplete[..incomplete.find("[deployments").unwrap()];
+    assert_eq!(section(without), Ok(()));
+    let unknown = incomplete.replace("schema = 2", "schema = 2\nsurprise = true");
+    let error = section(&unknown).unwrap_err();
+    let expected = parse(&unknown).unwrap_err().to_string();
+    assert!(
+        expected.starts_with("invalid deployments.podman-quadlet section: deploy/project.toml:"),
+        "{expected}"
+    );
+    assert_eq!(error, BackendError::Refused { reason: expected });
 }

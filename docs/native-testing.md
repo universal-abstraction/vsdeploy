@@ -80,7 +80,7 @@ concerns and so which to read first.
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
 | `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, F14 |
-| `vsdeploy-backend-podman-quadlet` | 1, 2a, 2b, F5, F6, F14, F15, F16 |
+| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, F5, F6, F14, F15, F16 |
 | `examples/` | 1, 2b |
 | a release | `make verify` |
 

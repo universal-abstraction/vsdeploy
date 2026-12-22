@@ -72,6 +72,7 @@ crates/vsdeploy-domain/     IDs, values, manifest parser, first-release models (
 crates/vsdeploy-protocol/   session protocol: frames, handshake, messages, transfers
 crates/vsdeploy-backend/    backend port: one trait per capability
 crates/vsdeploy-backend-podman-quadlet/  Podman/Quadlet backend: section parser, port impl
+crates/vsdeploy-backends/   the backends this build has and the choice between them
 crates/vsdeploy-server-core/ Store, operation pipeline, use cases, workers, sessions
 crates/vsdeploy-project/    a Project directory: root and identity, manifest check, source capture, templates
 crates/vsdeploy-client/     the session with a server: transports (SSH) and typed requests; reads no local state

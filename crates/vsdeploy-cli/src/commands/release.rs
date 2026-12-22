@@ -9,6 +9,7 @@ use crate::{
     scope::{Chosen, Field, Scope, Unwritten},
 };
 use clap::Subcommand;
+use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{ReleaseId, ReleaseRef, ReleaseSequence, payload::Payload};
 use vsdeploy_project as project;
 use vsdeploy_protocol::{PageLimit, selector::Lookup};
@@ -161,7 +162,12 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
     let options = project::SourceOptions {
         revision: publishing.git_ref,
     };
-    let bundle = project::bundle(site.copy.root().to_path_buf(), options).await?;
+    let bundle = project::bundle(
+        site.copy.root().to_path_buf(),
+        options,
+        manifest_definitions(),
+    )
+    .await?;
     let mut stage = Stage::at(ui, site, place).await?;
     let action = Action {
         command: "release publish",
