@@ -37,3 +37,23 @@ fn store_names_are_checked_before_anything_runs() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid Store name"));
 }
+
+/// Whoever runs the tests, root included: `prepare` serves no Store.
+#[test]
+fn prepare_answers_any_user_about_an_account_that_exists() {
+    let prepare = |account: &str| {
+        Command::new(env!("CARGO_BIN_EXE_vsd-server"))
+            .args(["prepare", "--account", account])
+            .output()
+            .expect("run vsd-server")
+    };
+    let output = prepare("root");
+    assert!(output.status.success(), "{output:?}");
+    let answer: vsdeploy_protocol::HostPreparation =
+        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(answer.in_place.len() + answer.commands.len(), 1);
+    let output = prepare("no-such-account");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-account"));
+}

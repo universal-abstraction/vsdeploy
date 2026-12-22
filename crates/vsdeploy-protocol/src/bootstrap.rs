@@ -1,5 +1,5 @@
 //! What the bootstrap commands of `vsd-server` print (`store init`, `store
-//! show`, `store list`): one JSON document on standard output, which the
+//! show`, `store list`, `doctor`, `prepare`): one JSON document on standard output, which the
 //! client decodes into these types. They are not session messages, so the
 //! protocol number does not cover them; client and server share one build,
 //! which `--version` names ([`ServerBuild`]).
@@ -33,6 +33,17 @@ pub struct StoreNames {
 pub struct HostReport {
     pub server_version: vsdeploy_domain::Version,
     pub findings: Vec<vsdeploy_domain::host::Finding>,
+}
+
+/// What `vsd-server prepare --account NAME` prints: what the backend needs an
+/// administrator to set up on the host for that account, once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostPreparation {
+    /// What is already in order, one line each.
+    pub in_place: Vec<String>,
+    /// Shell commands still to run, in order.
+    pub commands: Vec<String>,
 }
 
 /// What `vsd-server --version` prints, one line: `VERSION protocol N`. Two

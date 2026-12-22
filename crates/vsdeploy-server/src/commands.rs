@@ -3,7 +3,7 @@ use crate::account::RuntimeHost;
 use std::path::Path;
 use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{HostReport, StoreFacts, StoreNames};
+use vsdeploy_protocol::{HostPreparation, HostReport, StoreFacts, StoreNames};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
@@ -146,6 +146,18 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
     print(&HostReport {
         server_version: version()?,
         findings,
+    })
+}
+
+/// `prepare`: what an administrator sets up on this host so that `backend`
+/// can work under `account`. Any user may ask, before the account can be
+/// reached.
+pub(crate) fn prepare(account: &str, backend: BackendKind) -> Result<(), Error> {
+    let account = crate::account::named(account)?;
+    let preparation = vsdeploy_backends::host(backend, &account).preparation();
+    print(&HostPreparation {
+        in_place: preparation.in_place,
+        commands: preparation.commands,
     })
 }
 

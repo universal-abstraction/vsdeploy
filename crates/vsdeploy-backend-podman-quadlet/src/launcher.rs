@@ -4,7 +4,7 @@
 //! the unit stops every process of the worker. Needs linger and a running
 //! user manager, which [`PodmanHost`] reports.
 use std::path::{Path, PathBuf};
-use vsdeploy_backend::{BackendError, Launcher, NativeCommand, RuntimeAccount, Work};
+use vsdeploy_backend::{BackendError, Launcher, NativeCommand, Preparation, RuntimeAccount, Work};
 use vsdeploy_domain::{
     OperationId, StoreId, StoreName,
     host::{FactName, Finding, HostFact},
@@ -178,6 +178,31 @@ impl vsdeploy_backend::Host for PodmanHost {
     fn accepts_operations(&self) -> Result<(), BackendError> {
         accepts_operations_at(&self.account, Path::new(LINGER), Path::new(RUNTIME))
     }
+    fn preparation(&self) -> Preparation {
+        preparation_at(&self.account, Path::new(LINGER))
+    }
+}
+
+/// Linger is all an administrator sets up for this backend: the user manager
+/// follows from it.
+fn preparation_at(account: &RuntimeAccount, linger: &Path) -> Preparation {
+    let name = &account.name;
+    let mut preparation = Preparation::default();
+    if linger_at(account, linger).is_ok() {
+        preparation
+            .in_place
+            .push(format!("linger is enabled for {name}"));
+    } else {
+        preparation
+            .commands
+            .push(format!("sudo loginctl enable-linger {}", shell_word(name)));
+    }
+    preparation
+}
+
+/// `text` as one word of a POSIX shell, for a command a person runs.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn host_findings_at(
@@ -335,6 +360,32 @@ mod tests {
         assert!(error.to_string().contains("user manager"), "{error}");
         std::fs::write(runtime.join("1001/bus"), "").unwrap();
         assert!(accepts_operations_at(&account(), &linger, &runtime).is_ok());
+    }
+
+    #[test]
+    fn an_administrator_enables_linger_once() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            preparation_at(&account(), root.path()),
+            Preparation {
+                in_place: Vec::new(),
+                commands: vec!["sudo loginctl enable-linger 'vsd'".to_owned()],
+            }
+        );
+        std::fs::write(root.path().join("vsd"), "").unwrap();
+        assert_eq!(
+            preparation_at(&account(), root.path()),
+            Preparation {
+                in_place: vec!["linger is enabled for vsd".to_owned()],
+                commands: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_printed_command_quotes_the_account() {
+        assert_eq!(shell_word("vsd"), "'vsd'");
+        assert_eq!(shell_word("o'neil; id"), r"'o'\''neil; id'");
     }
 
     /// `vsd doctor`'s facts of this backend: each one found or not, with

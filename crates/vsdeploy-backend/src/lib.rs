@@ -146,9 +146,17 @@ pub trait Artifacts {
     fn remove(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError>;
 }
 
+/// What an administrator does once so that the backend can work under an
+/// account: what is already in place, and the commands still to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preparation {
+    pub in_place: Vec<String>,
+    pub commands: Vec<String>,
+}
+
 /// What `vsd doctor` reads of the host: the facts this backend
 /// needs (the runtime account's user manager, its container runtime, its
-/// log store), and whether operations can run on it. It changes nothing.
+/// log store), whether operations can run on it, and how it is prepared. It changes nothing.
 pub trait Host {
     /// Never fails: a fact it cannot read is a finding too.
     fn findings(&self, work: &mut dyn Work) -> Vec<vsdeploy_domain::host::Finding>;
@@ -156,6 +164,10 @@ pub trait Host {
     /// administrator does. Reads only what the runtime account may read and
     /// runs nothing.
     fn accepts_operations(&self) -> Result<(), BackendError>;
+    /// What an administrator still does on this host for the account. Reads
+    /// only what any account may read and runs nothing: the login user asks
+    /// it before the runtime account can be reached.
+    fn preparation(&self) -> Preparation;
 }
 
 /// Starts and observes the detached worker of an accepted operation (D5, B7).

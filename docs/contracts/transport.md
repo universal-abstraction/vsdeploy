@@ -115,14 +115,18 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   needs: `sudo install -o root -g root -m 0755` into the profile's `server.binary`
   (owned by root, so the runtime account cannot replace what sudo runs), in sudo
   mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
-  `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and `loginctl
-  enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)). vsd itself never changes host policy. The
+  `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and what the
+  server's backend needs of the host: the uploaded `vsd-server prepare
+  --account RUNTIME`, run as the login user, answers it as commands and what
+  is in place, which the client prints as they are. For Podman/Quadlet that is
+  `loginctl enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)),
+  in place when `/var/lib/systemd/linger/RUNTIME` exists. vsd itself never changes host policy. The
   install is left out when `server.binary` has the upload's SHA-256 and is
   owned by root, writable by no one else and executable by others; the sudo
   rule when `sudo -n -l -u RUNTIME BINARY ARG` allows the server with an
   argument it never takes, so a rule for `--version` alone does not count;
-  and linger when `/var/lib/systemd/linger/RUNTIME` exists; each is listed as
-  in place instead. A `server.binary` the login user cannot read counts as
+  each is listed as in place instead. An account the server's account database
+  does not have is refused by name before any command is printed. A `server.binary` the login user cannot read counts as
   another build. Both commands report the build installed before.
 
 ## Choosing a Target
