@@ -176,9 +176,11 @@ fn answer<'a>(
             binary, version, &current,
         )));
     }
-    if *preparation == "-" {
+    if let Some(code) = preparation.strip_prefix('-') {
         let account = runtime_account(remote).unwrap_or(login);
-        return Err(WorkspaceError::Input(not_prepared(remote, account)));
+        return Err(WorkspaceError::Input(not_prepared(
+            remote, binary, account, code,
+        )));
     }
     let preparation: HostPreparation = serde_json::from_str(preparation).map_err(|error| {
         WorkspaceError::Transport(format!("cannot read what the host needs: {error}"))
@@ -218,8 +220,8 @@ async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
 /// login user cannot read it), its owner and mode (`-` when absent),
 /// whether sudo lets the login user run it with any arguments as the
 /// runtime account (`-` in direct mode), and what the uploaded server says
-/// its backend needs of the host for the runtime account (`-` when it does
-/// not say: another build, or no such account).
+/// its backend needs of the host for the runtime account (`-` and its
+/// exit code when it does not say).
 ///
 /// The upload is staged under a name of its version and SHA-256, so a
 /// later upload of another build never replaces the file a printed
@@ -248,7 +250,7 @@ fn upload_script(remote: &Remote, digest: &Digest) -> String {
          if [ -f {target} ]; then {{ sha256sum {target} 2>/dev/null || echo -; }} | cut -d ' ' -f 1; else echo -; fi; \
          if [ -e {target} ]; then stat -L -c '%u %a' {target}; else echo -; fi; \
          {sudo_rule}; \
-         \"$dir\"/{name} prepare --account {account} 2>/dev/null || echo -",
+         \"$dir\"/{name} prepare --account {account} 2>/dev/null || echo \"-$?\"",
         part = quote(&format!("{staged}.partial")),
         name = quote(&staged),
         // The runtime account, or the login user in direct mode.
@@ -280,15 +282,22 @@ fn other_build(binary: &ServerBinary, answered: &str, current: &ServerBuild) -> 
     )
 }
 
-/// The uploaded server did not say what it needs for the runtime account:
-/// the host does not have it, or the binary is an earlier `-dev` build of
-/// this version, which `--version` does not tell apart.
-fn not_prepared(remote: &Remote, account: &str) -> String {
+/// The uploaded server ended with `code` instead of saying what it needs for
+/// the runtime account: 1 when the host does not have the account, anything
+/// else when it is an earlier build of this version, which `--version` does
+/// not tell apart.
+fn not_prepared(remote: &Remote, binary: &ServerBinary, account: &str, code: &str) -> String {
+    if code == "1" {
+        return format!(
+            "{} does not have the runtime account {account}; nothing was installed, create the \
+             account and run the command again",
+            remote.connection().destination()
+        );
+    }
     format!(
-        "vsd-server does not find the account {account} on {}; nothing was installed, create \
-         the account and run the command again (if it exists, install vsd and vsd-server of one \
-         build with install.sh)",
-        remote.connection().destination()
+        "{} is an earlier build of vsd-server {VERSION} than this client; nothing was installed, \
+         install vsd and vsd-server of one build with install.sh",
+        binary.path.display()
     )
 }
 
@@ -672,7 +681,7 @@ mod tests {
         );
         assert!(
             script.ends_with(&format!(
-                "\"$dir\"/'vsd-server-{VERSION}-{short}' prepare --account 'runtime' 2>/dev/null || echo -"
+                "\"$dir\"/'vsd-server-{VERSION}-{short}' prepare --account 'runtime' 2>/dev/null || echo \"-$?\""
             )),
             "{script}"
         );
@@ -699,20 +708,23 @@ mod tests {
             read(&digest, &printed(&digest, &current, ready)).unwrap(),
             prepared()
         );
-        let damaged = printed(&Digest::of(b"other"), VERSION, "-");
+        let damaged = printed(&Digest::of(b"other"), VERSION, "-2");
         let error = read(&digest, &damaged).unwrap_err().to_string();
         assert!(error.contains("differs from the file sent"), "{error}");
-        let error = read(&digest, &printed(&digest, VERSION, "-")).unwrap_err();
+        let error = read(&digest, &printed(&digest, VERSION, "-2")).unwrap_err();
         assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
         assert!(error.to_string().contains("install vsd and"), "{error}");
-        let error = read(&digest, &printed(&digest, &current, "-")).unwrap_err();
-        assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
-        assert!(
-            error
-                .to_string()
-                .contains("does not find the account runtime on unused.invalid"),
-            "{error}"
-        );
+        for (code, expected) in [
+            (
+                "-1",
+                "unused.invalid does not have the runtime account runtime; nothing was installed",
+            ),
+            ("-2", "/opt/vsd-server is an earlier build of vsd-server"),
+        ] {
+            let error = read(&digest, &printed(&digest, &current, code)).unwrap_err();
+            assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
         for text in ["", "one line", &printed(&digest, &current, "no-answer")] {
             let error = read(&digest, text).unwrap_err();
             assert!(matches!(error, WorkspaceError::Transport(_)), "{error:?}");

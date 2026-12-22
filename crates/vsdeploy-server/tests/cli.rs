@@ -28,6 +28,17 @@ fn unknown_arguments_are_refused() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+/// `vsd server install` tells by this code that an uploaded build does not
+/// know `prepare`, and by 1 that the host does not have the account.
+#[test]
+fn an_unknown_command_ends_with_the_code_of_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_vsd-server"))
+        .args(["no-such-command", "--account", "root"])
+        .output()
+        .expect("run vsd-server");
+    assert_eq!(output.status.code(), Some(2));
+}
+
 #[test]
 fn store_names_are_checked_before_anything_runs() {
     let output = Command::new(env!("CARGO_BIN_EXE_vsd-server"))
