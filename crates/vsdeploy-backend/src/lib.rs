@@ -102,7 +102,7 @@ pub struct BuildRequest<'a> {
     /// Recorded build keys whose image the host has (D24); the core passes
     /// none for a publish with `no_cache`.
     pub reuse: &'a BTreeMap<Digest, ArtifactIdentity>,
-    /// Build without Podman's layer cache.
+    /// Build without the builder's layer cache.
     pub no_cache: bool,
     /// A private, empty directory for the build's own files; the core removes it.
     pub scratch: &'a Path,
@@ -141,7 +141,7 @@ pub trait Artifacts {
     /// Every native image labelled with this Store.
     fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError>;
     /// Remove these images, each only after checking its Store label
-    /// (invariant 5). An image Podman still needs (a container or a child
+    /// (invariant 5). An image the backend still needs (a container or a child
     /// image uses it) is kept and noted; a later removal tries again.
     fn remove(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError>;
 }
@@ -155,8 +155,8 @@ pub struct Preparation {
 }
 
 /// What `vsd doctor` reads of the host: the facts this backend
-/// needs (the runtime account's user manager, its container runtime, its
-/// log store), whether operations can run on it, and how it is prepared. It changes nothing.
+/// needs (such as its container runtime and its log store), whether
+/// operations can run on it, and how it is prepared. It changes nothing.
 pub trait Host {
     /// Never fails: a fact it cannot read is a finding too.
     fn findings(&self, work: &mut dyn Work) -> Vec<vsdeploy_domain::host::Finding>;

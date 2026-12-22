@@ -44,7 +44,10 @@ the core does not depend on any backend crate; a backend cannot write the Store
 because it does not depend on the core. A second backend (Docker, Podman without
 Quadlet) is another `vsdeploy-backend-*` crate, one `BackendKind` and one
 branch in each `match` of `vsdeploy-backends`, the only crate that names a
-concrete backend.
+concrete backend. The test `crates/vsdeploy-backends/tests/boundary.rs` guards
+this: it refuses a dependency on a concrete backend in any other crate, and a
+backend's words (`podman`, `linger`, …) in their sources and tests
+([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)).
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
 so the duplicated Rust/Python rules are gone ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:

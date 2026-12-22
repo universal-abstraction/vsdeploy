@@ -216,9 +216,9 @@ fn a_publish_is_put_then_accepted_and_launched() {
 }
 
 #[test]
-fn a_host_without_linger_refuses_submissions_but_answers_reads() {
+fn an_unprepared_host_refuses_submissions_but_answers_reads() {
     let mut host = Host::new();
-    host.mutations = Err("linger is not enabled for vsd".to_owned());
+    host.mutations = Err("example is not ready for vsd".to_owned());
     let bytes = source_archive(PROJECT, MANIFEST);
     let submission = publish(&bytes);
     let id = submission.operation;
@@ -229,7 +229,7 @@ fn a_host_without_linger_refuses_submissions_but_answers_reads() {
         .request(2, ClientRequest::Status { operation: id });
     let (_, messages, result) = host.serve(script);
     result.unwrap();
-    let refused = (ErrorCode::Refused, "linger is not enabled for vsd");
+    let refused = (ErrorCode::Refused, "example is not ready for vsd");
     let Reply::Error(put) = body(&messages[0]) else {
         panic!("{:?}", messages[0]);
     };
@@ -243,7 +243,7 @@ fn a_host_without_linger_refuses_submissions_but_answers_reads() {
 }
 
 #[test]
-fn a_host_without_linger_answers_a_replay_with_its_stored_state() {
+fn an_unprepared_host_answers_a_replay_with_its_stored_state() {
     let mut host = Host::new();
     let bytes = source_archive(PROJECT, MANIFEST);
     let submission = publish(&bytes);
@@ -255,7 +255,7 @@ fn a_host_without_linger_answers_a_replay_with_its_stored_state() {
     let (_, messages, result) = host.serve(first);
     result.unwrap();
     assert!(matches!(body(&messages[1]), Reply::Accepted(view) if view.operation == id));
-    host.mutations = Err("linger is not enabled for vsd".to_owned());
+    host.mutations = Err("example is not ready for vsd".to_owned());
     let mut changed = submission.clone();
     changed.expected_project = vsdeploy_domain::ProjectId::generate();
     let again = Script::default()
@@ -319,7 +319,7 @@ fn a_chunk_without_an_open_upload_ends_the_session() {
 struct BrokenLauncher;
 impl Launcher for BrokenLauncher {
     fn launch(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
-        Err(BackendError::failed("systemd-run"))
+        Err(BackendError::failed("starting the worker"))
     }
     fn running(&self, _: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
         Ok(false)

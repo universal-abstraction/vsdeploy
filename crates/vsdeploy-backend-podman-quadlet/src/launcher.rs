@@ -388,6 +388,24 @@ mod tests {
         assert_eq!(shell_word("o'neil; id"), r"'o'\''neil; id'");
     }
 
+    /// The published JSON and the printed names of this backend's facts.
+    #[test]
+    fn a_finding_is_written_with_the_name_of_its_fact() {
+        for (fact, written, shown) in [
+            (LINGER_FACT, "linger", "linger"),
+            (USER_MANAGER_FACT, "user_manager", "user manager"),
+            (PODMAN_FACT, "podman", "podman"),
+            (JOURNAL_FACT, "journal", "journal"),
+        ] {
+            assert_eq!(fact.name(), shown);
+            let finding = Finding::ok(fact, "runs for vsd");
+            assert_eq!(
+                serde_json::to_string(&finding).unwrap(),
+                format!(r#"{{"fact":"{written}","ok":true,"detail":"runs for vsd"}}"#)
+            );
+        }
+    }
+
     /// `vsd doctor`'s facts of this backend: each one found or not, with
     /// what to do; Podman asked through the runtime account's user manager.
     #[test]

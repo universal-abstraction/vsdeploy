@@ -878,7 +878,7 @@ fn an_upgrade_prints_only_the_steps_still_needed() {
         commands: vec!["sudo install -o root -g root -m 0755 'A' 'B'".to_owned()],
         in_place: vec![
             "the sudo rule lets admin run it as runtime".to_owned(),
-            "linger is enabled for runtime".to_owned(),
+            "example is ready for runtime".to_owned(),
         ],
     };
     let sha = installed.sha256;
@@ -897,7 +897,7 @@ fn an_upgrade_prints_only_the_steps_still_needed() {
              Already in place:\n\
              \n\
              \x20 the sudo rule lets admin run it as runtime\n\
-             \x20 linger is enabled for runtime"
+             \x20 example is ready for runtime"
         )
     );
     installed.commands.clear();

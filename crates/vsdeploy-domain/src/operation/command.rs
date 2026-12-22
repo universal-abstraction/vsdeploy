@@ -24,7 +24,7 @@ pub struct ReleasePublish {
     pub project_name: ProjectName,
     pub package: Payload,
     /// Build every artifact again, without recorded build keys (D24) and
-    /// without Podman's layer cache.
+    /// without the builder's layer cache.
     pub no_cache: bool,
 }
 impl Command for ReleasePublish {

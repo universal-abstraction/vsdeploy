@@ -409,10 +409,10 @@ fn a_failed_image_removal_leaves_the_release_removed() {
         .artifacts
         .fail
         .set(Some(vsdeploy_backend::BackendError::failed(
-            "podman image rm",
+            "removing an image",
         )));
     let failed = family.run(ReleaseRemove { release }, None);
-    assert!(failure(&failed).contains("podman image rm"));
+    assert!(failure(&failed).contains("removing an image"));
     let push = family.refused(Push {
         installation: id,
         release,

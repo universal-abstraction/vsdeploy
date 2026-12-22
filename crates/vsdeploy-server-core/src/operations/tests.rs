@@ -191,11 +191,11 @@ fn a_failed_build_records_no_release() {
     publish
         .artifacts
         .fail
-        .set(Some(BackendError::failed("podman build")));
+        .set(Some(BackendError::failed("building an image")));
     let (_, state) = publish.run(PROJECT, "fixture", None);
     assert_eq!(
         failure(&state),
-        "podman build failed; see the operation log"
+        "building an image failed; see the operation log"
     );
     let left = publish.releases();
     assert!(left.is_empty(), "{left:?}");

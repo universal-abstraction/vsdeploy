@@ -49,8 +49,8 @@ pub struct Rendered {
 }
 
 pub trait Plans {
-    /// Render the native files of a Plan and check them (for Podman/Quadlet
-    /// with the Quadlet generator); creates nothing on the host.
+    /// Render the native files of a Plan and check them; creates nothing on
+    /// the host.
     fn render(&self, input: &PlanInput<'_>, work: &mut dyn Work) -> Result<Rendered, BackendError>;
     /// Run the Release's declared checks against `plan` in their order, each
     /// as a one-off container of its service without volumes, until one does
@@ -123,9 +123,9 @@ pub trait Resources {
 }
 
 pub trait Lifecycle {
-    /// Make the instance's installed units exactly the Plan's and start every
+    /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Never stops anything:
-    /// refuses if a unit it would change or remove is running.
+    /// refuses if a service it would change or remove is running.
     fn start(
         &self,
         plan: &Plan,
@@ -151,8 +151,8 @@ pub trait Lifecycle {
         on: bool,
         work: &mut dyn Work,
     ) -> Result<(), BackendError>;
-    /// Stop and remove everything the Installation runs: units of every
-    /// instance, labelled containers, targets, the network and the
+    /// Stop and remove everything the Installation runs: the services of
+    /// every instance, labelled containers, the network and the
     /// configuration files. Volumes stay (`Resources::remove`).
     fn remove(&self, installation: InstallationId, work: &mut dyn Work)
     -> Result<(), BackendError>;

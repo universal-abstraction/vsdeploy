@@ -1244,3 +1244,36 @@ what it printed.
 Not part of this decision: a check with network and a check that sees the
 data before the switch are designs of their own
 ([extensions](extensions.md#a-check-that-needs-the-network)).
+
+## D41. Only the registry names a concrete backend
+
+**Accepted**. Refines D4 and D33.
+
+The first backend had leaked into the core: the client library depended on the
+Podman crate for its checks, the domain listed Podman's host facts, and the
+client knew how to enable linger. Each further backend would have changed all
+of them.
+
+- **One registry.** `vsdeploy-backends` is the only crate that depends on a
+  concrete backend. It holds the default kind and one exhaustive `match` per
+  capability, no other logic. `vsd-server` asks it for the backend its Store
+  records.
+- **The front end passes the checks.** `vsdeploy-project` takes the port's
+  `Definitions` as a parameter and `vsd` gives it the registry's, so the
+  client runs the check the server runs at publish and the library knows no
+  backend. A manifest without a `[deployments.*]` section gets the checks of
+  the default backend.
+- **The backend owns what it needs of a host.** The port's `Host` answers the
+  findings of `vsd doctor`, whether operations can run now, and what an
+  administrator sets up once. A fact is one of the core's or a name the
+  backend declares, so a client shows facts it has never heard of. `vsd server
+  install` asks the uploaded binary (`vsd-server prepare`) and prints its
+  commands as they are.
+- **`BackendKind` stays a closed list** in the domain: it is a name that the
+  manifest, the Store and the protocol share, and a new one must fail to
+  compile until the registry has its branch.
+
+A new backend is a crate, a `BackendKind` and a branch in the registry. The
+test `boundary` of `vsdeploy-backends` keeps it so: it refuses a dependency on
+a concrete backend elsewhere, and any word of a backend's mechanisms in the
+source and tests of the other crates.

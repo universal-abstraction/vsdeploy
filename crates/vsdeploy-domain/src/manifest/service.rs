@@ -21,7 +21,7 @@ pub enum OnChange {
     Confirm,
 }
 
-/// Capabilities a service may add: Podman's default set; every other one is
+/// Capabilities a service may add, a rule of vsd: every other one is
 /// dropped and cannot be added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
@@ -51,7 +51,7 @@ impl Capability {
         Self::Setuid,
         Self::SysChroot,
     ];
-    /// The name without the `CAP_` prefix, as Podman and the manifest write it.
+    /// The name without the `CAP_` prefix, as the manifest writes it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Chown => "CHOWN",
@@ -404,7 +404,7 @@ fn capabilities(field: &str, raw: &[String]) -> Result<BTreeSet<Capability>, Man
             Capability::parse(name).ok_or_else(|| {
                 invalid(
                     format!("{field}.cap_add"),
-                    format!("{name} is not one of Podman's default capabilities"),
+                    format!("{name} is not a capability a service may add"),
                 )
             })
         })

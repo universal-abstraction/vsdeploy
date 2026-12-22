@@ -37,7 +37,7 @@ pub(crate) enum ReleaseCommand {
         #[arg(long, value_name = "REF")]
         git_ref: Option<String>,
         /// Build every artifact again, without recorded builds and without
-        /// Podman's layer cache
+        /// the builder's layer cache
         #[arg(long)]
         no_cache: bool,
         #[command(flatten)]

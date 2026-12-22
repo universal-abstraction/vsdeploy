@@ -12,6 +12,9 @@ vsdeploy-domain.workspace = true
 vsdeploy-backend.workspace = true
 vsdeploy-backend-podman-quadlet.workspace = true
 
+[dev-dependencies]
+toml.workspace = true
+
 # Strict lint set of the workspace; copied from crates/vsdeploy-server.
 [lints.rust]
 unsafe_code = "deny"

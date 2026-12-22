@@ -9,7 +9,7 @@ pub enum RunState {
     Stopping,
     Stopped,
     Failed,
-    /// No unit exists.
+    /// No instance of the service exists.
     Absent,
     /// A state the backend does not know.
     #[default]
@@ -81,7 +81,7 @@ pub struct ServiceFacts {
     pub failing_streak: Option<u32>,
     /// The newest run of the health check.
     pub last_check: Option<HealthCheck>,
-    /// Restarts since the unit last started.
+    /// Restarts since the service was last started.
     pub restarts: Option<u32>,
     /// When the running container started.
     pub started_at: Option<crate::Timestamp>,

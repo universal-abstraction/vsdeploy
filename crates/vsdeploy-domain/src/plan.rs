@@ -82,7 +82,7 @@ impl Strategy {
 /// How each service differs from what runs (D15), the same for every
 /// strategy: a service only `running` has is dropped, and with nothing
 /// running every service is new. An unchanged digest means the same image,
-/// configuration and unit (D22), so nothing would run differently.
+/// configuration and definition (D22), so nothing would run differently.
 fn differences(next: &Services, running: Option<&Services>) -> BTreeMap<LogicalName, Difference> {
     let Some(running) = running else {
         return next

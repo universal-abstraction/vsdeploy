@@ -144,7 +144,7 @@ impl ArtifactIdentity {
     pub fn new(image: Digest, content: Digest) -> Self {
         Self { image, content }
     }
-    /// The native image ID, as a unit names it.
+    /// The native image ID, which the backend runs.
     pub fn image_digest(&self) -> Digest {
         self.image
     }

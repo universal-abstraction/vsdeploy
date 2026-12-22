@@ -53,8 +53,9 @@ pub struct Session<'a> {
     pub version: Version,
     pub launcher: &'a dyn Launcher,
     pub work_for: WorkFor<'a>,
-    /// Why this host cannot run operations (no linger, no user manager), if
-    /// it cannot: submissions are then refused with the remedy; reads work.
+    /// Why this host cannot run operations (something its backend needs is
+    /// missing), if it cannot: submissions are then refused with the remedy;
+    /// reads work.
     pub mutations: Result<(), String>,
     /// Observation and logs of the backend, with a `Work` that writes no
     /// operation log (B8); without it reads report the runtime unavailable.

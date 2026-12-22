@@ -141,17 +141,15 @@ impl Finding {
 mod tests {
     use super::*;
 
-    /// The published JSON and the printed names of the facts of 0.8.
+    /// The published JSON and the printed names of the core's facts, and of
+    /// one a backend names; each backend pins its own.
     #[test]
     fn a_finding_is_written_with_the_name_of_its_fact() {
         for (fact, shown) in [
             ("server", "server"),
-            ("linger", "linger"),
-            ("user_manager", "user manager"),
-            ("podman", "podman"),
-            ("journal", "journal"),
             ("store", "store"),
             ("free_space", "free space"),
+            ("example_fact", "example fact"),
         ] {
             let json = format!(r#"{{"fact":"{fact}","ok":true,"detail":"runs for vsd"}}"#);
             let finding: Finding = serde_json::from_str(&json).unwrap();

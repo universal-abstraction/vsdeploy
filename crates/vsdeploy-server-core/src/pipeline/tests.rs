@@ -241,7 +241,7 @@ fn a_native_failure_fails_the_operation_after_the_records_changed() {
     let artifacts = on_host(&release);
     artifacts
         .fail
-        .set(Some(BackendError::failed("podman image rm")));
+        .set(Some(BackendError::failed("removing an image")));
     let RunOutcome::Finished(OperationState::Failed { phase, error }) =
         run(&mut pipeline, operation.id(), &artifacts)
     else {
@@ -250,7 +250,7 @@ fn a_native_failure_fails_the_operation_after_the_records_changed() {
     assert_eq!(phase, None);
     assert_eq!(
         error.as_str(),
-        "podman image rm failed; see the operation log"
+        "removing an image failed; see the operation log"
     );
     assert!(!release_exists(&pipeline, release.id()));
     assert_eq!(artifacts.on_host(), images_of(&release));
