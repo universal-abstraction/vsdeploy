@@ -254,10 +254,9 @@ Then, once per server and Store:
 
     /// Check what vsd needs of the Target's host, changing nothing
     ///
-    /// Asks vsd-server for its version, then for the facts of the host
-    /// and the Store: linger and the user manager of the runtime account,
-    /// Podman 5, a persistent journal, the Store and its free space. Each
-    /// line says what was found and, when it is not in order, what to do.
+    /// Asks vsd-server for its version, then for what the Store's backend
+    /// and the Store need of the host. Each line says what was found and,
+    /// when it is not in order, what to do.
     /// Exits 1 when a check found a problem.
     #[command(after_help = "Examples:\n  vsd doctor\n  vsd doctor -t box/main")]
     Doctor(VersionArgs),

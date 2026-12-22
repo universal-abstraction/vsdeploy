@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use vsdeploy_backend::{BackendError, Launcher, NativeCommand, RuntimeAccount, Work};
 use vsdeploy_domain::{
     OperationId, StoreId, StoreName,
-    host::{Finding, HostFact},
+    host::{FactName, Finding, HostFact},
 };
 
 /// How long the user manager gets to start or answer.
@@ -145,6 +145,15 @@ fn user_manager_at(account: &RuntimeAccount, runtime: &Path) -> Result<(), Backe
     )))
 }
 
+/// Linger of the runtime account: its user manager runs without a login (D5).
+const LINGER_FACT: HostFact = HostFact::Backend(FactName::declared("linger"));
+/// The runtime account's user manager runs.
+const USER_MANAGER_FACT: HostFact = HostFact::Backend(FactName::declared("user_manager"));
+/// Podman 5.0 or later.
+const PODMAN_FACT: HostFact = HostFact::Backend(FactName::declared("podman"));
+/// Persistent journal storage, which `vsd logs` reads.
+const JOURNAL_FACT: HostFact = HostFact::Backend(FactName::declared("journal"));
+
 /// What this backend needs of the host.
 pub struct PodmanHost {
     account: RuntimeAccount,
@@ -199,18 +208,18 @@ fn host_findings_at(
     };
     vec![
         found(
-            HostFact::Linger,
+            LINGER_FACT,
             linger_at(account, linger).map(|()| format!("enabled for {name}")),
         ),
         found(
-            HostFact::UserManager,
+            USER_MANAGER_FACT,
             user_manager_at(account, runtime).map(|()| format!("runs for {name}")),
         ),
         found(
-            HostFact::Podman,
+            PODMAN_FACT,
             crate::inspect::podman_version(podman, work).map(|version| format!("Podman {version}")),
         ),
-        found(HostFact::Journal, journal_found),
+        found(JOURNAL_FACT, journal_found),
     ]
 }
 
@@ -342,15 +351,10 @@ mod tests {
             answer: b"4.9.3\n".to_vec(),
         };
         let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut old);
-        let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact).collect();
+        let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact.clone()).collect();
         assert_eq!(
             facts,
-            [
-                HostFact::Linger,
-                HostFact::UserManager,
-                HostFact::Podman,
-                HostFact::Journal
-            ]
+            [LINGER_FACT, USER_MANAGER_FACT, PODMAN_FACT, JOURNAL_FACT]
         );
         assert!(found.iter().all(|finding| !finding.ok), "{found:?}");
         assert!(

@@ -700,7 +700,7 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
 /// `ok` or `problem` first.
 #[test]
 fn doctor_prints_one_line_per_fact() {
-    use vsdeploy_domain::host::{Finding, HostFact};
+    use vsdeploy_domain::host::{FactName, Finding, HostFact};
     let report = vsdeploy_workspace::bootstrap::Doctor {
         target: "box/main".parse().unwrap(),
         client_version: "0.8.0-dev",
@@ -710,8 +710,8 @@ fn doctor_prints_one_line_per_fact() {
         findings: vec![
             Finding::ok(HostFact::Server, "vsd-server 0.8.0-dev"),
             Finding::problem(
-                HostFact::Linger,
-                "linger is not enabled for vsd; an administrator runs `loginctl enable-linger vsd`",
+                HostFact::Backend(FactName::declared("example")),
+                "example is not ready for vsd; an administrator runs `prepare-example vsd`",
             ),
             Finding::ok(HostFact::FreeSpace, "9000 MiB free"),
         ],
@@ -722,7 +722,7 @@ fn doctor_prints_one_line_per_fact() {
         text,
         "Doctor of box/main · vsd 0.8.0-dev (protocol 31) · vsd-server 0.8.0-dev (protocol 31)\n\
          \x20 ok       server      vsd-server 0.8.0-dev\n\
-         \x20 problem  linger      linger is not enabled for vsd; an administrator runs `loginctl enable-linger vsd`\n\
+         \x20 problem  example     example is not ready for vsd; an administrator runs `prepare-example vsd`\n\
          \x20 ok       free space  9000 MiB free"
     );
 }
