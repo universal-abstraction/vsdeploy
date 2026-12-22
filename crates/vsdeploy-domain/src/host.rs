@@ -63,3 +63,27 @@ impl Finding {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The published JSON and the printed names of the facts of 0.8.
+    #[test]
+    fn a_finding_is_written_with_the_name_of_its_fact() {
+        for (fact, shown) in [
+            ("server", "server"),
+            ("linger", "linger"),
+            ("user_manager", "user manager"),
+            ("podman", "podman"),
+            ("journal", "journal"),
+            ("store", "store"),
+            ("free_space", "free space"),
+        ] {
+            let json = format!(r#"{{"fact":"{fact}","ok":true,"detail":"runs for vsd"}}"#);
+            let finding: Finding = serde_json::from_str(&json).unwrap();
+            assert_eq!(finding.fact.name(), shown);
+            assert_eq!(serde_json::to_string(&finding).unwrap(), json);
+        }
+    }
+}
