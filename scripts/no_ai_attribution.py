@@ -94,6 +94,7 @@ def clean_comment(event_name: str, event: dict, repo_url: str) -> None:
     body = strip_platform_footer(text)
     if body != text:
         call_api(url, method, {"body": body})
+        print("Removed the platform's footer from the comment.")
 
 
 def check_pull_request(number: int, repo: str, repo_url: str) -> list[tuple[str, str]]:
@@ -105,6 +106,7 @@ def check_pull_request(number: int, repo: str, repo_url: str) -> list[tuple[str,
     from_fork = (pull["head"]["repo"] or {}).get("full_name") != repo
     if body != text and not from_fork:
         call_api(url, "PATCH", {"body": body})
+        print("Removed the platform's footer from the description.")
 
     findings = [("title", line) for line in attribution_lines(pull["title"])]
     findings += [("description", line) for line in attribution_lines(body)]
