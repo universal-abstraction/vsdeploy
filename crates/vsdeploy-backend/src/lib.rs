@@ -18,7 +18,7 @@ use std::{
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId,
-    manifest::{ArtifactSource, ProjectDefinition},
+    manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     release::ArtifactIdentity,
     source::SourceInventory,
 };
@@ -63,8 +63,15 @@ impl BackendError {
 /// Checks a definition before anything is built from it (D3: the intake
 /// validates once).
 pub trait Definitions {
-    /// Check the backend section of `definition`, its build recipes and the
-    /// files it names in the received snapshot.
+    /// Check the backend's section of a manifest, if it has one, against its
+    /// common sections; the manifest may still be incomplete.
+    fn check_section(
+        &self,
+        deployment: Option<&BackendDeployment>,
+        sections: &ProjectSections,
+    ) -> Result<(), BackendError>;
+    /// Check the backend section of `definition` (as `check_section`), its
+    /// build recipes and the files it names in the received snapshot.
     fn check(
         &self,
         definition: &ProjectDefinition,
@@ -95,7 +102,7 @@ pub struct BuildRequest<'a> {
     /// Recorded build keys whose image the host has (D24); the core passes
     /// none for a publish with `no_cache`.
     pub reuse: &'a BTreeMap<Digest, ArtifactIdentity>,
-    /// Build without Podman's layer cache.
+    /// Build without the builder's layer cache.
     pub no_cache: bool,
     /// A private, empty directory for the build's own files; the core removes it.
     pub scratch: &'a Path,
@@ -134,17 +141,33 @@ pub trait Artifacts {
     /// Every native image labelled with this Store.
     fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError>;
     /// Remove these images, each only after checking its Store label
-    /// (invariant 5). An image Podman still needs (a container or a child
+    /// (invariant 5). An image the backend still needs (a container or a child
     /// image uses it) is kept and noted; a later removal tries again.
     fn remove(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError>;
 }
 
+/// What an administrator does once so that the backend can work under an
+/// account: what is already in place, and the commands still to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preparation {
+    pub in_place: Vec<String>,
+    pub commands: Vec<String>,
+}
+
 /// What `vsd doctor` reads of the host: the facts this backend
-/// needs (the runtime account's user manager, its container runtime, its
-/// log store). It changes nothing and never fails: a fact it cannot read is
-/// a finding too.
+/// needs (such as its container runtime and its log store), whether
+/// operations can run on it, and how it is prepared. It changes nothing.
 pub trait Host {
+    /// Never fails: a fact it cannot read is a finding too.
     fn findings(&self, work: &mut dyn Work) -> Vec<vsdeploy_domain::host::Finding>;
+    /// Whether this host can run operations now; the refusal says what an
+    /// administrator does. Reads only what the runtime account may read and
+    /// runs nothing.
+    fn accepts_operations(&self) -> Result<(), BackendError>;
+    /// What an administrator still does on this host for the account. Reads
+    /// only what any account may read and runs nothing: the login user asks
+    /// it before the runtime account can be reached.
+    fn preparation(&self) -> Preparation;
 }
 
 /// Starts and observes the detached worker of an accepted operation (D5, B7).

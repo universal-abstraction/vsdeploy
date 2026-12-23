@@ -1,13 +1,11 @@
 //! Local validation of a captured snapshot: `project check` and `project files`.
 use super::{
     capture::{Capture, Files, SourceOptions, capture},
-    description::{ConfigurationReport, ConfigurationStatus, Publication},
+    description::{Checks, ConfigurationReport, ConfigurationStatus, Publication},
 };
 use crate::{ProjectError, ProjectId, Result};
 use serde::Serialize;
 use std::path::PathBuf;
-use vsdeploy_backend::Definitions;
-use vsdeploy_backend_podman_quadlet::PodmanQuadlet;
 use vsdeploy_domain::{RelativePath, release::SourceProvenance};
 
 #[derive(Debug, Serialize)]
@@ -21,10 +19,10 @@ pub struct Inspection {
     pub revision: Option<String>,
 }
 
-pub async fn inspect(root: PathBuf, options: SourceOptions) -> Result<Inspection> {
+pub async fn inspect(root: PathBuf, options: SourceOptions, checks: Checks) -> Result<Inspection> {
     tokio::task::spawn_blocking(move || {
-        let capture = capture(&root, &options)?;
-        let configuration = report(&capture)?;
+        let capture = capture(&root, &options, checks)?;
+        let configuration = report(&capture, checks)?;
         let manifest = capture.project.manifest();
         Ok(Inspection {
             project_id: capture.project_id,
@@ -43,7 +41,7 @@ pub async fn inspect(root: PathBuf, options: SourceOptions) -> Result<Inspection
 }
 
 /// The manifest report, plus missing inputs and template problems of the snapshot.
-pub(super) fn report(capture: &Capture) -> Result<ConfigurationReport> {
+pub(super) fn report(capture: &Capture, checks: Checks) -> Result<ConfigurationReport> {
     let mut report = capture.project.report();
     let manifest = capture.project.manifest();
     let promised = |path: &RelativePath| {
@@ -74,7 +72,7 @@ pub(super) fn report(capture: &Capture) -> Result<ConfigurationReport> {
         .all(|path| capture.files.contains_key(path));
     if report.status == ConfigurationStatus::Configured && complete {
         let project = capture.project.clone().publication(capture.project_id)?;
-        if let Err(error) = check_definition(&project, &capture.files) {
+        if let Err(error) = check_definition(&project, &capture.files, checks) {
             report.status = ConfigurationStatus::Invalid;
             report.diagnostics.push(error.to_string());
         }
@@ -84,10 +82,10 @@ pub(super) fn report(capture: &Capture) -> Result<ConfigurationReport> {
 
 /// The server's check of a definition at publish (templates and build
 /// recipes), run locally with the same code.
-pub(super) fn check_definition(project: &Publication, files: &Files) -> Result<()> {
+pub(super) fn check_definition(project: &Publication, files: &Files, checks: Checks) -> Result<()> {
     let files = files
         .iter()
         .map(|(path, file)| (path.as_str(), file.bytes.as_slice()))
         .collect();
-    Ok(PodmanQuadlet.check(project.definition(), &files)?)
+    Ok(checks.check(project.definition(), &files)?)
 }

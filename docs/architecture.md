@@ -32,6 +32,7 @@ crates/
   vsdeploy-cli                     `vsd` binary: arguments, context syntax, presentation, terminal
   vsdeploy-backend                 backend port: traits and types
   vsdeploy-backend-podman-quadlet  one backend: Podman/Quadlet
+  vsdeploy-backends                the backends this build has; the only crate that names one
   vsdeploy-server-core             Store, operation pipeline, use cases, sessions
   vsdeploy-server                  `vsd-server` binary: wiring only
 ```

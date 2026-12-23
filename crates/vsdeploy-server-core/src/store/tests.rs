@@ -42,6 +42,13 @@ fn init_creates_a_private_store_and_open_reads_its_identity() {
     assert_eq!(fixture.info().created_at, at(1));
     let again = Store::open(&fixture.stores(), &name()).unwrap();
     assert_eq!(again.info(), fixture.info());
+    // The text Stores since 0.8.0 hold: another spelling would not open them.
+    let recorded: String = again
+        .read()
+        .unwrap()
+        .query_row("SELECT backend FROM store", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(recorded, "PodmanQuadlet");
     assert_eq!(fixture.stores().names().unwrap(), [name()]);
 }
 

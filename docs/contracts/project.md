@@ -1,8 +1,9 @@
 # Project directory and manifest
 
 The manifest parser is `crates/vsdeploy-domain/src/manifest/`,
-shared by client and server; the backend section is parsed by
-`crates/vsdeploy-backend-podman-quadlet`. `crates/vsdeploy-project` owns
+shared by client and server. The backend section is checked by the backend it
+names (`crates/vsdeploy-backend-podman-quadlet`), which client and server get
+from `crates/vsdeploy-backends`. `crates/vsdeploy-project` owns
 discovery, initialization and source capture; the copies under `.vsd/` are
 `crates/vsdeploy-workspace`'s.
 
@@ -107,7 +108,7 @@ the meaning matches):
 | `volumes` | resource name → absolute path |
 | `tmpfs` | absolute path → size (`{ "/tmp" = "64m" }`) |
 | `read_only` | default `true` |
-| `cap_add` | capabilities of Podman's default set only (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`); default none, all others dropped |
+| `cap_add` | only these capabilities may be added (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`); default none, all others dropped |
 | `ports` | name → container port, TCP; the host side is a setting of each Installation's Revision |
 | `depends_on` | list of services; a start waits until each is healthy, or started if it has no `healthcheck`, at every start (a reboot included) |
 | `healthcheck` | `test` (exec form), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |

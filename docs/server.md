@@ -13,17 +13,19 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
                ^       ^       ^
                |       |       |
   vsdeploy-protocol    |    vsdeploy-backend           backend port: traits and types
-      ^        ^       |       ^          ^
-      |        |       |       |          |
-      |     vsdeploy-server-core     vsdeploy-backend-podman-quadlet   (one backend)
-      |                ^                     ^   ^
- vsdeploy-client       +-- vsdeploy-server --+   +-- vsdeploy-project
-      ^  the session       binary `vsd-server`:       a Project directory
-      |                    wiring only                    ^
- vsdeploy-workspace                                       |
-      ^  local state and the commands                     |
-      |                                                   |
- vsdeploy-cli --------------------------------------------+
+      ^        ^       |       ^    ^    ^
+      |        |       |       |    |    |
+      |     vsdeploy-server-core    |  vsdeploy-backend-podman-quadlet   (one backend)
+      |                ^            |    ^
+      |                |            |  vsdeploy-backends               which backends there are
+      |                |            |    ^          ^
+      |                +------------|- vsdeploy-server                 binary `vsd-server`:
+      |                             |               |                  wiring only
+ vsdeploy-client                 vsdeploy-project   |                  a Project directory
+      ^  the session with a server          ^       |
+ vsdeploy-workspace                         |       |
+      ^  local state and the commands       |       |
+ vsdeploy-cli ------------------------------+-------+                  binary `vsd`
 ```
 
 | Crate | Owns | Must not depend on |
@@ -32,20 +34,28 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
 | `vsdeploy-protocol` | session messages as Rust types, framing, encoding ([decision 17](decisions.md#d17-protocol-messages-are-rust-types-not-protobuf)) | server or client internals |
 | `vsdeploy-backend` | the backend port: traits for artifacts (build or import), plans, start/stop, status with per-service digests, logs (bounded and after a cursor), quiescence; their input and output types | any concrete backend, the Store |
 | `vsdeploy-backend-podman-quadlet` | the Podman/Quadlet backend, one implementation of `vsdeploy-backend`, and the parser of its `[deployments.podman-quadlet]` section | `vsdeploy-server-core`, the Store |
+| `vsdeploy-backends` | the registry: which backends this build has, the default one, and the choice of one by its `BackendKind` | the Store, the core; holds no logic besides the choice |
 | `vsdeploy-server-core` | Store (SQLite), operation pipeline, use cases, sessions, process runner | any concrete backend |
-| `vsdeploy-server` | `main`: arguments, configuration, choice and wiring of the backend | domain rules, persistence, backend logic |
+| `vsdeploy-server` | `main`: arguments, configuration, wiring of the backend the Store names | a concrete backend, domain rules, persistence, backend logic |
+| `vsdeploy-project` | the Project directory, the manifest check, source capture | a concrete backend, the registry: its front end passes the checks |
 
 The compiler enforces the arrows: use cases cannot call Podman directly because
 the core does not depend on any backend crate; a backend cannot write the Store
 because it does not depend on the core. A second backend (Docker, Podman without
-Quadlet) is another `vsdeploy-backend-*` crate.
+Quadlet) is another `vsdeploy-backend-*` crate, one `BackendKind` and one
+branch in each `match` of `vsdeploy-backends`, the only crate that names a
+concrete backend. The test `crates/vsdeploy-backends/tests/boundary.rs` guards
+this: it refuses a dependency on a concrete backend in any other crate, and a
+backend's words (`podman`, `linger`, …) in their sources and tests
+([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)).
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
 so the duplicated Rust/Python rules are gone ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:
 `vsdeploy-project` holds the Project directory, the manifest check and source
-capture; for the local `project check` and `project bundle` it depends on
-`vsdeploy-backend-podman-quadlet`, but only on its `Definitions` check (the
-same check the server runs at publish), never on code that runs commands. It
+capture. It knows no backend: its functions take the port's `Definitions`
+checks as a parameter (`Checks`), and `vsdeploy-cli` passes those of the
+registry, so the local `project check` and `project bundle` run the same
+check as the server at publish. It
 has its own error type (`ProjectError`), with a category for each thing a
 person must fix: the manifest, a source that cannot be captured, the prepare
 step, an initialization, the directory itself.
@@ -133,6 +143,9 @@ any effect; the backend never discovers it halfway through.
 
 ```rust
 pub trait Definitions {
+    /// Check the backend's section of a manifest that may still be incomplete.
+    fn check_section(&self, deployment: Option<&BackendDeployment>, sections: &ProjectSections)
+        -> Result<(), BackendError>;
     /// Check the backend section and its templates of a received snapshot (the intake
     /// validates once). The core never parses the section itself.
     fn check(&self, definition: &ProjectDefinition, files: &SnapshotFiles<'_>)
@@ -258,7 +271,7 @@ pub trait Work {
   | `Lifecycle` | `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
   | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
-  | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing | `vsd-server doctor` |
+  | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |
 
   - The core passes a stored Plan back as its Installation, instance, services
     and `BackendPlan` bytes; the backend checks the bytes when it decodes them.

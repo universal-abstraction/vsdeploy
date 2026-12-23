@@ -1,6 +1,6 @@
 //! Identity-first minimal initialization and explicit absent-destination scaffolding.
 use super::{
-    description::{Authoring, ConfigurationReport},
+    description::{Authoring, Checks, ConfigurationReport},
     filesystem::Directory,
 };
 use crate::{ProjectError, ProjectId, Result, error::initialization};
@@ -12,7 +12,9 @@ use std::{
 };
 use vsdeploy_domain::{
     ProjectName,
-    manifest::{IDENTITY_FILE_LEN, MANIFEST_MAX_BYTES, identity_file, parse_identity_file},
+    manifest::{
+        BackendKind, IDENTITY_FILE_LEN, MANIFEST_MAX_BYTES, identity_file, parse_identity_file,
+    },
 };
 /// One example application `vsd project scaffold` copies: the directory
 /// `examples/NAME` without its identity. A new template is one entry of
@@ -144,8 +146,11 @@ fn read_identity(deploy: &Directory) -> Result<ProjectId> {
         &deploy.read(".project-id", IDENTITY_FILE_LEN as u64)?.0,
     )?)
 }
-fn read_manifest(deploy: &Directory) -> Result<Authoring> {
-    Authoring::parse(&deploy.read("project.toml", MANIFEST_MAX_BYTES as u64)?.0)
+fn read_manifest(deploy: &Directory, checks: Checks) -> Result<Authoring> {
+    Authoring::parse(
+        &deploy.read("project.toml", MANIFEST_MAX_BYTES as u64)?.0,
+        checks,
+    )
 }
 fn anchor(root: &Directory, deploy: &Directory) -> Result<()> {
     if !root.directory("deploy")?.same(deploy)? {
@@ -159,6 +164,7 @@ fn publish_pair(
     root: &Path,
     explicit_name: Option<&str>,
     manifest: Option<&[u8]>,
+    checks: Checks,
 ) -> Result<Initialization> {
     let directory = Directory::open(root)?;
     let deploy = if directory.present("deploy")? {
@@ -176,7 +182,7 @@ fn publish_pair(
         None
     };
     let existing = if has_manifest {
-        Some(read_manifest(&deploy)?)
+        Some(read_manifest(&deploy, checks)?)
     } else {
         None
     };
@@ -211,7 +217,7 @@ fn publish_pair(
         toml::Value::String(chosen_name.clone())
     );
     let document = manifest.unwrap_or(minimal.as_bytes());
-    let author = Authoring::parse(document)?;
+    let author = Authoring::parse(document, checks)?;
     if author.manifest().sections().name().as_str() != chosen_name {
         return Err(initialization("Scaffold manifest name conflict"));
     }
@@ -224,7 +230,7 @@ fn publish_pair(
     if !has_manifest {
         deploy.publish("project.toml", document)?;
     }
-    let actual = read_manifest(&deploy)?;
+    let actual = read_manifest(&deploy, checks)?;
     if explicit_name.is_some_and(|name| name != actual.manifest().sections().name().as_str()) {
         return Err(initialization(
             "Concurrent Project initialization chose another name",
@@ -251,28 +257,41 @@ fn publish_pair(
         configuration: actual.report(),
     })
 }
-pub async fn init(root: PathBuf, name: Option<String>) -> Result<Initialization> {
-    tokio::task::spawn_blocking(move || publish_pair(&root.canonicalize()?, name.as_deref(), None))
-        .await
-        .map_err(|_| ProjectError::Internal("Initialization worker failed"))?
+pub async fn init(root: PathBuf, name: Option<String>, checks: Checks) -> Result<Initialization> {
+    tokio::task::spawn_blocking(move || {
+        publish_pair(&root.canonicalize()?, name.as_deref(), None, checks)
+    })
+    .await
+    .map_err(|_| ProjectError::Internal("Initialization worker failed"))?
 }
 pub async fn scaffold(
     root: PathBuf,
     template: Template,
-    backend: String,
+    backend: BackendKind,
+    checks: Checks,
 ) -> Result<Initialization> {
-    tokio::task::spawn_blocking(move || {
-        if backend != "podman-quadlet" {
-            return Err(initialization("Unsupported scaffold backend"));
-        }
-        scaffold_sync(&root, template)
-    })
-    .await
-    .map_err(|_| {
-        ProjectError::Internal("Scaffold worker failed; destination may contain partial files")
-    })?
+    tokio::task::spawn_blocking(move || scaffold_sync(&root, template, backend, checks))
+        .await
+        .map_err(|_| {
+            ProjectError::Internal("Scaffold worker failed; destination may contain partial files")
+        })?
 }
-fn scaffold_sync(root: &Path, template: Template) -> Result<Initialization> {
+fn scaffold_sync(
+    root: &Path,
+    template: Template,
+    backend: BackendKind,
+    checks: Checks,
+) -> Result<Initialization> {
+    let manifest = template.manifest.as_bytes();
+    let project = Authoring::parse(manifest, checks)?;
+    // A template without a section uses no backend's own keys and fits any.
+    if project
+        .manifest()
+        .deployment()
+        .is_some_and(|section| section.kind() != backend)
+    {
+        return Err(initialization("Unsupported scaffold backend"));
+    }
     fs::create_dir(root)?;
     let parent = root
         .parent()
@@ -283,13 +302,8 @@ fn scaffold_sync(root: &Path, template: Template) -> Result<Initialization> {
     for (path, text) in template.inputs {
         write_new(&directory, path, text)?;
     }
-    let manifest = template.manifest;
-    let name = Authoring::parse(manifest.as_bytes())?
-        .manifest()
-        .sections()
-        .name()
-        .to_string();
-    publish_pair(root, Some(&name), Some(manifest.as_bytes()))
+    let name = project.manifest().sections().name().as_str();
+    publish_pair(root, Some(name), Some(manifest), checks)
 }
 /// Write one new file, creating its parent directories; never replace a file.
 fn write_new(root: &Directory, path: &str, text: &str) -> Result<()> {

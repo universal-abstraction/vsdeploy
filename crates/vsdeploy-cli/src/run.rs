@@ -13,6 +13,7 @@ use crate::{
     scope::{Chosen, Origin, Place, Scope, Sources, Variables},
 };
 use std::path::Path;
+use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{ReleaseId, RevisionId};
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
@@ -39,7 +40,7 @@ use vsdeploy_workspace::{
 /// directory or the nearest parent with one, after `-C` changed into its
 /// directory.
 pub(crate) fn working_copy() -> Result<WorkingCopy> {
-    let found = project::discover(Path::new("."), false)?;
+    let found = project::discover(Path::new("."), false, manifest_definitions())?;
     let name = found.name.parse()?;
     Ok(WorkingCopy::new(found.root, found.project_id, name)?)
 }

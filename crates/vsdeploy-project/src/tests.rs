@@ -1,5 +1,10 @@
 use crate::{self as project, ConfigurationStatus, InitializationStatus, SourceOptions, Template};
 use std::path::Path;
+use vsdeploy_domain::manifest::BackendKind;
+/// The checks `vsd` passes.
+pub(crate) fn checks() -> project::Checks {
+    vsdeploy_backends::manifest_definitions()
+}
 fn git(root: &Path, args: &[&str]) {
     assert!(
         crate::capture::git::git_in(root)
@@ -31,7 +36,8 @@ async fn application(root: &Path, state: bool) -> crate::ProjectId {
     project::scaffold(
         root.to_path_buf(),
         Template::named(if state { "web-sqlite" } else { "single" }).unwrap(),
-        "podman-quadlet".into(),
+        BackendKind::PodmanQuadlet,
+        checks(),
     )
     .await
     .unwrap()
@@ -41,7 +47,7 @@ async fn application(root: &Path, state: bool) -> crate::ProjectId {
 async fn minimal_initialization_preserves_existing_files_and_identity() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("app.py"), "existing").unwrap();
-    let first = project::init(root.path().into(), Some("existing-app".into()))
+    let first = project::init(root.path().into(), Some("existing-app".into()), checks())
         .await
         .unwrap();
     assert_eq!(first.configuration.status, ConfigurationStatus::Incomplete);
@@ -57,7 +63,9 @@ async fn minimal_initialization_preserves_existing_files_and_identity() {
     assert!(!root.path().join(".vsd").exists());
     assert!(!root.path().join("config").exists());
     let bytes = std::fs::read(root.path().join("deploy/project.toml")).unwrap();
-    let second = project::init(root.path().into(), None).await.unwrap();
+    let second = project::init(root.path().into(), None, checks())
+        .await
+        .unwrap();
     assert_eq!(first.project_id, second.project_id);
     assert_eq!(second.status, InitializationStatus::AlreadyInitialized);
     assert_eq!(
@@ -65,16 +73,16 @@ async fn minimal_initialization_preserves_existing_files_and_identity() {
         std::fs::read(root.path().join("deploy/project.toml")).unwrap()
     );
     assert!(
-        project::init(root.path().into(), Some("renamed".into()))
+        project::init(root.path().into(), Some("renamed".into()), checks())
             .await
             .is_err()
     );
     assert!(
-        project::bundle(root.path().into(), SourceOptions::default())
+        project::bundle(root.path().into(), SourceOptions::default(), checks())
             .await
             .is_err()
     );
-    let inspected = project::inspect(root.path().into(), SourceOptions::default())
+    let inspected = project::inspect(root.path().into(), SourceOptions::default(), checks())
         .await
         .unwrap();
     let files: Vec<_> = inspected.files.iter().map(AsRef::as_ref).collect();
@@ -86,13 +94,17 @@ async fn partial_initialization_reuses_identity_and_never_adopts_manifest_only()
     std::fs::create_dir(root.path().join("deploy")).unwrap();
     let id = crate::ProjectId::generate();
     std::fs::write(root.path().join("deploy/.project-id"), format!("{id}\n")).unwrap();
-    let result = project::init(root.path().into(), Some("partial".into()))
+    let result = project::init(root.path().into(), Some("partial".into()), checks())
         .await
         .unwrap();
     assert_eq!(result.project_id, id);
     assert_eq!(result.status, InitializationStatus::CompletedPartial);
     std::fs::remove_file(root.path().join("deploy/.project-id")).unwrap();
-    assert!(project::init(root.path().into(), None).await.is_err());
+    assert!(
+        project::init(root.path().into(), None, checks())
+            .await
+            .is_err()
+    );
     assert!(!root.path().join("deploy/.project-id").exists());
 }
 #[tokio::test]
@@ -108,7 +120,11 @@ async fn invalid_identity_and_symlinks_are_never_replaced() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("deploy")).unwrap();
         std::fs::write(root.path().join("deploy/.project-id"), bytes).unwrap();
-        assert!(project::init(root.path().into(), None).await.is_err());
+        assert!(
+            project::init(root.path().into(), None, checks())
+                .await
+                .is_err()
+        );
         assert_eq!(
             std::fs::read(root.path().join("deploy/.project-id")).unwrap(),
             bytes
@@ -117,7 +133,11 @@ async fn invalid_identity_and_symlinks_are_never_replaced() {
     let root = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(external.path(), root.path().join("deploy")).unwrap();
-    assert!(project::init(root.path().into(), None).await.is_err());
+    assert!(
+        project::init(root.path().into(), None, checks())
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read_dir(external.path()).unwrap().count(), 0);
 }
 #[tokio::test]
@@ -127,7 +147,7 @@ async fn concurrent_initialization_publishes_one_complete_identity() {
     for _ in 0..12 {
         let root = root.path().to_path_buf();
         tasks.push(tokio::spawn(async move {
-            project::init(root, Some("concurrent".into())).await
+            project::init(root, Some("concurrent".into()), checks()).await
         }));
     }
     let mut ids = std::collections::BTreeSet::new();
@@ -135,22 +155,24 @@ async fn concurrent_initialization_publishes_one_complete_identity() {
         ids.insert(task.await.unwrap().unwrap().project_id.to_string());
     }
     assert_eq!(ids.len(), 1);
-    let discovered = project::discover(root.path(), true).unwrap();
+    let discovered = project::discover(root.path(), true, checks()).unwrap();
     assert!(ids.contains(&discovered.project_id.to_string()));
 }
 #[tokio::test]
 async fn discovery_obeys_nearest_candidates_and_explicit_nested_roots_without_git() {
     let root = tempfile::tempdir().unwrap();
-    let outer = project::init(root.path().into(), Some("outer".into()))
+    let outer = project::init(root.path().into(), Some("outer".into()), checks())
         .await
         .unwrap();
     let nested = root.path().join("apps/nested");
     std::fs::create_dir_all(&nested).unwrap();
     assert_eq!(
-        project::discover(&nested, false).unwrap().project_id,
+        project::discover(&nested, false, checks())
+            .unwrap()
+            .project_id,
         outer.project_id
     );
-    assert!(project::discover(&nested, true).is_err());
+    assert!(project::discover(&nested, true, checks()).is_err());
     std::fs::create_dir(nested.join("deploy")).unwrap();
     std::fs::write(
         nested.join("deploy/.project-id"),
@@ -158,23 +180,25 @@ async fn discovery_obeys_nearest_candidates_and_explicit_nested_roots_without_gi
     )
     .unwrap();
     assert!(matches!(
-        project::discover(&nested, false),
+        project::discover(&nested, false, checks()),
         Err(crate::ProjectError::Discovery(
             project::DiscoveryError::Partial(_)
         ))
     ));
-    let inner = project::init(nested.clone(), Some("inner".into()))
+    let inner = project::init(nested.clone(), Some("inner".into()), checks())
         .await
         .unwrap();
     assert_ne!(inner.project_id, outer.project_id);
     assert_eq!(
-        project::discover(&nested, false).unwrap().project_id,
+        project::discover(&nested, false, checks())
+            .unwrap()
+            .project_id,
         inner.project_id
     );
     std::fs::remove_dir_all(nested.join("deploy")).unwrap();
     std::os::unix::fs::symlink("/nonexistent", nested.join("deploy")).unwrap();
     assert!(matches!(
-        project::discover(&nested, false),
+        project::discover(&nested, false, checks()),
         Err(crate::ProjectError::Discovery(
             project::DiscoveryError::Unsafe(_)
         ))
@@ -186,7 +210,7 @@ async fn scaffolding_requires_an_absent_destination_and_is_complete_without_git(
     for state in [false, true] {
         let root = parent.path().join(if state { "managed" } else { "single" });
         let id = application(&root, state).await;
-        let view = project::inspect(root.clone(), SourceOptions::default())
+        let view = project::inspect(root.clone(), SourceOptions::default(), checks())
             .await
             .unwrap();
         assert_eq!(view.project_id, id);
@@ -195,7 +219,8 @@ async fn scaffolding_requires_an_absent_destination_and_is_complete_without_git(
             project::scaffold(
                 root.clone(),
                 Template::named("single").unwrap(),
-                "podman-quadlet".into(),
+                BackendKind::PodmanQuadlet,
+                checks()
             )
             .await
             .is_err()
@@ -204,7 +229,7 @@ async fn scaffolding_requires_an_absent_destination_and_is_complete_without_git(
         assert!(!root.join(".vsd").exists());
         assert!(root.join("deploy/Containerfile").is_file());
         assert!(
-            project::bundle(root, SourceOptions::default())
+            project::bundle(root, SourceOptions::default(), checks())
                 .await
                 .is_ok()
         );
@@ -215,10 +240,10 @@ async fn directory_default_includes_selected_untracked_changes_and_git_selection
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("app");
     let id = application(&root, false).await;
-    let first = project::bundle(root.clone(), SourceOptions::default())
+    let first = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
-    let again = project::bundle(root.clone(), SourceOptions::default())
+    let again = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert_eq!(first.digest, again.digest);
@@ -229,11 +254,12 @@ async fn directory_default_includes_selected_untracked_changes_and_git_selection
         SourceOptions {
             revision: Some("HEAD".into()),
         },
+        checks(),
     )
     .await
     .unwrap();
     std::fs::write(root.join("app.py"), "selected current bytes").unwrap();
-    let changed = project::bundle(root.clone(), SourceOptions::default())
+    let changed = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert_ne!(first.digest, changed.digest);
@@ -242,6 +268,7 @@ async fn directory_default_includes_selected_untracked_changes_and_git_selection
         SourceOptions {
             revision: Some("HEAD".into()),
         },
+        checks(),
     )
     .await
     .unwrap();
@@ -257,7 +284,8 @@ async fn directory_default_includes_selected_untracked_changes_and_git_selection
             root,
             SourceOptions {
                 revision: Some("HEAD".into())
-            }
+            },
+            checks()
         )
         .await
         .unwrap()
@@ -279,6 +307,7 @@ async fn nested_git_selection_uses_the_project_root_in_one_tree() {
         SourceOptions {
             revision: Some("HEAD".into()),
         },
+        checks(),
     )
     .await
     .unwrap();
@@ -305,14 +334,14 @@ async fn selected_links_private_state_and_excluded_required_inputs_refuse_public
     .unwrap();
     std::fs::write(root.join("config/private.pem"), "private").unwrap();
     assert!(
-        project::bundle(root.clone(), SourceOptions::default())
+        project::bundle(root.clone(), SourceOptions::default(), checks())
             .await
             .is_err()
     );
     std::fs::remove_file(root.join("config/private.pem")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", root.join("config/link")).unwrap();
     assert!(
-        project::bundle(root.clone(), SourceOptions::default())
+        project::bundle(root.clone(), SourceOptions::default(), checks())
             .await
             .is_err()
     );
@@ -323,7 +352,7 @@ async fn selected_links_private_state_and_excluded_required_inputs_refuse_public
     )
     .unwrap();
     assert!(
-        project::bundle(root.clone(), SourceOptions::default())
+        project::bundle(root.clone(), SourceOptions::default(), checks())
             .await
             .is_err()
     );
@@ -339,7 +368,7 @@ async fn selected_links_private_state_and_excluded_required_inputs_refuse_public
     )
     .unwrap();
     assert!(
-        project::bundle(root, SourceOptions::default())
+        project::bundle(root, SourceOptions::default(), checks())
             .await
             .is_err()
     );
@@ -353,7 +382,7 @@ async fn preparation_runs_only_when_bundling_and_does_not_modify_sources() {
     let mut text = std::fs::read_to_string(&document).unwrap();
     text.push_str("\n[prepare]\ncommand=[\"/bin/sh\",\"-c\",\"printf public > \\\"$VSDEPLOY_OUTPUT/generated.txt\\\"\"]\noutputs=[\"generated.txt\"]\n");
     std::fs::write(&document, &text).unwrap();
-    let view = project::inspect(root.clone(), SourceOptions::default())
+    let view = project::inspect(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert!(
@@ -362,14 +391,14 @@ async fn preparation_runs_only_when_bundling_and_does_not_modify_sources() {
             .iter()
             .any(|path| path.as_str() == "generated.txt")
     );
-    let bundle = project::bundle(root.clone(), SourceOptions::default())
+    let bundle = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert!(bundle.inventory.files().contains_key("generated.txt"));
     assert!(!root.join("generated.txt").exists());
     std::fs::write(&document, text.replace("generated.txt", "app.py")).unwrap();
     assert!(
-        project::bundle(root, SourceOptions::default())
+        project::bundle(root, SourceOptions::default(), checks())
             .await
             .is_err()
     );
@@ -386,7 +415,7 @@ async fn required_preparation_outputs_are_validated_after_capture_without_runnin
         .replace("config/settings.json.example", "config/generated.json");
     text.push_str("\n[prepare]\ncommand=[\"/bin/sh\",\"-c\",\"mkdir -p \\\"$VSDEPLOY_OUTPUT/config\\\"; printf '{}' > \\\"$VSDEPLOY_OUTPUT/config/generated.json\\\"\"]\noutputs=[\"config/generated.json\"]\n");
     std::fs::write(path, text).unwrap();
-    let inspection = project::inspect(root.clone(), SourceOptions::default())
+    let inspection = project::inspect(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert_eq!(
@@ -399,7 +428,7 @@ async fn required_preparation_outputs_are_validated_after_capture_without_runnin
             .iter()
             .any(|path| path.as_str() == "config/generated.json")
     );
-    let bundle = project::bundle(root.clone(), SourceOptions::default())
+    let bundle = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     assert!(
@@ -451,7 +480,7 @@ fn shared_schema_four_authoring_reports() {
     let cases: Vec<ManifestCase> =
         serde_json::from_str(include_str!("../../../fixtures/project-schema-4.json")).unwrap();
     for case in cases {
-        let status = match project::Authoring::parse(case.text().as_bytes()) {
+        let status = match project::Authoring::parse(case.text().as_bytes(), checks()) {
             Ok(project) => match project.report().status {
                 ConfigurationStatus::Configured => "configured",
                 ConfigurationStatus::Incomplete => "incomplete",
@@ -467,9 +496,14 @@ async fn every_template_scaffolds_a_configured_project_that_bundles() {
     for template in project::TEMPLATES {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join(template.name());
-        let created = project::scaffold(root.clone(), *template, "podman-quadlet".into())
-            .await
-            .unwrap();
+        let created = project::scaffold(
+            root.clone(),
+            *template,
+            BackendKind::PodmanQuadlet,
+            checks(),
+        )
+        .await
+        .unwrap();
         let name = template.name();
         assert_eq!(
             created.configuration.status,
@@ -481,7 +515,7 @@ async fn every_template_scaffolds_a_configured_project_that_bundles() {
             "{name}: {:?}",
             created.configuration.diagnostics
         );
-        let inspected = project::inspect(root.clone(), SourceOptions::default())
+        let inspected = project::inspect(root.clone(), SourceOptions::default(), checks())
             .await
             .unwrap();
         assert_eq!(
@@ -497,7 +531,7 @@ async fn every_template_scaffolds_a_configured_project_that_bundles() {
                 .all(|file| file.as_ref() != "README.md"),
             "{name}: the README stays out of the sources"
         );
-        project::bundle(root, SourceOptions::default())
+        project::bundle(root, SourceOptions::default(), checks())
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
@@ -564,7 +598,7 @@ async fn an_allowed_path_is_published_and_its_content_still_checked() {
         "-----BEGIN CERTIFICATE-----\n",
     )
     .unwrap();
-    let refused = project::bundle(root.clone(), SourceOptions::default())
+    let refused = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap_err()
         .to_string();
@@ -574,7 +608,7 @@ async fn an_allowed_path_is_published_and_its_content_still_checked() {
         "exclude = []\nallow = [\"profiles/**\", \"public/cert.pem\"]",
     );
     std::fs::write(&document, &allowing).unwrap();
-    project::bundle(root.clone(), SourceOptions::default())
+    project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap();
     // Allowed by its name, refused by its content.
@@ -583,7 +617,7 @@ async fn an_allowed_path_is_published_and_its_content_still_checked() {
         "-----BEGIN PRIVATE KEY-----\n",
     )
     .unwrap();
-    let refused = project::bundle(root.clone(), SourceOptions::default())
+    let refused = project::bundle(root.clone(), SourceOptions::default(), checks())
         .await
         .unwrap_err()
         .to_string();
@@ -596,7 +630,7 @@ async fn an_allowed_path_is_published_and_its_content_still_checked() {
     std::fs::write(&document, private).unwrap();
     std::fs::create_dir_all(root.join(".vsd")).unwrap();
     std::fs::write(root.join(".vsd/notes"), "local").unwrap();
-    let refused = project::bundle(root, SourceOptions::default())
+    let refused = project::bundle(root, SourceOptions::default(), checks())
         .await
         .unwrap_err()
         .to_string();
@@ -624,13 +658,15 @@ async fn a_git_publish_captures_the_commit_it_records_despite_replacement_refs()
     let selected = SourceOptions {
         revision: Some(original.clone()),
     };
-    let before = project::bundle(root.clone(), selected.clone())
+    let before = project::bundle(root.clone(), selected.clone(), checks())
         .await
         .unwrap();
     std::fs::write(root.join("app.py"), "replacement\n").unwrap();
     commit(&root);
     git(&root, &["replace", &original, "HEAD"]);
-    let replaced = project::bundle(root.clone(), selected).await.unwrap();
+    let replaced = project::bundle(root.clone(), selected, checks())
+        .await
+        .unwrap();
     assert_eq!(replaced.digest, before.digest, "the same archive bytes");
     assert_eq!(replaced.inventory, before.inventory);
     let vsdeploy_domain::release::SourceProvenance::Git { commit } = replaced.inventory.source()
@@ -657,37 +693,69 @@ async fn the_reserved_manifest_directory_is_refused_from_a_directory_and_from_gi
     let clean = SourceOptions {
         revision: Some("HEAD".into()),
     };
-    project::bundle(root.clone(), clean.clone()).await.unwrap();
+    project::bundle(root.clone(), clean.clone(), checks())
+        .await
+        .unwrap();
     std::fs::create_dir_all(root.join("deploy/project.d")).unwrap();
     std::fs::write(root.join("deploy/project.d/web.toml"), "[services.web]\n").unwrap();
     refused(
-        project::inspect(root.clone(), SourceOptions::default())
+        project::inspect(root.clone(), SourceOptions::default(), checks())
             .await
             .unwrap_err(),
     );
     refused(
-        project::bundle(root.clone(), SourceOptions::default())
+        project::bundle(root.clone(), SourceOptions::default(), checks())
             .await
             .unwrap_err(),
     );
     // An empty directory, or one the sources do not select, is the same.
     std::fs::remove_file(root.join("deploy/project.d/web.toml")).unwrap();
     refused(
-        project::bundle(root.clone(), SourceOptions::default())
+        project::bundle(root.clone(), SourceOptions::default(), checks())
             .await
             .unwrap_err(),
     );
     // The commit before it is clean; the commit that adds it is refused.
-    project::bundle(root.clone(), clean.clone()).await.unwrap();
+    project::bundle(root.clone(), clean.clone(), checks())
+        .await
+        .unwrap();
     std::fs::remove_dir(root.join("deploy/project.d")).unwrap();
     std::fs::create_dir_all(root.join("deploy/project.d")).unwrap();
     std::fs::write(root.join("deploy/project.d/web.toml"), "[services.web]\n").unwrap();
     commit(&root);
     std::fs::remove_dir_all(root.join("deploy/project.d")).unwrap();
     refused(
-        project::inspect(root.clone(), clean.clone())
+        project::inspect(root.clone(), clean.clone(), checks())
             .await
             .unwrap_err(),
     );
-    refused(project::bundle(root, clean).await.unwrap_err());
+    refused(project::bundle(root, clean, checks()).await.unwrap_err());
+}
+/// A broken backend section is refused wherever the Project is found, also
+/// while the manifest is still incomplete.
+#[tokio::test]
+async fn an_incomplete_manifest_with_a_broken_backend_section_is_not_discovered() {
+    let root = tempfile::tempdir().unwrap();
+    project::init(root.path().into(), Some("early".into()), checks())
+        .await
+        .unwrap();
+    let path = root.path().join("deploy/project.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("version"));
+    text.push_str("\n[deployments.podman-quadlet]\nschema = 1\n");
+    std::fs::write(&path, &text).unwrap();
+    let refused = project::Authoring::parse(text.as_bytes(), checks()).unwrap_err();
+    assert_eq!(refused.code(), "project_manifest");
+    assert_eq!(
+        refused.to_string(),
+        "deployments.podman-quadlet schema 2 required"
+    );
+    let error = project::discover(root.path(), true, checks()).unwrap_err();
+    let crate::ProjectError::Discovery(project::DiscoveryError::InvalidManifest {
+        message, ..
+    }) = error
+    else {
+        panic!("unexpected {error:?}");
+    };
+    assert_eq!(message, refused.to_string());
 }

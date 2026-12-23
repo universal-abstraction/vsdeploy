@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 vsdeploy-workspace.workspace = true
 vsdeploy-project.workspace = true
+vsdeploy-backends.workspace = true
 vsdeploy-domain.workspace = true
 vsdeploy-protocol.workspace = true
 clap = { workspace = true, features = ["wrap_help"] }

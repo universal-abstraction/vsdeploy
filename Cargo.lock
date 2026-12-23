@@ -930,6 +930,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vsdeploy-backends"
+version = "0.9.0-dev"
+dependencies = [
+ "toml",
+ "vsdeploy-backend",
+ "vsdeploy-backend-podman-quadlet",
+ "vsdeploy-domain",
+]
+
+[[package]]
 name = "vsdeploy-cli"
 version = "0.9.0-dev"
 dependencies = [
@@ -943,6 +953,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "vsdeploy-backend",
+ "vsdeploy-backends",
  "vsdeploy-domain",
  "vsdeploy-project",
  "vsdeploy-protocol",
@@ -993,7 +1004,7 @@ dependencies = [
  "toml",
  "uuid",
  "vsdeploy-backend",
- "vsdeploy-backend-podman-quadlet",
+ "vsdeploy-backends",
  "vsdeploy-domain",
 ]
 
@@ -1020,7 +1031,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "vsdeploy-backend",
- "vsdeploy-backend-podman-quadlet",
+ "vsdeploy-backends",
  "vsdeploy-domain",
  "vsdeploy-protocol",
  "vsdeploy-server-core",

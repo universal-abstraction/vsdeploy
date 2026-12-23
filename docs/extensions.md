@@ -176,10 +176,11 @@ independent of the strategy choice.
 
 ## Other backends and artifact sources
 
-- **Hook.** The runtime port is a trait set with one implementation
-  (Podman/Quadlet); the Store records its backend kind; the manifest has one
-  `[deployments.<backend>]` section per backend, parsed by that backend's parser
-  trait. Artifacts have a source enum, `Build` (from the sources, on the
+- **Hook.** A backend is three additions ([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)):
+  a `vsdeploy-backend-*` crate that implements the port's traits, a
+  `BackendKind`, which names its `[deployments.<backend>]` section and is
+  recorded by its Stores, and its branch in the registry,
+  `vsdeploy-backends`. The first one is Podman/Quadlet. Artifacts have a source enum, `Build` (from the sources, on the
   server) and `Image` (a registry image pinned by digest, [decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)); a Release
   references images by content, never by where they were made.
 - **Plan.** Docker, Podman without Quadlet or rootful Podman implement the same

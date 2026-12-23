@@ -1,12 +1,9 @@
 //! The commands of `vsd-server`, each a short wiring of core and backend.
 use crate::account::RuntimeHost;
 use std::path::Path;
-use vsdeploy_backend::{Launcher, Work};
-use vsdeploy_backend_podman_quadlet::{
-    PodmanHost, PodmanQuadlet, PodmanRuntime, UserManagerLauncher, check_host,
-};
+use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{HostReport, StoreFacts, StoreNames};
+use vsdeploy_protocol::{HostPreparation, HostReport, StoreFacts, StoreNames};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
@@ -33,40 +30,38 @@ fn version() -> Result<Version, Error> {
     Version::new(env!("CARGO_PKG_VERSION")).map_err(|error| Error::Host(error.to_string()))
 }
 
-/// The launcher of a Store's backend.
-fn launcher(host: &RuntimeHost, name: &StoreName, info: StoreInfo) -> impl Launcher {
-    match info.backend {
-        BackendKind::PodmanQuadlet => {
-            UserManagerLauncher::new(&host.account, host.binary.clone(), info.id, name.clone())
-        }
-    }
-}
-
 /// Serve one session of Store `name` on standard input and output.
 pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
     let mut store = Store::open(&host.stores, name)?;
     let info = store.info();
-    let launcher = launcher(host, name, info);
-    let mutations = check_host(&host.account).map_err(|error| error.to_string());
+    let launcher = vsdeploy_backends::launcher(
+        info.backend,
+        &host.account,
+        host.binary.clone(),
+        info.id,
+        name.clone(),
+    );
+    let mutations = vsdeploy_backends::host(info.backend, &host.account)
+        .accepts_operations()
+        .map_err(|error| error.to_string());
     let root = store.root().clone();
     let account = host.account.clone();
     let mut work_for = |operation| -> Result<Box<dyn Work>, PipelineError> {
         let work = ProcessWork::for_operation(&account, &root, operation, &NeverCancelled)?;
         Ok(Box::new(work))
     };
-    let BackendKind::PodmanQuadlet = info.backend;
-    let runtime = PodmanRuntime::new(&host.account, info.id);
+    let runtime = vsdeploy_backends::runtime(info.backend, &host.account, info.id);
     let mut reads = ProcessWork::for_reads(&host.account, &root);
     let probe = Probe {
-        observation: &runtime,
-        logs: &runtime,
+        observation: &*runtime,
+        logs: &*runtime,
         work: &mut reads,
     };
     let session = Session {
         store: &mut store,
         clock: &SystemClock,
         version: version()?,
-        launcher: &launcher,
+        launcher: &*launcher,
         work_for: &mut work_for,
         mutations,
         probe: Some(probe),
@@ -86,17 +81,16 @@ pub(crate) fn worker(
     let root = store.root().clone();
     let cancel = StoredCancel::open(&host.stores, name, operation)?;
     let mut work = ProcessWork::for_operation(&host.account, &root, operation, &cancel)?;
-    let BackendKind::PodmanQuadlet = info.backend;
-    let artifacts = PodmanRuntime::new(&host.account, info.id);
+    let runtime = vsdeploy_backends::runtime(info.backend, &host.account, info.id);
     let mut pipeline = Pipeline::new(&mut store, &SystemClock, version()?);
     let deploy = Deploy {
-        plans: &artifacts,
-        resources: &artifacts,
-        lifecycle: &artifacts,
+        plans: &*runtime,
+        resources: &*runtime,
+        lifecycle: &*runtime,
     };
     let mut ports = Ports {
-        artifacts: &artifacts,
-        definitions: &PodmanQuadlet,
+        artifacts: &*runtime,
+        definitions: vsdeploy_backends::definitions(info.backend),
         deploy: Some(deploy),
         work: &mut work,
     };
@@ -122,9 +116,13 @@ fn print(value: &impl serde::Serialize) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn store_init(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+pub(crate) fn store_init(
+    host: &RuntimeHost,
+    name: &StoreName,
+    backend: BackendKind,
+) -> Result<(), Error> {
     let now = vsdeploy_server_core::pipeline::Clock::now(&SystemClock);
-    let info = Store::init(&host.stores, name, BackendKind::PodmanQuadlet, now)?;
+    let info = Store::init(&host.stores, name, backend, now)?;
     print(&facts(name, info))
 }
 
@@ -133,12 +131,14 @@ pub(crate) fn store_show(host: &RuntimeHost, name: &StoreName) -> Result<(), Err
     print(&facts(name, store.info()))
 }
 
-/// `doctor`: the backend's facts of the host, then the Store's. It never
-/// fails for what it finds; that is the report.
+/// `doctor`: the facts the Store's backend (the default one while no Store
+/// opens) needs of the host, then the Store's. It never fails for what it
+/// finds; that is the report.
 pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    use vsdeploy_backend::Host as _;
+    let backend = Store::open(&host.stores, name)
+        .map_or(vsdeploy_backends::DEFAULT, |store| store.info().backend);
     let mut work = ProcessWork::for_host(&host.account);
-    let mut findings = PodmanHost::new(&host.account).findings(&mut work);
+    let mut findings = vsdeploy_backends::host(backend, &host.account).findings(&mut work);
     findings.extend(vsdeploy_server_core::host::store_findings(
         &host.stores,
         name,
@@ -146,6 +146,18 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
     print(&HostReport {
         server_version: version()?,
         findings,
+    })
+}
+
+/// `prepare`: what an administrator sets up on this host so that `backend`
+/// can work under `account`. Any user may ask, before the account can be
+/// reached.
+pub(crate) fn prepare(account: &str, backend: BackendKind) -> Result<(), Error> {
+    let account = crate::account::named(account)?;
+    let preparation = vsdeploy_backends::host(backend, &account).preparation();
+    print(&HostPreparation {
+        in_place: preparation.in_place,
+        commands: preparation.commands,
     })
 }
 

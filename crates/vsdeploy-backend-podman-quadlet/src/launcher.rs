@@ -2,12 +2,12 @@
 //! transient unit of the runtime account's user manager, so it survives the
 //! SSH session in every logind setting tried (A1, A1b), and stopping or losing
 //! the unit stops every process of the worker. Needs linger and a running
-//! user manager, which [`check_host`] reports.
+//! user manager, which [`PodmanHost`] reports.
 use std::path::{Path, PathBuf};
-use vsdeploy_backend::{BackendError, Launcher, NativeCommand, RuntimeAccount, Work};
+use vsdeploy_backend::{BackendError, Launcher, NativeCommand, Preparation, RuntimeAccount, Work};
 use vsdeploy_domain::{
     OperationId, StoreId, StoreName,
-    host::{Finding, HostFact},
+    host::{FactName, Finding, HostFact},
 };
 
 /// How long the user manager gets to start or answer.
@@ -107,17 +107,14 @@ pub(crate) fn user_manager_env(account: &RuntimeAccount) -> [(String, String); 2
     ]
 }
 
+/// Where logind marks the accounts that have linger, by name.
+const LINGER: &str = "/var/lib/systemd/linger";
+/// The runtime directories of the running user managers, by user ID.
+const RUNTIME: &str = "/run/user";
+
 /// Linger and a running user manager, which rootless Podman, Quadlet and the
 /// launcher need (D5): without them no operation is accepted.
-pub fn check_host(account: &RuntimeAccount) -> Result<(), BackendError> {
-    check_host_at(
-        account,
-        Path::new("/var/lib/systemd/linger"),
-        Path::new("/run/user"),
-    )
-}
-
-fn check_host_at(
+fn accepts_operations_at(
     account: &RuntimeAccount,
     linger: &Path,
     runtime: &Path,
@@ -148,7 +145,16 @@ fn user_manager_at(account: &RuntimeAccount, runtime: &Path) -> Result<(), Backe
     )))
 }
 
-/// The host facts of this backend for `vsd doctor`.
+/// Linger of the runtime account: its user manager runs without a login (D5).
+const LINGER_FACT: HostFact = HostFact::Backend(FactName::declared("linger"));
+/// The runtime account's user manager runs.
+const USER_MANAGER_FACT: HostFact = HostFact::Backend(FactName::declared("user_manager"));
+/// Podman 5.0 or later.
+const PODMAN_FACT: HostFact = HostFact::Backend(FactName::declared("podman"));
+/// Persistent journal storage, which `vsd logs` reads.
+const JOURNAL_FACT: HostFact = HostFact::Backend(FactName::declared("journal"));
+
+/// What this backend needs of the host.
 pub struct PodmanHost {
     account: RuntimeAccount,
 }
@@ -163,12 +169,40 @@ impl vsdeploy_backend::Host for PodmanHost {
     fn findings(&self, work: &mut dyn Work) -> Vec<Finding> {
         host_findings_at(
             &self.account,
-            Path::new("/var/lib/systemd/linger"),
-            Path::new("/run/user"),
+            Path::new(LINGER),
+            Path::new(RUNTIME),
             Path::new("/var/log/journal"),
             work,
         )
     }
+    fn accepts_operations(&self) -> Result<(), BackendError> {
+        accepts_operations_at(&self.account, Path::new(LINGER), Path::new(RUNTIME))
+    }
+    fn preparation(&self) -> Preparation {
+        preparation_at(&self.account, Path::new(LINGER))
+    }
+}
+
+/// Linger is all an administrator sets up for this backend: the user manager
+/// follows from it.
+fn preparation_at(account: &RuntimeAccount, linger: &Path) -> Preparation {
+    let name = &account.name;
+    let mut preparation = Preparation::default();
+    if linger_at(account, linger).is_ok() {
+        preparation
+            .in_place
+            .push(format!("linger is enabled for {name}"));
+    } else {
+        preparation
+            .commands
+            .push(format!("sudo loginctl enable-linger {}", shell_word(name)));
+    }
+    preparation
+}
+
+/// `text` as one word of a POSIX shell, for a command a person runs.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn host_findings_at(
@@ -199,18 +233,18 @@ fn host_findings_at(
     };
     vec![
         found(
-            HostFact::Linger,
+            LINGER_FACT,
             linger_at(account, linger).map(|()| format!("enabled for {name}")),
         ),
         found(
-            HostFact::UserManager,
+            USER_MANAGER_FACT,
             user_manager_at(account, runtime).map(|()| format!("runs for {name}")),
         ),
         found(
-            HostFact::Podman,
+            PODMAN_FACT,
             crate::inspect::podman_version(podman, work).map(|version| format!("Podman {version}")),
         ),
-        found(HostFact::Journal, journal_found),
+        found(JOURNAL_FACT, journal_found),
     ]
 }
 
@@ -316,16 +350,60 @@ mod tests {
         let (linger, runtime) = (root.path().join("linger"), root.path().join("run"));
         std::fs::create_dir_all(&linger).unwrap();
         std::fs::create_dir_all(runtime.join("1001")).unwrap();
-        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        let error = accepts_operations_at(&account(), &linger, &runtime).unwrap_err();
         assert!(
             error.to_string().contains("loginctl enable-linger vsd"),
             "{error}"
         );
         std::fs::write(linger.join("vsd"), "").unwrap();
-        let error = check_host_at(&account(), &linger, &runtime).unwrap_err();
+        let error = accepts_operations_at(&account(), &linger, &runtime).unwrap_err();
         assert!(error.to_string().contains("user manager"), "{error}");
         std::fs::write(runtime.join("1001/bus"), "").unwrap();
-        assert!(check_host_at(&account(), &linger, &runtime).is_ok());
+        assert!(accepts_operations_at(&account(), &linger, &runtime).is_ok());
+    }
+
+    #[test]
+    fn an_administrator_enables_linger_once() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            preparation_at(&account(), root.path()),
+            Preparation {
+                in_place: Vec::new(),
+                commands: vec!["sudo loginctl enable-linger 'vsd'".to_owned()],
+            }
+        );
+        std::fs::write(root.path().join("vsd"), "").unwrap();
+        assert_eq!(
+            preparation_at(&account(), root.path()),
+            Preparation {
+                in_place: vec!["linger is enabled for vsd".to_owned()],
+                commands: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_printed_command_quotes_the_account() {
+        assert_eq!(shell_word("vsd"), "'vsd'");
+        assert_eq!(shell_word("o'neil; id"), r"'o'\''neil; id'");
+    }
+
+    /// The published JSON and the printed names of this backend's facts.
+    #[test]
+    fn a_finding_is_written_with_the_name_of_its_fact() {
+        for (fact, written, shown) in [
+            (LINGER_FACT, "linger", "linger"),
+            (USER_MANAGER_FACT, "user_manager", "user manager"),
+            (PODMAN_FACT, "podman", "podman"),
+            (JOURNAL_FACT, "journal", "journal"),
+        ] {
+            assert_eq!(fact.name(), shown);
+            let finding = Finding::ok(fact, "runs for vsd");
+            assert_eq!(
+                serde_json::to_string(&finding).unwrap(),
+                format!(r#"{{"fact":"{written}","ok":true,"detail":"runs for vsd"}}"#)
+            );
+        }
     }
 
     /// `vsd doctor`'s facts of this backend: each one found or not, with
@@ -342,15 +420,10 @@ mod tests {
             answer: b"4.9.3\n".to_vec(),
         };
         let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut old);
-        let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact).collect();
+        let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact.clone()).collect();
         assert_eq!(
             facts,
-            [
-                HostFact::Linger,
-                HostFact::UserManager,
-                HostFact::Podman,
-                HostFact::Journal
-            ]
+            [LINGER_FACT, USER_MANAGER_FACT, PODMAN_FACT, JOURNAL_FACT]
         );
         assert!(found.iter().all(|finding| !finding.ok), "{found:?}");
         assert!(

@@ -285,7 +285,9 @@ fn deployment(
 ) -> Result<Option<BackendDeployment>, ManifestError> {
     let mut found = None;
     for (key, table) in raw {
-        let kind = BackendKind::from_key(&key).ok_or(ManifestError::UnsupportedBackend(key))?;
+        let kind: BackendKind = key
+            .parse()
+            .map_err(|_| ManifestError::UnsupportedBackend(key))?;
         if found.is_some() {
             return Err(invalid("deployments", "declare one deployment backend"));
         }

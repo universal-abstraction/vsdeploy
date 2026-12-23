@@ -1,6 +1,6 @@
 //! Capture of one Git commit: identity, manifest and members from that tree only.
 use super::{Budget, Capture, Files, Head, SourceFile};
-use crate::{Result, error::source, policy, relative};
+use crate::{Checks, Result, error::source, policy, relative};
 use std::{
     io::Read,
     path::Path,
@@ -16,7 +16,7 @@ use vsdeploy_domain::{
     source::{ARCHIVE_MAX_BYTES, FileMode},
 };
 
-pub(super) fn capture(root: &Path, requested: &str) -> Result<Capture> {
+pub(super) fn capture(root: &Path, requested: &str, checks: Checks) -> Result<Capture> {
     let commit = resolve(root, requested)?;
     let prefix = text(git(root, &["rev-parse", "--show-prefix"], 4096)?)?
         .trim_end_matches('\n')
@@ -29,7 +29,7 @@ pub(super) fn capture(root: &Path, requested: &str) -> Result<Capture> {
         show(IDENTITY_PATH, IDENTITY_FILE_LEN)?,
         show(MANIFEST_PATH, MANIFEST_MAX_BYTES)?,
     );
-    let (project_id, project) = head.parse()?;
+    let (project_id, project) = head.parse(checks)?;
     let tree = git(
         root,
         &["ls-tree", "-rz", "--full-tree", commit.as_str()],

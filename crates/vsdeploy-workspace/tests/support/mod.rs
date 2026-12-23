@@ -97,6 +97,13 @@ impl Artifacts for Backend {
     }
 }
 impl Definitions for Backend {
+    fn check_section(
+        &self,
+        _: Option<&vsdeploy_domain::manifest::BackendDeployment>,
+        _: &vsdeploy_domain::manifest::ProjectSections,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn check(&self, _: &ProjectDefinition, _: &SnapshotFiles<'_>) -> Result<(), BackendError> {
         Ok(())
     }

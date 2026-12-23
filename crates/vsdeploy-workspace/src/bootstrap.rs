@@ -18,7 +18,7 @@ use vsdeploy_domain::{
     Digest,
     host::{Finding, HostFact},
 };
-use vsdeploy_protocol::{HostReport, ServerBuild, StoreFacts};
+use vsdeploy_protocol::{HostPreparation, HostReport, ServerBuild, StoreFacts};
 
 /// Largest answer of a bootstrap command.
 const OUTPUT_MAX: u64 = 64 * 1024;
@@ -60,12 +60,7 @@ async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Resul
 /// Create the Store of `target` on its Remote (the Store need not be listed).
 pub async fn store_init(remote: &Remote, target: &Target) -> Result<StoreAnswer> {
     let name = target.store().as_str();
-    store_command(
-        remote,
-        target,
-        &["store", "init", name, "--backend", "podman-quadlet"],
-    )
-    .await
+    store_command(remote, target, &["store", "init", name]).await
 }
 
 pub async fn store_show(remote: &Remote, target: &Target) -> Result<StoreAnswer> {
@@ -105,52 +100,24 @@ struct HostState {
     /// arguments as the runtime account, as the rule vsd prints does. A rule
     /// for `--version` alone would not start a session.
     sudo_rule: bool,
-    /// Linger is enabled for the runtime account.
-    linger: bool,
+    /// What the server's backend needs of the host for the runtime account.
+    preparation: HostPreparation,
 }
 
 /// Check `binary` against its checksum file, upload it to
 /// `~/.cache/vsdeploy/` of the login user, check its SHA-256 and build there,
 /// and list those of the commands that install it, allow it in sudo (sudo
-/// mode) and enable linger which the server still needs.
+/// mode) and prepare the host for its backend which the server still needs.
 pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
     let before = server_version(remote).await.ok();
     let (bytes, digest) = binary.read().await?;
     let text = upload(remote, &upload_script(remote, &digest), &bytes).await?;
-    let lines: Vec<&str> = text.lines().collect();
-    let [
+    let Answer {
         uploaded,
         login,
-        sha256,
-        version,
-        installed,
-        protection,
-        sudo_rule,
-        linger,
-    ] = lines.as_slice()
-    else {
-        return Err(WorkspaceError::Transport(format!(
-            "unexpected installation answer: {text:?}"
-        )));
-    };
-    if *sha256 != digest.to_string() {
-        return Err(WorkspaceError::Transport(arrived_damaged(
-            remote, uploaded, sha256, &digest,
-        )));
-    }
-    let current = ServerBuild::current(VERSION);
-    if ServerBuild::parse(version).as_ref() != Some(&current) {
-        return Err(WorkspaceError::Input(other_build(
-            binary, version, &current,
-        )));
-    }
-    let state = HostState {
-        installed_sha256: (*installed != "-").then(|| (*installed).to_owned()),
-        installed_protected: protected(protection),
-        sudo_rule: *sudo_rule == "sudo-rule",
-        linger: *linger == "linger",
-    };
-    let (commands, in_place) = steps(remote, uploaded, login, &digest, &state);
+        state,
+    } = answer(remote, binary, &digest, &text)?;
+    let (commands, in_place) = steps(remote, uploaded, login, &digest, state);
     Ok(Installation {
         version: VERSION.to_owned(),
         protocol: vsdeploy_protocol::PROTOCOL,
@@ -160,6 +127,73 @@ pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installat
         sha256: digest,
         installed_version: before.as_ref().map(|build| build.version.clone()),
         installed_protocol: before.and_then(|build| build.protocol),
+    })
+}
+
+/// What [`upload_script`] printed, once the upload is known to be good.
+#[derive(Debug)]
+struct Answer<'a> {
+    /// Where the upload is.
+    uploaded: &'a str,
+    /// The login user.
+    login: &'a str,
+    state: HostState,
+}
+
+/// Read the eight lines of [`upload_script`]. A damaged copy is refused
+/// first, then another build; only a server of this build is known to answer
+/// what its backend needs.
+fn answer<'a>(
+    remote: &Remote,
+    binary: &ServerBinary,
+    digest: &Digest,
+    text: &'a str,
+) -> Result<Answer<'a>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let [
+        uploaded,
+        login,
+        sha256,
+        version,
+        installed,
+        protection,
+        sudo_rule,
+        preparation,
+    ] = lines.as_slice()
+    else {
+        return Err(WorkspaceError::Transport(format!(
+            "unexpected installation answer: {text:?}"
+        )));
+    };
+    if *sha256 != digest.to_string() {
+        return Err(WorkspaceError::Transport(arrived_damaged(
+            remote, uploaded, sha256, digest,
+        )));
+    }
+    let current = ServerBuild::current(VERSION);
+    if ServerBuild::parse(version).as_ref() != Some(&current) {
+        return Err(WorkspaceError::Input(other_build(
+            binary, version, &current,
+        )));
+    }
+    if let Some(code) = preparation.strip_prefix('-') {
+        let account = runtime_account(remote).unwrap_or(login);
+        return Err(WorkspaceError::Input(not_prepared(
+            remote, binary, account, code,
+        )));
+    }
+    let preparation: HostPreparation = serde_json::from_str(preparation).map_err(|error| {
+        WorkspaceError::Transport(format!("cannot read what the host needs: {error}"))
+    })?;
+    Ok(Answer {
+        uploaded,
+        login,
+        state: HostState {
+            installed_sha256: (*installed != "-").then(|| (*installed).to_owned()),
+            installed_protected: protected(protection),
+            sudo_rule: *sudo_rule == "sudo-rule",
+            preparation,
+        },
     })
 }
 
@@ -185,8 +219,9 @@ async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
 /// SHA-256 of the profile's `server.binary` (`-` when it is absent or the
 /// login user cannot read it), its owner and mode (`-` when absent),
 /// whether sudo lets the login user run it with any arguments as the
-/// runtime account (`-` in direct mode), and whether linger is enabled for
-/// the runtime account.
+/// runtime account (`-` in direct mode), and what the uploaded server says
+/// its backend needs of the host for the runtime account (`-` and its
+/// exit code when it does not say).
 ///
 /// The upload is staged under a name of its version and SHA-256, so a
 /// later upload of another build never replaces the file a printed
@@ -215,11 +250,11 @@ fn upload_script(remote: &Remote, digest: &Digest) -> String {
          if [ -f {target} ]; then {{ sha256sum {target} 2>/dev/null || echo -; }} | cut -d ' ' -f 1; else echo -; fi; \
          if [ -e {target} ]; then stat -L -c '%u %a' {target}; else echo -; fi; \
          {sudo_rule}; \
-         if [ -e /var/lib/systemd/linger/{linger} ]; then echo linger; else echo no-linger; fi",
+         \"$dir\"/{name} prepare --account {account} 2>/dev/null || echo \"-$?\"",
         part = quote(&format!("{staged}.partial")),
         name = quote(&staged),
         // The runtime account, or the login user in direct mode.
-        linger = runtime.map_or_else(|| "\"$(id -un)\"".to_owned(), quote),
+        account = runtime.map_or_else(|| "\"$(id -un)\"".to_owned(), quote),
     )
 }
 
@@ -242,6 +277,25 @@ fn other_build(binary: &ServerBinary, answered: &str, current: &ServerBuild) -> 
         .map_or_else(|| format!("{answered:?}"), |build| build.to_string());
     format!(
         "{} is vsd-server {theirs}, this client is {current}; nothing was installed, \
+         install vsd and vsd-server of one build with install.sh",
+        binary.path.display()
+    )
+}
+
+/// The uploaded server ended with `code` instead of saying what it needs for
+/// the runtime account: 1 when the host does not have the account, anything
+/// else when it is an earlier build of this version, which `--version` does
+/// not tell apart.
+fn not_prepared(remote: &Remote, binary: &ServerBinary, account: &str, code: &str) -> String {
+    if code == "1" {
+        return format!(
+            "{} does not have the runtime account {account}; nothing was installed, create the \
+             account and run the command again",
+            remote.connection().destination()
+        );
+    }
+    format!(
+        "{} is an earlier build of vsd-server {VERSION} than this client; nothing was installed, \
          install vsd and vsd-server of one build with install.sh",
         binary.path.display()
     )
@@ -392,14 +446,14 @@ fn runtime_account(remote: &Remote) -> Option<&str> {
 /// place: install the binary owned by root (the runtime account must not be
 /// able to replace what sudo runs) unless the installed one is this upload
 /// and protected so, allow exactly it for the runtime account in sudo mode
-/// unless sudo already allows it with any arguments, and enable linger
-/// unless it is (D5).
+/// unless sudo already allows it with any arguments, and prepare the host as
+/// the server's backend says.
 fn steps(
     remote: &Remote,
     uploaded: &str,
     login: &str,
     digest: &Digest,
-    state: &HostState,
+    state: HostState,
 ) -> (Vec<String>, Vec<String>) {
     let target = remote.server();
     let (mut commands, mut in_place) = (Vec::new(), Vec::new());
@@ -414,12 +468,11 @@ fn steps(
             quote(target)
         ));
     }
-    let runtime = match runtime_account(remote) {
+    match runtime_account(remote) {
         Some(runtime_user) if state.sudo_rule => {
             in_place.push(format!(
                 "the sudo rule lets {login} run it as {runtime_user}"
             ));
-            runtime_user
         }
         Some(runtime_user) => {
             let rule = format!("{login} ALL=({runtime_user}) NOPASSWD: {target}");
@@ -430,15 +483,11 @@ fn steps(
                 quote(&file),
                 quote(&file)
             ));
-            runtime_user
         }
-        None => login,
-    };
-    if state.linger {
-        in_place.push(format!("linger is enabled for {runtime}"));
-    } else {
-        commands.push(format!("sudo loginctl enable-linger {}", quote(runtime)));
+        None => {}
     }
+    in_place.extend(state.preparation.in_place);
+    commands.extend(state.preparation.commands);
     (commands, in_place)
 }
 
@@ -486,27 +535,44 @@ mod tests {
 
     const UPLOADED: &str = "/home/admin/.cache/vsdeploy/vsd-server-1";
 
+    fn unprepared() -> HostPreparation {
+        HostPreparation {
+            in_place: Vec::new(),
+            commands: vec!["sudo prepare-example 'runtime'".to_owned()],
+        }
+    }
+
+    fn prepared() -> HostPreparation {
+        HostPreparation {
+            in_place: vec!["example is ready for runtime".to_owned()],
+            commands: Vec::new(),
+        }
+    }
+
     fn fresh() -> HostState {
-        HostState::default()
+        HostState {
+            preparation: unprepared(),
+            ..HostState::default()
+        }
     }
 
     #[test]
     fn a_fresh_host_needs_every_step_and_the_sudo_rule_allows_only_the_server() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
-        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &Digest::of(b"new"), &fresh());
+        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &Digest::of(b"new"), fresh());
         assert_eq!(
             commands,
             [
                 "sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-1' '/usr/local/bin/vsd-server'",
                 "echo 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-runtime' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-runtime' && sudo visudo -c",
-                "sudo loginctl enable-linger 'runtime'",
+                "sudo prepare-example 'runtime'",
             ]
         );
         assert!(in_place.is_empty(), "{in_place:?}");
     }
 
     /// An upgrade over a working install replaces only the binary: the sudo
-    /// rule and linger are not printed again.
+    /// rule and the host preparation are not printed again.
     #[test]
     fn an_upgrade_prints_only_the_install_of_the_new_binary() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
@@ -514,9 +580,9 @@ mod tests {
             installed_sha256: Some(Digest::of(b"old").to_string()),
             installed_protected: true,
             sudo_rule: true,
-            linger: true,
+            preparation: prepared(),
         };
-        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &Digest::of(b"new"), &state);
+        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &Digest::of(b"new"), state);
         assert_eq!(
             commands,
             [
@@ -527,7 +593,7 @@ mod tests {
             in_place,
             [
                 "the sudo rule lets admin run it as runtime",
-                "linger is enabled for runtime",
+                "example is ready for runtime",
             ]
         );
     }
@@ -540,16 +606,16 @@ mod tests {
             installed_sha256: Some(digest.to_string()),
             installed_protected: true,
             sudo_rule: true,
-            linger: true,
+            preparation: prepared(),
         };
-        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &digest, &state);
+        let (commands, in_place) = steps(&remote, UPLOADED, "admin", &digest, state);
         assert!(commands.is_empty(), "{commands:?}");
         assert_eq!(in_place[0], "/usr/local/bin/vsd-server is this build");
     }
 
     /// A binary that is in place but that sudo does not let the login user
     /// run with any arguments (a rule for `--version` alone) needs the rule;
-    /// linger is asked on its own.
+    /// the host preparation is asked on its own.
     #[test]
     fn a_server_that_does_not_launch_needs_the_sudo_rule_again() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
@@ -558,12 +624,12 @@ mod tests {
             installed_sha256: Some(digest.to_string()),
             installed_protected: true,
             sudo_rule: false,
-            linger: false,
+            preparation: unprepared(),
         };
-        let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, &state);
+        let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, state);
         assert_eq!(commands.len(), 2);
         assert!(commands[0].contains("sudo tee"), "{commands:?}");
-        assert_eq!(commands[1], "sudo loginctl enable-linger 'runtime'");
+        assert_eq!(commands[1], "sudo prepare-example 'runtime'");
     }
 
     /// The right bytes are not enough: a binary the runtime account could
@@ -576,9 +642,9 @@ mod tests {
             installed_sha256: Some(digest.to_string()),
             installed_protected: false,
             sudo_rule: true,
-            linger: true,
+            preparation: prepared(),
         };
-        let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, &state);
+        let (commands, _) = steps(&remote, UPLOADED, "admin", &digest, state);
         assert_eq!(commands.len(), 1);
         assert!(
             commands[0].starts_with("sudo install -o root"),
@@ -613,6 +679,99 @@ mod tests {
             ),
             "{script}"
         );
+        assert!(
+            script.ends_with(&format!(
+                "\"$dir\"/'vsd-server-{VERSION}-{short}' prepare --account 'runtime' 2>/dev/null || echo \"-$?\""
+            )),
+            "{script}"
+        );
+    }
+
+    /// The eight lines the script prints for an upload of `digest`.
+    fn printed(digest: &Digest, version: &str, preparation: &str) -> String {
+        format!("{UPLOADED}\nadmin\n{digest}\n{version}\n-\n-\nno-sudo-rule\n{preparation}\n")
+    }
+
+    /// The order of the refusals: a server of another build may not know
+    /// `prepare`, and the person must learn of the build, not of an account.
+    #[test]
+    fn a_damaged_copy_and_another_build_are_refused_before_the_preparation_is_read() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let binary = ServerBinary::named("/opt/vsd-server".into());
+        let digest = Digest::of(b"new");
+        let current = ServerBuild::current(VERSION).line();
+        let read = |digest: &Digest, text: &str| {
+            answer(&remote, &binary, digest, text).map(|answer| answer.state.preparation)
+        };
+        let ready = r#"{"in_place":["example is ready for runtime"],"commands":[]}"#;
+        assert_eq!(
+            read(&digest, &printed(&digest, &current, ready)).unwrap(),
+            prepared()
+        );
+        let damaged = printed(&Digest::of(b"other"), VERSION, "-2");
+        let error = read(&digest, &damaged).unwrap_err().to_string();
+        assert!(error.contains("differs from the file sent"), "{error}");
+        let error = read(&digest, &printed(&digest, VERSION, "-2")).unwrap_err();
+        assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
+        assert!(error.to_string().contains("install vsd and"), "{error}");
+        for (code, expected) in [
+            (
+                "-1",
+                "unused.invalid does not have the runtime account runtime; nothing was installed",
+            ),
+            ("-2", "/opt/vsd-server is an earlier build of vsd-server"),
+        ] {
+            let error = read(&digest, &printed(&digest, &current, code)).unwrap_err();
+            assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        for text in ["", "one line", &printed(&digest, &current, "no-answer")] {
+            let error = read(&digest, text).unwrap_err();
+            assert!(matches!(error, WorkspaceError::Transport(_)), "{error:?}");
+        }
+    }
+
+    /// The published JSON of `vsd server install`: its keys, and the order of
+    /// the commands and of what is in place.
+    #[test]
+    fn an_installation_is_written_with_the_same_keys_and_order() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let digest = Digest::of(b"same");
+        let json = |state: HostState| {
+            let (commands, in_place) = steps(&remote, UPLOADED, "admin", &digest, state);
+            serde_json::to_string(&Installation {
+                version: "0.9.0".to_owned(),
+                protocol: 31,
+                uploaded: UPLOADED.to_owned(),
+                sha256: digest,
+                installed_version: None,
+                installed_protocol: None,
+                commands,
+                in_place,
+            })
+            .unwrap()
+        };
+        let head = format!(
+            r#"{{"version":"0.9.0","protocol":31,"uploaded":"{UPLOADED}","sha256":"{digest}","installed_version":null,"installed_protocol":null,"#
+        );
+        assert_eq!(
+            json(fresh()),
+            format!(
+                r#"{head}"commands":["sudo install -o root -g root -m 0755 '{UPLOADED}' '/usr/local/bin/vsd-server'","echo 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-runtime' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-runtime' && sudo visudo -c","sudo prepare-example 'runtime'"],"in_place":[]}}"#
+            )
+        );
+        let ready = HostState {
+            installed_sha256: Some(digest.to_string()),
+            installed_protected: true,
+            sudo_rule: true,
+            preparation: prepared(),
+        };
+        assert_eq!(
+            json(ready),
+            format!(
+                r#"{head}"commands":[],"in_place":["/usr/local/bin/vsd-server is this build","the sudo rule lets admin run it as runtime","example is ready for runtime"]}}"#
+            )
+        );
     }
 
     #[test]
@@ -628,10 +787,10 @@ mod tests {
             "/srv/vsd/.cache/vsdeploy/vsd-server-1",
             "vsd",
             &Digest::of(b"new"),
-            &fresh(),
+            fresh(),
         );
         assert_eq!(commands.len(), 2);
-        assert_eq!(commands[1], "sudo loginctl enable-linger 'vsd'");
+        assert_eq!(commands[1], "sudo prepare-example 'runtime'");
     }
 
     /// A binary of another build is refused before anything is

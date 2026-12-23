@@ -12,8 +12,9 @@ mod probe;
 mod render;
 mod runtime;
 
-pub use document::{ExtraKey, PodmanQuadletDeployment};
-pub use launcher::{PodmanHost, UserManagerLauncher, check_host};
+pub use launcher::{PodmanHost, UserManagerLauncher};
+
+use document::PodmanQuadletDeployment;
 
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, ConfigFile, Definitions,
@@ -25,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, PlanId, StoreId, ValueError,
     check::CheckResult,
-    manifest::{ArtifactSource, ProjectDefinition},
+    manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     plan::Plan,
     resource::NativeIdentity,
 };
@@ -34,7 +35,7 @@ const SCHEMA: u32 = 2;
 const SECTION: &str = "deployments.podman-quadlet";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum DeploymentError {
+pub(crate) enum DeploymentError {
     #[error("invalid {SECTION} section: {0}")]
     Syntax(String),
     #[error("{SECTION} schema 2 required")]
@@ -61,13 +62,21 @@ fn value<T>(field: impl Into<String>, result: Result<T, ValueError>) -> Result<T
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PodmanQuadlet;
 impl Definitions for PodmanQuadlet {
+    fn check_section(
+        &self,
+        deployment: Option<&BackendDeployment>,
+        sections: &ProjectSections,
+    ) -> Result<(), BackendError> {
+        PodmanQuadletDeployment::parse(deployment, sections)
+            .map(|_| ())
+            .map_err(BackendError::refused)
+    }
     fn check(
         &self,
         definition: &ProjectDefinition,
         files: &SnapshotFiles<'_>,
     ) -> Result<(), BackendError> {
-        PodmanQuadletDeployment::parse(definition.deployment(), definition.sections())
-            .map_err(BackendError::refused)?;
+        self.check_section(definition.deployment(), definition.sections())?;
         for artifact in definition.sections().artifacts().values() {
             let ArtifactSource::Build(spec) = artifact.source() else {
                 continue;

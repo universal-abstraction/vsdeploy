@@ -288,8 +288,7 @@ fn image_reference(text: &str) -> Rule {
 
 text_value! {
     /// A pattern a log line's message must match, in the backend's pattern
-    /// language (for journald: PCRE2, case-insensitive unless it has an
-    /// upper case letter); 1 to 256 bytes, no control characters.
+    /// language; 1 to 256 bytes, no control characters.
     LogPattern = "log pattern", log_pattern;
     /// Where a log read ended (D21): a token the backend issues with each
     /// answer and alone gives meaning to; the client and the core only carry

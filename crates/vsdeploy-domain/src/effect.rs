@@ -21,7 +21,7 @@ pub enum Difference {
         configuration: bool,
         definition: bool,
     },
-    /// The same image, configuration and unit (D22).
+    /// The same image, configuration and definition (D22).
     Unchanged,
 }
 

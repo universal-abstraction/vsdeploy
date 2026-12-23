@@ -16,8 +16,7 @@ pub enum ProjectError {
     InvalidValue(#[from] vsdeploy_domain::ValueError),
     #[error(transparent)]
     Manifest(#[from] vsdeploy_domain::manifest::ManifestError),
-    #[error(transparent)]
-    Deployment(#[from] vsdeploy_backend_podman_quadlet::DeploymentError),
+    /// The backend refuses its section or a build recipe.
     #[error(transparent)]
     Definition(#[from] vsdeploy_backend::BackendError),
     #[error(transparent)]
@@ -61,7 +60,7 @@ impl ProjectError {
             Self::Discovery(_) => "project_discovery",
             Self::InvalidId(_) => "invalid_id",
             Self::InvalidValue(_) | Self::Identity(_) | Self::Inventory(_) => "invalid_input",
-            Self::Manifest(_) | Self::Deployment(_) | Self::Definition(_) => "project_manifest",
+            Self::Manifest(_) | Self::Definition(_) => "project_manifest",
             Self::Source(_) => "project_source",
             Self::Preparation(_) => "project_prepare",
             Self::Initialization(_) => "project_init",

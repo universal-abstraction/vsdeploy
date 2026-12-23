@@ -95,6 +95,13 @@ pub(crate) struct FakeDefinitions {
     pub(crate) refuse: bool,
 }
 impl Definitions for FakeDefinitions {
+    fn check_section(
+        &self,
+        _: Option<&vsdeploy_domain::manifest::BackendDeployment>,
+        _: &vsdeploy_domain::manifest::ProjectSections,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn check(&self, _: &ProjectDefinition, _: &SnapshotFiles<'_>) -> Result<(), BackendError> {
         if self.refuse {
             return Err(BackendError::refused("FROM must name a pinned image"));
@@ -415,7 +422,7 @@ impl vsdeploy_backend::Plans for FakeDeploy {
         for (index, name) in (1..=3).zip(&names) {
             progress.starting(index, 3, *name)?;
             if index == 2 && self.check_breaks.get() {
-                return Err(BackendError::failed("podman run of a check"));
+                return Err(BackendError::failed("running a check"));
             }
             let outcome = if index == 2 && self.check_fails.get() {
                 CheckRunOutcome::Exited { code: 2 }

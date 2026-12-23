@@ -707,6 +707,15 @@ fn one_known_deployment_backend_is_accepted() {
 }
 
 #[test]
+fn a_backend_kind_is_written_and_read_by_its_key() {
+    assert_eq!("podman-quadlet".parse(), Ok(BackendKind::PodmanQuadlet));
+    assert!("docker".parse::<BackendKind>().is_err());
+    for kind in BackendKind::ALL {
+        assert_eq!(kind.to_string().parse(), Ok(*kind));
+    }
+}
+
+#[test]
 fn a_registry_image_is_fully_qualified_and_pinned_by_digest() {
     use crate::manifest::ImageReference;
     let digest = "a".repeat(64);
