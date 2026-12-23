@@ -6,7 +6,7 @@ an AI tool as a commit's author. Text that only mentions such a tool passes.
 
 The footer that the Claude Code cloud platform appends to descriptions,
 comments and reviews is removed instead, since the writer cannot prevent it.
-In a pull request from a fork it is ignored: the token there is read-only.
+Every run goes through all comments and reviews of the pull request.
 
 Exit status: 0 clean, 1 attribution found, 2 the pull request cannot be read.
 """
@@ -81,46 +81,49 @@ def call_api(url: str, method: str = "GET", fields: dict | None = None):
         return json.load(response)
 
 
-def clean_comment(event_name: str, event: dict, repo_url: str) -> None:
-    if event_name == "pull_request_review":
-        number = event["pull_request"]["number"]
-        url, method = f"{repo_url}/pulls/{number}/reviews/{event['review']['id']}", "PUT"
-    elif event_name == "pull_request_review_comment":
-        url, method = f"{repo_url}/pulls/comments/{event['comment']['id']}", "PATCH"
-    else:
-        url, method = f"{repo_url}/issues/comments/{event['comment']['id']}", "PATCH"
-    # Read now: the text may have changed since the event.
-    text = call_api(url)["body"] or ""
-    body = strip_platform_footer(text)
-    if body != text:
+def call_api_list(url: str):
+    page = 1
+    while True:
+        items = call_api(f"{url}?per_page=100&page={page}")
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
+
+
+def clean(what: str, url: str, method: str, text: str | None) -> str:
+    """Remove the platform's footer from the text at the URL; return what is left."""
+    body = strip_platform_footer(text or "")
+    if body != (text or ""):
         call_api(url, method, {"body": body})
-        print("Removed the platform's footer from the comment.")
+        print(f"Removed the platform's footer from the {what}: {url}")
+    return body
 
 
-def check_pull_request(number: int, repo: str, repo_url: str) -> list[tuple[str, str]]:
+def clean_comments(number: int, repo_url: str) -> None:
+    pull_url = f"{repo_url}/pulls/{number}"
+    for comment in call_api_list(f"{repo_url}/issues/{number}/comments"):
+        clean("comment", f"{repo_url}/issues/comments/{comment['id']}", "PATCH", comment["body"])
+    for review in call_api_list(f"{pull_url}/reviews"):
+        clean("review", f"{pull_url}/reviews/{review['id']}", "PUT", review["body"])
+    for comment in call_api_list(f"{pull_url}/comments"):
+        clean("review comment", f"{repo_url}/pulls/comments/{comment['id']}", "PATCH", comment["body"])
+
+
+def check_pull_request(number: int, repo_url: str) -> list[tuple[str, str]]:
     url = f"{repo_url}/pulls/{number}"
     # Read now: a re-run job gets the event of its first run.
     pull = call_api(url)
-    text = pull["body"] or ""
-    body = strip_platform_footer(text)
-    from_fork = (pull["head"]["repo"] or {}).get("full_name") != repo
-    if body != text and not from_fork:
-        call_api(url, "PATCH", {"body": body})
-        print("Removed the platform's footer from the description.")
+    body = clean("description", url, "PATCH", pull["body"])
 
     findings = [("title", line) for line in attribution_lines(pull["title"])]
     findings += [("description", line) for line in attribution_lines(body)]
-    page = 1
-    while True:  # GitHub lists at most 250 commits of a pull request.
-        commits = call_api(f"{url}/commits?per_page=100&page={page}")
-        for item in commits:
-            commit, where = item["commit"], f"commit {item['sha'][:12]}"
-            people = {f"{commit[role]['name']} <{commit[role]['email']}>" for role in ("author", "committer")}
-            findings += [(where, person) for person in sorted(people) if AGENT_IDENTITY.search(person)]
-            findings += [(where, line) for line in attribution_lines(commit["message"])]
-        if len(commits) < 100:
-            return findings
-        page += 1
+    for item in call_api_list(f"{url}/commits"):  # GitHub lists at most 250.
+        commit, where = item["commit"], f"commit {item['sha'][:12]}"
+        people = {f"{commit[role]['name']} <{commit[role]['email']}>" for role in ("author", "committer")}
+        findings += [(where, person) for person in sorted(people) if AGENT_IDENTITY.search(person)]
+        findings += [(where, line) for line in attribution_lines(commit["message"])]
+    return findings
 
 
 def escape(text: str) -> str:
@@ -128,15 +131,13 @@ def escape(text: str) -> str:
 
 
 def main() -> int:
-    event_name, repo = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REPOSITORY"]
-    repo_url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}"
+    repo_url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}"
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             event = json.load(file)
-        if event_name != "pull_request":
-            clean_comment(event_name, event, repo_url)
-            return 0
-        findings = check_pull_request(event["pull_request"]["number"], repo, repo_url)
+        number = (event.get("pull_request") or event["issue"])["number"]
+        clean_comments(number, repo_url)
+        findings = check_pull_request(number, repo_url)
     except OSError as error:  # urllib's errors included
         print(f"::error::GitHub API: {escape(str(error))}")
         return 2

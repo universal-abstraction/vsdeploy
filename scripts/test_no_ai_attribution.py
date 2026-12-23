@@ -50,31 +50,30 @@ class GitHub(unittest.TestCase):
         self.replies, self.writes = {}, []
 
         def call_api(url, method="GET", fields=None):
-            if method == "GET":
-                return self.replies[url.removeprefix(REPO_URL)]
-            self.writes.append((method, url.removeprefix(REPO_URL), fields))
+            path = url.removeprefix(REPO_URL)
+            if method != "GET":
+                self.writes.append((method, path, fields["body"]))
+                return None
+            path, _, query = path.partition("?")
+            if not query:
+                return self.replies[path]
+            page = int(query.removeprefix("per_page=100&page="))
+            return self.replies.get(path, [])[(page - 1) * 100 : page * 100]
 
-        patcher = mock.patch.object(check, "call_api", call_api)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(check, "call_api", call_api), mock.patch("builtins.print")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def check_pull(self, body, head="o/r", message="fix: x", email="a@example.com"):
+    def check_pull(self, body, message="fix: x", email="a@example.com"):
         person = {"name": "A", "email": email}
         commit = {"message": message, "author": person, "committer": person}
-        head_repo = {"full_name": head} if head else None
-        self.replies["/pulls/7"] = {"title": "fix: x", "body": body, "head": {"repo": head_repo}}
-        self.replies["/pulls/7/commits?per_page=100&page=1"] = [{"sha": "a" * 40, "commit": commit}]
-        return check.check_pull_request(7, "o/r", REPO_URL)
+        self.replies["/pulls/7"] = {"title": "fix: x", "body": body}
+        self.replies["/pulls/7/commits"] = [{"sha": "a" * 40, "commit": commit}]
+        return check.check_pull_request(7, REPO_URL)
 
     def test_the_footer_is_removed_from_the_description(self):
         self.assertEqual(self.check_pull(f"Summary{FOOTER}"), [])
-        self.assertEqual(self.writes, [("PATCH", "/pulls/7", {"body": "Summary"})])
-
-    def test_a_pull_request_from_a_fork_is_never_edited(self):
-        for head in ("someone/r", None):  # None: the fork was deleted
-            with self.subTest(head):
-                self.assertEqual(self.check_pull(f"Summary{FOOTER}", head=head), [])
-                self.assertEqual(self.writes, [])
+        self.assertEqual(self.writes, [("PATCH", "/pulls/7", "Summary")])
 
     def test_a_clean_or_empty_description_is_not_rewritten(self):
         for body in ("Summary", None):
@@ -88,18 +87,20 @@ class GitHub(unittest.TestCase):
             [(where, "A <noreply@anthropic.com>"), (where, "Made with Cursor")],
         )
 
-    def test_the_footer_is_removed_from_comments_and_reviews(self):
-        pull = {"pull_request": {"number": 7}}
-        for name, event, method, path in (
-            ("issue_comment", {"comment": {"id": 5}}, "PATCH", "/issues/comments/5"),
-            ("pull_request_review", pull | {"review": {"id": 5}}, "PUT", "/pulls/7/reviews/5"),
-            ("pull_request_review_comment", pull | {"comment": {"id": 5}}, "PATCH", "/pulls/comments/5"),
-        ):
-            with self.subTest(name):
-                self.writes.clear()
-                self.replies[path] = {"body": f"Fixed.{FOOTER}"}
-                check.clean_comment(name, event, REPO_URL)
-                self.assertEqual(self.writes, [(method, path, {"body": "Fixed."})])
+    def test_the_footer_is_removed_from_all_comments_and_reviews(self):
+        clean = [{"id": n, "body": "Fine."} for n in range(100)]
+        self.replies["/issues/7/comments"] = [*clean, {"id": 501, "body": f"Second page.{FOOTER}"}]
+        self.replies["/pulls/7/reviews"] = [{"id": 502, "body": None}, {"id": 503, "body": FOOTER.strip()}]
+        self.replies["/pulls/7/comments"] = [{"id": 504, "body": f"Fixed.{FOOTER}"}]
+        check.clean_comments(7, REPO_URL)
+        self.assertEqual(
+            self.writes,
+            [
+                ("PATCH", "/issues/comments/501", "Second page."),
+                ("PUT", "/pulls/7/reviews/503", ""),
+                ("PATCH", "/pulls/comments/504", "Fixed."),
+            ],
+        )
 
 
 if __name__ == "__main__":
