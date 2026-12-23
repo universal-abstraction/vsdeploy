@@ -30,6 +30,8 @@ If documents and code disagree, say so in the issue or pull request.
 
 - Work on a branch. Use [Conventional Commits](https://www.conventionalcommits.org/).
 - Source, comments, tests and documentation are in English.
+- Commits and pull request text carry no AI tool attribution, such as
+  co-author trailers, "Generated with" lines or session links. CI checks this.
 - Linux is the supported client and server platform today.
 - Keep a change to its scope. Report what you find outside it as an issue
   instead of fixing it on the way.
@@ -84,8 +86,9 @@ If documents and code disagree, say so in the issue or pull request.
 
 ## Tooling
 
-- Python is only tooling (the VM runner and Ruff), run with uv; its
-  dependencies and Ruff configuration live in the root `pyproject.toml`.
+- Python is only tooling (the VM runner, the attribution check and Ruff), run
+  with uv; its dependencies and Ruff configuration live in the root
+  `pyproject.toml`.
 
 ## Safety
 
