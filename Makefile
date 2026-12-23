@@ -28,6 +28,7 @@ verify: check
 test:
 	cargo test --workspace --locked --offline
 	cargo build --locked --offline -p vsdeploy-cli
+	uv run --offline python -m unittest discover -s scripts
 	@for sums in fixtures/compatibility/*/SHA256SUMS; do \
 		[ -e "$$sums" ] || continue; \
 		(cd "$$(dirname "$$sums")" && sha256sum --quiet --strict -c SHA256SUMS) || exit 1; \
