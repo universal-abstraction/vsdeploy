@@ -7,7 +7,7 @@ of truth; [CONTRIBUTING](../CONTRIBUTING.md) says when to run them.
 ## Prerequisites
 
 - Rust toolchain pinned by `rust-toolchain.toml` (1.100.1, with clippy and rustfmt).
-- Python 3.11+ and uv, only for the VM runner and the Ruff checks of `scripts/` and
+- Python 3.11+ and uv, only for the VM runner, the attribution check and the Ruff checks of `scripts/` and
   `examples/`. uv uses the repository cache `.uv-cache` (`[tool.uv]` in the root
   `pyproject.toml`); `.venv` stays in the workspace.
 - Cargo uses `CARGO_HOME=$PWD/.cargo-home` (set by the Makefile).
