@@ -229,6 +229,7 @@ class FakeGitHub:
     o/r. It keeps the texts like GitHub does and records every request."""
 
     PULL = "/repos/o/r/pulls/7"
+    ISSUE = "/repos/o/r/issues/7"
     # Where each kind of text is listed, and where and how one is changed.
     KINDS = {
         "/repos/o/r/issues/7/comments": ("PATCH", "/repos/o/r/issues/comments/"),
@@ -265,7 +266,7 @@ class FakeGitHub:
                 self._record()
                 url = urllib.parse.urlsplit(self.path)
                 lists = {**fake.lists, f"{fake.PULL}/commits": fake.commits}
-                if url.path == fake.PULL:
+                if url.path in (fake.PULL, fake.ISSUE):
                     self._send(200, {"number": 7, "title": fake.title, "body": fake.body})
                 elif url.path in lists:
                     query = urllib.parse.parse_qs(url.query)
@@ -280,7 +281,7 @@ class FakeGitHub:
                 if fake.write_status != 200:
                     self._send(fake.write_status, {"message": "Refused"})
                     return
-                if (self.command, self.path) == ("PATCH", fake.PULL):
+                if self.command == "PATCH" and self.path in (fake.PULL, fake.ISSUE):
                     fake.body = body
                     self._send(200, {})
                     return
@@ -416,11 +417,26 @@ class PullRequest(unittest.TestCase):
             self.assertEqual(run_check(github)[0], 0)
             self.assertEqual(github.writes(), [])
 
-    def test_a_comment_on_an_issue_is_left_alone(self):
-        with FakeGitHub() as github:
-            status, _ = run_check(github, "issue_comment", {"issue": {"number": 7}})
+
+class Issue(unittest.TestCase):
+    EVENTS = (("issues", {"issue": {"number": 7}}), ("issue_comment", {"issue": {"number": 7}}))
+
+    def test_every_event_cleans_the_issue_and_its_comments(self):
+        for name, event in self.EVENTS:
+            with self.subTest(name):
+                with FakeGitHub(body=f"Summary\n\n{FOOTER}", texts=[f"Fixed.\n\n{FOOTER}"]) as github:
+                    status, _ = run_check(github, name, event)
+                    self.assertEqual(status, 0)
+                    self.assertEqual(github.body, "Summary")
+                    self.assertEqual(github.writes(), ["/repos/o/r/issues/7", "/repos/o/r/issues/comments/1"])
+                    self.assertFalse([path for _, path, _ in github.requests if "/pulls/" in path])
+
+    def test_a_refused_write_is_a_warning(self):
+        with FakeGitHub(body=f"Summary\n\n{FOOTER}", write_status=403) as github:
+            status, printed = run_check(github, *self.EVENTS[0])
             self.assertEqual(status, 0)
-            self.assertEqual(github.requests, [])
+            self.assertIn("::warning", printed)
+            self.assertIn("issues: write", printed)
 
 
 if __name__ == "__main__":

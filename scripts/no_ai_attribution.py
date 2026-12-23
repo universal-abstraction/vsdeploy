@@ -13,10 +13,13 @@ pull_request_review_comment) this check
 - on pull_request_target and pull_request, reports what is left in the
   title, the description and the commits (the API lists at most 250).
 
+On issues, and on issue_comment for an issue, it cleans the description and
+comments of that issue in the same way and reports nothing.
+
 It also reports attribution in the commits of a push (at most 20 in the
 event) and of a local git range: ``check.py --git origin/main..HEAD``.
 
-Removing needs ``pull-requests: write``. Everything is read through the
+Removing needs ``pull-requests: write``, and ``issues: write`` for issues. Everything is read through the
 API, so the job needs no checkout of the pull request, and with
 pull_request_target it must not have one.
 
@@ -343,7 +346,7 @@ def remove_attribution(
     body = strip_attribution(written)
     if body == written:
         return written, []
-    if not body.strip() and where != "pull request description":
+    if not body.strip() and not where.endswith(" description"):
         # GitHub accepts no empty comment, and deleting it is not ours to do.
         print(f"no-ai-attribution: {where} is nothing but attribution; left as it is")
         return written, []
@@ -351,13 +354,19 @@ def remove_attribution(
         _api(url, token, {"body": body}, method)
     except urllib.error.HTTPError as error:
         # 403 and 404 are GitHub's answers to a token that may not write.
-        permission = "; the job needs 'pull-requests: write'" if error.code in (403, 404) else ""
+        scope = "issues" if where.startswith("issue") else "pull-requests"
+        permission = f"; the job needs '{scope}: write'" if error.code in (403, 404) else ""
         reason = f"attribution that could not be removed (HTTP {error.code}{permission})"
         lines = list(prose(written))
         line = lines[min(attribution_lines(lines))][0]
         return written, [Finding(where, reason, line.strip())]
     print(f"no-ai-attribution: removed attribution from {where}")
     return body, []
+
+
+def warn(where: str, findings: list[Finding]) -> None:
+    for refused in findings:
+        print(f"::warning title=no-ai-attribution::{_escape(f'{where}: {refused.reason}')}")
 
 
 def clean_comments(repo_url: str, number: int, token: str) -> None:
@@ -371,8 +380,20 @@ def clean_comments(repo_url: str, number: int, token: str) -> None:
     ):
         for item in pages(texts, token):
             name, url = f"{where} {item['id']}", f"{one}/{item['id']}"
-            for refused in remove_attribution(name, url, token, item.get("body") or "", method)[1]:
-                print(f"::warning title=no-ai-attribution::{_escape(f'{name}: {refused.reason}')}")
+            warn(name, remove_attribution(name, url, token, item.get("body") or "", method)[1])
+
+
+def clean_issue(repo_url: str, number: int, token: str) -> None:
+    """Remove attribution from an issue and its comments."""
+    url = f"{repo_url}/issues/{number}"
+    issue = _api(url, token)
+    assert isinstance(issue, dict)
+    where = "issue description"
+    warn(where, remove_attribution(where, url, token, issue.get("body") or "")[1])
+    for item in pages(f"{url}/comments", token):
+        name = f"issue comment {item['id']}"
+        comment_url = f"{repo_url}/issues/comments/{item['id']}"
+        warn(name, remove_attribution(name, comment_url, token, item.get("body") or "")[1])
 
 
 def push_commits(event: dict) -> list[Commit]:
@@ -399,13 +420,13 @@ def collect_from_actions() -> tuple[list[Text], list[Finding]]:
         event = json.load(f)
     texts: list[Text] = []
     findings: list[Finding] = []
-    if name == "issue_comment" and "pull_request" not in event["issue"]:
-        print("no-ai-attribution: a comment on an issue is not checked")
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    repo_url = f"{api}/repos/{os.environ.get('GITHUB_REPOSITORY', '')}"
+    if name == "issues" or (name == "issue_comment" and "pull_request" not in event["issue"]):
+        clean_issue(repo_url, event["issue"]["number"], os.environ["GITHUB_TOKEN"])
         return [], []
     if name in PULL_REQUEST_EVENTS or name in COMMENT_EVENTS:
         number = event["issue" if name == "issue_comment" else "pull_request"]["number"]
-        api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-        repo_url = f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}"
         token = os.environ["GITHUB_TOKEN"]
         # Read now and not from the event: a job that is run again gets the
         # event of its first run, and a write replaces the whole text.
