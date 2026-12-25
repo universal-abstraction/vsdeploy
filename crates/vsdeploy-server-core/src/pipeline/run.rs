@@ -5,11 +5,11 @@
 use super::{Missing, Pipeline, PipelineError, StepError, WorkspaceLock, steps::load};
 use crate::{
     operations,
-    store::{StoreError, operations as journal, payloads},
+    store::{StoreError, Tx, installations, operations as journal, payloads},
 };
-use vsdeploy_backend::{Artifacts, Definitions, Lifecycle, Plans, Resources, Work};
+use vsdeploy_backend::{Artifacts, Definitions, Lifecycle, Plans, Quiescence, Resources, Work};
 use vsdeploy_domain::{
-    OperationId, Reason,
+    OperationId, Reason, RuleError, Timestamp,
     operation::{Operation, OperationState},
 };
 
@@ -17,6 +17,8 @@ use vsdeploy_domain::{
 pub struct Ports<'a> {
     pub artifacts: &'a dyn Artifacts,
     pub definitions: &'a dyn Definitions,
+    /// Ends what a run that stopped early left at work.
+    pub quiescence: &'a dyn Quiescence,
     /// The deploy capabilities (B8); `None` for a backend without them, whose
     /// deploy commands are refused before any effect (B1).
     pub deploy: Option<Deploy<'a>>,
@@ -51,6 +53,8 @@ impl Pipeline<'_> {
         let operation = journal::get(&*self.store.read()?, self.store.info().id, id)?
             .ok_or(PipelineError::NotFound(Missing::Operation(id)))?;
         if operation.is_finished() {
+            // Taking the lock made the workspace again.
+            payloads::remove_workspace(self.store.root(), id)?;
             drop(lock);
             return Ok(RunOutcome::AlreadyFinished(operation.state().clone()));
         }
@@ -71,6 +75,8 @@ impl Pipeline<'_> {
             ports
                 .work
                 .note("the previous worker of this operation stopped before its outcome");
+            let settled = ports.quiescence.settle(id, ports.work);
+            settled.map_err(PipelineError::Unsettled)?;
             return self.interrupt(id);
         }
         if operation.server_version() != &self.version {
@@ -81,18 +87,28 @@ impl Pipeline<'_> {
             ));
             return self.settle(id, &refused, ports.work);
         }
-        if let Some(cancel) = operation.cancel_request() {
-            return self.settle(id, &StepError::Cancelled(cancel.by), ports.work);
+        if operation.cancel_request().is_some() {
+            return self.settle(id, &StepError::Cancelled, ports.work);
         }
-        match operations::dispatch(self, operation, ports) {
-            Ok(()) => Ok(()),
-            Err(error) => self.settle(id, &error, ports.work),
-        }
+        let Err(error) = operations::dispatch(self, operation, ports) else {
+            return Ok(());
+        };
+        // A refusal started nothing. After anything else the outcome waits
+        // until nothing of the operation runs; if that fails, the outcome is
+        // stored all the same, and the workspace that stays makes the next
+        // recovery try again.
+        let settled = match error {
+            StepError::Refused(_) => Ok(()),
+            StepError::Cancelled | StepError::Failed(_) | StepError::Store(_) => {
+                ports.quiescence.settle(id, ports.work)
+            }
+        };
+        self.settle(id, &error, ports.work)?;
+        settled.map_err(PipelineError::Unsettled)
     }
 
     /// Store the outcome of a handler that stopped: unknown after a failed
-    /// commit (invariant 9), failed otherwise. An operation that already has
-    /// an outcome keeps it: a commit reported as failed may be durable.
+    /// commit (invariant 9), failed otherwise.
     fn settle(
         &mut self,
         id: OperationId,
@@ -100,39 +116,48 @@ impl Pipeline<'_> {
         work: &mut dyn Work,
     ) -> Result<(), PipelineError> {
         work.note(&format!("operation stopped: {error}"));
-        let now = self.clock.now();
-        let store = self.store.info().id;
-        let mut tx = self.store.write()?;
-        let mut operation = load(&tx, store, id)?;
-        if operation.is_finished() {
-            return Ok(());
-        }
-        match error {
-            StepError::Store(StoreError::OutcomeUnknown(_)) => operation.mark_unknown(now)?,
-            StepError::Cancelled(_)
+        self.end(id, |operation, now| match error {
+            StepError::Store(StoreError::OutcomeUnknown(_)) => operation.mark_unknown(now),
+            StepError::Cancelled
             | StepError::Refused(_)
             | StepError::Failed(_)
-            | StepError::Store(_) => operation.fail(Reason::lossy(&error.to_string()), now)?,
-        }
-        journal::save_state(&mut tx, &operation)?;
-        tx.commit()?;
+            | StepError::Store(_) => {
+                let reason = match (error, operation.cancel_request()) {
+                    (StepError::Cancelled, Some(cancel)) => {
+                        format!("cancelled by operation {}", cancel.by)
+                    }
+                    _ => error.to_string(),
+                };
+                operation.fail(Reason::lossy(&reason), now)
+            }
+        })
+    }
+
+    /// Fail an accepted operation whose worker could not be started, and
+    /// remove its workspace; the caller holds its lock. It needs no log: that
+    /// one cannot be opened is a reason too.
+    pub fn fail_unlaunched(&mut self, id: OperationId, reason: &str) -> Result<(), PipelineError> {
+        self.end(id, |operation, now| {
+            operation.fail(Reason::lossy(reason), now)
+        })?;
+        payloads::remove_workspace(self.store.root(), id)?;
         Ok(())
     }
 
-    /// Fail an accepted operation whose worker could not be started.
-    pub fn fail_unlaunched(
-        &mut self,
-        id: OperationId,
-        reason: &str,
-        work: &mut dyn Work,
-    ) -> Result<(), PipelineError> {
-        self.settle(id, &StepError::Failed(reason.to_owned()), work)
+    /// Mark an unfinished operation interrupted.
+    pub(super) fn interrupt(&mut self, id: OperationId) -> Result<(), PipelineError> {
+        self.end(id, Operation::interrupt)
     }
 
-    /// Mark an unfinished operation interrupted; one finished meanwhile keeps
-    /// its outcome. An interrupted Promote also sets the Installation's
-    /// attention.
-    pub(super) fn interrupt(&mut self, id: OperationId) -> Result<(), PipelineError> {
+    /// Store an outcome other than success, and in the same transaction what
+    /// it means for the Installation ([`explain`]). An operation that already
+    /// has an outcome keeps it: another process may have finished it, and a
+    /// commit reported as failed may be durable.
+    fn end(
+        &mut self,
+        id: OperationId,
+        outcome: impl FnOnce(&mut Operation, Timestamp) -> Result<(), RuleError>,
+    ) -> Result<(), PipelineError> {
         let now = self.clock.now();
         let store = self.store.info().id;
         let mut tx = self.store.write()?;
@@ -140,9 +165,48 @@ impl Pipeline<'_> {
         if operation.is_finished() {
             return Ok(());
         }
-        let _attention = operation.interrupt(now)?;
+        outcome(&mut operation, now)?;
+        explain(&mut tx, &operation)?;
         journal::save_state(&mut tx, &operation)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Say in the attention a Promote set when it began in which phase it ended
+/// and why.
+fn explain(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), StoreError> {
+    let (phase, reason) = match operation.state() {
+        OperationState::Failed {
+            phase: Some(phase),
+            error,
+        } => (*phase, error.clone()),
+        OperationState::Interrupted { phase: Some(phase) } => {
+            (*phase, Reason::lossy("the server stopped while it ran"))
+        }
+        OperationState::Unknown { phase: Some(phase) } => {
+            (*phase, Reason::lossy("its outcome is unknown"))
+        }
+        OperationState::Accepted
+        | OperationState::Running { .. }
+        | OperationState::Succeeded { .. }
+        | OperationState::Failed { phase: None, .. }
+        | OperationState::Interrupted { phase: None }
+        | OperationState::Unknown { phase: None } => return Ok(()),
+    };
+    let Some(id) = operation.scope().installation_id() else {
+        return Ok(());
+    };
+    let found = match installations::get(tx, id) {
+        // An Installation that cannot be read must not keep its operation
+        // from an outcome.
+        Err(StoreError::Record { .. }) => return Ok(()),
+        found => found?,
+    };
+    if let Some(mut installation) = found
+        && installation.explain_attention(operation.id(), phase, reason)
+    {
+        installations::update(tx, &installation)?;
+    }
+    Ok(())
 }

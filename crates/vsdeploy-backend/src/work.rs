@@ -1,6 +1,6 @@
 //! How a backend runs native commands: it describes them, the core runs them
 //! (docs/server.md, B2 and B6).
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 /// Standard output a command may return to the backend; more is an error.
 pub const CAPTURE_MAX_BYTES: usize = 1024 * 1024;
@@ -17,6 +17,7 @@ pub struct NativeCommand {
     capture: Capture,
     log_tail: usize,
     complete_on_timeout: bool,
+    despite_cancel: bool,
 }
 
 /// What happens to a command's standard output.
@@ -42,6 +43,7 @@ impl NativeCommand {
             capture: Capture::Log,
             log_tail: 0,
             complete_on_timeout: false,
+            despite_cancel: false,
         }
     }
     #[must_use]
@@ -110,6 +112,16 @@ impl NativeCommand {
     }
     pub fn completes_on_timeout(&self) -> bool {
         self.complete_on_timeout
+    }
+    /// A cancel request does not stop the command, only its time limit: for
+    /// the cleanup that follows one.
+    #[must_use]
+    pub fn despite_cancel(mut self) -> Self {
+        self.despite_cancel = true;
+        self
+    }
+    pub fn runs_despite_cancel(&self) -> bool {
+        self.despite_cancel
     }
     pub fn program(&self) -> &str {
         &self.program
@@ -188,8 +200,8 @@ pub enum RunError {
 
 /// What the core gives every long backend call: the only way to run a native
 /// command, and the operation's log. Anything else with its own duration joins
-/// this trait when a backend needs it: waits, socket connections as
-/// described in docs/extensions.md ("Socket protocols for backends").
+/// this trait when a backend needs it: waits, a try to listen on an address of
+/// the host, socket connections as described in docs/extensions.md ("Socket protocols for backends").
 pub trait Work {
     /// Run `command` to its end in its own process group. Output that is not
     /// captured goes to the operation log.
@@ -199,4 +211,7 @@ pub trait Work {
     /// Sleep for `duration`, ending early with [`RunError::Cancelled`] when
     /// the operation is cancelled; backends never sleep themselves (B6).
     fn wait(&mut self, duration: Duration) -> Result<(), RunError>;
+    /// Listen on a TCP address of the host and stop at once: whether it could
+    /// be done now, as the runtime account.
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()>;
 }

@@ -84,6 +84,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Installation web has no Revision yet; run vsd config push first` | push a configuration |
 | `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port in the settings |
+| `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
 | `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
 | `Plan … was prepared with other --restart services` | prepare and promote with the same `--restart` names, or use `vsd deploy` |
@@ -96,7 +97,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
-| `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it |
+| `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it. If the message says that its worker is gone and that it could not be ended, the reason follows; vsd tries again with every command |
 | `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
 
 ## Running

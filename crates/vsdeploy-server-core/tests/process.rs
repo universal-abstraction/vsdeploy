@@ -69,6 +69,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_listen_tells_whether_an_address_is_free() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = holder.local_addr().unwrap();
+        let every = std::net::SocketAddr::new([0, 0, 0, 0].into(), address.port());
+        for held in [address, every] {
+            let error = work.try_listen(held).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        }
+        let other = std::net::SocketAddr::new([127, 0, 0, 2].into(), address.port());
+        work.try_listen(other).unwrap();
+    }
+
     fn shell(script: &str) -> NativeCommand {
         NativeCommand::new("/bin/sh").arg("-c").arg(script)
     }
@@ -164,6 +179,20 @@ mod tests {
         let error = work.run(&shell("trap '' TERM; sleep 30")).unwrap_err();
         assert_eq!(error, RunError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// The cleanup after a cancel runs while the request still stands; its
+    /// time limit holds.
+    #[test]
+    fn a_cancel_request_does_not_stop_a_command_that_runs_despite_it() {
+        let setup = Setup::new();
+        let flag = Flag(Cell::new(true));
+        let mut work = setup.work(&flag);
+        let cleanup = shell("sleep 1; exit 3").despite_cancel();
+        assert_eq!(work.run(&cleanup).unwrap().code, Some(3));
+        let endless = shell("sleep 30").despite_cancel();
+        let error = work.run(&endless.timeout(Duration::from_millis(100)));
+        assert_eq!(error.unwrap_err(), RunError::TimedOut);
     }
 
     #[test]

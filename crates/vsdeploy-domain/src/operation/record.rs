@@ -182,32 +182,28 @@ impl Operation {
         Ok(())
     }
 
-    fn finish(&mut self, state: OperationState, at: Timestamp) -> Result<Option<Phase>, RuleError> {
-        let phase = self.current_phase()?;
+    fn finish(&mut self, state: OperationState, at: Timestamp) -> Result<(), RuleError> {
+        self.current_phase()?;
         self.0.state = state;
         self.0.finished_at = Some(at);
-        Ok(phase)
+        Ok(())
     }
 
     pub fn fail(&mut self, error: Reason, at: Timestamp) -> Result<(), RuleError> {
         let phase = self.current_phase()?;
-        self.finish(OperationState::Failed { phase, error }, at)?;
-        Ok(())
+        self.finish(OperationState::Failed { phase, error }, at)
     }
 
-    /// Mark an operation found unfinished after the server stopped. Returns the
-    /// phase if the interruption sets Installation attention.
-    pub fn interrupt(&mut self, at: Timestamp) -> Result<Option<Phase>, RuleError> {
+    /// Mark an operation found unfinished after the server stopped.
+    pub fn interrupt(&mut self, at: Timestamp) -> Result<(), RuleError> {
         let phase = self.current_phase()?;
-        self.finish(OperationState::Interrupted { phase }, at)?;
-        Ok(phase.filter(|phase| phase.sets_attention()))
+        self.finish(OperationState::Interrupted { phase }, at)
     }
 
     /// The outcome is unknown: an I/O error happened after a commit started.
     pub fn mark_unknown(&mut self, at: Timestamp) -> Result<(), RuleError> {
         let phase = self.current_phase()?;
-        self.finish(OperationState::Unknown { phase }, at)?;
-        Ok(())
+        self.finish(OperationState::Unknown { phase }, at)
     }
 }
 
@@ -228,7 +224,6 @@ impl<C: Command> Running<'_, C> {
     pub fn succeed(self, output: C::Output, at: Timestamp) -> Result<(), RuleError> {
         let result = output.into();
         self.operation
-            .finish(OperationState::Succeeded { result }, at)?;
-        Ok(())
+            .finish(OperationState::Succeeded { result }, at)
     }
 }

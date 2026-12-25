@@ -156,9 +156,7 @@ fn build(
 ) -> Result<(), StepError> {
     let snapshot = building.snapshot;
     for (name, artifact) in snapshot.definition.sections().artifacts() {
-        if let Some(cancel) = steps.cancel_requested()? {
-            return Err(StepError::Cancelled(cancel));
-        }
+        steps.stop_if_cancelled()?;
         let scratch = steps.workspace().join("build").join(name.as_str());
         std::fs::create_dir_all(&scratch).map_err(|error| {
             StepError::Failed(format!("cannot create {}: {error}", scratch.display()))
@@ -173,10 +171,7 @@ fn build(
             no_cache: building.no_cache,
             scratch: &scratch,
         };
-        let outcome = ports
-            .artifacts
-            .build(&request, ports.work)
-            .map_err(|error| StepError::backend(error, steps.cancel_requested().ok().flatten()))?;
+        let outcome = ports.artifacts.build(&request, ports.work)?;
         let image = outcome.identity.image_digest();
         ports.work.note(&if outcome.reused {
             let by = building.host.get(&image).map_or_else(

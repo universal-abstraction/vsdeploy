@@ -13,9 +13,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use vsdeploy_backend::{
-    Artifacts, BackendError, BuildRequest, Built, CheckProgress, Completed, ConfigFile,
-    Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Rendered, Resources,
-    RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
+    Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, Completed,
+    ConfigFile, Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Quiescence,
+    Rendered, Resources, RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
@@ -77,9 +77,17 @@ impl Work for Notes {
     fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
         Ok(())
     }
+    fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 struct Backend;
+impl Quiescence for Backend {
+    fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
 impl Artifacts for Backend {
     fn build(&self, request: &BuildRequest<'_>, _: &mut dyn Work) -> Result<Built, BackendError> {
         let content = Digest::of(request.artifact.as_str().as_bytes());
@@ -208,13 +216,12 @@ impl Plans for FakeDeploy {
     }
     fn check(
         &self,
-        plan: &Plan,
-        _: &[ConfigFile<'_>],
+        request: &CheckRequest<'_>,
         work: &mut dyn Work,
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
         if self.0 == CheckMode::Run {
-            return run_declared(plan, work, progress);
+            return run_declared(request.plan, work, progress);
         }
         let name = |text: &str| CheckName::new(text).unwrap();
         let run = |check: &str, command: &str, outcome| CheckRun {
@@ -338,6 +345,13 @@ impl Resources for FakeDeploy {
     }
 }
 impl Lifecycle for FakeDeploy {
+    fn publishable(
+        &self,
+        _: &[vsdeploy_domain::settings::HostBinding],
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())
     }
@@ -411,6 +425,7 @@ fn work(home: &Path, operation: OperationId) {
     let mut ports = Ports {
         artifacts: &Backend,
         definitions: &Backend,
+        quiescence: &Backend,
         deploy,
         work,
     };
@@ -517,6 +532,7 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
         clock: clock(deploy_mode(home)),
         version: version(),
         launcher: &launcher,
+        quiescence: &Backend,
         work_for: &mut work_for,
         mutations: Ok(()),
         probe: None,

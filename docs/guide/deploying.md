@@ -90,7 +90,9 @@ services: Promote's readiness is the first time it meets them.
 
 Requires that the Plan is still the prepared one, that its latest Check
 passed, and that the running version is still the one that was running when
-it was checked. Then, in this order:
+it was checked, and that everything the new version needs from the server is
+there: its volumes, its configuration files, and the host ports it publishes
+in addition to the running version. Nothing has stopped until then. Then, in this order:
 
 1. records that a promotion is in progress (the Installation's **attention**);
 2. stops the services of the running version that this deploy replaces or
@@ -132,8 +134,13 @@ on. You choose:
 - fix forward: a corrected Revision or Release, then `vsd deploy`;
 - go back: [roll back](update-and-rollback.md#roll-back) to the earlier
   Revision;
-- if the cause was outside the application (a port taken, the host short of
-  memory) and is fixed: `vsd start`.
+- if the cause was outside the application (the host short of memory) and is
+  fixed: `vsd start`.
+
+A Promote that fails, is cancelled or is cut off in step 2 leaves the earlier
+version active, with its services stopped or stopping: `vsd start` runs it
+again. Until then a reboot starts nothing. A `vsd restart` that ends after it
+stopped the application goes on the same way.
 
 A later successful promote, start, restart or stop clears the attention.
 

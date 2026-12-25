@@ -1,6 +1,12 @@
 //! The deploy capabilities against a scripted `Work`, without Podman.
 use super::*;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::ErrorKind,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use vsdeploy_backend::{Completed, NativeCommand, RunError};
 use vsdeploy_domain::{
     ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
@@ -8,7 +14,6 @@ use vsdeploy_domain::{
     manifest::ProjectManifest,
     plan::{DigestParts, PublishedPort, ServicePlan, Strategy},
     release::ArtifactIdentity,
-    settings::HostBinding,
 };
 
 const MANIFEST: &str = r#"schema = 4
@@ -83,6 +88,9 @@ impl<F: FnMut(&str) -> Result<Completed, RunError>> Work for Script<F> {
         if command.capture() == vsdeploy_backend::Capture::Head {
             line.push_str(" [head]");
         }
+        if command.runs_despite_cancel() {
+            line.push_str(" [despite cancel]");
+        }
         self.commands.push(line.clone());
         (self.answer)(&line)
     }
@@ -91,6 +99,18 @@ impl<F: FnMut(&str) -> Result<Completed, RunError>> Work for Script<F> {
     }
     fn wait(&mut self, _: Duration) -> Result<(), RunError> {
         Ok(())
+    }
+    /// Port 81 needs a privilege, 82 is used, the host has no other address
+    /// than 127.0.0.1 and no IPv6.
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()> {
+        Err(match (address.ip(), address.port()) {
+            (_, 81) => ErrorKind::PermissionDenied,
+            (_, 82) => ErrorKind::AddrInUse,
+            (IpAddr::V6(_), _) => ErrorKind::Unsupported,
+            (ip, _) if !ip.is_loopback() => ErrorKind::AddrNotAvailable,
+            _ => return Ok(()),
+        }
+        .into())
     }
 }
 
@@ -102,6 +122,16 @@ fn ok(output: &str) -> Result<Completed, RunError> {
 #[allow(clippy::unnecessary_wraps, reason = "an answer of the scripted Work")]
 fn exit(code: i32) -> Result<Completed, RunError> {
     Ok(Completed::new(Some(code), Vec::new()))
+}
+
+/// The answer of `systemctl show` for the units `line` asks about, each in
+/// `state`.
+fn all(line: &str, state: &str) -> Result<Completed, RunError> {
+    let units = line
+        .split(' ')
+        .filter(|word| word.ends_with(".service") || word.ends_with(".target"))
+        .count();
+    ok(&format!("ActiveState={state}\nResult=success\nExecMainStatus=0\n\n").repeat(units))
 }
 
 const IMAGE: &str = r#"[{"RootFS":{"Layers":["sha256:1"]},"Config":{"User":"1000:1000"}}]"#;
@@ -121,6 +151,10 @@ fn host(line: &str) -> Result<Completed, RunError> {
         return ok(if postgres { POSTGRES } else { IMAGE });
     }
     ok("")
+}
+
+fn operation() -> OperationId {
+    "01234567-89ab-cdef-0123-456789abcdef".parse().unwrap()
 }
 
 struct Fixture {
@@ -225,6 +259,19 @@ impl Fixture {
             created_by: OperationId::generate(),
         };
         Plan::restore(record).unwrap()
+    }
+    fn check(
+        &self,
+        plan: &Plan,
+        work: &mut dyn Work,
+        progress: &mut dyn vsdeploy_backend::CheckProgress,
+    ) -> Result<CheckResult, BackendError> {
+        let request = vsdeploy_backend::CheckRequest {
+            operation: operation(),
+            plan,
+            configs: &[],
+        };
+        self.runtime.check(&request, work, progress)
     }
 }
 
@@ -373,17 +420,14 @@ fn an_image_volume_covered_only_by_a_config_left_out_is_refused() {
 fn start_never_replaces_the_definition_of_a_running_unit() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
-    let mut first = Script::new(|_: &str| {
-        ok("ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n")
-    });
+    let mut first = Script::new(|line: &str| all(line, "inactive"));
     fixture.runtime.start(&plan, &[], &mut first).unwrap();
     assert!(first.commands.iter().any(|c| c.contains("daemon-reload")));
     let started = first.commands.last().unwrap();
     assert!(started.starts_with("systemctl --user start") && started.contains("-web.service"));
-    // The same Plan again changes no file, so nothing is asked.
-    let mut again = Script::new(|_: &str| ok(""));
+    // The same Plan again changes no file: running units are no obstacle.
+    let mut again = Script::new(|line: &str| all(line, "active"));
     fixture.runtime.start(&plan, &[], &mut again).unwrap();
-    assert!(!again.commands.iter().any(|c| c.contains("show")));
     // Another Plan would change the running web unit: refused, nothing started.
     let mut changed = Fixture::new();
     changed.installation = fixture.installation;
@@ -398,6 +442,32 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
     assert!(error.to_string().contains("stop it first"), "{error}");
     assert!(!running.commands.iter().any(|c| c.contains(" start ")));
     drop(fixture.home);
+}
+
+/// What another program or the host's settings take from a new version is
+/// refused with the way out; what the host's answer does not settle is noted
+/// and left to the start.
+#[test]
+fn a_binding_that_cannot_be_published_is_refused_with_the_reason() {
+    let fixture = Fixture::new();
+    let try_out = |bindings: &[&str]| {
+        let bindings: Vec<HostBinding> = bindings.iter().map(|b| b.parse().unwrap()).collect();
+        let mut work = Script::new(|_: &str| ok(""));
+        let answer = fixture.runtime.publishable(&bindings, &mut work);
+        assert!(work.commands.is_empty(), "{:?}", work.commands);
+        (answer.map_err(|error| error.to_string()), work.notes)
+    };
+    assert_eq!(try_out(&["8080"]), (Ok(()), Vec::new()));
+    for (binding, reason) in [
+        ("81", "ip_unprivileged_port_start"),
+        ("82", "127.0.0.1:82 is in use by another program"),
+        ("10.0.0.5:8080", "no address 10.0.0.5"),
+    ] {
+        let refused = try_out(&["8080", binding]).0.unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    let (answer, notes) = try_out(&["[::]:8080"]);
+    assert_eq!((answer, notes.len()), (Ok(()), 1), "{notes:?}");
 }
 
 /// The strategy names the services to stop; nothing named runs nothing.
@@ -456,6 +526,66 @@ fn a_service_killed_while_stopping_reads_as_stopped() {
     );
 }
 
+/// systemd fails a stop that names a unit it does not know and stops the rest:
+/// what does not run is stopped, and a stop that left something running fails.
+#[test]
+fn a_unit_systemd_does_not_know_is_already_stopped() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let both = plan.services().keys().cloned().collect();
+    let answer = |state: &'static str| {
+        move |line: &str| {
+            if line.contains(" stop ") {
+                exit(5)
+            } else if line.contains("network exists") {
+                exit(1)
+            } else if line.contains(" show ") {
+                all(line, state)
+            } else {
+                ok("")
+            }
+        }
+    };
+    let mut start = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut start).unwrap();
+
+    let mut running = Script::new(answer("active"));
+    let error = fixture
+        .runtime
+        .stop(&plan, &both, &mut running)
+        .unwrap_err();
+    assert!(error.to_string().contains("-db.service"), "{error}");
+    let error = Lifecycle::remove(&fixture.runtime, fixture.installation, &mut running);
+    assert!(error.unwrap_err().to_string().contains("still runs"));
+
+    let mut gone = Script::new(answer("inactive"));
+    fixture.runtime.stop(&plan, &both, &mut gone).unwrap();
+    Lifecycle::remove(&fixture.runtime, fixture.installation, &mut gone).unwrap();
+    drop(fixture.home);
+}
+
+/// systemd refuses to start a unit that was started too often in a short
+/// time; only units that failed or restart are given a new count.
+#[test]
+fn a_start_forgets_earlier_failed_starts() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut first = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut first).unwrap();
+    for (state, reset) in [("failed", true), ("activating", true), ("active", false)] {
+        let mut work = Script::new(|line: &str| all(line, state));
+        fixture.runtime.start(&plan, &[], &mut work).unwrap();
+        let commands = &work.commands;
+        assert_eq!(
+            commands.iter().any(|c| c.contains(" reset-failed ")),
+            reset,
+            "{state}: {commands:?}"
+        );
+        assert!(commands.last().unwrap().contains(" start "), "{commands:?}");
+    }
+    drop(fixture.home);
+}
+
 /// `systemctl show` of two units as systemd 257 answers it: every value named,
 /// an empty line between units.
 const TWO_RUNNING: &str = "ActiveState=active\nNRestarts=0\n\nActiveState=active\nNRestarts=0\n";
@@ -468,10 +598,9 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     let mut fixture = Fixture::new();
     let first = fixture.render();
     let plan = fixture.plan(first.clone());
-    let inactive = "ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n";
     fixture
         .runtime
-        .start(&plan, &[], &mut Script::new(|_| ok(inactive)))
+        .start(&plan, &[], &mut Script::new(|line| all(line, "inactive")))
         .unwrap();
     let web = LogicalName::new("web").unwrap();
     let new_web = ArtifactIdentity::new(Digest::of(b"new web"), Digest::of(b"new web content"));
@@ -481,15 +610,13 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     assert_ne!(unit(&first, "web"), unit(&next, "web"));
     let next = fixture.plan(next);
     // The strategy stopped web; only its unit changes, so only it is asked.
-    let mut work = Script::new(|_: &str| ok("ActiveState=inactive\n"));
+    let mut work = Script::new(|line: &str| {
+        let running = line.contains("-db.service");
+        all(line, if running { "active" } else { "inactive" })
+    });
     fixture.runtime.start(&next, &[], &mut work).unwrap();
-    let shown: Vec<_> = work
-        .commands
-        .iter()
-        .filter(|c| c.contains(" show "))
-        .collect();
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(shown[0].contains("-web.service") && !shown[0].contains("-db.service"));
+    let asked = work.commands.iter().find(|c| c.contains(" show ")).unwrap();
+    assert!(asked.contains("-web.service") && !asked.contains("-db.service"));
     let postgres = LogicalName::new("postgres").unwrap();
     let other = ArtifactIdentity::new(Digest::of(b"other postgres"), Digest::of(b"other"));
     fixture.artifacts.insert(postgres, other);
@@ -696,12 +823,7 @@ fn a_failed_start_names_the_services_that_did_not_start() {
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
         } else if line.contains(" show ") {
-            // Before the start: every unit asked about is inactive.
-            let units = line
-                .split(' ')
-                .filter(|word| word.ends_with(".service"))
-                .count();
-            ok(&"ActiveState=inactive\n\n".repeat(units))
+            all(line, "inactive")
         } else {
             ok("")
         }
@@ -752,11 +874,7 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
         } else if line.contains(" show ") {
-            let units = line
-                .split(' ')
-                .filter(|word| word.ends_with(".service"))
-                .count();
-            ok(&"ActiveState=inactive\n\n".repeat(units))
+            all(line, "inactive")
         } else if line.starts_with("journalctl") {
             assert!(line.contains("--lines=3"), "{line}");
             ok(&journal)
@@ -788,9 +906,7 @@ fn check_outcomes_separate_the_application_from_podman() {
                 ok("")
             }
         });
-        fixture
-            .runtime
-            .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
+        fixture.check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
     };
     let passed = outcome(ok("")).unwrap();
     assert!(passed.passed() && !passed.runs().is_empty());
@@ -861,10 +977,7 @@ fn the_second_of_three_checks_fails_and_ends_the_check() {
         }
     });
     let mut told = Told::default();
-    let result = fixture
-        .runtime
-        .check(&plan, &[], &mut work, &mut told)
-        .unwrap();
+    let result = fixture.check(&plan, &mut work, &mut told).unwrap();
     assert_eq!(
         told.0,
         [
@@ -905,13 +1018,158 @@ fn a_timed_out_check_keeps_its_output() {
         }
     });
     let result = fixture
-        .runtime
-        .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
+        .check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
         .unwrap();
     let run = result.failed().unwrap();
     assert_eq!(run.outcome, CheckRunOutcome::TimedOut);
     assert_eq!(run.ended(), "timed out after 30s");
     assert_eq!(run.output, "waiting for the database\n");
+}
+
+/// A check runs under its operation's label. One stopped at its time limit
+/// may ignore the signal: its container is removed before the Check goes on,
+/// so nothing of it runs next to the application (D47).
+#[test]
+fn the_container_of_a_timed_out_check_is_removed() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let (mut timed_out, mut removals) = (false, 0);
+    let mut work = Script::new(|line: &str| {
+        if line.starts_with("podman run") {
+            timed_out = true;
+            Ok(Completed {
+                timed_out: true,
+                ..Completed::new(None, Vec::new())
+            })
+        } else if line.starts_with("podman ps --all") {
+            // Podman fails the first removal after it lost the monitor.
+            ok(if timed_out && removals < 2 {
+                "c1\nc2\n"
+            } else {
+                ""
+            })
+        } else if line.starts_with("podman rm") {
+            removals += 1;
+            exit(125)
+        } else {
+            ok("")
+        }
+    });
+    let result = fixture
+        .check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
+        .unwrap();
+    assert!(!result.passed());
+    let operation = operation();
+    let label = format!("io.vsdeploy.check={operation}");
+    let run = format!("podman run --label={label} --rm");
+    assert!(
+        work.commands.iter().any(|line| line.starts_with(&run)),
+        "{:#?}",
+        work.commands
+    );
+    let ended = work.commands.split_off(work.commands.len() - 5);
+    let list = format!("podman ps --all --quiet --filter=label={label} [despite cancel]");
+    let remove = "podman rm --force --time=0 c1 c2 [despite cancel]".to_owned();
+    assert_eq!(
+        ended,
+        [&list, &remove, &list, &remove, &list].map(Clone::clone)
+    );
+}
+
+/// A store of Podman with a working container of `operation()`'s build, one of
+/// another build and one of a service.
+fn podman_store(home: &Path) -> PathBuf {
+    let root = home.join("storage");
+    let record = |id: &str, slice: Option<String>| {
+        let data = root.join(format!("overlay-containers/{id}/userdata"));
+        std::fs::create_dir_all(&data).unwrap();
+        if let Some(slice) = slice {
+            let text = serde_json::json!({ "CommonBuildOpts": { "CgroupParent": slice } });
+            std::fs::write(data.join("buildah.json"), text.to_string()).unwrap();
+        }
+    };
+    let slice = crate::leftovers::build_slice;
+    record("mine", Some(slice(operation())));
+    record("other", Some(slice(OperationId::generate())));
+    record("service", None);
+    root
+}
+
+/// What a stopped operation leaves is killed and removed whatever the
+/// operation was, and nothing else is touched (D47). The cancel request that
+/// stopped it does not stop this.
+#[test]
+fn settling_ends_the_builds_and_checks_of_the_operation() {
+    let fixture = Fixture::new();
+    let root = podman_store(fixture.home.path());
+    let slice = crate::leftovers::build_slice(operation());
+    assert_eq!(slice, "vsdeploybuild0123456789abcdef0123456789abcdef.slice");
+    let mut work = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=active\n")
+        } else if line.starts_with("podman info") {
+            ok(&format!("overlay {}\n", root.display()))
+        } else if line.starts_with("podman rm") {
+            std::fs::remove_dir_all(root.join("overlay-containers/mine")).unwrap();
+            ok("")
+        } else {
+            ok("")
+        }
+    });
+    Quiescence::settle(&fixture.runtime, operation(), &mut work).unwrap();
+    for line in &work.commands {
+        assert!(line.ends_with(" [despite cancel]"), "{line}");
+    }
+    let changing: Vec<&str> = work
+        .commands
+        .iter()
+        .map(|line| line.trim_end_matches(" [despite cancel]"))
+        .filter(|line| {
+            [" kill ", " stop ", " rm "]
+                .iter()
+                .any(|verb| line.contains(verb))
+        })
+        .collect();
+    assert_eq!(
+        changing,
+        [
+            format!("systemctl --user kill --signal=SIGKILL {slice}").as_str(),
+            format!("systemctl --user stop {slice}").as_str(),
+            "podman rm --force --time=0 mine",
+        ]
+    );
+}
+
+/// Nothing left costs three questions and changes nothing; what cannot be
+/// removed is an error, so the operation is not taken for ended.
+#[test]
+fn settling_without_leftovers_changes_nothing_and_a_stuck_one_is_an_error() {
+    let fixture = Fixture::new();
+    let mut nothing = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=inactive\n")
+        } else if line.starts_with("podman info") {
+            ok("overlay /nonexistent/storage\n")
+        } else {
+            assert!(line.starts_with("podman ps "), "{line}");
+            ok("")
+        }
+    });
+    Quiescence::settle(&fixture.runtime, operation(), &mut nothing).unwrap();
+    assert_eq!(nothing.commands.len(), 3, "{:#?}", nothing.commands);
+
+    let root = podman_store(fixture.home.path());
+    let mut stuck = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=inactive\n")
+        } else if line.starts_with("podman info") {
+            ok(&format!("overlay {}\n", root.display()))
+        } else {
+            exit(125)
+        }
+    });
+    let error = Quiescence::settle(&fixture.runtime, operation(), &mut stuck).unwrap_err();
+    assert!(error.to_string().contains("podman rm"), "{error}");
 }
 
 /// A Plan prepared by 0.8.0 has unnamed checks: they take the default names.

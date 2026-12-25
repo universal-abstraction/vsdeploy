@@ -39,7 +39,7 @@ data      volume   created (vsd-…-data)
 | wanted | what the last start, stop or promote asked for, and when |
 | prepared | a Plan prepared and not yet promoted (only when there is one) |
 | latest | the newest Revision (what `deploy` would prepare) |
-| attention | set after a Promote that did not finish: reason and operation |
+| attention | set after a Promote that did not finish: why, in which phase and which operation |
 | autostart | whether it comes back after a reboot |
 | services | observed now; a line under them for each service whose health check fails (with what the check printed) or whose last run ended badly (an exit code, out of memory, killed, timed out); `-o wide` adds whether each runs the active definition, its `on_change`, its memory, its tasks and its last exit |
 
@@ -293,6 +293,29 @@ not an independent copy.** Both Stores keep the same IDs and see and control
 the same running services, so a `stop` through one stops the services of the
 other. To rehearse a restore, use a separate host or VM.
 
+**On a new host** the restored Store knows Releases and volumes the host does
+not have. Bring them back in this order, before anything is deployed:
+
+1. `vsd server install`, then `store restore` as above.
+2. `vsd release publish`: it builds the images again and makes a new Release.
+3. `vsd config push --release N` for each Installation, with that Release. The
+   configuration comes from the Store: `vsd config pull` fetches it first.
+4. Each volume. `vsd start -i NAME` refuses and names the one that is missing,
+   `vsdeploy-STORE-INSTALLATION-RESOURCE` (three whole IDs, which are also its
+   labels). Create it as the runtime account and put the saved data into it:
+
+   ```sh
+   podman volume create --label io.vsdeploy.store=STORE \
+     --label io.vsdeploy.installation=INSTALLATION \
+     --label io.vsdeploy.resource=RESOURCE \
+     vsdeploy-STORE-INSTALLATION-RESOURCE
+   podman volume import vsdeploy-STORE-INSTALLATION-RESOURCE data.tar
+   ```
+
+   A database is restored from its dump instead, once it runs.
+5. `vsd deploy -i NAME`. That the earlier version never ran on this host is no
+   obstacle: nothing of it has to be stopped.
+
 ## Disk
 
 Images are built and kept on the server. What takes space and how to free it:
@@ -303,7 +326,7 @@ Images are built and kept on the server. What takes space and how to free it:
 | Releases a Revision uses (`IN USE` in `release list`) | remove the old Revisions first: `vsd revision prune --keep 5`, then `release prune` ([clean up](update-and-rollback.md#clean-up-old-versions)) |
 | configuration files of removed Revisions | removed with the Revision, from the Store and from the service's mounted copies |
 | volumes | removed with their Installation |
-| build working containers left by a build killed by a reboot (`podman ps --external` as the runtime account) | `podman rm --force NAME` while no build runs |
+| build working containers left by a build a reboot cut off | removed when the next command connects to the server, before the publish is shown as interrupted |
 
 Publication refuses when the Store's file system has less than 2 GiB free.
 

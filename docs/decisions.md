@@ -1341,3 +1341,65 @@ to collect it, even after its Installation was removed.
 Cost: when two sessions put the same set for one Installation, the first push
 takes it. The second is refused before it is accepted, with nothing recorded,
 and can be repeated.
+
+## D46. What can be known before the stop is checked before it
+
+**Accepted**. Refines D22 and D36.
+
+A Promote and a restart stop the application before they start it, so whatever
+refuses them after the stop is downtime. Some refusals were found only then: a
+configuration file that could not be read, a port another program held. And
+what a stopped Promote left behind was told by a separate write that a cancel or
+a dead worker skipped.
+
+- **Read first, then stop.** Promote, start and restart load the volumes'
+  state and every configuration file before anything stops. A Promote also
+  tries the host ports that are new with it: one held by another program is
+  refused while the old version still runs. The port can be taken a moment
+  later; then the start fails as before.
+- **A port has one owner in a Store.** Two published ports conflict when their
+  port is the same and their addresses are, or one of them is every address
+  (`0.0.0.0` for IPv4, `[::]` for both families). The rule is one function of
+  the domain, for the settings of one Installation and between Installations,
+  and Prepare applies it again in the transaction that records the Plan. An
+  Installation that is being removed holds its ports until it is gone.
+- **An outcome is written with what it means.** The state of an operation that
+  did not succeed and the Installation's `attention` (the phase it ended in,
+  the reason, who cancelled it) are one transaction, whoever writes it: the
+  worker or the recovery.
+- **Stopped is stopped.** A stop succeeds when nothing it names runs, also
+  when the service manager does not know one of them.
+- **Nothing is started by itself.** A Promote that ends before the switch
+  leaves the earlier version active and stopped; the error names `vsd start`.
+  Starting it again automatically belongs with automatic rollback
+  ([roadmap](../ROADMAP.md#011)), which needs one rule for both.
+
+## D47. An operation ends with its native work
+
+**Accepted**. Refines D5 and D6.
+
+Podman starts containers outside its own process group and outside the worker's
+unit. So neither the signal that stops a cancelled command nor the end of the
+unit reached the steps of a build or the command of a check: an operation was
+reported ended while its work went on, for as long as that work liked, and the
+next operation ran beside it (invariant 10).
+
+- **The backend ends what an operation left.** `Quiescence::settle(operation)`
+  finds it by a mark put on it when it starts, never by its age or its parent.
+  The Podman/Quadlet backend labels the container of a check with the operation
+  and runs the steps of a build in a slice named after it; the build's working
+  containers name that slice in their own record. Only the slice and these
+  containers are killed, never those of another operation, of a service or of
+  other programs.
+- **First the end, then the outcome.** A worker settles after every failure and
+  cancel, a recovery before it interrupts an operation. The commands of the
+  cleanup are not stopped by the cancel request that caused it, only by their
+  own time limit.
+- **What cannot be ended stays known.** A worker stores the outcome even if the
+  cleanup fails, and leaves its workspace: every later recovery tries again. An
+  abandoned operation stays unfinished until it is settled, so its Installation
+  stays busy, and the refusal says why. Every operation is recovered by itself:
+  one that cannot be read or ended holds up no other.
+- **A waiting client is a reason to look.** Asking for the state of an unfinished
+  operation runs the recovery too, at most every 10 seconds. Before, a client
+  waited without end for a worker that had died until another session started.

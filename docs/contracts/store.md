@@ -63,7 +63,7 @@ stores/NAME/
 Several processes use a Store at once (sessions and one worker per operation,
 [decision 5](../decisions.md#d5-server-process-model)), so `tmp/` is never emptied as a whole: whoever handles an operation holds an
 exclusive `flock` on its workspace, and a workspace left by a crash is removed by
-the recovery of a later session or worker
+the recovery of a later session, after what the operation left running has ended
 ([architecture](../architecture.md#operation-model)).
 
 ## Durability

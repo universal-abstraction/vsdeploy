@@ -1,9 +1,9 @@
 //! Prepare and Check: a new Plan of a Revision, and the checks of the prepared Plan.
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
-    store::{checks, installations, plans},
+    store::{StoreError, checks, installations, plans},
 };
-use vsdeploy_backend::{BackendError, CheckProgress, PlanInput, VolumeRef};
+use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
     InstallationId, PlanId, RuleError,
     check::{Check, CheckName, CheckRun},
@@ -13,12 +13,12 @@ use vsdeploy_domain::{
         CheckOutcome, CheckPhase, PreparePhase, Prepared, Scope,
         command::{Check as CheckCommand, Prepare},
     },
-    plan::{NewPlan, Plan, ServicePlan, published_ports},
+    plan::{NewPlan, Plan, PublishedPort, ServicePlan, published_ports},
     release::Release,
     revision::Revision,
 };
 
-use super::{Context, active_plan, backend, context, deploy, gone, missing, plan_of, volumes};
+use super::{Context, active_plan, context, deploy, gone, missing, plan_of, volumes};
 use crate::operations::configs::Files;
 
 pub(in crate::operations) fn prepare(
@@ -29,13 +29,13 @@ pub(in crate::operations) fn prepare(
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = command.installation;
-    let (context, active, taken) = steps.read(|db| {
+    let (context, active) = steps.read(|db| {
         let context = context(db, id, command.revision)?;
         let active = match &context {
             Ok(found) => active_plan(db, &found.installation)?,
             Err(_) => None,
         };
-        Ok((context, active, plans::bindings_of_others(db, id)?))
+        Ok((context, active))
     })?;
     let Context {
         installation,
@@ -44,7 +44,9 @@ pub(in crate::operations) fn prepare(
     } = context?;
     installation.ensure_active()?;
     let published = published_ports(&revision, &release);
-    refuse_taken(&taken, &published)?;
+    if let Some(taken) = steps.read(|db| port_taken(db, id, &published))? {
+        return Err(taken.into());
+    }
     steps.enter(PreparePhase::Rendering)?;
     let files = Files::load(steps.root(), steps.key(), &revision)?;
     let plan = render(
@@ -69,6 +71,10 @@ pub(in crate::operations) fn prepare(
     };
     steps.record(|tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
+        // Another Installation may have been prepared since the first look.
+        if let Some(taken) = port_taken(tx, id, &published)? {
+            return Err(taken.into());
+        }
         for (name, native) in created {
             current.record_resource_created(&name, native, by)?;
         }
@@ -83,23 +89,21 @@ pub(in crate::operations) fn prepare(
     })
 }
 
-/// A host binding the active or prepared Plan of another Installation of
-/// the Store publishes is refused.
-fn refuse_taken(
-    taken: &[(InstallationId, vsdeploy_domain::settings::HostBinding)],
-    published: &[vsdeploy_domain::plan::PublishedPort],
-) -> Result<(), StepError> {
-    match taken
-        .iter()
-        .find(|(_, binding)| published.iter().any(|p| p.binding == *binding))
-    {
-        Some((by, binding)) => Err(RuleError::PortTaken {
-            binding: *binding,
-            by: Some(*by),
-        }
-        .into()),
-        None => Ok(()),
-    }
+/// Why these ports cannot be published: the active or prepared Plan of another
+/// Installation of the Store publishes one that conflicts.
+fn port_taken(
+    db: &rusqlite::Connection,
+    id: InstallationId,
+    published: &[PublishedPort],
+) -> Result<Option<RuleError>, StoreError> {
+    let others = plans::bindings_of_others(db, id)?;
+    let taken = others
+        .into_iter()
+        .find(|(_, other)| published.iter().any(|p| p.binding.conflicts_with(other)));
+    Ok(taken.map(|(by, binding)| RuleError::PortTaken {
+        binding,
+        by: Some(by),
+    }))
 }
 
 struct Rendering<'a> {
@@ -108,7 +112,7 @@ struct Rendering<'a> {
     revision: &'a Revision,
     release: &'a Release,
     files: &'a Files,
-    published: &'a [vsdeploy_domain::plan::PublishedPort],
+    published: &'a [PublishedPort],
     /// The Plan active now: the new one records what its Promote does to
     /// each service after it, and is refused without the consent that needs
     /// (D23, D37).
@@ -135,10 +139,7 @@ fn render(
         published: rendering.published,
         scratch: &scratch,
     };
-    let rendered = deploy
-        .plans
-        .render(&input, ports.work)
-        .map_err(|error| backend(error, None))?;
+    let rendered = deploy.plans.render(&input, ports.work)?;
     let declared = rendering.release.definition().sections().services();
     let services = rendered
         .services
@@ -204,10 +205,7 @@ fn create_resources(
             name: &name,
             native: None,
         };
-        let native = deploy
-            .resources
-            .create(id, volume, ports.work)
-            .map_err(|error| backend(error, None))?;
+        let native = deploy.resources.create(id, volume, ports.work)?;
         created.push((name, native));
     }
     Ok(created)
@@ -233,25 +231,23 @@ pub(in crate::operations) fn check(
         return Err(RuleError::NotPrepared(plan.id()).into());
     }
     steps.enter(CheckPhase::RunningChecks)?;
-    let cancel = steps.cancel_requested()?;
     let volumes = volumes(&context.installation, &context.revision);
-    deploy
-        .resources
-        .verify(id, &volumes, ports.work)
-        .map_err(|error| backend(error, cancel))?;
+    deploy.resources.verify(id, &volumes, ports.work)?;
     let files = Files::load(steps.root(), steps.key(), &context.revision)?;
+    let request = CheckRequest {
+        operation: steps.operation(),
+        plan: &plan,
+        configs: &files.refs(),
+    };
     let mut progress = Progress {
         steps: &mut steps,
         stopped: None,
     };
-    let checked = deploy
-        .plans
-        .check(&plan, &files.refs(), ports.work, &mut progress);
+    let checked = deploy.plans.check(&request, ports.work, &mut progress);
     if let Some(stopped) = progress.stopped.take() {
         return Err(stopped);
     }
-    let cancel = steps.cancel_requested()?.or(cancel);
-    let result = checked.map_err(|error| backend(error, cancel))?;
+    let result = checked?;
     let check_id = CheckId::from_operation(steps.operation());
     let operation = steps.operation();
     let now = steps.now();
@@ -276,7 +272,7 @@ struct Progress<'s, 'p, 'a> {
 }
 impl Progress<'_, '_, '_> {
     fn stop(&mut self, error: StepError) -> BackendError {
-        let cancelled = matches!(error, StepError::Cancelled(_));
+        let cancelled = matches!(error, StepError::Cancelled);
         self.stopped = Some(error);
         if cancelled {
             BackendError::Cancelled

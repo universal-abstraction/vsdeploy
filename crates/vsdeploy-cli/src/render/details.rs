@@ -222,8 +222,9 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     }
     if let Some(attention) = &summary.attention {
         let reason = format!(
-            "{} ({})",
+            "{} (while {}, {})",
             attention.reason(),
+            attention.phase(),
             style.id(attention.operation())
         );
         rows.push(("attention", reason));

@@ -273,7 +273,7 @@ fn consent(asking: &Asking, chain: Chain, plan: &PlanView) -> vsdeploy_workspace
     let shown = format!(
         "Promote of Revision {}: {}",
         plan.revision_number,
-        render::operations::effects(&plan.effects, false, true)
+        render::operations::planned(plan)
     );
     asking.ask_after(Some(&shown), &declined(chain, plan))
 }

@@ -79,18 +79,12 @@ pub(super) fn remove(
         Ok(())
     })?;
     if let Some(deploy) = deploy {
-        deploy
-            .lifecycle
-            .remove(id, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.lifecycle.remove(id, ports.work)?;
     }
     steps.enter(RemovalPhase::RemovingData)?;
     if let Some(deploy) = deploy {
         let volumes = native_volumes(&installation);
-        deploy
-            .resources
-            .remove(id, &volumes, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.resources.remove(id, &volumes, ports.work)?;
     }
     payloads::remove_configs(steps.root(), id)?;
     ports.work.note(&format!(
@@ -183,10 +177,7 @@ pub(super) fn remove_revision(
         "removed {configs} configuration payloads no Revision uses"
     ));
     if let Some(deploy) = ports.deploy {
-        deploy
-            .lifecycle
-            .retain_configs(id, &mounted, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.lifecycle.retain_configs(id, &mounted, ports.work)?;
     }
     let removed = removed.ok_or_else(|| StepError::Failed("no Revision removed".to_owned()))?;
     steps.record(|_| {

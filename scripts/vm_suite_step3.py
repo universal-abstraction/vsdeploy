@@ -128,7 +128,7 @@ def wait_building(vsd, booted, operation, timeout=900):
 
 
 def build_containers(booted):
-    """Working containers of builds, which a killed build leaves behind."""
+    """Working containers of builds, which a killed build leaves to the recovery."""
     command = "XDG_RUNTIME_DIR=/run/user/$(id -u) podman ps --all --external --format '{{.Names}}'"
     names = booted.remote(command, runtime=True, timeout=60).stdout.decode().split()
     return sorted(name for name in names if name.endswith("-working-container"))
@@ -245,6 +245,7 @@ def cases(vsd, booted, directory, report):
     ]
     for entry in report["interruptions"]:
         require("Succeeded" not in entry["state"], f"an interrupted publish must not succeed: {entry}")
+        require(not entry["build_containers"], f"an interrupted publish leaves no container: {entry}")
     require(len(releases(vsd, root)) == 1, "no Release from an interrupted publish")
     for _ in range(2):
         vsd("release", "publish", project=root)

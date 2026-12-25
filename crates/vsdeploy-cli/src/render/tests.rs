@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use vsdeploy_domain::{
     ConfigName, InstallationId, InstallationName, LogicalName, OperationId, PlanId, ProjectId,
     ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Timestamp, Version,
-    effect::{Action, Cause, Difference, ServiceEffect},
+    effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{
         AccessClass, OperationKind, OperationResult, OperationState, RemovedInstallation, Scope,
     },
+    plan::PublishedPort,
     settings::InstallationSettings,
 };
 use vsdeploy_protocol::{OperationDetail, OperationView, PlanView, RevisionEntry, RevisionSummary};
@@ -27,6 +28,23 @@ fn succeeded(kind: OperationKind, result: OperationResult) -> OperationView {
         finished_at: Some(Timestamp::from_unix_millis(1)),
         installation_name: Some(InstallationName::new("staging").unwrap()),
         detail: None,
+    }
+}
+
+fn plan_view(effects: Effects) -> PlanView {
+    PlanView {
+        plan: fixed_id::<PlanId>(6),
+        revision: fixed_id::<RevisionId>(7),
+        revision_number: RevisionNumber::new(4),
+        release: fixed_id::<ReleaseId>(8),
+        release_sequence: ReleaseSequence::new(5),
+        release_version: Version::new("1.0.1").unwrap(),
+        prepared_against: None,
+        effects,
+        published: Vec::new(),
+        restart: std::collections::BTreeSet::new(),
+        created: Vec::new(),
+        created_at: Timestamp::from_unix_millis(0),
     }
 }
 
@@ -146,18 +164,16 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     })
     .collect();
     view.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
-        plan,
-        revision: fixed_id::<RevisionId>(7),
-        revision_number: RevisionNumber::new(4),
-        release: fixed_id::<ReleaseId>(8),
-        release_sequence: ReleaseSequence::new(5),
-        release_version: Version::new("1.0.1").unwrap(),
-        prepared_against: None,
-        effects,
-        published: Vec::new(),
-        restart: std::collections::BTreeSet::new(),
         created: vec![LogicalName::new("data").unwrap()],
-        created_at: Timestamp::from_unix_millis(0),
+        published: ["127.0.0.1:8080", "0.0.0.0:9090"]
+            .map(|binding| PublishedPort {
+                service: LogicalName::new("api").unwrap(),
+                port: LogicalName::new("http").unwrap(),
+                container_port: 80,
+                binding: binding.parse().unwrap(),
+            })
+            .into(),
+        ..plan_view(effects)
     })));
     let answer = answer(view);
     let text = answer.text(&Style::new(false)).unwrap();
@@ -165,7 +181,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     assert_eq!(
         text,
         format!(
-            "Plan {short} prepared for staging · Revision #4 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · created volumes data"
+            "Plan {short} prepared for staging · Revision #4 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080, 0.0.0.0:9090 (open to other hosts) · created volumes data"
         )
     );
     // D37: the wide form says why, where the reason adds to the action.
@@ -173,7 +189,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     assert!(
         wide.contains(
             "replaces api (image and configuration), restarts worker (a service it depends \
-             on changes), keeps db · created"
+             on changes), keeps db · publishes 127.0.0.1:8080"
         ),
         "{wide}"
     );
@@ -668,31 +684,116 @@ fn deploying_an_earlier_revision_says_how_to_continue_from_what_runs() {
     assert_eq!(operations::continuation(&view, &target, &text), None);
 }
 
+/// The lines under the head of an error about `view` that tell what is
+/// installed and how to go on; `steps` ran before it in a chain.
+fn way_on(view: OperationView, steps: Vec<OperationAnswer>) -> Vec<String> {
+    use vsdeploy_workspace::WorkspaceError;
+    let failed = WorkspaceError::OperationFailed {
+        target: "box/main".parse().unwrap(),
+        operation: Box::new(view),
+    };
+    let error = if steps.is_empty() {
+        failed
+    } else {
+        WorkspaceError::ChainStopped {
+            chain: vsdeploy_workspace::deploy::Chain::Deploy,
+            steps,
+            source: Box::new(failed),
+        }
+    };
+    let text = super::errors::human(&crate::error::CliError::from(error));
+    let after_log = text.lines().skip_while(|line| !line.starts_with("  log"));
+    after_log.skip(1).map(str::to_owned).collect()
+}
+
+fn ended(kind: OperationKind, state: OperationState) -> OperationView {
+    OperationView {
+        state,
+        ..succeeded(kind, OperationResult::Done)
+    }
+}
+
+/// The Prepared step of a chain, on an Installation that ran `against`.
+fn prepared_step(against: Option<vsdeploy_domain::PlanId>) -> OperationAnswer {
+    let mut operation = succeeded(OperationKind::Prepare, OperationResult::Done);
+    operation.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
+        prepared_against: against,
+        ..plan_view(Effects::new())
+    })));
+    OperationAnswer { operation }
+}
+
 #[test]
 fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
     use vsdeploy_domain::operation::{Phase, PromotePhase};
-    let mut view = succeeded(OperationKind::Promote, OperationResult::Done);
-    view.state = OperationState::Failed {
-        phase: Some(Phase::Promote(PromotePhase::WaitingForReadiness)),
-        error: vsdeploy_domain::Reason::new("service api is not ready").unwrap(),
+    let promote = || {
+        let phase = Some(Phase::Promote(PromotePhase::WaitingForReadiness));
+        let error = vsdeploy_domain::Reason::new("service api is not ready").unwrap();
+        ended(
+            OperationKind::Promote,
+            OperationState::Failed { phase, error },
+        )
     };
-    let error = crate::error::CliError::from(vsdeploy_workspace::WorkspaceError::OperationFailed {
-        target: "box/main".parse().unwrap(),
-        operation: Box::new(view),
-    });
-    let text = super::errors::human(&error);
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = way_on(promote(), Vec::new());
     assert!(
-        lines[4].starts_with("  installed  the new version, which is not ready"),
-        "{text}"
+        lines[0].starts_with("  installed  the new version, which did not become ready; what ran"),
+        "{lines:?}"
     );
     assert_eq!(
-        lines[5],
-        "  try        vsd logs -t box/main -i staging, then fix forward"
+        lines[1..],
+        [
+            "  try        vsd logs -t box/main -i staging, then fix forward",
+            "  or         go back to what ran before, if anything did: vsd rollback -t box/main -i staging"
+        ]
     );
+    let lines = way_on(promote(), vec![prepared_step(Some(fixed_id(6)))]);
     assert_eq!(
-        lines[6],
+        lines[2],
         "  or         go back to what ran before: vsd rollback -t box/main -i staging"
+    );
+    // The first version of an Installation: nothing to go back to.
+    let lines = way_on(promote(), vec![prepared_step(None)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(!lines[0].contains("ran before"), "{lines:?}");
+}
+
+/// What stopped the application without starting it, cancelled or cut off,
+/// says how to run it again.
+#[test]
+fn an_operation_that_ended_while_stopping_says_how_to_start_again() {
+    use vsdeploy_domain::operation::{ControlPhase, Phase, PromotePhase};
+    let start = "vsd start -t box/main -i staging";
+    for (kind, phase) in [
+        (
+            OperationKind::Promote,
+            Phase::Promote(PromotePhase::StoppingApplication),
+        ),
+        (
+            OperationKind::Restart,
+            Phase::Control(ControlPhase::Stopping),
+        ),
+        (OperationKind::Stop, Phase::Control(ControlPhase::Stopping)),
+    ] {
+        let phase = Some(phase);
+        let error = vsdeploy_domain::Reason::new("cancelled by operation 1").unwrap();
+        for state in [
+            OperationState::Failed { phase, error },
+            OperationState::Interrupted { phase },
+        ] {
+            let lines = way_on(ended(kind, state), Vec::new());
+            assert!(lines.last().unwrap().ends_with(start), "{lines:?}");
+            assert!(!lines.concat().contains("rollback"), "{lines:?}");
+        }
+    }
+    let first = ended(
+        OperationKind::Promote,
+        OperationState::Interrupted {
+            phase: Some(Phase::Promote(PromotePhase::StoppingApplication)),
+        },
+    );
+    assert_eq!(
+        way_on(first, vec![prepared_step(None)]),
+        ["  installed  nothing yet, no service was started"]
     );
 }
 

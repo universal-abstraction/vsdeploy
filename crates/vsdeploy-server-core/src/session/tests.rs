@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     store::testing::{Fixture, MANIFEST, PROJECT, name, store_of_080},
-    testing::{FakeLauncher, FakeWork, FixedClock, source_archive},
+    testing::{FakeLauncher, FakeQuiescence, FakeWork, FixedClock, source_archive},
 };
 use vsdeploy_backend::{BackendError, Work};
 use vsdeploy_domain::{
@@ -85,6 +85,7 @@ fn replies(bytes: &[u8]) -> (HelloReply, Vec<ServerMessage>, Vec<Chunk>) {
 struct Host {
     fixture: Fixture,
     launcher: FakeLauncher,
+    quiescence: FakeQuiescence,
     mutations: Result<(), String>,
     /// The chunks of the last session.
     chunks: Vec<Chunk>,
@@ -94,6 +95,7 @@ impl Host {
         Self {
             fixture: Fixture::new(),
             launcher: FakeLauncher::default(),
+            quiescence: FakeQuiescence::default(),
             mutations: Ok(()),
             chunks: Vec::new(),
         }
@@ -105,7 +107,14 @@ impl Host {
         let mut output = Vec::new();
         let stores = self.fixture.stores();
         let mutations = self.mutations.clone();
-        let result = session(&stores, &self.launcher, mutations, script, &mut output);
+        let result = session(
+            &stores,
+            &self.launcher,
+            &self.quiescence,
+            mutations,
+            script,
+            &mut output,
+        );
         let (hello, messages, chunks) = replies(&output);
         self.chunks = chunks;
         (hello, messages, result)
@@ -116,6 +125,7 @@ impl Host {
 fn session(
     stores: &StoresDir,
     launcher: &dyn Launcher,
+    quiescence: &dyn Quiescence,
     mutations: Result<(), String>,
     script: Script,
     output: &mut Vec<u8>,
@@ -131,6 +141,7 @@ fn session(
         clock: &FixedClock,
         version,
         launcher,
+        quiescence,
         work_for: &mut work_for,
         mutations,
         probe: None,
@@ -212,14 +223,30 @@ fn only_an_accepted_session_migrates_the_store() {
         Script::default().hello(PROTOCOL, Some(StoreId::generate())),
     ] {
         let mut output = Vec::new();
-        session(&stores, &launcher, Ok(()), hello, &mut output).unwrap();
+        session(
+            &stores,
+            &launcher,
+            &FakeQuiescence::default(),
+            Ok(()),
+            hello,
+            &mut output,
+        )
+        .unwrap();
         let (hello, _, _) = replies(&output);
         assert!(hello.refused.is_some() && hello.store.is_some());
         assert_eq!(schema(), 11);
     }
     let mut output = Vec::new();
     let hello = Script::default().hello(PROTOCOL, None);
-    session(&stores, &launcher, Ok(()), hello, &mut output).unwrap();
+    session(
+        &stores,
+        &launcher,
+        &FakeQuiescence::default(),
+        Ok(()),
+        hello,
+        &mut output,
+    )
+    .unwrap();
     assert_eq!(replies(&output).0.refused, None);
     assert_eq!(schema(), 12);
 }
@@ -231,7 +258,14 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
         let mut output = Vec::new();
         let hello = Script::default().hello(PROTOCOL, None);
         let launcher = FakeLauncher::default();
-        let result = session(stores, &launcher, Ok(()), hello, &mut output);
+        let result = session(
+            stores,
+            &launcher,
+            &FakeQuiescence::default(),
+            Ok(()),
+            hello,
+            &mut output,
+        );
         assert!(matches!(result, Err(SessionError::Store(_))), "{result:?}");
         let (hello, _, _) = replies(&output);
         assert_eq!(hello.store, None);
@@ -436,7 +470,15 @@ fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
         .request(1, ClientRequest::Submit(submission));
     let mut output = Vec::new();
     let stores = fixture.stores();
-    session(&stores, &BrokenLauncher, Ok(()), script, &mut output).unwrap();
+    session(
+        &stores,
+        &BrokenLauncher,
+        &FakeQuiescence::default(),
+        Ok(()),
+        script,
+        &mut output,
+    )
+    .unwrap();
     let (_, messages, _) = replies(&output);
     let Reply::Accepted(view) = body(&messages[1]) else {
         panic!("{:?}", messages[1]);
@@ -653,6 +695,68 @@ fn a_busy_installation_refuses_without_recording() {
             .unwrap()
             .is_none()
     );
+}
+
+fn start(installation: InstallationId) -> Submission {
+    Submission {
+        operation: OperationId::generate(),
+        expected_project: PROJECT,
+        request: vsdeploy_domain::operation::command::Start { installation }.into(),
+    }
+}
+
+/// An Installation kept busy by an operation whose worker died and that
+/// recovery cannot end: the refusal names the operation and the reason.
+#[test]
+fn a_busy_refusal_says_why_the_running_operation_does_not_end() {
+    let (mut host, installation) = host_with_installation();
+    let first = start(installation);
+    let submit = |submission| {
+        Script::default()
+            .hello(PROTOCOL, None)
+            .request(1, ClientRequest::Submit(submission))
+    };
+    host.serve(submit(first.clone())).2.unwrap();
+    host.launcher.running.borrow_mut().clear();
+    host.quiescence.stuck.borrow_mut().push(first.operation);
+    let (_, messages, result) = host.serve(submit(start(installation)));
+    result.unwrap();
+    let Reply::NotAccepted(refused) = body(&messages[0]) else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::Busy);
+    let named = refused.message.contains(&first.operation.to_string());
+    assert!(
+        named && refused.message.contains("ending the build"),
+        "{}",
+        refused.message
+    );
+}
+
+/// A client waits with `Status` in one session: when the worker dies, the
+/// answer is the outcome, without a new session.
+#[test]
+fn a_status_ends_an_operation_whose_worker_died() {
+    let (mut host, installation) = host_with_installation();
+    let submission = start(installation);
+    let status = ClientRequest::Status {
+        operation: submission.operation,
+    };
+    // The launcher of this session starts a worker that dies at once.
+    host.launcher.dies.set(true);
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .request(1, ClientRequest::Submit(submission))
+        .request(2, status);
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    let (Reply::Accepted(accepted), Reply::Status(status)) =
+        (body(&messages[0]), body(&messages[1]))
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(accepted.state, OperationState::Accepted);
+    assert_eq!(status.state, OperationState::Interrupted { phase: None });
 }
 
 /// D28: a `Put` that ends with its session takes its file with it, and a

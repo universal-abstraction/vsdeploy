@@ -10,6 +10,7 @@ mod child;
 use crate::store::{StoreError, StoreRoot, logs::OperationLog};
 use child::{Running, Stop};
 use std::{
+    net::{SocketAddr, TcpListener},
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -140,9 +141,10 @@ impl<'a> ProcessWork<'a> {
         Running::start(child, command.capture(), command.log_tail_bytes())
     }
 
-    /// Wait for the command, stopping it on cancel, time limit or too much
-    /// captured output; then kill what is left of its group.
-    fn supervise(&mut self, running: &mut Running, limit: Duration) -> Option<Stop> {
+    /// Wait for the command, stopping it on cancel (unless it runs despite
+    /// one), time limit or too much captured output; then kill what is left of
+    /// its group.
+    fn supervise(&mut self, running: &mut Running, command: &NativeCommand) -> Option<Stop> {
         let started = Instant::now();
         let mut polled = started;
         let mut stop = None;
@@ -151,9 +153,9 @@ impl<'a> ProcessWork<'a> {
             if stop.is_none() {
                 stop = if running.overflowed() {
                     Some(Stop::OutputTooLarge)
-                } else if started.elapsed() >= limit {
+                } else if started.elapsed() >= command.time_limit() {
                     Some(Stop::TimedOut)
-                } else if polled.elapsed() >= CANCEL_POLL && {
+                } else if !command.runs_despite_cancel() && polled.elapsed() >= CANCEL_POLL && {
                     polled = Instant::now();
                     self.cancel.requested()
                 } {
@@ -179,7 +181,7 @@ impl Work for ProcessWork<'_> {
         self.log.line(&format!("$ {}", shell_words(command)));
         let started = Instant::now();
         let mut running = self.spawn(command)?;
-        let stop = self.supervise(&mut running, command.time_limit());
+        let stop = self.supervise(&mut running, command);
         let truncated = running.dropped();
         let (code, output, log_tail, log_tail_cut) = running.finish(&mut self.log);
         let elapsed = started.elapsed();
@@ -231,6 +233,10 @@ impl Work for ProcessWork<'_> {
             }
             std::thread::sleep(left.min(CANCEL_POLL));
         }
+    }
+
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()> {
+        TcpListener::bind(address).map(drop)
     }
 }
 

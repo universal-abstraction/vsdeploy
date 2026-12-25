@@ -23,10 +23,7 @@ pub(super) fn collect<C: Command>(
     steps: &Steps<'_, '_, C>,
     ports: &mut Ports<'_>,
 ) -> Result<BTreeMap<Digest, OperationId>, StepError> {
-    let listed = ports
-        .artifacts
-        .list(ports.work)
-        .map_err(|error| StepError::backend(error, None))?;
+    let listed = ports.artifacts.list(ports.work)?;
     let (recorded, running) =
         steps.read(|db| Ok((images::all(db)?, operations::unfinished_ids(db)?)))?;
     let (unused, kept): (Vec<&StoredImage>, Vec<&StoredImage>) = listed
@@ -43,10 +40,7 @@ pub(super) fn collect<C: Command>(
     ports
         .work
         .note(&format!("removing {} images no Release uses", unused.len()));
-    ports
-        .artifacts
-        .remove(&unused, ports.work)
-        .map_err(|error| StepError::backend(error, steps.cancel_requested().ok().flatten()))?;
+    ports.artifacts.remove(&unused, ports.work)?;
     Ok(kept)
 }
 
@@ -91,8 +85,7 @@ pub(super) fn missing(
     }
     let present: BTreeSet<Digest> = ports
         .artifacts
-        .list(ports.work)
-        .map_err(|error| StepError::backend(error, None))?
+        .list(ports.work)?
         .iter()
         .map(|image| image.image)
         .collect();

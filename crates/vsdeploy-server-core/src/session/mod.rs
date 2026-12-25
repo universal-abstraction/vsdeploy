@@ -14,7 +14,7 @@
 mod connection;
 
 use crate::{
-    pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, WorkFor},
+    pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
         FoundStore, Store, StoreError, StoresDir, changes, content, content::IncomingWriter,
@@ -23,11 +23,14 @@ use crate::{
 };
 pub use connection::Connection;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
+    time::{Duration, Instant},
 };
-use vsdeploy_backend::Launcher;
-use vsdeploy_domain::{OperationId, ProjectId, Reference, StoreName, Version, payload::Content};
+use vsdeploy_backend::{Launcher, Quiescence};
+use vsdeploy_domain::{
+    InstallationId, OperationId, ProjectId, Reference, StoreName, Version, payload::Content,
+};
 use vsdeploy_protocol::{
     ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
     MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, Submission, decode,
@@ -48,6 +51,10 @@ pub enum SessionError {
     Store(#[from] StoreError),
 }
 
+/// How often a client that waits for an operation makes the session look
+/// whether its worker is gone.
+const RECOVER_EVERY: Duration = Duration::from_secs(10);
+
 /// What one session serves with.
 pub struct Session<'a> {
     pub store: &'a mut Store,
@@ -55,6 +62,7 @@ pub struct Session<'a> {
     /// This server's version, recorded with every accepted operation.
     pub version: Version,
     pub launcher: &'a dyn Launcher,
+    pub quiescence: &'a dyn Quiescence,
     pub work_for: WorkFor<'a>,
     /// Why this host cannot run operations (something its backend needs is
     /// missing), if it cannot: submissions are then refused with the remedy;
@@ -182,6 +190,8 @@ pub fn serve<W: Write>(
         connection,
         uploads: HashMap::new(),
         stored: HashSet::new(),
+        left: BTreeMap::new(),
+        looked: None,
     };
     // Uploads still open when the session ends go with their files.
     server.run()
@@ -194,6 +204,10 @@ struct Server<'a, W> {
     /// The content this session put: a submission may refer only to it, so
     /// acceptance never tells whether the Store had some content (D28).
     stored: HashSet<Content>,
+    /// The operations the last recovery could not end, and why.
+    left: BTreeMap<OperationId, String>,
+    /// When a waiting client last made the session recover.
+    looked: Option<Instant>,
 }
 
 impl<W: Write> Server<'_, W> {
@@ -213,21 +227,72 @@ impl<W: Write> Server<'_, W> {
         Ok(())
     }
 
-    /// Interrupt abandoned operations before serving; a failure keeps reads
-    /// available and refuses submissions with the reason. Then collect the
-    /// content nothing refers to (D28); a failed collection leaves files for
-    /// the next session and blocks nothing.
+    /// Recover before serving, then collect the content nothing refers to
+    /// (D28); a failed collection leaves files for the next session and blocks
+    /// nothing.
     fn recover(&mut self) {
-        if self.session.mutations.is_err() {
-            return;
+        self.interrupt_abandoned();
+        if self.session.mutations.is_ok() {
+            let _ = content::collect(self.session.store, std::time::SystemTime::now());
         }
+    }
+
+    /// Interrupt abandoned operations. One that cannot be ended keeps its own
+    /// Installation busy; if the Store does not even list them, reads stay
+    /// available and submissions are refused with the reason.
+    fn interrupt_abandoned(&mut self) {
         let session = &mut self.session;
-        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
-        if let Err(error) = pipeline.recover(session.launcher, &mut *session.work_for) {
-            session.mutations = Err(format!("recovery of abandoned operations failed: {error}"));
+        if session.mutations.is_err() {
             return;
         }
-        let _ = content::collect(session.store, std::time::SystemTime::now());
+        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
+        let recovered = pipeline.recover(&mut Recovery {
+            launcher: session.launcher,
+            quiescence: session.quiescence,
+            work_for: &mut *session.work_for,
+        });
+        match recovered {
+            Ok(recovered) => self.left = recovered.left,
+            Err(error) => {
+                session.mutations =
+                    Err(format!("recovery of abandoned operations failed: {error}"));
+            }
+        }
+    }
+
+    /// The state of an operation. A client that waits asks again and again: an
+    /// operation whose worker died gets its outcome then, not only when the
+    /// next session starts.
+    fn status(&mut self, id: OperationId) -> Result<OperationView, PipelineError> {
+        let view = self.operation_view(id)?;
+        let due = self.looked.is_none_or(|at| at.elapsed() >= RECOVER_EVERY);
+        if view.finished_at.is_some() || !due {
+            return Ok(view);
+        }
+        self.looked = Some(Instant::now());
+        self.interrupt_abandoned();
+        self.operation_view(id)
+    }
+
+    /// The refusal of a submission; one for an Installation that an operation
+    /// keeps busy says so when recovery could not end that operation.
+    fn refusal(&self, error: &PipelineError) -> Reply {
+        let mut reply = error.reply();
+        if let PipelineError::Store(StoreError::Busy(installation)) = error
+            && let Some((operation, reason)) = self.stuck(*installation)
+        {
+            reply.message = format!(
+                "Installation {installation} waits for operation {operation}, whose worker is gone and which could not be ended: {reason}"
+            );
+        }
+        Reply::NotAccepted(reply)
+    }
+
+    /// The operation of `installation` that the last recovery left, and why.
+    fn stuck(&self, installation: InstallationId) -> Option<(OperationId, &String)> {
+        let db = self.session.store.read().ok()?;
+        let operation = journal::unfinished_of(&db, installation).ok()??;
+        Some((operation, self.left.get(&operation)?))
     }
 
     fn request(&mut self, id: RequestId, body: ClientRequest) -> Result<(), SessionError> {
@@ -238,7 +303,7 @@ impl<W: Write> Server<'_, W> {
             },
             ClientRequest::Submit(submission) => self.submit(&submission),
             ClientRequest::Status { operation } => self
-                .operation_view(operation)
+                .status(operation)
                 .map_or_else(|error| failure(&error), Reply::Status),
             ClientRequest::Changes {
                 project,
@@ -449,7 +514,7 @@ impl<W: Write> Server<'_, W> {
         let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
         match pipeline.accept(submission) {
             Err(crate::pipeline::NotAccepted::Refused(refusal)) => {
-                return Reply::NotAccepted(refusal.error().reply());
+                return self.refusal(refusal.error());
             }
             Err(crate::pipeline::NotAccepted::Failed(error)) => return failure(&error),
             Ok(Accepted::Existing(_) | Accepted::Done(_)) => {}
@@ -493,10 +558,12 @@ fn launch(
     work_for: WorkFor<'_>,
     id: OperationId,
 ) -> Result<(), PipelineError> {
-    let mut work = work_for(id)?;
-    if let Err(error) = launcher.launch(id, work.as_mut()) {
-        let reason = format!("cannot start the worker: {error}");
-        pipeline.fail_unlaunched(id, &reason, work.as_mut())?;
+    let started = work_for(id).and_then(|mut work| {
+        let started = launcher.launch(id, work.as_mut());
+        started.map_err(PipelineError::Launcher)
+    });
+    if let Err(error) = started {
+        pipeline.fail_unlaunched(id, &format!("cannot start the worker: {error}"))?;
     }
     Ok(())
 }

@@ -147,9 +147,9 @@ Installation
   with. A service whose digest differs from the active Plan runs an outdated
   definition. `run_intent` tells "stopped on purpose" from "crashed".
 - `Deleting` blocks every operation except the removal itself (invariant 7).
-- `attention` is set when an operation is interrupted in a phase that is not safe
-  to repeat blindly, and by Promote itself from `StoppingApplication` on (see
-  Check); a later successful Promote, Start, Restart or Stop clears it.
+- `attention` is set by Promote before it stops anything (see Check). One that
+  does not succeed writes the phase it ended in and why with its outcome; a
+  later successful Promote, Start, Restart or Stop clears the attention.
 - "Busy" is not a field: it is a running operation of this Installation (one at a
   time, enforced by a unique index in the Store).
 
@@ -316,8 +316,8 @@ Check
   checked_at
 ```
 
-- Promote names the Plan only. The latest Check of that Plan decides, and it must
-  have passed: a failed re-check blocks Promote even after an earlier pass. The
+- Promote names the Plan only. The Check of that Plan recorded last decides,
+  whatever the host's clock said, and it must have passed: a failed re-check blocks Promote even after an earlier pass. The
   Plan must still be `prepared`, and `active` must still be `active_at_check`
   (otherwise "the running version changed since the check, check again").
 - Promote records its intent before each effect (accepted 2026-11-16). The
@@ -326,8 +326,10 @@ Check
   that enters `StartingApplication` makes the prepared selection `active`
   (nothing is `prepared` until the next Prepare), raises `baseline` (below) and
   sets `run_intent = Started`, before new code starts; a successful readiness
-  clears the attention and lowers `baseline` for an allowed downgrade. So a Promote that fails, is cancelled or is interrupted
-  after the old version began to stop leaves attention set, and the Store names
+  clears the attention and lowers `baseline` for an allowed downgrade. So a
+  Promote that fails, is cancelled or is interrupted
+  after the old version began to stop leaves attention set, with its phase and
+  reason, and the Store names
   the version that is installed: a later `start` runs the new code, never the
   old code on data the new code may have migrated, and going back is a Prepare
   of the earlier Revision and a forced Promote.
@@ -379,9 +381,7 @@ Operation
   the same ID with a different digest is refused.
 - `phase` is typed per command (for example `PromotePhase::StoppingApplication`;
   `NoPhase` for commands without phases of their own); every command ends with
-  the common `Recording` phase. Each phase declares whether an
-  interruption there sets Installation `attention`: in the first release only the
-  Promote phases do. A terminal state has no phase when the operation ended before
+  the common `Recording` phase. A terminal state has no phase when the operation ended before
   its first one.
 - `Unknown` is used when an I/O error happened after a commit started (invariant 9).
 
@@ -447,8 +447,8 @@ Server-side models reach the client only as read views decoded by the protocol.
    the Promote's result, so what an operation says it did never changes.
 2. **Downgrades** ([decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)). An Installation's `baseline` is the Release a Promote
    is compared with: a Release older than it is refused (`Downgrade`) unless
-   the Promote has `allow_downgrade`. A Promote raises the baseline to its
-   Release; one that allows a downgrade sets it to its Release once that is
+   the Promote has `allow_downgrade`. A Promote of a newer Release raises the
+   baseline to it when it switches; one that allows a downgrade sets it to its Release once that is
    ready (a failed readiness leaves it), so a deliberate downgrade that runs
    is the new line and the deploys that follow it are
    compared with it. Order is publication order (`ReleaseSequence`), not the

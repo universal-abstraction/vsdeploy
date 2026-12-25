@@ -58,8 +58,12 @@ http = 8080                    # 127.0.0.1:8080
 - The default address is `127.0.0.1`: put a reverse proxy in front for the
   outside world ([recipes](recipes.md#a-domain-with-tls)).
 - Prepare refuses a host port that another Installation of the Store already
-  uses (`127.0.0.1:8080 is already published by Installation …`). A port taken
-  by something else on the host fails when the service starts.
+  uses (`127.0.0.1:8080 is already published by Installation …`); `0.0.0.0`
+  takes the port of every IPv4 address, `[::]` of every address. A new port
+  that something else on the host uses is refused by Promote before the running
+  version stops.
+- Prepare and the question before a Promote show the published addresses, and
+  which of them are open to other hosts.
 - Ports below 1024 need a host setting (`net.ipv4.ip_unprivileged_port_start`)
   because Podman runs rootless; a reverse proxy on 80/443 is the usual way.
 

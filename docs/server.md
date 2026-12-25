@@ -126,14 +126,14 @@ authorization in `session`, operation lifecycle in `pipeline`, persistence in
 
 ## Backend port
 
-`Definitions`, `Artifacts`, `Launcher` and the capabilities
+`Definitions`, `Artifacts`, `Launcher`, `Quiescence` and the capabilities
 of B8 (plans, resources, lifecycle, observation, bounded logs) are implemented
 (`crates/vsdeploy-backend`, `crates/vsdeploy-backend-podman-quadlet`), with the
 core's `Work` in `vsdeploy-server-core`, including logs after a cursor
 ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)) and observation from structured sources ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)).
 
 **B1. Small traits per capability.** `vsdeploy-backend` defines one trait per
-capability (`Definitions`, `Artifacts`, `Launcher`; for deploys `Plans`,
+capability (`Definitions`, `Artifacts`, `Launcher`, `Quiescence`; for deploys `Plans`,
 `Resources`, `Lifecycle`, `Observation`, `Logs`, B8). The core receives each as `&dyn Trait`, so a use case sees
 only what it needs and a fake backend for tests implements only what a test uses.
 A backend instance serves one Store, given when the server creates it.
@@ -196,7 +196,9 @@ pub trait Work {
   is one the server owns; standard input is empty. A running command looks for a
   cancel request every second. Stopping sends `SIGTERM` to the group and
   `SIGKILL` 10 s later; when the command ends, whatever is left of its group is
-  killed, so nothing it started keeps changing state. Output pipes held open by a
+  killed. What a program had others start, outside its group, the backend ends
+  (`Quiescence`, B7). A command of that cleanup is marked `despite_cancel`: only
+  its time limit stops it. Output pipes held open by a
   process that left the group are not waited for longer than 5 s.
 - **B3. Images by content** ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)). `Definitions` checks each Containerfile at
   publish: literal `FROM IMAGE [AS STAGE]` with a fully qualified image (no
@@ -247,28 +249,38 @@ pub trait Work {
   native file it creates, changes or removes. Backend crates extend the shared
   `clippy.toml` with bans on `std::process::Command`, `std::thread::sleep`,
   sockets and `std::env`. `Work::wait(duration)` is a sleep that ends early
-  with `Cancelled` (B8, readiness); socket connections come only when a
+  with `Cancelled` (B8, readiness); `Work::try_listen(address)` tells whether a
+  host port is free ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)); socket connections come only when a
   backend needs them
   ([extensions](extensions.md#socket-protocols-for-backends)).
-- **B7. Launcher.** A capability that starts a detached `vsd-server worker` for an
-  accepted operation and tells whether it, or anything it started, still runs
+- **B7. Launcher and quiescence.** A capability that starts a detached `vsd-server worker` for an
+  accepted operation and tells whether it, or any process of it, still runs
   ([decision 5](decisions.md#d5-server-process-model); trait `Launcher` with `launch` and `running`). Cancel is cooperative, so a
   `stop` joins only when something must end a worker that no longer answers. The
   unit is `vsdeploy-STORE_ID-op-OPERATION.service`, started with `--collect`,
-  `KillMode=control-group` and `TimeoutStopSec=30s`; it counts as running unless
+  `Type=exec` (a worker that cannot be executed is a failed launch), `KillMode=control-group` and `TimeoutStopSec=30s`; it counts as running unless
   its `ActiveState` is `inactive` or `failed`. The
   Podman/Quadlet backend offers `user-manager`: `systemd-run --user --unit
   vsdeploy-STORE-op-OPERATION --collect` through `Work`; stopping the unit stops
-  every process of the worker, which is also its quiescence check ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
+  every process of the worker ([decision 6](decisions.md#d6-the-core-does-not-depend-on-systemd)).
+  Containers run outside that unit. `Quiescence::settle(operation)` ends and
+  removes those an operation left
+  ([decision 47](decisions.md#d47-an-operation-ends-with-its-native-work)): the
+  Podman/Quadlet backend runs the steps of a build with
+  `--cgroup-parent=vsdeploybuildOPERATION.slice` (the ID without dashes) and a check
+  with the label `io.vsdeploy.check=OPERATION`. It kills the slice, removes the
+  working containers whose `buildah.json` names it, and removes the containers with
+  the label. The core calls it after a failed or cancelled operation and before it
+  interrupts an abandoned one.
 
 - **B8. Plans, resources, lifecycle, observation, logs and the host.** Six capabilities; the replace strategy and every
   later one live in the core and use them as steps:
 
   | Trait | Methods | Used by |
   | --- | --- | --- |
-  | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan) | Prepare, Check |
+  | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan, for one operation; a check stopped at its time limit has ended when it returns) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
-  | `Lifecycle` | `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
+  | `Lifecycle` | `publishable(bindings)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
   | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
   | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |

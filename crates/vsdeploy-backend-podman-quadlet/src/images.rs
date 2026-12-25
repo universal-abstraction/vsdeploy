@@ -1,7 +1,7 @@
 //! Store images (D22): builds with pinned base images, registry images
 //! pulled by digest, the Store's image list and removal of its images. Every
 //! command runs through the core's `Work`.
-use crate::{containerfile, inspect};
+use crate::{containerfile, inspect, leftovers};
 use std::time::Duration;
 use std::{collections::BTreeMap, path::Path};
 use vsdeploy_backend::{
@@ -50,6 +50,10 @@ impl Podman {
             .args(["build", "--pull=never", "--force-rm=true"])
             .arg(format!("--label={STORE_LABEL}={}", self.store))
             .arg(format!("--label={OPERATION_LABEL}={operation}"))
+            .arg(format!(
+                "--cgroup-parent={}",
+                leftovers::build_slice(operation)
+            ))
             .arg(format!("--iidfile={iidfile}"))
             .arg(format!("--file={recipe}"))
     }
@@ -527,6 +531,9 @@ mod tests {
         fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
             Ok(())
         }
+        fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[allow(
@@ -855,6 +862,8 @@ mod tests {
         build(&podman(), &workspace.request(), &mut work).unwrap();
         let command = work.commands.iter().find(|c| c[1] == "build").unwrap();
         assert!(command.contains(&"--no-cache".to_owned()), "{command:?}");
+        let slice = leftovers::build_slice(workspace.request().operation);
+        assert!(command.contains(&format!("--cgroup-parent={slice}")));
         let remote = format!("FROM {BASE_IMAGE}\nADD https://example.org/app.tar.gz /app\n");
         let mut fetching = Workspace::new("pinned", &remote);
         assert_eq!(fetching.key(), None);

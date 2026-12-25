@@ -97,6 +97,20 @@ pub(crate) fn unfinished_ids(
     rows.map(|row| encoding::parse(RECORD, &row?)).collect()
 }
 
+/// The operation that keeps an Installation busy, if any.
+pub(crate) fn unfinished_of(
+    db: &Connection,
+    installation: vsdeploy_domain::InstallationId,
+) -> Result<Option<OperationId>, StoreError> {
+    db.prepare_cached(
+        "SELECT id FROM operations WHERE installation_id = ?1 AND finished_at IS NULL",
+    )?
+    .query_row([installation.to_string()], |row| row.get::<_, String>(0))
+    .optional()?
+    .map(|id| encoding::parse(RECORD, &id))
+    .transpose()
+}
+
 /// Which operations of a Project to read: one Installation's or all, before
 /// an operation or from the newest, at most `limit`.
 pub(crate) struct Page {
@@ -143,7 +157,9 @@ pub(crate) fn revisions_that_ran(
 }
 
 /// The Revisions that ran on an Installation, the one that ran last first,
-/// each once: the results of its successful Promotes, starts and restarts.
+/// each once: the results of its successful Promotes, starts and restarts. An
+/// Installation runs one operation at a time, so the order they were stored in
+/// is the order they ran in, also when the host's clock was set back.
 pub(crate) fn runs(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
@@ -151,7 +167,7 @@ pub(crate) fn runs(
     use vsdeploy_domain::operation::{OperationResult, OperationState};
     let mut statement = db.prepare_cached(
         "SELECT kind, state FROM operations WHERE installation_id = ?1 \
-         AND finished_at IS NOT NULL ORDER BY finished_at DESC, rowid DESC",
+         AND finished_at IS NOT NULL ORDER BY rowid DESC",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -194,6 +210,7 @@ pub(crate) fn finished_at(
 
 /// When the Installation last started or stopped: the end of its newest
 /// Promote, start, restart or stop that succeeded, and whether it started.
+/// Ordered as [`runs`].
 pub(crate) fn last_run_change(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
@@ -201,7 +218,7 @@ pub(crate) fn last_run_change(
     use vsdeploy_domain::operation::OperationState;
     let mut statement = db.prepare_cached(
         "SELECT kind, state, finished_at FROM operations WHERE installation_id = ?1 \
-         AND finished_at IS NOT NULL ORDER BY finished_at DESC, rowid DESC",
+         AND finished_at IS NOT NULL ORDER BY rowid DESC",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((

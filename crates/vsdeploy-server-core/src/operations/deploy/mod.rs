@@ -27,13 +27,6 @@ fn deploy<'a>(ports: &Ports<'a>) -> Result<Deploy<'a>, StepError> {
     })
 }
 
-fn backend(
-    error: vsdeploy_backend::BackendError,
-    cancel: Option<vsdeploy_domain::OperationId>,
-) -> StepError {
-    StepError::backend(error, cancel)
-}
-
 /// What a deploy step of an Installation reads before it acts.
 struct Context {
     installation: Installation,
