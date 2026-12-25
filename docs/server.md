@@ -184,9 +184,12 @@ pub trait Work {
   with a minimal environment (`HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` of the
   runtime account) plus the backend's variables, writes its output to the
   operation log, stops the group when the operation is cancelled or the time
-  limit passes, and bounds captured output to 1 MiB: a command fails with
-  `OutputTooLarge` beyond it, or, when it asks to keep the tail (bounded
-  logs), keeps the newest 1 MiB and reports that it dropped the rest. Every command has a time
+  limit passes, and bounds captured output to 1 MiB, or to the limit the command
+  sets: a command fails with `OutputTooLarge` beyond it, or, when it asks to keep
+  the tail or the head (bounded logs), keeps that much and reports that it dropped
+  the rest. An output that could not be read to its end fails with
+  `OutputIncomplete`: a part of an answer is never taken for the whole
+  ([decision 51](decisions.md#d51-an-answer-that-failed-is-not-an-empty-answer)). Every command has a time
   limit: 1 minute unless the backend sets another (Podman/Quadlet: the manifest's
   build timeout, else 1 hour, for pull and build). Calls are synchronous;
   cancellation never drops work mid-step. Tests of a backend use a fake `Work`
@@ -197,7 +200,10 @@ pub trait Work {
   cancel request every second. Stopping sends `SIGTERM` to the group and
   `SIGKILL` 10 s later; when the command ends, whatever is left of its group is
   killed, so nothing it started keeps changing state. Output pipes held open by a
-  process that left the group are not waited for longer than 5 s.
+  process that left the group are not waited for longer than 5 s. Lines wait for
+  the operation log in a bounded queue, so a command that prints faster than the
+  log is written slows down instead of filling the memory, and its time limit
+  and a cancel hold meanwhile.
 - **B3. Images by content** ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)). `Definitions` checks each Containerfile at
   publish: literal `FROM IMAGE [AS STAGE]` with a fully qualified image (no
   build arguments or platform), `COPY --from` naming an earlier stage, and,
@@ -269,9 +275,9 @@ pub trait Work {
   | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
   | `Lifecycle` | `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
-  | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
+  | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` per 100 containers of these Plans, asked only for the fields it reads, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
-  | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |
+  | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5.2 or later, the Quadlet generator, `network-online.target`, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |
 
   - The core passes a stored Plan back as its Installation, instance, services
     and `BackendPlan` bytes; the backend checks the bytes when it decodes them.
@@ -316,9 +322,14 @@ pub trait Work {
     `UserNS=keep-id`: the service's `user`, else the image's numeric `USER`; a
     service that mounts configs or volumes and whose image names its `USER`
     instead of a number is refused at Prepare ("set `user`").
+  - Unit values: every value of a generated unit goes through one type,
+    `UnitValue` of `native.rs`, which doubles `%` and `$` and quotes words, and
+    a value that would leave its line fails the render, so the container gets
+    the text of the manifest ([decision 50](decisions.md#d50-a-value-of-the-manifest-is-literal)).
   - Readiness: a service's `healthcheck` becomes
-    `HealthCmd=` and its timings with `Notify=healthy` (Podman 5.0 or later;
-    Prepare refuses an older Podman), so `systemctl --user start` returns once
+    `HealthCmd=` and its timings with `Notify=healthy` (Podman 5.2 or later, the
+    first whose Quadlet documents every key the units use; Prepare refuses an
+    older one), so `systemctl --user start` returns once
     the service is healthy, with `TimeoutStartSec` = `start_period` + `retries`
     × (`interval` + `timeout`) + 30 s; `HealthOnFailure=kill` with
     `Restart=on-failure` and `RestartSec=5s` restarts a hung service.
@@ -326,10 +337,16 @@ pub trait Work {
     so systemd waits for its health (or its start, without a health check) at
     every start, a reboot included. `ready` checks the services without a health
     check: after `Work::wait` of 10 s each is still active with `NRestarts`
-    unchanged. A cancel ends vsd's wait, not systemd's start job. The native
-    suites cover passing health checks; a failing one is not covered yet. If it shows that `Notify=healthy` does not end a
-    failed start, the backend polls `podman healthcheck run` through
-    `Work::wait` instead; the contract stays.
+    unchanged. A cancel ends vsd's wait, not systemd's start job. A health check
+    that keeps failing ends the start (checked with Podman 5.4.2 and systemd
+    257). `systemctl start` gets the sum of the services' start limits, because
+    `depends_on` starts them one after another, plus the 90 s Quadlet's units
+    wait for the network and a margin of 60 s.
+  - Why a start or readiness failed: the error names the services that are down
+    and ends with up to six lines, 780 characters in all, of what each said since it was
+    last stopped: the application, Podman's messages and the health check, each
+    line once, without stack frames. The service manager's lines are used only
+    when nobody else said anything ([decision 51](decisions.md#d51-an-answer-that-failed-is-not-an-empty-answer)).
   - Every call is safe to repeat.
   - Autostart after a host reboot: the user manager
     starts an instance again only if it passed readiness last and was not
@@ -348,12 +365,17 @@ pub trait Work {
   - A Check's outcome: a non-zero exit of a check command (126 and 127
     included), exceeding its time limit or being ended by a signal is a failed
     Check, recorded with the reason; exit 125, an error of Podman itself (for
-    example a missing image), fails the operation and records no Check; so does
-    a cancel.
+    example a missing image), fails the operation with Podman's message and
+    records no Check; so does a cancel. A check gets the service's `ShmSize`,
+    `Ulimit`, `RunInit` and `WorkingDir`, so it runs in the surroundings of the
+    service.
   - Observation takes each service's state from the user manager (`systemctl
     --user show`), which answers even while Podman's storage is locked by a
     build, and its running digest from the container's label with a short time
     limit; a digest Podman does not report in time is unknown.
+  - An object is absent only when a list that succeeded does not have it
+    (`podman image ls`, `volume ls`, `network ls`). `exists` and `inspect` fail
+    alike for a missing object and for a Podman that cannot answer.
   - Observation and logs run in the session through a `Work` without an
     operation log; log bytes never enter an operation log.
   - **Logs.** How logs are collected is each backend's own; the core and
@@ -371,7 +393,8 @@ pub trait Work {
     reads, parses or filters log lines.
 
     The Podman/Quadlet backend (`journal.rs`) reads the runtime account's
-    user journal with `journalctl --user --output=json` and journalctl's own
+    user journal with `journalctl --user --output=json`, asking only for the
+    fields it uses (up to 16 MiB of JSON for the 1 MiB of lines), and journalctl's own
     matches (journalctl(1): one field's values are alternatives, different
     fields all apply, `+` joins alternative groups), checked against real
     entries of Podman 5.4.2 and systemd 257 in its tests:
@@ -381,7 +404,8 @@ pub trait Work {
     | the program's stdout and stderr, written by conmon (Podman's journald log driver, `_TRANSPORT=journal`) | `CONTAINER_NAME` (the same across re-created containers), `PRIORITY` 6 stdout, 3 stderr | | ✓ | ✓ | ✓ |
     | systemd about a unit (it writes from `init.scope`) | `USER_UNIT`, `PRIORITY`, `MESSAGE_ID` | `PRIORITY` ≤ 5 | `PRIORITY` ≤ 5 | ✓ | ✓ |
     | health checks (a transient unit per container; every health event is `PRIORITY` 5) | `PODMAN_NAME`, `PODMAN_HEALTH_STATUS` | `unhealthy` | `unhealthy` | `unhealthy`, `starting` | ✓ |
-    | other Podman events and what Podman's commands print | `PODMAN_NAME`; `_SYSTEMD_USER_UNIT` with `_COMM=podman` | | | | ✓ |
+    | what Podman's commands print (a published port that is taken, a program the image does not have); the ID of a container it started or removed is left out except in `Raw` | `_SYSTEMD_USER_UNIT` with `_COMM=podman` and `_TRANSPORT=stdout` | ✓ | ✓ | ✓ | ✓ |
+    | other Podman events | `PODMAN_NAME` | | | | ✓ |
 
     `since`, `until` and the pattern are `--since`, `--until` (`-600s`,
     `@SECONDS.MMM`) and `--grep` (PCRE2, case-insensitive unless the pattern
@@ -396,6 +420,8 @@ pub trait Work {
     line it answered. It uses `journalctl --cursor` to check that entry and
     skips the repeated entry on continuation. It accepts a
     returned cursor only in journald's form (bounded length and characters).
+    When the entry is gone it reads from the oldest one left with `--lines=+N`,
+    which journalctl has since systemd 255.
   - The Podman/Quadlet backend installs an Installation's units under
     `~/.config/containers/systemd/vsdeploy-STORE_ID/INSTALLATION_ID/`, so
     ownership shows in the path as well as in the names (Quadlet reads

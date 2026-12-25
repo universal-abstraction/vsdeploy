@@ -126,9 +126,14 @@ Field by field, with what is different from Compose:
 | `cap_add` | every capability is dropped; you may add back only those in Podman's default set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`). |
 | `ports` | name → container port (TCP). Which host address and port each Installation uses is a [setting](configuration.md#published-ports); without one the port is reachable only inside the Installation. |
 | `depends_on` | other services of the Project. Every start, a reboot included, waits until each is healthy (or started, without a health check). A service whose dependency is replaced by a deploy restarts with it. No cycles. |
-| `healthcheck` | `test` (argv), `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
+| `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
 | `stop_grace_period` | time between SIGTERM and SIGKILL (default 10s, at most 5m). The program runs as PID 1 of its container, where SIGTERM has no default action: it must handle the signal, or every stop waits this long and kills it. The operation log names a service that was killed. |
 | `limits` | `memory` is required (`256m`, `1g`); `cpus` optional (may be fractional); `pids` default 512. |
+
+Nothing in the manifest is expanded: `$NAME` in a `command` reaches the program
+as these characters. A shell expands it from the container's environment:
+`command = ["sh", "-c", "exec server --port $PORT"]`. What differs between
+Installations goes into a config.
 
 Durations are written `30s`, `2m`, `1h` or `1m30s`. There is no `restart:` field: a service
 that fails (exits with an error, or its health check fails) is restarted after

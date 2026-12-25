@@ -75,6 +75,7 @@ What a line can be:
 | `api GET /health 200` | the application's stdout or stderr | always (`--stdout` or `--stderr` keeps one) |
 | `worker systemd: Main process exited, code=exited, status=1/FAILURE` | systemd, about a failure: a failed exit, a kill, out of memory, a timeout | always, so a crash is never filtered out; `--failures` shows only these and failing health checks |
 | `api podman: health unhealthy, failing streak 2` | a failing health check | always |
+| `api podman: Error: … address already in use` | Podman, about a container it could not start | always |
 | `api systemd: stopped`, `api podman: health starting` | a start, stop or restart, a health check starting | `-v` |
 | `api podman: … container died …`, `api systemd: Consumed …` | everything else Podman and systemd write about the service, healthy checks included | `-vv` |
 

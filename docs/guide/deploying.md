@@ -33,7 +33,7 @@ between Check and Promote.
 
 Takes a Revision (the newest unless `--revision`) and:
 
-- checks Podman is 5.0 or later;
+- checks Podman is 5.2 or later;
 - renders the native unit files for every service and a fingerprint (digest)
   of each, from its image, configuration content, environment, volumes and
   dependencies;
@@ -121,8 +121,10 @@ service worker is not ready (activating); see vsd logs
 
 The first means the service crashed or its health check never passed. The
 second means a service without a health check restarted in its first 10 s.
-Both end with the service's last log lines when the journal has them
-(`; last log lines: … | …`), which usually say why.
+Both end with the last lines that say why, when the journal has them
+(`; last log lines: … | …`): what the application printed since this start,
+what Podman said when it could not start the container (a port that is taken,
+a program the image does not have) and a failing health check.
 
 The new version stays active, because it may already have migrated data.
 Attention stays set, and `vsd installation show` names the phase it stopped

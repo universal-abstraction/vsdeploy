@@ -32,7 +32,9 @@ about each problem ([install](install.md#5-create-a-store)).
 | `version_mismatch` | client and server builds differ, in version or protocol (`vsd version` shows both): `vsd server upgrade box` and the printed install command |
 | `linger is not enabled for vsd; an administrator runs loginctl enable-linger vsd` | as it says |
 | `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
-| `Podman … found; Podman 5.0 or later is needed` | upgrade Podman on the server |
+| `Podman … found; Podman 5.2 or later is needed` | upgrade Podman on the server |
+| `network-online.target is inactive, …` | the services wait up to 90 s for it at every start; run the two commands the message names |
+| `podman version failed: …` | Podman is there and could not answer; the rest of the line is its own message |
 
 ## Writing the manifest
 
@@ -48,6 +50,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Use /** to select a directory subtree` | write `web/**`, not `web` |
 | `FILE cannot be published: RULE; exclude it in [sources] … or rename it` | a selected file matches a private-file rule ([projects](projects.md#what-gets-published-sources)), named in the message; exclude or rename it, or start example values with `CHANGEME` |
 | `services.X has ports but no healthcheck: …` (a warning) | add a health check, or Promote only learns that the service did not stop within 10 s |
+| `services.X.healthcheck.test: it is an argument list, …` | the test is written the Compose way; the message gives the line to write instead |
+| `services.X.volumes.V: … has a `$`, but variables in the manifest are not expanded` (or `configs`, `tmpfs`) | write the path itself; what differs between Installations goes into a config |
 | `expected a duration such as 30s, 2m, 1h or 1m30s` | every duration is a string of hours, minutes and seconds, largest first: `"90s"`, `"1m30s"`, `"1h"` |
 
 ## Publishing

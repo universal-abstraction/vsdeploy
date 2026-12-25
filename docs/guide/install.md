@@ -92,7 +92,7 @@ reading your profiles or asking a server.
 
 ## 2. The server
 
-Tested: Debian 13 with Podman 5.4 and systemd. Podman 5.0 or later is
+Tested: Debian 13 with Podman 5.4 and systemd. Podman 5.2 or later is
 required. All of this is done once, by someone with root.
 
 **A runtime account** owns everything vsd runs; it is never root. One
@@ -112,7 +112,7 @@ sudo usermod --add-subgids 200000-265535 vsd    # if /etc/subgid has no vsd line
 does not exist, `sudo mkdir -p /var/log/journal && sudo systemctl restart
 systemd-journald`.
 
-**Podman**: `podman --version` prints 5.0 or later (`sudo apt install podman`
+**Podman**: `podman --version` prints 5.2 or later (`sudo apt install podman`
 on Debian 13).
 
 ## 3. How you reach the server: a Remote profile
@@ -202,6 +202,8 @@ Doctor of box/main · vsd 0.8.0 · vsd-server 0.8.0
   ok       linger        enabled for vsd
   ok       user manager  runs for vsd
   ok       podman        Podman 5.4.2
+  ok       quadlet       /usr/libexec/podman/quadlet makes the services
+  ok       network       network-online.target is active
   ok       journal       /var/log/journal keeps the journal
   ok       store         Store main 4b1e3c1a-…, schema 12
   ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
