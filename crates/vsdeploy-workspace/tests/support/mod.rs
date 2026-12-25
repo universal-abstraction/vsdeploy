@@ -502,7 +502,11 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
     input: R,
     output: W,
 ) {
-    let mut store = Store::open(&StoresDir::of_home(home), &store_name()).unwrap();
+    let stores = StoresDir::of_home(home);
+    let opened = session::open(&stores, &store_name(), &version(), input, output).unwrap();
+    let Some((mut store, connection)) = opened else {
+        return;
+    };
     let launcher = Workers {
         home: home.to_path_buf(),
         started: started.clone(),
@@ -517,5 +521,5 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
         mutations: Ok(()),
         probe: None,
     };
-    session::serve(serving, input, output).unwrap();
+    session::serve(serving, connection).unwrap();
 }

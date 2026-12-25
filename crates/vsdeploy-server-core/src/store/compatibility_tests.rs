@@ -2,6 +2,10 @@
 //! of it loads, and every JSON column means the same after a read and a write.
 //! A field that was renamed or dropped fails here also when it is optional and
 //! would otherwise read as absent without a word.
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test compares the JSON text of 0.8.0 with what the typed model writes"
+)]
 use super::{testing::*, *};
 use serde::{Serialize, de::DeserializeOwned};
 use vsdeploy_domain::{
@@ -92,6 +96,34 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
             .all(|result| result.declared().len() == result.runs().len())
     );
     assert_eq!(count(&store.db, "check_runs"), 0);
+}
+
+/// Looking at a Store, and copying it before an upgrade, leaves it to the
+/// server that wrote it (D42).
+#[test]
+fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
+    let (home, stores) = store_of_080();
+    let found = FoundStore::open(&stores, &name()).unwrap();
+    assert_eq!(found.schema().unwrap(), 11);
+    let backup = home.path().join("backup.tar");
+    found.backup(&backup).unwrap();
+    let findings = crate::host::store_findings(&stores, &name());
+    let detail = findings[0].detail.as_str();
+    assert!(findings[0].ok, "{detail}");
+    assert!(
+        detail.ends_with("schema 11; the next session updates it to 12"),
+        "{detail}"
+    );
+    assert_eq!(found.schema().unwrap(), 11);
+    let mut archive = tar::Archive::new(std::fs::File::open(&backup).unwrap());
+    let manifest = archive.entries().unwrap().next().unwrap().unwrap();
+    let manifest: serde_json::Value = serde_json::from_reader(manifest).unwrap();
+    assert_eq!(manifest["schema"], 11);
+    let copy = StoreName::new("copy").unwrap();
+    let info = Store::restore(&stores, &copy, &backup).unwrap();
+    assert_eq!(info, found.info());
+    let copy = FoundStore::open(&stores, &copy).unwrap();
+    assert_eq!(copy.schema().unwrap(), 12);
 }
 
 #[test]

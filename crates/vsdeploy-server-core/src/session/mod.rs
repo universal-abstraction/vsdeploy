@@ -1,5 +1,7 @@
 //! One client session over the byte stream SSH gives the server
-//! (docs/contracts/protocol.md): the handshake, then requests answered in the
+//! (docs/contracts/protocol.md): the handshake ([`open`]), which opens the
+//! Store and migrates it only for a client it accepts (D42), then requests
+//! answered ([`serve`]) in the
 //! order they arrive. Content a command consumes is put and stored by its
 //! digest first (D28); a submission is then accepted through the pipeline and
 //! its worker started through the launcher. Operations never belong to the
@@ -15,16 +17,17 @@ use crate::{
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, WorkFor},
     queries,
     store::{
-        Store, StoreError, changes, content, content::IncomingWriter, operations as journal, scoped,
+        FoundStore, Store, StoreError, StoresDir, changes, content, content::IncomingWriter,
+        operations as journal, scoped,
     },
 };
-use connection::Connection;
+pub use connection::Connection;
 use std::{
     collections::{HashMap, HashSet},
     io::{Read, Write},
 };
 use vsdeploy_backend::Launcher;
-use vsdeploy_domain::{OperationId, ProjectId, Reference, Version, payload::Content};
+use vsdeploy_domain::{OperationId, ProjectId, Reference, StoreName, Version, payload::Content};
 use vsdeploy_protocol::{
     ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
     MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, Submission, decode,
@@ -74,15 +77,109 @@ enum Upload {
     },
 }
 
-/// Serve one session until the client closes its side.
-pub fn serve(
-    session: Session<'_>,
+/// Why the server does not go on after `Hello`.
+enum Refusal {
+    /// The client learns the reason; it is no failure of the server.
+    Client(String),
+    Store(StoreError),
+}
+impl From<StoreError> for Refusal {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl Refusal {
+    /// What the client is told. An error that may name files of the host
+    /// stays in this process's own report.
+    fn told(&self, name: &StoreName) -> String {
+        match self {
+            Self::Client(reason) => reason.clone(),
+            Self::Store(error) => {
+                if let StoreError::NotFound(_) | StoreError::Schema { .. } = error {
+                    error.to_string()
+                } else {
+                    format!("Store {name} cannot be opened; `vsd doctor` says why")
+                }
+            }
+        }
+    }
+}
+
+/// Answer the client's `Hello`: the Store `name`, opened for this session, or
+/// `None` if the client was refused. The Store is migrated only when the
+/// session goes on, so a refused client leaves it to the server that wrote it
+/// (D42).
+pub fn open<W: Write>(
+    stores: &StoresDir,
+    name: &StoreName,
+    version: &Version,
     input: impl Read + Send + 'static,
-    output: impl Write,
+    output: W,
+) -> Result<Option<(Store, Connection<W>)>, SessionError> {
+    let mut connection = Connection::new(input, output);
+    let Some(Frame::Message(body)) = connection.next_frame()? else {
+        return Err(SessionError::Protocol(
+            "the session must start with Hello".to_owned(),
+        ));
+    };
+    let hello: Hello = decode(&body)?;
+    let found = FoundStore::open(stores, name);
+    let store = found.as_ref().ok().map(|store| store.info().id);
+    let admitted = admit(&hello, version, found);
+    connection.send(&HelloReply {
+        protocol: PROTOCOL,
+        server_version: version.clone(),
+        store,
+        refused: admitted.as_ref().err().map(|refusal| refusal.told(name)),
+    })?;
+    match admitted {
+        Ok(store) => Ok(Some((store, connection))),
+        Err(Refusal::Client(_)) => Ok(None),
+        Err(Refusal::Store(error)) => Err(error.into()),
+    }
+}
+
+/// The Store ready to serve the client that sent `hello`. The protocol is
+/// compared first: the peers may not even agree on what a Store is.
+fn admit(
+    hello: &Hello,
+    version: &Version,
+    found: Result<FoundStore, StoreError>,
+) -> Result<Store, Refusal> {
+    let client = hello.protocol;
+    if client != PROTOCOL {
+        let remedy = if client < PROTOCOL {
+            // Clients up to 0.8.0 print `vsd server upgrade` under any such
+            // refusal, which would put their older server over this one.
+            format!(
+                "upgrade vsd on the client to {version}. Do not run `vsd server upgrade` with \
+                 the older vsd: its vsd-server may not open this server's Stores"
+            )
+        } else {
+            "install the client's version on the server".to_owned()
+        };
+        return Err(Refusal::Client(format!(
+            "this server speaks protocol {PROTOCOL}, the client {client}; {remedy}"
+        )));
+    }
+    let found = found?;
+    let store = found.info().id;
+    if let Some(expected) = hello.expected_store.filter(|expected| *expected != store) {
+        return Err(Refusal::Client(format!(
+            "this is Store {store}, not the expected {expected}"
+        )));
+    }
+    Ok(found.migrate()?)
+}
+
+/// Serve an opened session until the client closes its side.
+pub fn serve<W: Write>(
+    session: Session<'_>,
+    connection: Connection<W>,
 ) -> Result<(), SessionError> {
     let mut server = Server {
         session,
-        connection: Connection::new(input, output),
+        connection,
         uploads: HashMap::new(),
         stored: HashSet::new(),
     };
@@ -101,9 +198,6 @@ struct Server<'a, W> {
 
 impl<W: Write> Server<'_, W> {
     fn run(&mut self) -> Result<(), SessionError> {
-        if !self.handshake()? {
-            return Ok(());
-        }
         self.recover();
         while let Some(frame) = self.connection.next_frame()? {
             match frame {
@@ -117,36 +211,6 @@ impl<W: Write> Server<'_, W> {
             }
         }
         Ok(())
-    }
-
-    /// Answer `Hello`; `false` if the session is refused.
-    fn handshake(&mut self) -> Result<bool, SessionError> {
-        let Some(Frame::Message(body)) = self.connection.next_frame()? else {
-            return Err(SessionError::Protocol(
-                "the session must start with Hello".to_owned(),
-            ));
-        };
-        let hello: Hello = decode(&body)?;
-        let store = self.session.store.info().id;
-        let refused = if hello.protocol == PROTOCOL {
-            hello
-                .expected_store
-                .filter(|expected| *expected != store)
-                .map(|expected| format!("this is Store {store}, not the expected {expected}"))
-        } else {
-            Some(format!(
-                "this server speaks protocol {PROTOCOL}, the client {}; install the client's version on the server",
-                hello.protocol
-            ))
-        };
-        let accepted = refused.is_none();
-        self.connection.send(&HelloReply {
-            protocol: PROTOCOL,
-            server_version: self.session.version.clone(),
-            store: Some(store),
-            refused,
-        })?;
-        Ok(accepted)
     }
 
     /// Interrupt abandoned operations before serving; a failure keeps reads

@@ -139,7 +139,11 @@ schema = 2
         let stores = StoresDir::of_home(home);
         let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
         let thread = std::thread::spawn(move || {
-            let mut store = Store::open(&stores, &name()).unwrap();
+            let output = server.try_clone().unwrap();
+            let opened = session::open(&stores, &name(), &version(), server, output).unwrap();
+            let Some((mut store, connection)) = opened else {
+                return;
+            };
             let launcher = Launches::default();
             let mut work_for = |_| Ok::<Box<dyn Work>, PipelineError>(Box::new(Notes));
             let session = ServerSession {
@@ -151,8 +155,7 @@ schema = 2
                 mutations: Ok(()),
                 probe: None,
             };
-            let output = server.try_clone().unwrap();
-            session::serve(session, server, output).unwrap();
+            session::serve(session, connection).unwrap();
         });
         client.set_nonblocking(true).unwrap();
         let client = tokio::net::UnixStream::from_std(client).unwrap();
