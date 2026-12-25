@@ -70,6 +70,12 @@ pub enum LocalNote {
         release: ReleaseSequence,
         version: Version,
     },
+    /// The push went on from the copy's own files over a copy of an earlier
+    /// Revision that this machine made since: a rollback (D29, D36).
+    OverOwnCopy {
+        copy: InstallationOn,
+        number: RevisionNumber,
+    },
     /// The copy moved on since the operation was sent (pulled, pushed
     /// again, put on another Release): the outcome changed nothing in it.
     MovedOn {

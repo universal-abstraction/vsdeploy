@@ -133,13 +133,16 @@ runs on today's data. If the newer Release migrated the data in a way the old
 code cannot read, restore the data first or fix forward instead.
 
 **After a rollback** the local copy in `.vsd/` still holds the configuration
-you rolled back from. Pushing it is refused as stale, because the rollback's
-Revision is newer. Choose one:
+you rolled back from, and the command says so. Choose one:
 
 ```sh
-vsd config pull                  # continue from what runs now
-vsd config push --allow-stale    # fix forward: your files as the next Revision
+vsd config pull     # continue from what runs now
+vsd config push     # fix forward: your files as the next Revision
 ```
+
+A rollback somebody else made is a change you have not seen: your push is
+then refused as stale, as after any push of theirs
+([team workflow](configuration.md#working-in-a-team)).
 
 `vsd revision copy 4` makes the copy without deploying it, for example to
 look at its Plan with `vsd prepare` first.

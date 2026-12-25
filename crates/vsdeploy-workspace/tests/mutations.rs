@@ -244,6 +244,19 @@ mod tests {
         }
     }
 
+    /// The Revision number a copy stands on.
+    fn pushed_number(copy: &LocalCopy) -> RevisionNumber {
+        copy.state().unwrap().base.unwrap().number
+    }
+
+    async fn newest_revision(link: &mut Link) -> vsdeploy_domain::RevisionId {
+        let installation = bound(link).await.id;
+        let detail = vsdeploy_workspace::installations::show(link, installation)
+            .await
+            .unwrap();
+        detail.latest_revision.unwrap().id
+    }
+
     async fn bound(link: &mut Link) -> references::BoundInstallation {
         let name = "main".parse().unwrap();
         let [found] = link
@@ -347,6 +360,62 @@ mod tests {
         }
         let newest = bound(&mut link).await.newest_number;
         assert_eq!(newest, Some(RevisionNumber::FIRST));
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D29, D36: a rollback of one's own does not make the copy stale,
+    /// since nobody pushed; another machine's does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_goes_on_over_a_copy_this_machine_made() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let notes = std::sync::Arc::new(Notes::default());
+        link = link.observed(notes.clone());
+        let (_, copy) = machine.installed(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let first = pushed_number(&copy);
+        for theirs in [false, true] {
+            let mut made = Vec::new();
+            for _ in 0..2 {
+                let source = deploy::CopyOf {
+                    revision: newest_revision(&mut link).await,
+                    newest: bound(&mut link).await.newest_number.unwrap(),
+                };
+                let copied = deploy::revision_copy(&mut link, installation.id, source, true)
+                    .await
+                    .unwrap();
+                made.push(copied.operation.operation);
+            }
+            if theirs {
+                let ticket = machine
+                    .tickets()
+                    .directory()
+                    .join(format!("{}.json", made[0]));
+                std::fs::remove_file(ticket).unwrap();
+            }
+            notes.taken();
+            let installation = bound(&mut link).await;
+            let answer = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap();
+            assert_eq!(operations::succeeded(&answer.operation.operation), !theirs);
+            let told = notes.taken();
+            assert_eq!(
+                told.iter()
+                    .any(|note| matches!(note, LocalNote::OverOwnCopy { .. })),
+                !theirs,
+                "{told:?}"
+            );
+        }
+        assert_eq!(pushed_number(&copy).get(), first.get() + 3);
         assert!(link.close(()).await.unclean.is_none());
         thread.join().unwrap();
     }

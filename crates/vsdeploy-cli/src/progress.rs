@@ -70,6 +70,11 @@ fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
             crate::render::operations::release_name(*release, version),
             crate::render::advice::scope(copy)
         ),
+        LocalNote::OverOwnCopy { copy, number } => format!(
+            "The push has the files of the configuration copy of {}, not those of Revision \
+             {number}, which your rollback or `vsd revision copy` made",
+            copy.name
+        ),
         LocalNote::MovedOn { copy, kind } => format!(
             "vsd: the configuration copy of {copy} moved on since `{}` {operation} was sent; \
              its outcome changed nothing in the copy",

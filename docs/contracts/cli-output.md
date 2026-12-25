@@ -77,7 +77,9 @@ everywhere, `--version` on `vsd` itself.
   ticket of operation ID could not be updated: …`. A publish that no
   configuration copy follows while the working copy has some says so and
   gives the push for them (`No configuration copy follows the new Release:
-  … vsd config push -t box/main -i web --release 6`). None of them changes the
+  … vsd config push -t box/main -i web --release 6`). A rollback and a
+  `revision copy` say that the local copy keeps its own files, and a push
+  over a Revision this machine copied says that too. None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit

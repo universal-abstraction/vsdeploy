@@ -646,6 +646,11 @@ pushing chooses `--allow-stale` (D34).
   configuration, and the client's compare-and-set token, not a reference: a
   stale copy fails the push with the rule's message naming both numbers, and
   the operation stays in history as before (a live-state check, D27b).
+- A copy of an earlier Revision that this machine made (a rollback, D36) is
+  not somebody's push: the client looks at the Revisions since the copy's
+  base, and when all of them are copies whose tickets it holds, it names the
+  newest one and says so. The server's guard is the same. A Revision made
+  elsewhere, or one removed since, still refuses the push.
 - The push after an edit (`config edit --push`) is also refused when a pull
   or another choice of a person changed the copy while the editor was open:
   the base would then be the pulled one and the saved text the older one.
@@ -1111,9 +1116,9 @@ D9.
   removed.
 - **`vsd rollback [REVISION]`** is the chain copy, Prepare, Check, Promote
   (D11), by default to the Revision that ran before the active one.
-  Revisions only grow and the newest is what runs; a local copy based on the
-  abandoned Revision is refused by D29 until it is pulled or pushed with
-  `--allow-stale`. `vsd revision copy` is the first step alone.
+  Revisions only grow and the newest is what runs. The local copy keeps the
+  files of the abandoned Revision, and the command says so: a pull continues
+  from what runs, a push fixes forward (D29). `vsd revision copy` is the first step alone.
 - **The downgrade guard follows a deliberate downgrade.** A Promote refuses
   a Release older than the Installation's baseline unless it says so
   (`--allow-downgrade`; `rollback` says so by its name and asks as D31

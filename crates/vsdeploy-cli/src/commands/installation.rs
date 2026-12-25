@@ -14,7 +14,7 @@ use crate::{
     scope::{Chosen, Origin, Scope},
 };
 use clap::Subcommand;
-use vsdeploy_domain::{InstallationName, resource::ResourceState};
+use vsdeploy_domain::{InstallationName, LogicalName};
 use vsdeploy_protocol::{InstallationSelector, PageLimit};
 use vsdeploy_workspace::{WorkspaceError, installations, references::BoundInstallation};
 
@@ -162,13 +162,8 @@ async fn confirm_removal(
     if action.yes {
         return Ok(());
     }
-    let detail = installations::show(&mut stage.link, installation.id).await?;
-    let volumes: Vec<String> = detail
-        .resources
-        .iter()
-        .filter(|(_, resource)| !matches!(resource.state, ResourceState::Reserved))
-        .map(|(name, _)| name.to_string())
-        .collect();
+    let volumes = installations::lost_with(&mut stage.link, installation.id).await?;
+    let volumes: Vec<&str> = volumes.iter().map(LogicalName::as_str).collect();
     if volumes.is_empty() {
         return Ok(stage.asking(action).ask().await?);
     }

@@ -354,7 +354,23 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
+    keeps_files_hint(&stage, &installation);
     stage.finish(view).await
+}
+
+/// A copied Revision is the newest now, and the local configuration copy
+/// still has the files from before: say what continues from which.
+pub(crate) fn keeps_files_hint(stage: &Stage<'_>, installation: &BoundInstallation) {
+    let copy = stage.copy(installation);
+    if copy.is_ok_and(|copy| matches!(copy.load(), Ok(Some(_)))) {
+        let on = render::advice::scope(&stage.on(installation));
+        eprintln!(
+            "The local configuration copy of {} was not changed: `vsd config pull {on}` takes \
+             the files of the new Revision, `vsd config push {on}` sends the copy's own as the \
+             next one",
+            installation.name
+        );
+    }
 }
 
 /// The Installation and the Revision a copy repeats, with its label; the

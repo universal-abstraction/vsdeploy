@@ -1,5 +1,8 @@
 //! `vsd revision`: the Revisions of one Installation.
-use super::{PruneArgs, PruneQuestion, at, deploy::revision_to_copy};
+use super::{
+    PruneArgs, PruneQuestion, at,
+    deploy::{keeps_files_hint, revision_to_copy},
+};
 use crate::{
     confirm::Weight,
     error::Result,
@@ -11,7 +14,7 @@ use crate::{
 use clap::Subcommand;
 use vsdeploy_domain::{RevisionId, RevisionRef};
 use vsdeploy_protocol::{PageLimit, selector::RevisionLookup};
-use vsdeploy_workspace::{deploy, history, pruning};
+use vsdeploy_workspace::{deploy, history, operations, pruning};
 
 #[derive(Subcommand)]
 pub(crate) enum RevisionCommand {
@@ -161,6 +164,9 @@ async fn copy(
     stage.begin(&action, context).await?;
     let link = &mut stage.link;
     let answer = deploy::revision_copy(link, installation.id, source.0, wait).await?;
+    if operations::succeeded(&answer.operation) {
+        keeps_files_hint(&stage, &installation);
+    }
     stage.sent(answer, wait).await
 }
 

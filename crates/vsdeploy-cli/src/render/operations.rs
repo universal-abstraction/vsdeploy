@@ -12,7 +12,11 @@ use vsdeploy_protocol::{
     CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
     RevisionEntry,
 };
-use vsdeploy_workspace::{operations::outcome_text, target::Target};
+use vsdeploy_workspace::{
+    operations::outcome_text,
+    releases::{self, ArtifactOrigin},
+    target::Target,
+};
 
 pub(crate) use vsdeploy_workspace::operations::command_name;
 
@@ -322,12 +326,10 @@ fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {
     let summary = &release.summary;
     let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (name, artifact) in &release.artifacts {
-        let how = if artifact.made_by != summary.created_by {
-            "reused"
-        } else if artifact.pulled.is_some() {
-            "pulled"
-        } else {
-            "built"
+        let how = match releases::origin_of(summary, artifact) {
+            ArtifactOrigin::Reused => "reused",
+            ArtifactOrigin::Pulled => "pulled",
+            ArtifactOrigin::Built => "built",
         };
         groups.entry(how).or_default().push(name.to_string());
     }
