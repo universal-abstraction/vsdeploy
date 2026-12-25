@@ -204,7 +204,17 @@ mod tests {
         let second = Staging::open(tmp.clone()).unwrap();
         assert!(left.exists(), "another command uses the directory");
         drop((first, second));
-        let next = Staging::open(tmp.clone()).unwrap();
+        // A child another test is starting shares the lock until it execs, so
+        // one open may find the directory in use; a later one sweeps it.
+        let mut next = Staging::open(tmp.clone()).unwrap();
+        for _ in 0..100 {
+            if !left.exists() {
+                break;
+            }
+            drop(next);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            next = Staging::open(tmp.clone()).unwrap();
+        }
         assert!(!left.exists());
         let upload = next.file(b"x").unwrap();
         assert_eq!(files(&tmp), 1);

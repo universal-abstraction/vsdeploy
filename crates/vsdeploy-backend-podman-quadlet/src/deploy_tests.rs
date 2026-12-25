@@ -908,7 +908,7 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
             all(line, "inactive")
         } else if line.starts_with("journalctl") {
             assert!(
-                line.contains("--lines=200") && line.contains("-web") && !line.contains("-db"),
+                line.contains("--lines=200") && line.contains("-0-web") && !line.contains("-0-db"),
                 "{line}"
             );
             ok(&journal)
