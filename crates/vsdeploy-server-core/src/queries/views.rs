@@ -4,12 +4,12 @@
 use super::resolve::load as load_installation;
 use crate::{
     pipeline::{Missing, PipelineError},
-    store::{images, operations, releases, revisions},
+    store::{images, networks, operations, plans, releases, revisions},
 };
 use rusqlite::Connection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, ReleaseId, RevisionId,
+    ConfigName, NetworkName, ReleaseId, RevisionId, attachment,
     check::Check,
     installation::{Installation, Selection},
     manifest::{Artifact, ArtifactSource},
@@ -20,8 +20,8 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
-    NetworkSummary, PlanView, ReleaseDetail, ReleaseSummary, ReleaseUse, ReleaseUseKind,
-    RevisionEntry, RevisionSummary,
+    NetworkDetail, NetworkMember, NetworkSummary, PlanView, ReleaseDetail, ReleaseSummary,
+    ReleaseUse, ReleaseUseKind, RevisionEntry, RevisionSummary,
 };
 
 pub(super) fn release_summary(
@@ -71,7 +71,7 @@ pub(super) fn release_detail(
     release: &Release,
 ) -> Result<ReleaseDetail, PipelineError> {
     let sections = release.definition().sections();
-    let mut artifacts = std::collections::BTreeMap::new();
+    let mut artifacts = BTreeMap::new();
     for (name, identity) in release.artifacts() {
         let pulled = match sections.artifacts().get(name).map(Artifact::source) {
             Some(ArtifactSource::Image(reference)) => Some(reference.clone()),
@@ -159,6 +159,16 @@ pub(super) fn network_summary(
     })
 }
 
+pub(super) fn network_detail(
+    db: &Connection,
+    network: &Network,
+) -> Result<NetworkDetail, PipelineError> {
+    Ok(NetworkDetail {
+        summary: network_summary(db, network)?,
+        members: networks::members(db, network.id())?,
+    })
+}
+
 /// A Release, or `NotFound`.
 pub(super) fn release(db: &Connection, id: ReleaseId) -> Result<Release, PipelineError> {
     releases::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Release(id)))
@@ -199,6 +209,7 @@ pub(super) fn revision_entry(
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
         has_run: ran.contains(&id),
+        unattached: revision.settings().unattached(release.definition()),
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })
@@ -214,7 +225,7 @@ fn changes(db: &Connection, revision: &Revision) -> Result<Option<ConfigChanges>
         return Ok(None);
     };
     let (old, new) = (before.config(), revision.config());
-    let names = |filter: &dyn Fn(&ConfigName) -> bool, from: &std::collections::BTreeMap<_, _>| {
+    let names = |filter: &dyn Fn(&ConfigName) -> bool, from: &BTreeMap<_, _>| {
         from.keys().filter(|name| filter(name)).cloned().collect()
     };
     Ok(Some(ConfigChanges {
@@ -241,6 +252,14 @@ pub(super) fn plan_view(
         Missing::Revision(plan.revision_id()),
     ))?;
     let release = release(db, revision.release_id())?;
+    let mut neighbours: BTreeMap<NetworkName, Vec<NetworkMember>> = BTreeMap::new();
+    for joined in plan.networks() {
+        if !neighbours.contains_key(&joined.name) {
+            let mut members = networks::members(db, joined.network)?;
+            members.retain(|member| member.installation != plan.installation_id());
+            neighbours.insert(joined.name.clone(), members);
+        }
+    }
     Ok(PlanView {
         plan: plan.id(),
         revision: revision.id(),
@@ -251,10 +270,30 @@ pub(super) fn plan_view(
         prepared_against: plan.prepared_against(),
         effects: plan.effects().clone(),
         published: plan.published().to_vec(),
+        networks: plan.networks().to_vec(),
+        network_changes: network_changes(db, plan)?,
+        neighbours,
+        unattached: revision.settings().unattached(release.definition()),
         restart: plan.strategy().restart().clone(),
         created,
         created_at: plan.created_at(),
     })
+}
+
+/// What a Plan changes about the networks its services join. The Plan it was
+/// prepared against goes with its Revision; nothing is claimed without it.
+fn network_changes(
+    db: &Connection,
+    plan: &Plan,
+) -> Result<Vec<attachment::NetworkChange>, PipelineError> {
+    let before = match plan.prepared_against() {
+        Some(id) => match plans::get(db, id)? {
+            Some(before) => before.networks().to_vec(),
+            None => return Ok(Vec::new()),
+        },
+        None => Vec::new(),
+    };
+    Ok(attachment::changes(&before, plan.networks()))
 }
 
 pub(super) fn check_view(check: &Check) -> CheckView {

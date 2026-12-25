@@ -231,6 +231,9 @@ const REVISIONS: &[Column<RevisionEntry>] = &[
             .collect();
         joined(&ports)
     }),
+    wide("NETWORKS", |row, _| {
+        joined(&super::details::attached(&row.revision.settings))
+    }),
     wide("BASE", |row, style| {
         row.revision
             .derived_from

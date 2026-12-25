@@ -1,6 +1,6 @@
 //! Each form consumes the same typed answer; `text` abbreviates and names
 //! Revisions by number, `wide` adds whole IDs.
-use super::{Render, Style, fixed_id, operations};
+use super::{Render, Style, details, fixed_id, operations};
 use std::collections::BTreeMap;
 use vsdeploy_domain::{
     ConfigName, InstallationId, InstallationName, LogicalName, OperationId, PlanId, ProjectId,
@@ -12,7 +12,10 @@ use vsdeploy_domain::{
     plan::PublishedPort,
     settings::InstallationSettings,
 };
-use vsdeploy_protocol::{OperationDetail, OperationView, PlanView, RevisionEntry, RevisionSummary};
+use vsdeploy_protocol::{
+    NetworkDetail, NetworkMember, OperationDetail, OperationView, PlanView, RevisionEntry,
+    RevisionSummary,
+};
 use vsdeploy_workspace::{link::Answer, operations::OperationAnswer};
 
 fn succeeded(kind: OperationKind, result: OperationResult) -> OperationView {
@@ -42,6 +45,10 @@ fn plan_view(effects: Effects) -> PlanView {
         prepared_against: None,
         effects,
         published: Vec::new(),
+        networks: Vec::new(),
+        network_changes: Vec::new(),
+        neighbours: std::collections::BTreeMap::new(),
+        unattached: Vec::new(),
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         created_at: Timestamp::from_unix_millis(0),
@@ -73,7 +80,7 @@ fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry
                 ConfigName::new("db-password").unwrap(),
             ],
             bindings: BTreeMap::new(),
-            settings: InstallationSettings::new(BTreeMap::new()),
+            settings: InstallationSettings::default(),
             derived_from: None,
             copied_from: None,
             created_at: Timestamp::from_unix_millis(0),
@@ -85,6 +92,7 @@ fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry
         prepared: false,
         latest: true,
         has_run: false,
+        unattached: Vec::new(),
         changes: None,
     }
 }
@@ -334,6 +342,7 @@ fn healthy_service() -> vsdeploy_protocol::ServiceView {
             ..Default::default()
         },
         ports: Vec::new(),
+        networks: Vec::new(),
     }
 }
 
@@ -389,6 +398,129 @@ fn an_installation_shows_what_runs_and_its_services() {
     assert!(
         lines.contains(&"api      running  healthy  0         -        -"),
         "{text}"
+    );
+}
+
+/// An Installation without networks has no column for them.
+#[test]
+fn a_service_shows_the_networks_it_joins() {
+    let mut api = healthy_service();
+    let runtime = |api: &vsdeploy_protocol::ServiceView| vsdeploy_protocol::RuntimeView::Observed {
+        autostart: true,
+        isolated: Some(true),
+        services: [(LogicalName::new("api").unwrap(), api.clone())].into(),
+    };
+    let shown = |api: &_| details::runtime_text(&runtime(api), &Style::new(false)).unwrap();
+    assert!(!shown(&api).contains("NETWORKS"));
+    api.networks = vec![attachment("edge", &["shop"]), attachment("mon", &[])];
+    let text = shown(&api);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    assert_eq!(
+        lines[..2],
+        [
+            "SERVICE  STATE    HEALTH   RESTARTS  STARTED  PORTS  NETWORKS",
+            "api      running  healthy  0         -        -      edge as shop, mon",
+        ]
+    );
+}
+
+fn aliases(names: &[&str]) -> std::collections::BTreeSet<LogicalName> {
+    let names = names.iter().map(|name| LogicalName::new(*name).unwrap());
+    names.collect()
+}
+
+fn attachment(network: &str, names: &[&str]) -> vsdeploy_domain::attachment::Attachment {
+    vsdeploy_domain::attachment::Attachment {
+        service: LogicalName::new("api").unwrap(),
+        network: fixed_id::<vsdeploy_domain::NetworkId>(30),
+        name: network.parse().unwrap(),
+        aliases: aliases(names),
+    }
+}
+
+fn network_member(project: &str, service: &str, names: &[&str], prepared: bool) -> NetworkMember {
+    NetworkMember {
+        project: project.parse().unwrap(),
+        installation: fixed_id::<InstallationId>(31),
+        installation_name: "main".parse().unwrap(),
+        service: LogicalName::new(service).unwrap(),
+        aliases: aliases(names),
+        prepared,
+    }
+}
+
+/// What a person agrees to before the Promote, also after a rollback to a
+/// Revision from before the network.
+#[test]
+fn a_plan_says_who_joins_and_leaves_a_network() {
+    use vsdeploy_domain::attachment::{NetworkChange, NetworkChangeKind};
+    let change = |service: &str, kind| NetworkChange {
+        service: LogicalName::new(service).unwrap(),
+        network: "edge".parse().unwrap(),
+        kind,
+    };
+    let mut plan = plan_view(Effects::new());
+    plan.network_changes = vec![
+        change(
+            "api",
+            NetworkChangeKind::Leaves {
+                aliases: aliases(&["api"]),
+            },
+        ),
+        change(
+            "web",
+            NetworkChangeKind::Joins {
+                aliases: aliases(&["shop"]),
+            },
+        ),
+        change(
+            "cart",
+            NetworkChangeKind::Renamed {
+                from: aliases(&["cart"]),
+                to: aliases(&[]),
+            },
+        ),
+    ];
+    let member = network_member("tunnel", "cloudflared", &[], false);
+    plan.neighbours = [("edge".parse().unwrap(), vec![member])].into();
+    plan.unattached = vec![LogicalName::new("worker").unwrap()];
+    let planned = operations::planned(&plan);
+    let lines: Vec<&str> = planned.split("; ").skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "api leaves edge (api)",
+            "web joins edge as shop (with cloudflared of tunnel/main)",
+            "cart on edge is without a name instead of cart",
+            "worker expects a network and joins none: see [networks] in `vsd config edit \
+             --settings`",
+        ]
+    );
+}
+
+#[test]
+fn a_network_shows_its_members() {
+    let network = NetworkDetail {
+        summary: vsdeploy_protocol::NetworkSummary {
+            id: fixed_id::<vsdeploy_domain::NetworkId>(30),
+            name: "edge".parse().unwrap(),
+            lifecycle: vsdeploy_domain::installation::Lifecycle::Active,
+            created_at: None,
+        },
+        members: vec![
+            network_member("shop", "web", &["cart", "shop"], true),
+            network_member("tunnel", "cloudflared", &[], false),
+        ],
+    };
+    let (text, _) = both(&network);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    assert_eq!(
+        lines[4..],
+        [
+            "SERVICE      PROJECT  INSTALLATION     NAMES",
+            "web          shop     main (prepared)  cart, shop",
+            "cloudflared  tunnel   main             -",
+        ]
     );
 }
 
@@ -580,6 +712,7 @@ fn the_observed_state_is_told_from_what_was_wanted() {
             ..Default::default()
         },
         ports: Vec::new(),
+        networks: Vec::new(),
     };
     let observed = |services: Vec<(&str, ServiceView)>| {
         super::lists::observed(&RuntimeView::Observed {

@@ -3,7 +3,7 @@
 //! and the `podman network create` before a start: its unit stays active when
 //! the network itself is gone, and would not make it again.
 use crate::{
-    native::{INSTALLATION_LABEL, Native, STORE_LABEL},
+    native::{INSTALLATION_LABEL, NETWORK_LABEL, Native, STORE_LABEL},
     render::UnitText,
     runtime::{owned, running_services, stop_units, succeed},
 };
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use vsdeploy_backend::{BackendError, NativeCommand, Work};
-use vsdeploy_domain::{InstallationId, plan::Plan};
+use vsdeploy_domain::{InstallationId, LogicalName, NetworkId, attachment::Attachment, plan::Plan};
 
 /// The extension of a network's unit file.
 pub(crate) const EXTENSION: &str = ".network";
@@ -27,9 +27,14 @@ const UNIT_STOP: Duration = Duration::from_secs(30);
 
 /// One network as vsd makes it.
 pub(crate) struct Network {
-    /// Its unit file's name without the extension.
+    /// Its unit file's name without the extension. Every Installation has its
+    /// own file for a network of the Store: systemd stops what requires a
+    /// unit with it, and that is never another Installation.
     stem: String,
     name: String,
+    /// It has no way out of the host. A service has that on its private
+    /// network; with two, Podman would pick either as its default route.
+    internal: bool,
     labels: [(&'static str, String); 2],
 }
 
@@ -51,6 +56,8 @@ struct Listed {
     labels: Option<BTreeMap<String, String>>,
     #[serde(default)]
     options: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    internal: bool,
 }
 impl Listed {
     fn isolated(&self) -> bool {
@@ -59,6 +66,21 @@ impl Listed {
             .as_ref()
             .and_then(|options| options.get(option))
             .is_some_and(|found| found == value)
+    }
+
+    /// Refuse one of a name of vsd's that vsd did not make.
+    fn ours(&self, labels: &[(&str, String)]) -> Result<(), BackendError> {
+        if self
+            .labels
+            .as_ref()
+            .is_some_and(|found| owned(found, labels))
+        {
+            return Ok(());
+        }
+        Err(BackendError::refused(format!(
+            "network {} exists without vsd's labels; it is neither used nor removed",
+            self.name
+        )))
     }
 }
 
@@ -69,9 +91,23 @@ impl Network {
         Self {
             stem: name.clone(),
             name,
+            internal: false,
             labels: [
                 (STORE_LABEL, native.store.to_string()),
                 (INSTALLATION_LABEL, installation.to_string()),
+            ],
+        }
+    }
+
+    /// A network of the Store, as a member Installation has it.
+    fn of_store(native: &Native, installation: InstallationId, network: NetworkId) -> Self {
+        Self {
+            stem: format!("{}-net-{network}", native.installation(installation)),
+            name: native.network(network),
+            internal: true,
+            labels: [
+                (STORE_LABEL, native.store.to_string()),
+                (NETWORK_LABEL, network.to_string()),
             ],
         }
     }
@@ -90,6 +126,9 @@ impl Network {
         let (option, value) = ISOLATE;
         unit.push("Network", "NetworkName", &self.name);
         unit.push("Network", "Options", format!("{option}={value}"));
+        if self.internal {
+            unit.push("Network", "Internal", "true");
+        }
         for (label, value) in &self.labels {
             unit.push("Network", "Label", format!("{label}={value}"));
         }
@@ -99,15 +138,16 @@ impl Network {
     /// What the unit of [`Network::file`] runs.
     fn create(&self, native: &Native) -> NativeCommand {
         let (option, value) = ISOLATE;
+        let command = native
+            .podman()
+            .args(["network", "create", "--ignore"])
+            .arg(format!("--opt={option}={value}"))
+            .args(self.internal.then_some("--internal"));
         self.labels
             .iter()
-            .fold(
-                native
-                    .podman()
-                    .args(["network", "create", "--ignore"])
-                    .arg(format!("--opt={option}={value}")),
-                |command, (label, value)| command.arg(format!("--label={label}={value}")),
-            )
+            .fold(command, |command, (label, value)| {
+                command.arg(format!("--label={label}={value}"))
+            })
             .arg(&self.name)
     }
 
@@ -117,13 +157,12 @@ impl Network {
         let Some(found) = listed.get(&self.name) else {
             return Ok(Found::Missing);
         };
-        let ours = found
-            .labels
-            .as_ref()
-            .is_some_and(|labels| owned(labels, &self.labels));
-        if !ours {
+        found.ours(&self.labels)?;
+        if self.internal && !(found.internal && found.isolated()) {
             return Err(BackendError::refused(format!(
-                "network {} exists without vsd's labels; it is neither used nor removed",
+                "network {} was not made by vsd: it is not internal with isolate=strict. Stop \
+                 the Installations that join it and remove it with `podman network rm`; their \
+                 next start makes it again",
                 self.name
             )));
         }
@@ -146,12 +185,51 @@ fn unit(stem: &str) -> String {
 
 /// The networks of a Plan's containers.
 pub(crate) fn of_plan(native: &Native, plan: &Plan) -> Vec<Network> {
-    vec![Network::of_installation(native, plan.installation_id())]
+    joined(native, plan.installation_id(), plan.networks())
 }
 
-/// Those of a Plan that is being rendered.
-pub(crate) fn of_input(native: &Native, installation: InstallationId) -> Vec<Network> {
-    vec![Network::of_installation(native, installation)]
+/// The private network of an Installation and those of the Store its
+/// services join, each once.
+pub(crate) fn joined(
+    native: &Native,
+    installation: InstallationId,
+    attachments: &[Attachment],
+) -> Vec<Network> {
+    let shared: BTreeSet<NetworkId> = attachments.iter().map(|joined| joined.network).collect();
+    std::iter::once(Network::of_installation(native, installation))
+        .chain(
+            shared
+                .into_iter()
+                .map(|network| Network::of_store(native, installation, network)),
+        )
+        .collect()
+}
+
+/// The `Network=` values of an attached service: its private network under
+/// its own name, then each network of the Store under its aliases there.
+/// `NetworkAlias=` would give every name to every network.
+pub(crate) fn values(
+    native: &Native,
+    installation: InstallationId,
+    service: &LogicalName,
+    attachments: &[&Attachment],
+) -> Vec<String> {
+    let private = Network::of_installation(native, installation);
+    let value = |network: &Network, aliases: &BTreeSet<LogicalName>| {
+        let aliases: Vec<String> = aliases.iter().map(|name| format!("alias={name}")).collect();
+        let file = network.file();
+        if aliases.is_empty() {
+            file
+        } else {
+            format!("{file}:{}", aliases.join(","))
+        }
+    };
+    std::iter::once(value(&private, &BTreeSet::from([service.clone()])))
+        .chain(attachments.iter().map(|joined| {
+            let shared = Network::of_store(native, installation, joined.network);
+            value(&shared, &joined.aliases)
+        }))
+        .collect()
 }
 
 /// Refuse a Plan one of whose networks is not vsd's; a missing one is made
@@ -191,7 +269,7 @@ pub(crate) fn ensure(
             }
             Found::Open => {
                 stop_units(native, &[network.unit()], UNIT_STOP, work)?;
-                remove_native(native, network, work)?;
+                remove_native(native, &network.name, work)?;
             }
         }
         succeed(work, &network.create(native), "podman network create")?;
@@ -209,16 +287,44 @@ pub(crate) fn remove(
     let network = Network::of_installation(native, installation);
     match network.found(&of_store(native, work)?)? {
         Found::Missing => Ok(()),
-        Found::Current | Found::Open => remove_native(native, &network, work),
+        Found::Current | Found::Open => remove_native(native, &network.name, work),
     }
 }
 
-fn remove_native(
+/// Remove a network of the Store; already absent counts as done.
+pub(crate) fn remove_shared(
     native: &Native,
-    network: &Network,
+    network: NetworkId,
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
-    let command = native.podman().args(["network", "rm", &network.name]);
+    let name = native.network(network);
+    let labels = [
+        (STORE_LABEL, native.store.to_string()),
+        (NETWORK_LABEL, network.to_string()),
+    ];
+    let listed = of_store(native, work)?;
+    let Some(found) = listed.get(&name) else {
+        return Ok(());
+    };
+    found.ours(&labels)?;
+    remove_native(native, &name, work)
+}
+
+/// Stop the units of networks whose files go, so that systemd forgets them.
+pub(crate) fn stop_dropped<'a>(
+    native: &Native,
+    files: impl Iterator<Item = &'a String>,
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
+    let units: Vec<String> = files.filter_map(|file| unit_of(file)).collect();
+    if units.is_empty() {
+        return Ok(());
+    }
+    stop_units(native, &units, UNIT_STOP, work)
+}
+
+fn remove_native(native: &Native, name: &str, work: &mut dyn Work) -> Result<(), BackendError> {
+    let command = native.podman().args(["network", "rm", name]);
     succeed(work, &command, "podman network rm").map(drop)
 }
 

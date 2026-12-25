@@ -6,7 +6,7 @@ use vsdeploy_domain::{
     installation::Lifecycle,
     network::{Network, NetworkRecord},
 };
-use vsdeploy_protocol::ChangedObject;
+use vsdeploy_protocol::{ChangedObject, NetworkMember};
 
 const RECORD: &str = "network";
 const COLUMNS: &str = "id, name, lifecycle, created_by, updated_by";
@@ -88,6 +88,55 @@ pub(crate) fn page(
         Stored::read,
     )?;
     rows.map(|row| row?.restore()).collect()
+}
+
+/// The services whose active or prepared Plan joins the network, by Project,
+/// Installation and service. A prepared Plan that changes nothing about one
+/// adds no second entry.
+pub(crate) fn members(
+    db: &Connection,
+    network: NetworkId,
+) -> Result<Vec<NetworkMember>, StoreError> {
+    let mut statement = db.prepare_cached(
+        "SELECT p.name, i.name, pn.service, i.id, pn.aliases, pn.plan_id IS NOT i.active_plan \
+         FROM plan_networks pn \
+         JOIN installations i ON pn.plan_id IN (i.active_plan, i.prepared_plan) \
+         JOIN projects p ON p.id = i.project_id \
+         WHERE pn.network_id = ?1 ORDER BY 1, 2, 3, 6",
+    )?;
+    let rows = statement.query_map([network.to_string()], |row| {
+        Ok((
+            [
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+            ],
+            row.get::<_, String>(4)?,
+            row.get::<_, bool>(5)?,
+        ))
+    })?;
+    let mut members: Vec<NetworkMember> = Vec::new();
+    for row in rows {
+        let ([project, name, service, id], aliases, prepared) = row?;
+        let member = NetworkMember {
+            project: encoding::parse(RECORD, &project)?,
+            installation: encoding::parse(RECORD, &id)?,
+            installation_name: encoding::parse(RECORD, &name)?,
+            service: encoding::parse(RECORD, &service)?,
+            aliases: encoding::from_json(RECORD, &aliases)?,
+            prepared,
+        };
+        let repeated = members.last().is_some_and(|last| {
+            last.installation == member.installation
+                && last.service == member.service
+                && last.aliases == member.aliases
+        });
+        if !repeated {
+            members.push(member);
+        }
+    }
+    Ok(members)
 }
 
 fn register(tx: &mut Tx<'_>, network: &Network) {

@@ -4,8 +4,9 @@
 use crate::{BackendError, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, OperationId, PlanId,
+    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId,
     ResourceId,
+    attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun},
     logs::{LogCursor, LogFilter},
     manifest::ProjectDefinition,
@@ -38,6 +39,9 @@ pub struct PlanInput<'a> {
     /// The Installation's resources the Revision binds.
     pub volumes: &'a BTreeMap<LogicalName, ResourceId>,
     pub published: &'a [PublishedPort],
+    /// The networks of the Store its services join, besides the private
+    /// network of the Installation, which every service is in.
+    pub networks: &'a [Attachment],
     /// A private, empty directory for checking the rendered files; the core
     /// removes it afterwards.
     pub scratch: &'a std::path::Path,
@@ -174,10 +178,14 @@ pub trait Lifecycle {
         work: &mut dyn Work,
     ) -> Result<(), BackendError>;
     /// Stop and remove everything the Installation runs: the services of
-    /// every instance, labelled containers, the network and the
-    /// configuration files. Volumes stay (`Resources::remove`).
+    /// every instance, labelled containers, its private network and the
+    /// configuration files. Volumes stay (`Resources::remove`), and so do the
+    /// networks of the Store it joined.
     fn remove(&self, installation: InstallationId, work: &mut dyn Work)
     -> Result<(), BackendError>;
+    /// Remove a network of the Store no Plan has any more; refuse one that is
+    /// not this Store's. Already absent counts as done (invariant 7).
+    fn remove_network(&self, network: NetworkId, work: &mut dyn Work) -> Result<(), BackendError>;
     /// Remove the Installation's configuration files whose keyed names are
     /// not in `keep` (the files of the Revisions it still has); a later check
     /// or start writes a missing file again.

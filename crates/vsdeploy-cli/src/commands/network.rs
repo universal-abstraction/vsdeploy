@@ -108,11 +108,16 @@ pub(crate) async fn run(command: NetworkCommand, ui: &Ui) -> Result<()> {
             let scope = Scope::target(&on).unattended(agreed.yes);
             let mut stage = Stage::on_store(ui, scope).await?;
             let network = networks::show(&mut stage.link, name).await?;
-            let action = action("network remove", Weight::Removes, &network.name, agreed);
+            let action = action(
+                "network remove",
+                Weight::Removes,
+                &network.summary.name,
+                agreed,
+            );
             let context = stage.context(None);
             stage.begin(&action, context).await?;
             let wait = !waiting.no_wait;
-            let answer = networks::remove(&mut stage.link, network.id, wait).await?;
+            let answer = networks::remove(&mut stage.link, network.summary.id, wait).await?;
             stage.sent(answer, wait).await
         }
     }

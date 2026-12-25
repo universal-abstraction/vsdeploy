@@ -55,6 +55,7 @@ fn plan_with(
         id: PlanId::generate(),
         strategy,
         services: services.into(),
+        networks: BTreeMap::new(),
         backend: BackendPlan::new("{}".into()).unwrap(),
         created_at: at(10),
         created_by: op(),
@@ -270,6 +271,7 @@ fn plans_list_exactly_the_release_services_with_their_policies() {
             ServicePlan::new(&declared[&name("app")], parts(b"a")),
         )]
         .into(),
+        networks: BTreeMap::new(),
         backend: BackendPlan::new("{}".into()).unwrap(),
         created_at: at(1),
         created_by: op(),
@@ -786,6 +788,7 @@ fn a_plan_records_what_happens_to_each_service_and_why() {
         id: PlanId::generate(),
         strategy: keep(),
         services: same.services().clone(),
+        networks: BTreeMap::new(),
         backend: BackendPlan::new("{}".into()).unwrap(),
         created_at: at(10),
         created_by: op(),

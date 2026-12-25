@@ -78,7 +78,7 @@ pub(crate) fn dispatch(
             network::create(command, Steps::new(pipeline, id))
         }
         OperationRequest::NetworkRemove(command) => {
-            network::remove(command, Steps::new(pipeline, id))
+            network::remove(command, Steps::new(pipeline, id), ports)
         }
     }
 }

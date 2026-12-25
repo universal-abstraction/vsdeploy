@@ -94,6 +94,7 @@ fn a_complete_manifest_becomes_a_typed_definition() {
     let service = &definition.sections().services()[&app];
     assert_eq!(service.artifact(), &app);
     assert!(service.read_only() && service.cap_add().is_empty());
+    assert!(!service.expects_network());
     assert_eq!(service.limits().memory().as_str(), "256m");
     assert_eq!(service.limits().pids(), 512);
     assert_eq!(service.stop_grace_period(), Duration::from_secs(10));

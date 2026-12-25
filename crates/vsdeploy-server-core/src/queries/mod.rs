@@ -18,7 +18,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ConfigDownload, ExamplesDownload, InstallationDetail, InstallationList, InstallationPage,
-    InstallationSelector, InstallationShow, NetworkList, NetworkPage, NetworkShow, NetworkSummary,
+    InstallationSelector, InstallationShow, NetworkDetail, NetworkList, NetworkPage, NetworkShow,
     QueryRequest, QueryResult, ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage,
     ReleaseShow, ResourceView, RevisionConfigGet,
 };
@@ -391,6 +391,12 @@ fn view_of(
                         .filter(|port| &port.service == name)
                         .cloned()
                         .collect(),
+                    networks: plan
+                        .networks()
+                        .iter()
+                        .filter(|joined| &joined.service == name)
+                        .cloned()
+                        .collect(),
                 };
                 (name.clone(), view)
             })
@@ -545,10 +551,10 @@ fn network_list(db: &Connection, query: &NetworkList) -> Result<NetworkPage, Pip
     Ok(NetworkPage { networks, next })
 }
 
-fn network_show(db: &Connection, query: &NetworkShow) -> Result<NetworkSummary, PipelineError> {
+fn network_show(db: &Connection, query: &NetworkShow) -> Result<NetworkDetail, PipelineError> {
     let network = networks::by_name(db, &query.name)?
         .ok_or_else(|| PipelineError::NotFound(Missing::NetworkName(query.name.clone())))?;
-    views::network_summary(db, &network)
+    views::network_detail(db, &network)
 }
 
 fn operation_list(

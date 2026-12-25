@@ -3,10 +3,11 @@
 //! names keep Stores and Installations of one account apart.
 use std::{fmt::Write as _, path::PathBuf};
 use vsdeploy_backend::{NativeCommand, RuntimeAccount};
-use vsdeploy_domain::{InstallationId, InstanceIndex, LogicalName, ResourceId, StoreId};
+use vsdeploy_domain::{InstallationId, InstanceIndex, LogicalName, NetworkId, ResourceId, StoreId};
 
 pub(crate) const STORE_LABEL: &str = "io.vsdeploy.store";
 pub(crate) const INSTALLATION_LABEL: &str = "io.vsdeploy.installation";
+pub(crate) const NETWORK_LABEL: &str = "io.vsdeploy.network";
 pub(crate) const RESOURCE_LABEL: &str = "io.vsdeploy.resource";
 pub(crate) const SERVICE_LABEL: &str = "io.vsdeploy.service";
 pub(crate) const DIGEST_LABEL: &str = "io.vsdeploy.digest";
@@ -48,6 +49,10 @@ impl Native {
     /// no instance component (D14).
     pub(crate) fn installation(&self, installation: InstallationId) -> String {
         format!("vsdeploy-{}-{installation}", self.store)
+    }
+    /// `vsdeploy-STORE-net-NETWORK`: a network of the Store.
+    pub(crate) fn network(&self, network: NetworkId) -> String {
+        format!("vsdeploy-{}-net-{network}", self.store)
     }
     /// `vsdeploy-STORE-INSTALLATION-INSTANCE`: containers, units and the target.
     pub(crate) fn instance(&self, installation: InstallationId, instance: InstanceIndex) -> String {

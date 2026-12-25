@@ -2,6 +2,7 @@
 //! `config push` (`RevisionCreate`) and `revision copy` (`RevisionCopy`).
 //! Rules are the domain's; the handlers load, call them and store the result
 //! in one transaction per step.
+use super::network;
 use crate::{
     pipeline::{Ports, StepError, Steps},
     store::{
@@ -237,6 +238,7 @@ pub(super) fn push(
             .map_err(StepError::from)
         }))
     })??;
+    steps.read(|db| network::named(db, &pending.settings))??;
     payloads::store_configs(steps.root(), steps.operation(), id, &set)?;
     let names: Vec<&str> = set.files().keys().map(ConfigName::as_str).collect();
     ports.work.note(&format!(
@@ -251,6 +253,7 @@ pub(super) fn push(
             &mut installation,
             ResourceId::generate,
         )?;
+        network::named(tx, created.settings())??;
         store(tx, project, &installation, &created)?;
         Ok(revision)
     })
@@ -289,6 +292,8 @@ pub(super) fn copy(
             &mut installation,
             ResourceId::generate,
         )?;
+        // The source may be older than the removal of its network.
+        network::named(tx, created.settings())??;
         store(tx, project, &installation, &created)?;
         Ok(revision)
     })

@@ -12,7 +12,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "b2c9b4b7042e3d2da88eebdd21078f1166a91f4482646f58d42b68787876b3b2";
+const MESSAGES_SCHEMA: &str = "a5877aeda808bcf3bb4f94573e0bc49983a5fc4192ec5173c69a70acba3c01a7";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -104,7 +104,8 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::effect::Action,
         vsdeploy_domain::effect::Cause,
         vsdeploy_domain::effect::Difference,
-        vsdeploy_domain::check::CheckRunOutcome
+        vsdeploy_domain::check::CheckRunOutcome,
+        vsdeploy_domain::attachment::NetworkChangeKind
     );
     trace!(
         tracer,
@@ -235,6 +236,15 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
                 [(
                     vsdeploy_domain::LogicalName::new("http").unwrap(),
                     "0.0.0.0:8080".parse().unwrap(),
+                )]
+                .into(),
+            )]
+            .into(),
+            [(
+                vsdeploy_domain::LogicalName::new("web").unwrap(),
+                [(
+                    NetworkName::new("edge").unwrap(),
+                    [vsdeploy_domain::LogicalName::new("shop").unwrap()].into(),
                 )]
                 .into(),
             )]
@@ -576,6 +586,7 @@ fn a_service_of_unknown_state_makes_nothing_running_unknown_not_stopped() {
         current: None,
         facts: vsdeploy_domain::status::ServiceFacts::default(),
         ports: Vec::new(),
+        networks: Vec::new(),
     };
     let view = |states: &[RunState]| RuntimeView::Observed {
         autostart: false,

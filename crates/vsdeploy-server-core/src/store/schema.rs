@@ -229,6 +229,14 @@ CREATE TABLE networks (
   updated_by TEXT NOT NULL REFERENCES operations(id)
 ) STRICT;
 CREATE UNIQUE INDEX networks_name ON networks(name) WHERE state <> 'Removed';
+CREATE TABLE plan_networks (
+  plan_id TEXT NOT NULL REFERENCES plans(id),
+  service TEXT NOT NULL,
+  network_id TEXT NOT NULL REFERENCES networks(id),
+  aliases TEXT NOT NULL,
+  PRIMARY KEY (plan_id, service, network_id)
+) STRICT;
+CREATE INDEX plan_networks_network ON plan_networks(network_id);
 ";
 
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.

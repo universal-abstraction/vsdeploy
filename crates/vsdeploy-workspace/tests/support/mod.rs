@@ -381,6 +381,13 @@ impl Lifecycle for FakeDeploy {
     fn remove(&self, _: InstallationId, _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())
     }
+    fn remove_network(
+        &self,
+        _: vsdeploy_domain::NetworkId,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn retain_configs(
         &self,
         _: InstallationId,

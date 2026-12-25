@@ -433,6 +433,8 @@ fn install(
             "{unit} runs and its definition would change; stop it first"
         )));
     }
+    let dropped = changes.iter().filter(|(_, text)| text.is_none());
+    networks::stop_dropped(native, dropped.map(|(file, _)| file), work)?;
     for (name, text) in &changes {
         let path = directory.join(name);
         match text {

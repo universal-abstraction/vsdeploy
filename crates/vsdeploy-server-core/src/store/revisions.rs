@@ -205,7 +205,8 @@ pub(crate) fn page(
 }
 
 /// Delete a Revision that is neither active nor prepared (the caller's rule)
-/// with its configuration digests and bindings, its Plans with their ports,
+/// with its configuration digests and bindings, its Plans with their ports and
+/// networks,
 /// the Checks of those Plans and the Checks that name one of them as what ran
 /// when they were made (only history: such a Check can no longer let a Plan
 /// be promoted, because something else runs now).
@@ -224,6 +225,10 @@ pub(crate) fn delete(
     )?;
     tx.execute(
         "DELETE FROM plan_ports WHERE plan_id IN (SELECT id FROM plans WHERE revision_id = ?1)",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM plan_networks WHERE plan_id IN (SELECT id FROM plans WHERE revision_id = ?1)",
         [&id],
     )?;
     tx.execute("DELETE FROM plans WHERE revision_id = ?1", [&id])?;

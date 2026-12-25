@@ -18,6 +18,7 @@ use std::{
 use vsdeploy_backend::{BackendError, PlanInput, Rendered, Work};
 use vsdeploy_domain::{
     Argv, ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, MountPath,
+    attachment::Attachment,
     manifest::Service,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort, ServicePlan},
 };
@@ -179,7 +180,7 @@ pub(crate) fn render(
     for check in sections.checks() {
         plan.checks.push(context.check(check)?);
     }
-    let networks = networks::of_input(native, input.installation);
+    let networks = networks::joined(native, input.installation, input.networks);
     check_with_generator(native, input.scratch, &plan, &networks, work)?;
     let text = serde_json::to_string(&plan)
         .map_err(|error| BackendError::refused(format!("cannot encode the plan: {error}")))?;
@@ -411,8 +412,21 @@ impl Context<'_> {
         unit.push("Container", "ContainerName", container);
         unit.push("Container", "Image", values.image());
         unit.push("Container", "Pull", "never");
-        unit.push("Container", "Network", format!("{network}.network"));
-        unit.push("Container", "NetworkAlias", name);
+        let shared: Vec<&Attachment> = self
+            .input
+            .networks
+            .iter()
+            .filter(|joined| &joined.service == name)
+            .collect();
+        if shared.is_empty() {
+            // Byte for byte what 0.8.0 renders: an update restarts nothing.
+            unit.push("Container", "Network", format!("{network}.network"));
+            unit.push("Container", "NetworkAlias", name);
+        } else {
+            for value in networks::values(self.native, self.installation, name, &shared) {
+                unit.push("Container", "Network", value);
+            }
+        }
         for (label, value) in [
             (STORE_LABEL, self.native.store.to_string()),
             (INSTALLATION_LABEL, self.installation.to_string()),

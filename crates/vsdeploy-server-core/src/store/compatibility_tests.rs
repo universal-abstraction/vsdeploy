@@ -32,11 +32,22 @@ fn count(db: &Connection, table: &str) -> i64 {
     column(db, &format!("SELECT count(*) FROM {table}"))[0]
 }
 
-/// `value` read as a `T` and written again is `value`.
+/// `value` read as a `T` and written again is `value`, besides the networks
+/// of the settings, which 0.8.0 did not have and which are empty.
 fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::Value) {
     let read: T = serde_json::from_value(value.clone())
         .unwrap_or_else(|error| panic!("{column} of 0.8.0 is not readable: {error}: {value}"));
-    let written = serde_json::to_value(&read).unwrap();
+    let mut written = serde_json::to_value(&read).unwrap();
+    for settings in ["", "/RevisionCreate/settings"] {
+        let object = written
+            .pointer_mut(settings)
+            .and_then(|v| v.as_object_mut());
+        if let Some(object) = object
+            && object.contains_key("ports")
+        {
+            assert_eq!(object.remove("networks"), Some(serde_json::json!({})));
+        }
+    }
     assert_eq!(&written, value, "{column} of 0.8.0 changed its meaning");
 }
 

@@ -10,6 +10,7 @@ use std::{
 use vsdeploy_backend::{Completed, NativeCommand, RunError};
 use vsdeploy_domain::{
     ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
+    attachment::Attachment,
     check::{CheckResult, CheckRunOutcome},
     manifest::ProjectManifest,
     plan::{BackendPlan, DigestParts, PublishedPort, ServicePlan, Strategy},
@@ -167,6 +168,7 @@ struct Fixture {
     configs: BTreeMap<ConfigName, Digest>,
     volumes: BTreeMap<LogicalName, ResourceId>,
     published: Vec<PublishedPort>,
+    networks: Vec<Attachment>,
     installation: InstallationId,
     scratch: tempfile::TempDir,
     home: tempfile::TempDir,
@@ -210,6 +212,7 @@ impl Fixture {
                 container_port: 8000,
                 binding: "127.0.0.1:8080".parse::<HostBinding>().unwrap(),
             }],
+            networks: Vec::new(),
             installation: InstallationId::generate(),
             scratch: tempfile::tempdir().unwrap(),
             home,
@@ -224,6 +227,7 @@ impl Fixture {
             configs: &self.configs,
             volumes: &self.volumes,
             published: &self.published,
+            networks: &self.networks,
             scratch: self.scratch.path(),
         }
     }
@@ -259,6 +263,7 @@ impl Fixture {
                 .collect(),
             services,
             published: self.published.clone(),
+            networks: self.networks.clone(),
             backend: rendered.backend,
             created_at: Timestamp::from_unix_millis(1),
             created_by: OperationId::generate(),
@@ -559,6 +564,143 @@ fn a_foreign_network_is_refused() {
     );
     let mut fresh = Script::new(|_: &str| ok("[]"));
     fixture.runtime.networks_usable(&plan, &mut fresh).unwrap();
+}
+
+fn attached(service: &str, network: NetworkId, aliases: &[&str]) -> Attachment {
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    Attachment {
+        service: name(service),
+        network,
+        name: "edge".parse().unwrap(),
+        aliases: aliases.iter().map(|alias| name(alias)).collect(),
+    }
+}
+
+/// Every name goes to its own network: `NetworkAlias=` would answer to the
+/// name of the service on the networks of the Store too. A service that
+/// joins none renders as before, whatever its neighbour does.
+#[test]
+fn an_attached_service_has_its_names_per_network() {
+    let mut fixture = Fixture::new();
+    let units = |fixture: &Fixture| {
+        let text = fixture.render().backend;
+        let plan: crate::render::NativePlan = serde_json::from_str(text.as_str()).unwrap();
+        let named = |service: &str| {
+            let (_, text) = plan
+                .units
+                .iter()
+                .find(|(file, _)| file.ends_with(&format!("-{service}.container")))
+                .unwrap();
+            text.clone()
+        };
+        (named("web"), named("db"))
+    };
+    let (alone, db) = units(&fixture);
+    let (edge, mon) = (NetworkId::generate(), NetworkId::generate());
+    fixture.networks = vec![
+        attached("web", edge, &["cart", "shop"]),
+        attached("web", mon, &[]),
+    ];
+    let (web, same) = units(&fixture);
+    assert_eq!(db, same);
+    let private = fixture.runtime.native.installation(fixture.installation);
+    let networks = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("Network"));
+        lines.map(|line| line.replace(&private, "NAME")).collect()
+    };
+    assert_eq!(
+        networks(&alone),
+        ["Network=NAME.network", "NetworkAlias=web"]
+    );
+    assert_eq!(
+        networks(&web),
+        [
+            "Network=NAME.network:alias=web".to_owned(),
+            format!("Network=NAME-net-{edge}.network:alias=cart,alias=shop"),
+            format!("Network=NAME-net-{mon}.network"),
+        ]
+    );
+}
+
+/// Each member brings its own file of the one network, so that no unit of an
+/// Installation stops the services of another; one that leaves takes its
+/// file away and leaves the network.
+#[test]
+fn a_network_of_the_store_is_made_by_its_members_and_outlives_them() {
+    let mut fixture = Fixture::new();
+    let edge = NetworkId::generate();
+    fixture.networks = vec![attached("web", edge, &["shop"])];
+    let joined = fixture.plan(fixture.render());
+    let private = network_ls(&fixture, true);
+    let (made, _) = network_commands(&fixture, &joined, &private, "inactive");
+    let store = fixture.runtime.native.store;
+    let shared = format!("vsdeploy-{store}-net-{edge}");
+    assert_eq!(
+        made,
+        [format!(
+            "podman network create --ignore --opt=isolate=strict --internal \
+             --label=io.vsdeploy.store={store} --label=io.vsdeploy.network={edge} {shared}"
+        )]
+    );
+    let native = &fixture.runtime.native;
+    let stem = format!("{}-net-{edge}", native.installation(fixture.installation));
+    let file = native
+        .unit_dir(fixture.installation)
+        .join(format!("{stem}.network"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    for line in [
+        format!("NetworkName={shared}"),
+        "Internal=true".to_owned(),
+        "Options=isolate=strict".to_owned(),
+    ] {
+        assert!(text.lines().any(|found| found == line), "{text}");
+    }
+
+    fixture.networks.clear();
+    let left = fixture.plan(fixture.render());
+    let (leaving, _) = network_commands(&fixture, &left, &private, "inactive");
+    assert_eq!(
+        leaving,
+        [format!(
+            "systemctl --user stop NAME-net-{edge}-network.service"
+        )]
+    );
+    assert!(!file.exists());
+}
+
+/// A network of the Store with other options would let strangers in, or its
+/// members out by a random way.
+#[test]
+fn a_network_of_the_store_is_checked_before_it_is_used_or_removed() {
+    let mut fixture = Fixture::new();
+    let edge = NetworkId::generate();
+    fixture.networks = vec![attached("web", edge, &["shop"])];
+    let plan = fixture.plan(fixture.render());
+    let store = fixture.runtime.native.store;
+    let listed = |id: NetworkId, internal: bool| {
+        format!(
+            r#"[{{"name":"vsdeploy-{store}-net-{edge}","internal":{internal},"labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.network":"{id}"}},"options":{{"isolate":"strict"}}}}]"#
+        )
+    };
+    let usable = |listed: String| {
+        let mut work = Script::new(|_: &str| ok(&listed));
+        fixture.runtime.networks_usable(&plan, &mut work)
+    };
+    usable(listed(edge, true)).unwrap();
+    let error = usable(listed(edge, false)).unwrap_err().to_string();
+    assert!(error.contains("not internal"), "{error}");
+    let foreign = listed(NetworkId::generate(), true);
+    let error = usable(foreign.clone()).unwrap_err().to_string();
+    assert!(error.contains("without vsd's labels"), "{error}");
+
+    let remove = |listed: String| {
+        let mut work = Script::new(|_: &str| ok(&listed));
+        let removed = fixture.runtime.remove_network(edge, &mut work);
+        (removed, work.commands.len())
+    };
+    assert!(matches!(remove("[]".to_owned()), (Ok(()), 1)));
+    assert!(matches!(remove(listed(edge, true)), (Ok(()), 2)));
+    assert!(matches!(remove(foreign), (Err(_), 1)));
 }
 
 /// A Plan prepared by 0.8.0 holds its network's file; the network is made as

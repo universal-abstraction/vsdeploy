@@ -595,6 +595,13 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
     ) -> Result<(), BackendError> {
         self.act("remove runtime".to_owned())
     }
+    fn remove_network(
+        &self,
+        network: vsdeploy_domain::NetworkId,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        self.act(format!("remove network {network}"))
+    }
     fn retain_configs(
         &self,
         _: vsdeploy_domain::InstallationId,

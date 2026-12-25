@@ -1,17 +1,20 @@
 //! Handlers of the Store's networks: create and remove.
 use crate::{
-    pipeline::{StepError, Steps},
+    pipeline::{Ports, StepError, Steps},
     store::{StoreError, networks, operations},
 };
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 use vsdeploy_domain::{
-    NetworkId, OperationId, RuleError,
+    NetworkId, NetworkName, OperationId, RuleError,
+    attachment::Named,
     installation::Lifecycle,
     network::Network,
     operation::{
         RemovalPhase, RemovedNetwork,
         command::{NetworkCreate, NetworkRemove},
     },
+    settings::InstallationSettings,
 };
 
 /// Create a network under a name no other network of the Store has (the
@@ -32,12 +35,33 @@ pub(super) fn create(
     })
 }
 
-/// Remove a network: `Deleting` is recorded first, then the network is
-/// `Removed` and its name is free. Repeating the removal finishes an
+/// The networks these settings name, which must exist; the inner error
+/// refuses one that does not or is being removed.
+pub(super) fn named(
+    db: &Connection,
+    settings: &InstallationSettings,
+) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
+    let mut found = BTreeMap::new();
+    for name in settings.network_names() {
+        let Some(network) = networks::by_name(db, name)? else {
+            return Ok(Err(RuleError::NetworkMissing(name.clone())));
+        };
+        if let Err(error) = network.ensure_active() {
+            return Ok(Err(error));
+        }
+        found.insert(name.clone(), network.id());
+    }
+    Ok(Ok(found))
+}
+
+/// Remove a network no active or prepared Plan has: `Deleting` is recorded
+/// first, so that no Plan takes it any more, then the host's network goes,
+/// then the network is `Removed` and its name is free. Repeating the removal finishes an
 /// interrupted one (invariant 7).
 pub(super) fn remove(
     command: &NetworkRemove,
     mut steps: Steps<'_, '_, NetworkRemove>,
+    ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     let id = command.network;
     let by = steps.operation();
@@ -49,10 +73,15 @@ pub(super) fn remove(
                 network.name()
             )));
         }
-        network.begin_removal(by)?;
+        let members = networks::members(tx, id)?;
+        network.begin_removal(members.into_iter().map(named_member).collect(), by)?;
         networks::update(tx, &network)?;
         Ok(())
     })?;
+    // A backend without deploy capabilities never made one.
+    if let Some(deploy) = ports.deploy {
+        deploy.lifecycle.remove_network(id, ports.work)?;
+    }
     let now = steps.now();
     steps.record(|tx| {
         let mut network = load(tx, id)?;
@@ -63,6 +92,14 @@ pub(super) fn remove(
             name: network.name().clone(),
         })
     })
+}
+
+fn named_member(member: vsdeploy_protocol::NetworkMember) -> Named {
+    Named {
+        service: member.service,
+        of: Some((member.installation_name, member.project)),
+        network: None,
+    }
 }
 
 /// The unfinished operation that removes the network, if one does. The Store

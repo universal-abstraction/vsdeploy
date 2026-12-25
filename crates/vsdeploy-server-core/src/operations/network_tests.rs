@@ -160,7 +160,9 @@ fn an_interrupted_removal_is_finished_by_a_repeat() {
     let mut network = networks::get(&fixture.store.read().unwrap(), id)
         .unwrap()
         .unwrap();
-    network.begin_removal(network.created_by()).unwrap();
+    network
+        .begin_removal(Vec::new(), network.created_by())
+        .unwrap();
     let mut tx = fixture.store.write().unwrap();
     networks::update(&mut tx, &network).unwrap();
     tx.commit().unwrap();
@@ -187,7 +189,9 @@ fn a_removal_waits_for_the_one_that_runs() {
     let mut network = networks::get(&fixture.store.read().unwrap(), id)
         .unwrap()
         .unwrap();
-    network.begin_removal(running.operation).unwrap();
+    network
+        .begin_removal(Vec::new(), running.operation)
+        .unwrap();
     let mut tx = fixture.store.write().unwrap();
     networks::update(&mut tx, &network).unwrap();
     tx.commit().unwrap();

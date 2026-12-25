@@ -20,7 +20,7 @@ use vsdeploy_domain::{
     },
     payload::Payload,
     plan::Strategy,
-    settings::{HostBinding, InstallationSettings},
+    settings::{HostBinding, InstallationSettings, Networks},
 };
 use vsdeploy_domain::{
     PlanId,
@@ -30,6 +30,8 @@ use vsdeploy_domain::{
         command::{Check as CheckCommand, Prepare, Promote, Restart, Start, Stop},
     },
 };
+
+mod networks;
 
 fn none() -> BTreeSet<LogicalName> {
     BTreeSet::new()
@@ -139,9 +141,12 @@ impl Deploying {
         state
     }
     fn publish(&mut self) -> ReleaseId {
+        self.publish_of(MANIFEST)
+    }
+    fn publish_of(&mut self, manifest: &str) -> ReleaseId {
         let archive = source_archive_with(
             PROJECT,
-            MANIFEST,
+            manifest,
             &[("deploy/settings.json.example", b"{}")],
         );
         let request = ReleasePublish {
@@ -165,22 +170,26 @@ impl Deploying {
         release: ReleaseId,
         port: Option<&str>,
     ) -> RevisionId {
+        let name = |text: &str| LogicalName::new(text).unwrap();
+        let ports = port.map(|binding| {
+            let http = [(name("http"), binding.parse::<HostBinding>().unwrap())];
+            (name("app"), http.into())
+        });
+        let settings = InstallationSettings::new(ports.into_iter().collect(), Networks::new());
+        output(&self.push_settings(installation, release, settings))
+    }
+    fn push_settings(
+        &mut self,
+        installation: InstallationId,
+        release: ReleaseId,
+        settings: InstallationSettings,
+    ) -> OperationState {
         let files = [(
             "settings.json".parse().unwrap(),
             b"{\"token\": \"secret\"}".to_vec(),
         )]
         .into();
         let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
-        let name = |text: &str| LogicalName::new(text).unwrap();
-        let settings = port.map_or_else(InstallationSettings::default, |binding| {
-            InstallationSettings::new(
-                [(
-                    name("app"),
-                    [(name("http"), binding.parse::<HostBinding>().unwrap())].into(),
-                )]
-                .into(),
-            )
-        });
         let request = RevisionCreate {
             installation,
             release,
@@ -189,7 +198,7 @@ impl Deploying {
             base: self.get(installation).newest_number(),
             allow_stale: true,
         };
-        output(&self.run(request, Some(&bytes)))
+        self.run(request, Some(&bytes))
     }
     fn prepare(
         &mut self,

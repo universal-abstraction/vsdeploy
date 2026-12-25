@@ -22,7 +22,7 @@ use serde::Serialize;
 use vsdeploy_domain::Timestamp;
 use vsdeploy_project::{Initialization, Inspection};
 use vsdeploy_protocol::{
-    InstallationDetail, InstallationPage, NetworkPage, NetworkSummary, OperationDetail,
+    InstallationDetail, InstallationPage, NetworkDetail, NetworkPage, OperationDetail,
     OperationView, ReleaseDetail, ReleasePage, RevisionEntry, RevisionPage,
 };
 use vsdeploy_workspace::{
@@ -345,9 +345,9 @@ impl Render for NetworkPage {
         self.next.as_ref().map(more)
     }
 }
-impl Render for NetworkSummary {
+impl Render for NetworkDetail {
     fn text(&self, style: &Style<'_>) -> Result<String> {
-        Ok(details::network(self, style))
+        details::network(self, style)
     }
 }
 impl Render for RevisionPage {

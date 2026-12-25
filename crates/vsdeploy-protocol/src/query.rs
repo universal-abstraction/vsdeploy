@@ -10,8 +10,9 @@ use std::{
 };
 use vsdeploy_domain::{
     ConfigName, Digest, IdPrefix, ImageReference, InstallationId, InstallationName, LogicalName,
-    NetworkId, NetworkName, OperationId, PlanId, Reason, ReleaseId, ReleaseSequence, ResourceId,
-    RevisionId, RevisionNumber, Timestamp, ValueError, Version,
+    NetworkId, NetworkName, OperationId, PlanId, ProjectName, Reason, ReleaseId, ReleaseSequence,
+    ResourceId, RevisionId, RevisionNumber, Timestamp, ValueError, Version,
+    attachment::Attachment,
     installation::{Attention, Lifecycle, RunIntent, Selection},
     manifest::{OnChange, Storage},
     operation::{AccessClass, Subject},
@@ -132,7 +133,7 @@ queries!(
     OperationLog => OperationLogPart(Box<OperationLogDownload>),
     Resolve => Resolved(crate::selector::Resolved),
     NetworkList => Networks(NetworkPage),
-    NetworkShow => Network(NetworkSummary),
+    NetworkShow => Network(NetworkDetail),
 );
 
 /// Answers that are messages only.
@@ -155,7 +156,7 @@ no_download!(
     OperationPage,
     crate::selector::Resolved,
     NetworkPage,
-    NetworkSummary,
+    NetworkDetail,
 );
 
 /// The Releases of the expected Project, newest first.
@@ -483,6 +484,8 @@ pub struct RevisionEntry {
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
+    /// The services that expect a network and join none.
+    pub unattached: Vec<LogicalName>,
     /// What it changed against the Revision that was newest when it was
     /// pushed; `None` without one or when that Revision was removed.
     pub changes: Option<ConfigChanges>,
@@ -639,6 +642,8 @@ pub struct ServiceView {
     pub facts: vsdeploy_domain::status::ServiceFacts,
     /// The host bindings of its ports in the active Plan.
     pub ports: Vec<PublishedPort>,
+    /// The networks of the Store it joins in the active Plan.
+    pub networks: Vec<Attachment>,
 }
 
 /// The newest log lines of an Installation's active Plan that a filter
@@ -737,7 +742,7 @@ impl Query for RevisionConfigGet {
 pub struct ConfigDownload {
     pub revision: RevisionId,
     pub release: ReleaseId,
-    /// The Revision's settings (published ports).
+    /// The Revision's settings (published ports and networks).
     pub settings: InstallationSettings,
     /// The newest Revision number of the Installation now: the base of a push
     /// that starts from this copy (D29).
@@ -805,6 +810,28 @@ pub struct NetworkSummary {
     pub lifecycle: Lifecycle,
     /// When the operation that created it finished.
     pub created_at: Option<Timestamp>,
+}
+
+/// A network with the services that join it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkDetail {
+    pub summary: NetworkSummary,
+    pub members: Vec<NetworkMember>,
+}
+
+/// A service whose Installation's active or prepared Plan joins a network,
+/// whether it runs or not: what keeps the network from being removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkMember {
+    pub project: ProjectName,
+    pub installation: InstallationId,
+    pub installation_name: InstallationName,
+    pub service: LogicalName,
+    /// What other members call it.
+    pub aliases: BTreeSet<LogicalName>,
+    /// It joins, or has these aliases, only after the Promote of a prepared
+    /// Plan.
+    pub prepared: bool,
 }
 
 /// One page of networks; `next` is the `after` of the following page.

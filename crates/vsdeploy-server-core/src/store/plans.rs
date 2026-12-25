@@ -1,10 +1,12 @@
-//! Plans with the host bindings they publish. A Plan is immutable: it is
+//! Plans with the host bindings they publish and the networks they join. A Plan is immutable: it is
 //! inserted once and deleted only with its Installation.
 use super::{StoreError, Tx, encoding};
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::BTreeMap;
 use vsdeploy_domain::{
     InstallationId, PlanId, ProjectId,
-    plan::{BackendPlan, Plan, PlanRecord, PublishedPort},
+    attachment::{Attachment, Membership, Neighbour},
+    plan::{BackendPlan, Plan, PlanRecord, PublishedPort, Services},
     settings::HostBinding,
 };
 use vsdeploy_protocol::ChangedObject;
@@ -46,6 +48,19 @@ pub(crate) fn insert(tx: &mut Tx<'_>, project: ProjectId, plan: &Plan) -> Result
         ))?;
     }
     drop(port);
+    let mut network = tx.prepare_cached(
+        "INSERT INTO plan_networks (plan_id, service, network_id, aliases) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for attachment in &record.networks {
+        network.execute((
+            &id,
+            attachment.service.as_str(),
+            attachment.network.to_string(),
+            encoding::to_json(RECORD, &attachment.aliases)?,
+        ))?;
+    }
+    drop(network);
     tx.changed(
         project,
         ChangedObject::Plan {
@@ -79,6 +94,7 @@ pub(crate) fn get(db: &Connection, id: PlanId) -> Result<Option<Plan>, StoreErro
         services: encoding::from_json(RECORD, &row.services)?,
         effects: encoding::from_json(RECORD, &row.effects)?,
         published: published(db, id)?,
+        networks: joined(db, &id.to_string())?,
         backend: BackendPlan::new(row.backend).map_err(|error| encoding::invalid(RECORD, error))?,
         created_at: encoding::from_time(RECORD, row.created_at)?,
         created_by: encoding::parse(RECORD, &row.created_by)?,
@@ -135,6 +151,77 @@ fn published(db: &Connection, id: PlanId) -> Result<Vec<PublishedPort>, StoreErr
             port: encoding::parse(RECORD, &port)?,
             container_port,
             binding: binding(&address, host_port)?,
+        })
+    })
+    .collect()
+}
+
+/// The networks the services of a Plan join.
+fn joined(db: &Connection, plan: &str) -> Result<Vec<Attachment>, StoreError> {
+    let mut statement = db.prepare_cached(
+        "SELECT pn.service, pn.network_id, n.name, pn.aliases FROM plan_networks pn \
+         JOIN networks n ON n.id = pn.network_id WHERE pn.plan_id = ?1 \
+         ORDER BY pn.service, n.name",
+    )?;
+    let rows = statement.query_map([plan], |row| {
+        Ok((
+            (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+            (row.get::<_, String>(2)?, row.get::<_, String>(3)?),
+        ))
+    })?;
+    rows.map(|row| {
+        let ((service, network), (name, aliases)) = row?;
+        Ok(Attachment {
+            service: encoding::parse(RECORD, &service)?,
+            network: encoding::parse(RECORD, &network)?,
+            name: encoding::parse(RECORD, &name)?,
+            aliases: encoding::from_json(RECORD, &aliases)?,
+        })
+    })
+    .collect()
+}
+
+/// The active and prepared Plans of other Installations of the Store that
+/// join a network, with the names they bring. One that is being removed
+/// holds them until it is gone.
+pub(crate) fn neighbours(
+    db: &Connection,
+    installation: InstallationId,
+) -> Result<Vec<Neighbour>, StoreError> {
+    let mut statement = db.prepare_cached(
+        "SELECT i.id, i.name, p.name, pl.id, pl.services FROM installations i \
+         JOIN projects p ON p.id = i.project_id \
+         JOIN plans pl ON pl.id IN (i.active_plan, i.prepared_plan) \
+         WHERE i.id <> ?1 AND EXISTS (SELECT 1 FROM plan_networks WHERE plan_id = pl.id) \
+         ORDER BY i.id, pl.id",
+    )?;
+    let rows = statement.query_map([installation.to_string()], |row| {
+        Ok((
+            [
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+            ],
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let ([id, name, project, plan], services) = row?;
+        let services: Services = encoding::from_json(RECORD, &services)?;
+        let mut membership = Membership {
+            services: services.into_keys().collect(),
+            networks: BTreeMap::new(),
+        };
+        for attachment in joined(db, &plan)? {
+            let networks = membership.networks.entry(attachment.service).or_default();
+            networks.insert(attachment.name, attachment.aliases);
+        }
+        Ok(Neighbour {
+            installation: encoding::parse(RECORD, &id)?,
+            name: encoding::parse(RECORD, &name)?,
+            project: encoding::parse(RECORD, &project)?,
+            membership,
         })
     })
     .collect()

@@ -28,12 +28,12 @@ pub use query::{
     ActiveView, Answer, ArtifactView, Condition, ConfigChanges, ConfigDownload, ConfigView,
     Download, ExamplesDownload, InstallationDetail, InstallationEntry, InstallationList,
     InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
-    InstallationSummary, LogLines, LogsDownload, NetworkList, NetworkPage, NetworkShow,
-    NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload,
-    OperationPage, Query, QueryInfo, QueryRequest, QueryResult, ReleaseDetail, ReleaseExamples,
-    ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary, ReleaseUse, ReleaseUseKind,
-    ResourceView, RevisionConfigGet, RevisionEntry, RevisionList, RevisionPage, RevisionShow,
-    RevisionSummary, RuntimeView, ServiceView,
+    InstallationSummary, LogLines, LogsDownload, NetworkDetail, NetworkList, NetworkMember,
+    NetworkPage, NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog,
+    OperationLogDownload, OperationPage, Query, QueryInfo, QueryRequest, QueryResult,
+    ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
+    ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
+    RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView,
 };
 pub use submission::Submission;
 pub use transfer::{TransferError, TransferReceiver};
@@ -41,7 +41,7 @@ pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationV
 
 /// The protocol number both sides must share. Raise it with every change of a
 /// message after the handshake; the schema test enforces it.
-pub const PROTOCOL: u32 = 33;
+pub const PROTOCOL: u32 = 34;
 
 #[cfg(test)]
 mod tests;

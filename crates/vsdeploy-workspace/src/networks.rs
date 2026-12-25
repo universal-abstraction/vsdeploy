@@ -5,7 +5,7 @@ use vsdeploy_domain::{
     NetworkId, NetworkName,
     operation::command::{NetworkCreate, NetworkRemove},
 };
-use vsdeploy_protocol::{NetworkList, NetworkPage, NetworkShow, NetworkSummary, PageLimit};
+use vsdeploy_protocol::{NetworkDetail, NetworkList, NetworkPage, NetworkShow, PageLimit};
 
 pub async fn create(link: &mut Link, name: NetworkName, wait: bool) -> Result<OperationAnswer> {
     link.run(NetworkCreate { name }, wait).await
@@ -20,7 +20,7 @@ pub async fn list(
     Ok(link.ask(NetworkList { limit, after }).await?.0)
 }
 
-pub async fn show(link: &mut Link, name: NetworkName) -> Result<NetworkSummary> {
+pub async fn show(link: &mut Link, name: NetworkName) -> Result<NetworkDetail> {
     Ok(link.ask(NetworkShow { name }).await?.0)
 }
 

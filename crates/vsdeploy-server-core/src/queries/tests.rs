@@ -225,6 +225,7 @@ fn installation_entry(name: &str, ports: usize) -> InstallationEntry {
                     current: None,
                     facts: vsdeploy_domain::status::ServiceFacts::default(),
                     ports: vec![port; ports],
+                    networks: Vec::new(),
                 },
             )]
             .into(),

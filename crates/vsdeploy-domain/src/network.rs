@@ -3,6 +3,7 @@
 //! removing an Installation leaves it. Its name never changes, because the
 //! settings of its members name it.
 use crate::{
+    attachment::Named,
     id::{NetworkId, OperationId},
     installation::Lifecycle,
     rule::RuleError,
@@ -54,8 +55,29 @@ impl Network {
         self.0.updated_by
     }
 
-    /// Start removal, or continue one that did not finish.
-    pub fn begin_removal(&mut self, operation: OperationId) -> Result<(), RuleError> {
+    /// A service can join only a network that stays.
+    pub fn ensure_active(&self) -> Result<(), RuleError> {
+        let name = || self.0.name.clone();
+        match self.0.lifecycle {
+            Lifecycle::Active => Ok(()),
+            Lifecycle::Deleting { .. } => Err(RuleError::NetworkDeleting(name())),
+            Lifecycle::Removed { .. } => Err(RuleError::NetworkRemoved(name())),
+        }
+    }
+
+    /// Start removal, or continue one that did not finish; `members` are the
+    /// services whose active or prepared Plan has it, running or not.
+    pub fn begin_removal(
+        &mut self,
+        members: Vec<Named>,
+        operation: OperationId,
+    ) -> Result<(), RuleError> {
+        if !members.is_empty() {
+            return Err(RuleError::NetworkInUse {
+                network: self.0.name.clone(),
+                members,
+            });
+        }
         match self.0.lifecycle {
             Lifecycle::Active | Lifecycle::Deleting { .. } => {
                 self.0.lifecycle = Lifecycle::Deleting { operation };
@@ -99,8 +121,8 @@ mod tests {
         let (first, second) = (OperationId::generate(), OperationId::generate());
         let mut network = network();
         assert!(network.complete_removal(at(1), first).is_err());
-        network.begin_removal(first).unwrap();
-        network.begin_removal(second).unwrap();
+        network.begin_removal(Vec::new(), first).unwrap();
+        network.begin_removal(Vec::new(), second).unwrap();
         assert_eq!(
             network.complete_removal(at(2), first),
             Err(RuleError::NetworkNotDeleting("edge".parse().unwrap()))
@@ -108,7 +130,7 @@ mod tests {
         network.complete_removal(at(3), second).unwrap();
         assert_eq!(network.lifecycle(), &Lifecycle::Removed { at: at(3) });
         assert_eq!(
-            network.begin_removal(second),
+            network.begin_removal(Vec::new(), second),
             Err(RuleError::NetworkRemoved("edge".parse().unwrap()))
         );
     }
