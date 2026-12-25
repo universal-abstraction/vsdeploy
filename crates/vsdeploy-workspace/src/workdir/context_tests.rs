@@ -490,7 +490,8 @@ fn whichever_command_learns_an_outcome_records_it_in_the_entry_it_was_sent_with(
         .unwrap();
     assert_eq!(serials(&entries), [3, 2, 1]);
     assert_eq!(entries.serial(2).unwrap().operation, Some(next));
-    // One that failed after it was accepted moves nothing else.
+    // One that failed after it was accepted moves nothing; its outcome is
+    // known, so nobody asks for it again.
     let failed = OperationState::Failed {
         phase: None,
         error: Reason::new("no space left").unwrap(),
@@ -499,8 +500,11 @@ fn whichever_command_learns_an_outcome_records_it_in_the_entry_it_was_sent_with(
         operation: next,
         ..finished(after.store, &web, failed, None)
     };
+    assert_eq!(entries.awaited().collect::<Vec<_>>(), [next]);
     assert_eq!(journal.learned(&view).unwrap(), Some(after.clone()));
-    assert_eq!(journal.read().unwrap(), Some(entries));
+    let known = journal.read().unwrap().unwrap();
+    assert_eq!(serials(&known), serials(&entries));
+    assert_eq!(known.awaited().count(), 0);
 }
 
 #[test]
@@ -548,7 +552,7 @@ fn a_removal_never_makes_its_object_current_and_clears_it_everywhere() {
     });
     let from = prod.with(Some(&web), 5, 3);
     let state = OperationState::Succeeded { result: gone };
-    let changes = outcome(&from, &finished(from.store, &web, state, None));
+    let changes = outcome(&from, &finished(from.store, &web, state, None)).unwrap();
     assert_eq!(changes, [Change::Forget(Forgotten::Installation(web.id))]);
     assert_eq!(after(&from, &changes), prod.with(None, 5, 0));
 }

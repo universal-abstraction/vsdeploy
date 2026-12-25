@@ -176,7 +176,8 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
         object: None,
         yes: publishing.yes,
     };
-    stage.begin(&action, stage.context(None))?;
+    let context = stage.context(None);
+    stage.begin(&action, context).await?;
     let publication = Publication {
         project_name: bundle.project.definition().sections().name().clone(),
         package: Payload::new(bundle.size, bundle.digest)?,
@@ -242,7 +243,8 @@ async fn remove(
         yes,
     };
     // A removal never makes its object current: the context stays as it is.
-    stage.begin(&action, stage.context(None))?;
+    let context = stage.context(None);
+    stage.begin(&action, context).await?;
     let answer = pruning::release_remove(&mut stage.link, release.id, wait).await?;
     stage.sent(answer, wait).await
 }
@@ -260,13 +262,14 @@ async fn prune(keep: usize, decision: PruneArgs, on: &OnTarget, ui: &Ui) -> Resu
     };
     eprintln!("{}", stage.acting(&action));
     let asking = stage.asking(&action);
-    stage.record(stage.context(None));
+    let context = stage.context(None);
+    stage.link.record(context);
     let question = PruneQuestion {
         args: decision,
         what: "Release",
         asking: &asking,
     };
-    let mut confirm = |decided: &pruning::Decision<ReleaseId>| question.confirm(decided);
-    let pruned = pruning::release_prune(&mut stage.link, keep, &mut confirm).await?;
+    let confirm = async |decided: &pruning::Decision<ReleaseId>| question.confirm(decided).await;
+    let pruned = pruning::release_prune(&mut stage.link, keep, confirm).await?;
     stage.finish(pruned).await
 }

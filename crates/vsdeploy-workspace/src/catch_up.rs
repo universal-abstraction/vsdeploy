@@ -25,7 +25,7 @@ impl Running {
         match self.0.into_iter().find(|view| matters(view.kind)) {
             None => Ok(()),
             Some(operation) => Err(WorkspaceError::CopyAwaits {
-                installation: copy.name().clone(),
+                copy: copy.of_installation(),
                 operation: Box::new(operation),
             }),
         }
@@ -48,7 +48,7 @@ impl Link {
                 running.0.push(view);
             } else if self.tickets.load(ticket.operation)?.effect.is_some() {
                 return Err(WorkspaceError::CopyBehind {
-                    installation: copy.name().clone(),
+                    copy: copy.of_installation(),
                     operation: ticket.operation,
                 });
             }

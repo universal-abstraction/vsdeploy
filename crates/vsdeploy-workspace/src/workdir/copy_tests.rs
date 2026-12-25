@@ -119,12 +119,7 @@ fn a_state_of_another_schema_or_installation_is_refused() {
     assert!(matches!(foreign, CopyError::Foreign { found, .. } if found == state.installation));
     let text = foreign.to_string();
     assert!(text.contains("which had this name before"), "{text}");
-    // Both ways on are named, with every file to move: a new Installation
-    // has no Revision to pull.
-    assert!(
-        text.contains("vsd config init") && text.contains("vsd config pull"),
-        "{text}"
-    );
+    // Every file to move is named.
     assert!(text.contains(".settings.toml"), "{text}");
     let file = root.path().join(".vsd/config/box/main/web.toml");
     let text = fs::read_to_string(&file).unwrap();
@@ -501,7 +496,7 @@ fn a_pull_replaces_the_copy_only_under_its_lock() {
     edit(&copy, "app.env", b"A=edited\n");
     drop(lock);
     let refused = waiting.join().unwrap().unwrap_err();
-    assert!(matches!(refused, CopyError::Unpushed(_)), "{refused}");
+    assert!(matches!(refused, CopyError::Unpushed { .. }), "{refused}");
     assert_eq!(
         fs::read(copy.path(&name("app.env"))).unwrap(),
         b"A=edited\n"

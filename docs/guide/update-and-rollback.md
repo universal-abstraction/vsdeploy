@@ -33,7 +33,7 @@ that Release. `release publish` moves the copy of the context's Installation
 to the new Release and says so:
 
 ```text
-The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push`
+The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`
 ```
 
 Until that push, the copy has a change that was not pushed, so `vsd deploy`
@@ -195,4 +195,4 @@ are your rollback window.
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
-| `the local copy of web has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |
+| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |

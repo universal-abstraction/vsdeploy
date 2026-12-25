@@ -234,7 +234,7 @@ async fn send(
     if let Some(release) = &sending.release {
         context.release = Some(release_at(&release.value));
     }
-    stage.begin(&action, context)?;
+    stage.begin(&action, context).await?;
     let push = Push {
         release: sending.release.map(|release| release.value.id),
         allow_stale: sending.allow_stale,

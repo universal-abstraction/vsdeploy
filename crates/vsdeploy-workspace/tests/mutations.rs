@@ -8,29 +8,32 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-    use super::support::{create_store, hold_workers, serve, source_archive};
+    use super::support::{
+        CheckMode, create_store, deploy_with, hold_workers, serve, source_archive,
+    };
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},
     };
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
-        ConfigName, ProjectId, ProjectName, ReleaseId, RevisionNumber,
-        operation::{OperationResult, OperationState, command::Stop},
+        ConfigName, OperationId, ProjectId, ProjectName, ReleaseId, RevisionNumber,
+        operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
     };
     use vsdeploy_protocol::{ErrorCode, InstallationSelector, selector::Lookup};
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
-        deploy::Deployable,
+        deploy::{self, Deployable, PromoteOptions},
         history, installations,
+        interrupt::Interrupt,
         link::{Endpoint, Link},
         operations::{self, LocalNote, OperationObserver},
         pruning, references, releases,
         remote::Remotes,
         ticket::{TicketState, Tickets},
-        workdir::{WorkingCopy, copy::LocalCopy},
+        workdir::{WorkingCopy, context::Context, copy::LocalCopy},
     };
 
     /// A machine with a server and a working copy on it: a Store in `home`,
@@ -358,6 +361,177 @@ mod tests {
     /// Write a config of the copy as an editor does.
     fn write_config(copy: &LocalCopy, name: &str, bytes: &[u8]) {
         std::fs::write(copy.path(&ConfigName::new(name).unwrap()), bytes).unwrap();
+    }
+
+    /// Raises a command's interrupt where a person might press Ctrl-C.
+    #[derive(Debug, Default)]
+    struct CtrlC {
+        interrupt: Interrupt,
+        at: Mutex<Option<At>>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum At {
+        Upload,
+        Submission,
+        /// While an accepted operation has not ended.
+        Wait,
+        /// Once an operation ended, before the next one.
+        End,
+    }
+    impl CtrlC {
+        fn press(&self, at: At) {
+            if *self.at.lock().unwrap() == Some(at) {
+                self.interrupt.raise();
+            }
+        }
+    }
+    impl OperationObserver for CtrlC {
+        fn uploading(&self, _: OperationId) {
+            self.press(At::Upload);
+        }
+        fn submitting(&self, _: OperationId) {
+            self.press(At::Submission);
+        }
+        fn updated(&self, view: &vsdeploy_protocol::OperationView) {
+            self.press(if view.finished_at.is_some() {
+                At::End
+            } else {
+                At::Wait
+            });
+        }
+    }
+    fn interrupted_at(link: Link, at: At) -> Link {
+        let person = CtrlC {
+            at: Mutex::new(Some(at)),
+            ..CtrlC::default()
+        };
+        let interrupt = person.interrupt.clone();
+        link.observed(Arc::new(person)).interruptible(interrupt)
+    }
+
+    /// An interrupted command says how far its operation got, from what
+    /// the command itself knows and not from what was drawn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_command_says_how_far_it_got() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+        let _held = hold_workers(&machine.home());
+        for at in [At::Upload, At::Submission, At::Wait] {
+            let before = machine.tickets().list(true).unwrap().tickets.len();
+            let (link, _thread) = machine.link().await;
+            let mut link = interrupted_at(link, at);
+            let push = Push {
+                wait: true,
+                ..Push::default()
+            };
+            let error = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap_err();
+            let sent = machine.tickets().list(true).unwrap().tickets.len() - before;
+            match (at, &error) {
+                (At::Upload, WorkspaceError::UploadInterrupted) => assert_eq!(sent, 0),
+                (At::Submission, WorkspaceError::SubmissionInterrupted { id }) => {
+                    assert!(machine.tickets().holds(*id));
+                }
+                (
+                    At::Wait,
+                    WorkspaceError::Detached {
+                        id,
+                        last: Some(last),
+                    },
+                ) => {
+                    assert_eq!(*id, last.operation);
+                }
+                _ => panic!("{at:?}: {error}"),
+            }
+        }
+    }
+
+    /// A chain interrupted at its question ends there with the steps that
+    /// ran, and a prune with what it removed; neither submits more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_chain_has_the_steps_that_ran() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        for _ in 0..2 {
+            machine.published(&mut link, None).await;
+        }
+        let installation = bound(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        deploy_with(&machine.home(), CheckMode::Pass);
+        let interrupt = Interrupt::default();
+        let mut link = link.interruptible(interrupt.clone());
+        let deployable = newest(&mut link, &copy).await.unwrap();
+        let unanswered = async |_: &vsdeploy_protocol::PlanView| {
+            interrupt.raise();
+            std::future::pending().await
+        };
+        let options = PromoteOptions::default();
+        let error = deploy::deploy(&mut link, &deployable, options, unanswered)
+            .await
+            .unwrap_err();
+        let (cause, steps) = error.parts();
+        assert!(
+            matches!(cause, WorkspaceError::Interrupted { .. }),
+            "{error}"
+        );
+        let kinds: Vec<_> = steps.iter().map(|step| step.operation.kind).collect();
+        assert_eq!(kinds, [OperationKind::Prepare, OperationKind::Check]);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+
+        let (link, _thread) = machine.link().await;
+        let mut link = interrupted_at(link, At::End);
+        let error = pruning::release_prune(&mut link, 0, async |_| Ok(true))
+            .await
+            .unwrap_err();
+        let (cause, steps) = error.parts();
+        assert!(
+            matches!(cause, WorkspaceError::Interrupted { .. }),
+            "{error}"
+        );
+        assert_eq!(steps.len(), 1, "one of two unused Releases is removed");
+        assert!(error.to_string().starts_with("prune stopped: "), "{error}");
+    }
+
+    /// D33: an outcome a list learns moves the context like one that was
+    /// waited for, and is not asked about again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_outcome_learned_by_a_list_moves_the_context() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let journal = machine.working_copy().journal().unwrap();
+        journal.create().unwrap();
+        let context = Context::of(link.target().clone(), link.endpoint().store());
+        let mut link = link.recorded_in(journal.clone());
+        link.record(context);
+        config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let top = || journal.read().unwrap().unwrap().top().unwrap().clone();
+        assert_eq!((top().revision, top().learned), (None, false));
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        assert_eq!(top().revision.unwrap().number, RevisionNumber::FIRST);
+        assert!(top().learned);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
     }
 
     async fn newest(link: &mut Link, copy: &LocalCopy) -> Result<Deployable, WorkspaceError> {

@@ -70,7 +70,7 @@ async fn main() -> std::process::ExitCode {
         whole: cli.shared.whole,
     });
     let result = match enter(cli.shared.directory.as_deref()) {
-        Ok(()) => progress::run(cli).await,
+        Ok(()) => Box::pin(progress::run(cli)).await,
         Err(error) => Err(error),
     };
     match result {

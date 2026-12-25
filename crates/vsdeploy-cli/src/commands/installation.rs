@@ -124,7 +124,8 @@ async fn create(
         }),
         yes,
     };
-    stage.begin(&action, stage.context(None))?;
+    let context = stage.context(None);
+    stage.begin(&action, context).await?;
     let answer = installations::create(&mut stage.link, name, wait).await?;
     stage.sent(answer, wait).await
 }
@@ -144,7 +145,8 @@ async fn remove(on: &OnInstallation, (wait, yes): (bool, bool), ui: &Ui) -> Resu
     confirm_removal(&mut stage, &action, &installation).await?;
     // A removal never makes its object current: the context stays the
     // Target's, and the Installation is cleared from it once it is gone.
-    stage.record(stage.context(None));
+    let context = stage.context(None);
+    stage.link.record(context);
     let answer = installations::remove(&mut stage.link, installation.id, wait).await?;
     stage.sent(answer, wait).await
 }
@@ -168,7 +170,7 @@ async fn confirm_removal(
         .map(|(name, _)| name.to_string())
         .collect();
     if volumes.is_empty() {
-        return Ok(stage.asking(action).ask()?);
+        return Ok(stage.asking(action).ask().await?);
     }
     let name = &installation.name;
     // A Store backup holds the configuration, never the data: say so here,
@@ -181,6 +183,6 @@ async fn confirm_removal(
         let refusal = format!("removing {loss}; pass --yes to confirm");
         return Err(WorkspaceError::NotConfirmed(refusal).into());
     }
-    confirm::type_name(&format!("Removing {loss}."), name, "nothing was removed")?;
+    confirm::type_name(&format!("Removing {loss}."), name, "nothing was removed").await?;
     Ok(())
 }

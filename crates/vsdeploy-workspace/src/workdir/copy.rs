@@ -12,7 +12,7 @@
 use super::{PrivateError, settings_file, staging};
 use crate::{
     private_files::{self, Staging, bounded_read},
-    target::Target,
+    target::{InstallationOn, Target},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,15 +36,14 @@ const STATE_MAX_BYTES: u64 = 1024 * 1024;
 pub enum CopyError {
     #[error(transparent)]
     Private(#[from] PrivateError),
-    /// The command needs a copy that `config init` or `pull` starts.
-    #[error("the copy of {0} does not exist yet; run `vsd config init` or `vsd config pull`")]
-    Missing(InstallationName),
+    /// The command needs a copy that an init or a pull starts.
+    #[error("the local copy of {0} does not exist yet")]
+    Missing(InstallationOn),
     #[error("{}: {reason}", path.display())]
     Invalid { path: PathBuf, reason: String },
     #[error(
         "{} is the copy of Installation {found}, which had this name before; move it away \
-         together with {} and {}, then run `vsd config init` for an Installation without \
-         a Revision yet, or `vsd config pull` for one that has one",
+         together with {} and {} to start a copy of {wanted}",
         path.display(),
         state.display(),
         settings.display()
@@ -54,12 +53,14 @@ pub enum CopyError {
         state: PathBuf,
         settings: PathBuf,
         found: InstallationId,
+        wanted: Box<InstallationOn>,
     },
-    #[error(
-        "the copy has changes that were never pushed ({0}); push them, or save them \
-         elsewhere: pull --discard-local replaces them"
-    )]
-    Unpushed(LocalChanges),
+    /// A pull would replace changes no Revision has.
+    #[error("the local copy of {copy} has changes that were never pushed ({changed})")]
+    Unpushed {
+        copy: Box<InstallationOn>,
+        changed: LocalChanges,
+    },
     /// A command was given the copy of another Installation than the one
     /// it acts on.
     #[error("the copy at {} is the copy of Installation {copy}, not of {installation}", path.display())]
@@ -192,6 +193,7 @@ impl std::fmt::Display for LocalChanges {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCopy {
     root: PathBuf,
+    target: Target,
     installation: InstallationId,
     name: InstallationName,
     files: PathBuf,
@@ -213,6 +215,7 @@ impl LocalCopy {
             .join(target.store().as_str());
         Self {
             root: root.to_path_buf(),
+            target: target.clone(),
             installation,
             name: name.clone(),
             files: parent.join(name.as_str()),
@@ -274,6 +277,20 @@ impl LocalCopy {
         &self.name
     }
 
+    /// The Installation the copy is of, for an error or a note about it.
+    pub(crate) fn of_installation(&self) -> InstallationOn {
+        InstallationOn {
+            target: self.target.clone(),
+            name: self.name.clone(),
+        }
+    }
+    pub(crate) fn never_pushed(&self, changed: LocalChanges) -> CopyError {
+        CopyError::Unpushed {
+            copy: Box::new(self.of_installation()),
+            changed,
+        }
+    }
+
     /// The directory of the config files.
     pub fn directory(&self) -> &Path {
         &self.files
@@ -320,6 +337,7 @@ impl LocalCopy {
                 state: self.state.clone(),
                 settings: self.settings.clone(),
                 found: document.installation,
+                wanted: Box::new(self.of_installation()),
             });
         }
         let base = match (document.base, document.base_release) {
@@ -349,7 +367,7 @@ impl LocalCopy {
     /// The state of a copy that must exist.
     pub fn state(&self) -> Result<CopyState, CopyError> {
         self.load()?
-            .ok_or_else(|| CopyError::Missing(self.name.clone()))
+            .ok_or_else(|| CopyError::Missing(self.of_installation()))
     }
 
     /// The copy of `installation`, refused for another one.
@@ -615,7 +633,7 @@ impl LocalCopy {
         if !discard_local && let Some(state) = &current {
             let changed = self.changes(state)?;
             if !changed.is_empty() {
-                return Err(CopyError::Unpushed(changed));
+                return Err(self.never_pushed(changed));
             }
         }
         // A pull chooses what the copy holds, its Release with it.

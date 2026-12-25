@@ -3,7 +3,7 @@
 use crate::remote::RemoteName;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
-use vsdeploy_domain::StoreName;
+use vsdeploy_domain::{InstallationName, StoreName};
 
 /// Both parts are always given; a Store is never implied.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,21 @@ impl fmt::Display for Target {
         write!(f, "{}/{}", self.remote, self.store)
     }
 }
+
+/// An Installation as a person names it, with the Target it is on: what an
+/// error about it carries, so a command that acts on it can be written out
+/// in full whatever the context is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallationOn {
+    pub target: Target,
+    pub name: InstallationName,
+}
+impl fmt::Display for InstallationOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} on {}", self.name, self.target)
+    }
+}
+
 /// A text that is no Target.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("invalid Target {0:?}: expected REMOTE/STORE, such as box/main")]

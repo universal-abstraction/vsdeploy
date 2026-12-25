@@ -113,32 +113,38 @@ pub async fn operation_history(
     };
     let (page, _) = link.ask(query).await?;
     let listed = link.tickets.list(refused)?;
-    let (target, project) = (link.target().clone(), link.project);
+    let (store, project) = (link.endpoint.store(), link.project);
     let mine: Vec<Ticket> = listed
         .tickets
         .into_iter()
-        .filter(|ticket| ticket.target == target && ticket.project == project)
+        .filter(|ticket| (ticket.store, ticket.project) == (store, project))
         .filter(|ticket| installation.is_none() || ticket.installation == installation)
         .collect();
+    // A journal that cannot be read was reported when the command found it.
+    let awaited = link
+        .recording
+        .as_ref()
+        .and_then(|recording| recording.awaited().ok())
+        .unwrap_or_default();
     let mut operations = Vec::with_capacity(page.operations.len());
     for operation in page.operations {
         let ticket = mine
             .iter()
             .find(|ticket| ticket.operation == operation.operation);
-        if let Some(ticket) = ticket {
-            // An outcome learned here counts as much as one waited for. A
-            // row has no detail, so an effect that is still open is settled
-            // from the operation's full state.
-            if ticket.effect.is_some() && operation.finished_at.is_some() {
-                // The list stands without it; the effect stays in the
-                // ticket for the next command, and the person is told.
-                if let Err(error) = link.status(operation.operation).await {
-                    let reason = error.to_string();
-                    link.note(operation.operation, &LocalNote::Unapplied { reason });
-                }
-            } else {
-                link.settle(&operation);
+        // An outcome learned here counts as much as one waited for. A row
+        // has no detail, so one that something on this machine still waits
+        // for is settled from the operation's full state.
+        let open = ticket.is_some_and(|ticket| ticket.effect.is_some())
+            || awaited.contains(&operation.operation);
+        if open && operation.finished_at.is_some() {
+            // The list stands without it; what waits goes on waiting for
+            // the next command, and the person is told.
+            if let Err(error) = link.status(operation.operation).await {
+                let reason = error.to_string();
+                link.note(operation.operation, &LocalNote::Unapplied { reason });
             }
+        } else {
+            link.settle(&operation);
         }
         operations.push(HistoryEntry {
             sent_here: ticket.is_some(),
@@ -186,7 +192,12 @@ pub async fn operation_log(
     // its status answers keeps the state the log came with, without what
     // the operation made; any other error is one.
     let view = if view.finished_at.is_some() {
-        link.status_unless_lost(operation).await?.unwrap_or(view)
+        if let Some(told) = link.status_unless_lost(operation).await? {
+            told
+        } else {
+            link.settle(&view);
+            view
+        }
     } else {
         view
     };

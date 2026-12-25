@@ -2,7 +2,7 @@
 //! as separate operations, start, stop, restart and bounded logs, and the
 //! chains of them that a person runs as one command (D11): `deploy`, and
 //! `rollback`, which deploys a copy of an earlier Revision (D36). A chain
-//! takes one confirmation callback, asked between Check and Promote, so the
+//! takes one confirmation, asked between Check and Promote, so the
 //! CLI's question and a later TUI's dialog are the same step (D33).
 use crate::{
     error::{Result, WorkspaceError},
@@ -43,13 +43,36 @@ pub enum Chain {
     Deploy,
     /// Copy an earlier Revision, then deploy the copy (D36).
     Rollback,
+    /// Remove what retention drops, one operation each (D11).
+    Prune,
 }
 impl std::fmt::Display for Chain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Deploy => "deploy",
             Self::Rollback => "rollback",
+            Self::Prune => "prune",
         })
+    }
+}
+impl Chain {
+    /// The error of a chain whose `steps` succeeded and that `error` then
+    /// ended; the operation the error carries is its last step.
+    pub(crate) fn stopped(
+        self,
+        mut steps: Vec<OperationAnswer>,
+        error: WorkspaceError,
+    ) -> WorkspaceError {
+        if let Some(view) = error.operation() {
+            steps.push(OperationAnswer {
+                operation: view.clone(),
+            });
+        }
+        WorkspaceError::ChainStopped {
+            chain: self,
+            steps,
+            source: Box::new(error),
+        }
     }
 }
 
@@ -78,7 +101,7 @@ impl Deployable {
             let changed = copy.unpushed()?;
             if !changed.is_empty() {
                 return Err(WorkspaceError::UnpushedChanges {
-                    installation: installation.name.clone(),
+                    copy: Box::new(copy.of_installation()),
                     changed,
                 });
             }
@@ -99,7 +122,9 @@ impl Deployable {
 /// Asked once the Plan is prepared and checked and nothing runs differently
 /// yet: go on to the Promote, or stop the chain with an error
 /// (`NotConfirmed`). The Plan says what the Promote does to each service.
-pub type Consent<'a> = &'a mut dyn FnMut(&PlanView) -> Result<()>;
+/// The chain stops waiting for the answer when it is interrupted.
+pub trait Consent: AsyncFnMut(&PlanView) -> Result<()> {}
+impl<F: AsyncFnMut(&PlanView) -> Result<()>> Consent for F {}
 
 fn prepare_request(
     installation: InstallationId,
@@ -223,7 +248,7 @@ pub async fn deploy(
     link: &mut Link,
     deployable: &Deployable,
     options: PromoteOptions,
-    consent: Consent<'_>,
+    consent: impl Consent,
 ) -> Result<DeployView> {
     let revision = &deployable.0;
     let mut view = DeployView {
@@ -244,7 +269,7 @@ pub async fn rollback(
     installation: InstallationId,
     source: CopyOf,
     restart: BTreeSet<LogicalName>,
-    consent: Consent<'_>,
+    consent: impl Consent,
 ) -> Result<DeployView> {
     let mut view = DeployView {
         installation,
@@ -260,20 +285,11 @@ pub async fn rollback(
 
 impl DeployView {
     /// A step that did not succeed is the chain's last step and its error.
-    fn finish(mut self, chain: Chain, result: Result<()>) -> Result<Self> {
-        let Err(error) = result else {
-            return Ok(self);
-        };
-        if let Some(view) = error.operation() {
-            self.steps.push(OperationAnswer {
-                operation: view.clone(),
-            });
+    fn finish(self, chain: Chain, result: Result<()>) -> Result<Self> {
+        match result {
+            Ok(()) => Ok(self),
+            Err(error) => Err(chain.stopped(self.steps, error)),
         }
-        Err(WorkspaceError::ChainStopped {
-            chain,
-            steps: self.steps,
-            source: Box::new(error),
-        })
     }
 
     /// One waited-for step; a step that does not succeed ends the chain.
@@ -296,7 +312,7 @@ impl DeployView {
         link: &mut Link,
         source: CopyOf,
         options: PromoteOptions,
-        consent: Consent<'_>,
+        consent: impl Consent,
     ) -> Result<()> {
         let copy = source.request(self.installation);
         let copied = self.step(link, copy).await?;
@@ -316,7 +332,7 @@ impl DeployView {
         link: &mut Link,
         revision: RevisionId,
         options: PromoteOptions,
-        consent: Consent<'_>,
+        mut consent: impl Consent,
     ) -> Result<()> {
         let installation = self.installation;
         let request = prepare_request(installation, revision, &options.restart);
@@ -333,7 +349,10 @@ impl DeployView {
         };
         self.step(link, check).await?;
         // Nothing runs differently yet, and the Plan says what will.
-        consent(&plan)?;
+        link.interrupt
+            .or(consent(&plan))
+            .await
+            .unwrap_or_else(|| Err(link.interrupted()))?;
         let promote = Promote {
             installation,
             plan: plan.plan,

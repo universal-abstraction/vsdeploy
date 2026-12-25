@@ -181,9 +181,10 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
         Some((
             WorkspaceError::Detached { .. }
             | WorkspaceError::SubmissionInterrupted { .. }
-            | WorkspaceError::UploadInterrupted,
+            | WorkspaceError::UploadInterrupted
+            | WorkspaceError::Interrupted { .. },
             _,
-        )) => 130,
+        )) => crate::progress::INTERRUPTED,
         Some((WorkspaceError::OperationFailed { operation, .. }, _))
             if negative_check(&operation.state) =>
         {

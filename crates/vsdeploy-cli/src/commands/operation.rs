@@ -25,7 +25,6 @@ use vsdeploy_workspace::{
     operations::{self, OperationAnswer},
     references,
     user::Confirm,
-    workdir::context::Journal,
 };
 
 #[derive(Subcommand)]
@@ -211,10 +210,6 @@ struct Located {
     operation: OperationId,
     /// This machine holds its ticket.
     sent_here: bool,
-    /// The journal of the working copy the command runs in, if any: the
-    /// outcome a command learns is recorded in the entry the operation was
-    /// sent with (D31).
-    journal: Option<Journal>,
 }
 
 /// Whether the command runs outside a Project: no candidate is found from
@@ -237,7 +232,6 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
     let place = site.place(&scope)?;
     let chosen = place.operation(operation, Unwritten::Context);
     let chosen = place.required(chosen, "operation")?;
-    let journal = site.journal.clone();
     let mut stage = Stage::at(ui, site, place).await?;
     let (operation, sent_here) = match operations::find(&mut stage.link, &chosen.value).await {
         Ok(found) => found,
@@ -247,7 +241,6 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
         link: stage.link,
         operation,
         sent_here,
-        journal: Some(journal),
     })
 }
 
@@ -288,18 +281,17 @@ async fn by_ticket(
     }
     let link = Link::open(endpoint, ticket.project, home.tickets())
         .await?
-        .observed(ui.progress.clone());
+        .observed(ui.progress.clone())
+        .interruptible(ui.interrupt.clone());
     Ok(Located {
         link,
         operation: ticket.operation,
         sent_here: true,
-        journal: None,
     })
 }
 
 async fn show(mut located: Located, wait: bool, ui: &Ui) -> Result<()> {
     let answer = operations::show(&mut located.link, located.operation, wait).await?;
-    learned(&located, &answer.operation);
     let answer = closed(located.link, answer).await;
     let answer = if wait {
         let target = answer.target;
@@ -332,23 +324,13 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         target,
     };
     eprintln!("{}", asking.what);
-    asking.ask()?;
+    asking.ask().await?;
     let answer = operations::cancel(&mut located.link, located.operation).await?;
     let answer = closed(located.link, answer).await;
     output::result(
         &render::Operation::result(&answer, located.sent_here),
         ui.format,
     )
-}
-
-/// Whichever command learns an outcome records it in the context (D33):
-/// `operation show` and `operation log` alike.
-fn learned(located: &Located, view: &vsdeploy_protocol::OperationView) {
-    if let Some(journal) = &located.journal
-        && let Err(error) = journal.learned(view)
-    {
-        eprintln!("vsd: cannot record the context: {error}");
-    }
 }
 
 /// The text of an operation log and the operation's state, for `--json`.
@@ -381,7 +363,6 @@ async fn log(mut located: Located, follow: bool, json: bool) -> Result<()> {
     };
     let link = &mut located.link;
     let answer = history::operation_log(link, located.operation, follow, &mut sink).await?;
-    learned(&located, &answer.operation);
     let answer = closed(located.link, answer).await;
     if json {
         let view = LogView {

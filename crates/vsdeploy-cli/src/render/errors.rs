@@ -122,16 +122,7 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
     // A value of the context may be stale: say which values came from
     // where, next to the server's own error (D31).
     details.extend(error.taken().iter().map(|taken| ("taken", taken.clone())));
-    let remedy = match error.code() {
-        "version_mismatch" => Some("vsd server upgrade REMOTE"),
-        "busy" => Some("vsd operation list, then wait or cancel it"),
-        "store_unknown" => Some(
-            "vsd store show -t REMOTE/STORE for a Store that exists, vsd store init REMOTE/STORE for a new one",
-        ),
-        "project_configuration" => Some("complete deploy/project.toml, then vsd project check"),
-        _ => None,
-    };
-    details.extend(remedy.map(|remedy| ("try", remedy.to_owned())));
+    details.extend(super::advice::of(error));
     details
 }
 

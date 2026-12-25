@@ -7,9 +7,7 @@ use crate::{
     operations::{Mutation, OperationAnswer},
     references::BoundInstallation,
     ticket::LocalEffect,
-    workdir::copy::{
-        Base, CopyError, CopyState, LocalCopy, Placement, Sent, Snapshot, Started, digests,
-    },
+    workdir::copy::{Base, CopyState, LocalCopy, Placement, Sent, Snapshot, Started, digests},
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -193,7 +191,7 @@ pub async fn pull(
         link.catch_up(copy).await?.none(copy, makes_a_revision)?;
         let changed = copy.unpushed()?;
         if !changed.is_empty() {
-            return Err(CopyError::Unpushed(changed).into());
+            return Err(copy.never_pushed(changed).into());
         }
     }
     let query = RevisionConfigGet {

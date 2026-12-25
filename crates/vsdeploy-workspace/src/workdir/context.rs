@@ -117,6 +117,36 @@ impl Context {
     }
 }
 
+/// The context a command records its operations with (D31): where it acts,
+/// and under that what the journal held there. It continues `lineage`, the
+/// entry the command took its values from, if that is of the Store and, for
+/// a command of one Installation, of that Installation; else the newest
+/// entry that is.
+pub fn continued(
+    entries: Option<&Entries>,
+    lineage: Option<&Entry>,
+    target: Target,
+    store: StoreId,
+    installation: Option<InstallationAt>,
+) -> Context {
+    let fits = |entry: &Entry| {
+        entry.store == store
+            && installation.as_ref().is_none_or(|wanted| {
+                let recorded = entry.installation.as_ref();
+                recorded.is_some_and(|at| at.id == wanted.id)
+            })
+    };
+    let mut context = lineage
+        .filter(|entry| fits(entry))
+        .or_else(|| entries?.newest(fits))
+        .map_or_else(|| Context::of(target.clone(), store), Entry::context);
+    context.target = target;
+    if installation.is_some() {
+        context.installation = installation;
+    }
+    context
+}
+
 /// One entry of the journal: a context, its serial, given once and never
 /// again, and the last operation sent with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +260,14 @@ impl Entries {
     /// The newest entry `accept` takes.
     pub fn newest(&self, accept: impl Fn(&Entry) -> bool) -> Option<&Entry> {
         self.entries.iter().find(|entry| accept(entry))
+    }
+
+    /// The operations whose outcome is not recorded yet.
+    pub(crate) fn awaited(&self) -> impl Iterator<Item = OperationId> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.learned)
+            .filter_map(|entry| entry.operation)
     }
 
     fn position(&self, context: &Context) -> Option<usize> {
@@ -391,21 +429,24 @@ impl Entries {
 
 /// What a finished operation does to the journal (D31): one exhaustive
 /// match on its typed outcome. `from` is the context it was sent with. An
-/// operation that did not succeed moves nothing, and a view without the
-/// detail of what was made (a row of a list) says too little to move by.
-pub fn outcome(from: &Context, view: &OperationView) -> Vec<Change> {
+/// operation that did not succeed moves nothing. `None`: the view lacks the
+/// detail of what was made (a row of a list) and says too little to tell.
+pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
     let OperationState::Succeeded { result } = &view.state else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let advance = |to: Option<Context>| {
-        to.map(|to| Change::Advance {
+        // What was made and is gone again moves nothing, for good.
+        if to.is_none() && view.detail.is_some() {
+            return Some(Vec::new());
+        }
+        Some(vec![Change::Advance {
             from: from.clone(),
-            to,
+            to: to?,
             operation: view.operation,
-        })
-        .into_iter()
-        .collect()
+        }])
     };
+    let forget = |forgotten| Some(vec![Change::Forget(forgotten)]);
     match result {
         OperationResult::Release(_) => advance(published(from, view)),
         OperationResult::Installation(_) => advance(created(from, view)),
@@ -415,17 +456,11 @@ pub fn outcome(from: &Context, view: &OperationView) -> Vec<Change> {
         | OperationResult::Check(_)
         | OperationResult::Selection(_)
         | OperationResult::Promoted(_)
-        | OperationResult::Done => Vec::new(),
-        OperationResult::ReleaseRemoved(removed) => {
-            vec![Change::Forget(Forgotten::Release(removed.release))]
-        }
-        OperationResult::RevisionRemoved(removed) => {
-            vec![Change::Forget(Forgotten::Revision(removed.revision))]
-        }
+        | OperationResult::Done => Some(Vec::new()),
+        OperationResult::ReleaseRemoved(removed) => forget(Forgotten::Release(removed.release)),
+        OperationResult::RevisionRemoved(removed) => forget(Forgotten::Revision(removed.revision)),
         OperationResult::InstallationRemoved(removed) => {
-            vec![Change::Forget(Forgotten::Installation(
-                removed.installation,
-            ))]
+            forget(Forgotten::Installation(removed.installation))
         }
     }
 }
@@ -695,20 +730,16 @@ impl Journal {
             let Some((from, learned)) = entries.sent_with(view.operation) else {
                 return Ok(None);
             };
-            let changes = outcome(&from, view);
+            let Some(changes) = outcome(&from, view) else {
+                return Ok(Some(from));
+            };
             if !learned {
                 for change in &changes {
                     entries.apply(change)?;
                 }
-                // A removal is complete with its state alone, unlike an
-                // outcome that needs its detail to advance: learned once,
-                // it is never applied again to entries recorded since.
-                if changes
-                    .iter()
-                    .any(|change| matches!(change, Change::Forget(_)))
-                {
-                    entries.record_learned(view.operation);
-                }
+                // Learned once, it is never applied again to entries
+                // recorded since, nor asked about again.
+                entries.record_learned(view.operation);
             }
             Ok(Some(after(&from, &changes)))
         })?;

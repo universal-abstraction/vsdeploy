@@ -158,7 +158,8 @@ Every change is an operation with an ID, recorded on the server with its
 outcome and a log of what it did (build output, check output, native
 commands). A waiting command displays the current work phase on
 stderr once it takes two seconds. Ctrl-C prints the ticket to follow and ends
-the shortcut at its current step. The [exit codes](recipes.md#scripts-and-ci)
+a `deploy`, a `rollback` or a prune at its current step; the operation itself
+goes on. The [exit codes](recipes.md#scripts-and-ci)
 apply to both the original wait and `operation show ID --wait`.
 
 ```sh

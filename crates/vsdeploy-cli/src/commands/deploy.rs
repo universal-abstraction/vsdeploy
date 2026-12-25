@@ -28,8 +28,9 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_workspace::{
     WorkspaceError,
-    deploy::{self, Chain, CopyOf, Deployable, PromoteOptions},
+    deploy::{self, CopyOf, Deployable, PromoteOptions},
     references::{self, BoundInstallation, BoundPlan},
+    target::InstallationOn,
 };
 
 #[derive(clap::Args)]
@@ -266,37 +267,21 @@ async fn to_deploy(
 }
 
 /// The question between Check and Promote of a chain: the Plan is known
-/// and nothing runs differently yet.
-fn consent(asking: &Asking, chain: Chain, plan: &PlanView) -> vsdeploy_workspace::Result<()> {
+/// and nothing runs differently yet. `copied`: the chain made the Revision,
+/// as a rollback does.
+async fn consent(
+    asking: &Asking,
+    on: &InstallationOn,
+    copied: bool,
+    plan: &PlanView,
+) -> vsdeploy_workspace::Result<()> {
     let shown = format!(
         "Promote of Revision {}: {}",
         plan.revision_number,
         render::operations::effects(&plan.effects, false, true)
     );
-    asking.ask_after(Some(&shown), &declined(chain, plan))
-}
-
-/// What a chain leaves when its Promote is declined. What runs is as it
-/// was, but the steps before the question are done: a Plan is prepared and
-/// checked, and a rollback has made its copy the newest Revision, which a
-/// plain `vsd deploy` would take. The prepared Revision cannot be removed,
-/// so the copy goes only once a Prepare of another Revision replaced its
-/// Plan.
-fn declined(chain: Chain, plan: &PlanView) -> String {
-    let number = plan.revision_number;
-    let head = "the Promote was not run and nothing runs differently";
-    match chain {
-        Chain::Deploy => format!(
-            "{head}; the Plan of Revision {number} stays prepared and checked: `vsd promote` \
-             runs it"
-        ),
-        Chain::Rollback => format!(
-            "{head}; Revision {number}, the copy, is now the newest Revision and its Plan stays \
-             prepared and checked: `vsd promote` runs it. To drop the copy instead, prepare \
-             another Revision (`vsd prepare --revision N`), then `vsd revision rm {}`",
-            number.get()
-        ),
-    }
+    let declined = render::advice::not_promoted(plan, on, copied);
+    asking.ask_after(Some(&shown), &declined).await
 }
 
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
@@ -321,14 +306,17 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let asking = stage.asking(&action);
     asking.possible()?;
     let context = stage.context(Some(&installation));
-    stage.record(with_revision(context, revision.id, &revision.label));
-    let mut consent = |plan: &PlanView| consent(&asking, Chain::Deploy, plan);
+    stage
+        .link
+        .record(with_revision(context, revision.id, &revision.label));
+    let on = stage.on(&installation);
+    let consent = async |plan: &PlanView| consent(&asking, &on, false, plan).await;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,
         restart: named(args.restart),
     };
     let link = &mut stage.link;
-    let view = deploy::deploy(link, &deployable, options, &mut consent).await?;
+    let view = deploy::deploy(link, &deployable, options, consent).await?;
     if let Some(promote) = view.steps.last() {
         continue_hint(&promote.operation, &stage);
     }
@@ -359,11 +347,13 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let asking = stage.asking(&action);
     asking.possible()?;
     // The Revision named is the source: the copy becomes the context's.
-    stage.record(stage.context(Some(&installation)));
-    let mut consent = |plan: &PlanView| consent(&asking, Chain::Rollback, plan);
+    let context = stage.context(Some(&installation));
+    stage.link.record(context);
+    let on = stage.on(&installation);
+    let consent = async |plan: &PlanView| consent(&asking, &on, true, plan).await;
     let restart = named(args.restart);
     let link = &mut stage.link;
-    let view = deploy::rollback(link, installation.id, source.0, restart, &mut consent).await?;
+    let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
     stage.finish(view).await
 }
 
@@ -404,10 +394,8 @@ pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
         yes: args.agreed.yes,
     };
     let context = stage.context(Some(&installation));
-    stage.begin(
-        &action,
-        with_revision(context, revision.id, &revision.label),
-    )?;
+    let context = with_revision(context, revision.id, &revision.label);
+    stage.begin(&action, context).await?;
     let (wait, restart) = (!args.waiting.no_wait, named(args.restart));
     let link = &mut stage.link;
     let answer = deploy::prepare(link, &deployable, &restart, wait).await?;
@@ -442,8 +430,8 @@ async fn planned(
 
 /// Say what a command of a Plan acts on, ask and record: the Plan's
 /// Revision is the context's.
-fn begin_planned(
-    stage: &Stage<'_>,
+async fn begin_planned(
+    stage: &mut Stage<'_>,
     command: (&'static str, Weight, bool),
     installation: &BoundInstallation,
     plan: (&BoundPlan, Origin),
@@ -460,14 +448,15 @@ fn begin_planned(
         yes,
     };
     let context = stage.context(Some(installation));
-    stage.begin(&action, with_revision(context, plan.0.revision, &plan.0.of))
+    let context = with_revision(context, plan.0.revision, &plan.0.of);
+    stage.begin(&action, context).await
 }
 
 pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("check", Weight::Changes, args.agreed.yes);
-    begin_planned(&stage, command, &installation, (&plan, origin))?;
+    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
     let wait = !args.waiting.no_wait;
     let answer = deploy::check(&mut stage.link, installation.id, plan.id, wait).await?;
     stage.sent(answer, wait).await
@@ -477,7 +466,7 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("promote", Weight::Runs, args.agreed.yes);
-    begin_planned(&stage, command, &installation, (&plan, origin))?;
+    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
     let wait = !args.waiting.no_wait;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,
@@ -525,7 +514,8 @@ pub(crate) async fn control(control: Control, args: ControlArgs, ui: &Ui) -> Res
         object: None,
         yes: args.agreed.yes,
     };
-    stage.begin(&action, stage.context(Some(&installation)))?;
+    let context = stage.context(Some(&installation));
+    stage.begin(&action, context).await?;
     let wait = !args.waiting.no_wait;
     let link = &mut stage.link;
     let answer = match control {
@@ -607,48 +597,6 @@ mod tests {
             .args
             .filter()?
             .sources)
-    }
-
-    /// A Promote that a person declines leaves what the chain did before
-    /// the question; the message must say so instead of "nothing was
-    /// changed".
-    #[test]
-    fn a_declined_promote_says_what_the_chain_left() {
-        use vsdeploy_domain::{PlanId, ReleaseId, ReleaseSequence, RevisionId, Timestamp, Version};
-        let plan = PlanView {
-            plan: crate::render::fixed_id::<PlanId>(60),
-            revision: crate::render::fixed_id::<RevisionId>(61),
-            revision_number: vsdeploy_domain::RevisionNumber::new(4),
-            release: crate::render::fixed_id::<ReleaseId>(62),
-            release_sequence: ReleaseSequence::new(2),
-            release_version: Version::new("1.0.0").unwrap(),
-            prepared_against: None,
-            effects: std::collections::BTreeMap::new(),
-            published: Vec::new(),
-            restart: BTreeSet::new(),
-            created: Vec::new(),
-            created_at: Timestamp::from_unix_millis(0),
-        };
-        let deploy = declined(Chain::Deploy, &plan);
-        assert_eq!(
-            deploy,
-            "the Promote was not run and nothing runs differently; the Plan of Revision #4 stays \
-             prepared and checked: `vsd promote` runs it"
-        );
-        let rollback = declined(Chain::Rollback, &plan);
-        assert!(
-            rollback.contains("Revision #4, the copy, is now the newest Revision"),
-            "{rollback}"
-        );
-        assert!(
-            rollback.contains(
-                "prepare another Revision (`vsd prepare --revision N`), then `vsd revision rm 4`"
-            ),
-            "{rollback}"
-        );
-        for text in [deploy, rollback] {
-            assert!(!text.contains(crate::confirm::UNCHANGED), "{text}");
-        }
     }
 
     #[test]

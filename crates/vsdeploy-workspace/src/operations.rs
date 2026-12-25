@@ -11,9 +11,10 @@
 use crate::{
     error::{Result, WorkspaceError},
     link::Link,
-    target::Target,
+    recording::Recording,
+    target::{InstallationOn, Target},
     ticket::{LocalEffect, Ticket, TicketState},
-    workdir::copy::Took,
+    workdir::{context::ContextError, copy::Took},
 };
 use serde::Serialize;
 use std::{
@@ -22,7 +23,7 @@ use std::{
 };
 use vsdeploy_client::ClientError;
 use vsdeploy_domain::{
-    IdPrefix, InstallationName, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
+    IdPrefix, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
     operation::{
         OperationKind, OperationRequest, OperationResult, OperationState, command::Cancel,
     },
@@ -60,25 +61,28 @@ pub trait OperationObserver: std::fmt::Debug + Send + Sync {
 pub enum LocalNote {
     /// The configuration copy stands on the Revision its push created.
     Pushed {
-        installation: InstallationName,
+        copy: InstallationOn,
         number: RevisionNumber,
     },
     /// The configuration copy follows the published Release (D31).
     Followed {
-        installation: InstallationName,
+        copy: InstallationOn,
         release: ReleaseSequence,
         version: Version,
     },
     /// The copy moved on since the operation was sent (pulled, pushed
     /// again, put on another Release): the outcome changed nothing in it.
     MovedOn {
-        installation: InstallationName,
+        copy: InstallationOn,
         kind: OperationKind,
     },
     /// What the operation changes here could not be applied. It stays in
     /// the ticket, and the next command that learns the outcome (`operation
     /// show`, `operation list`) tries again.
     Unapplied { reason: String },
+    /// The context journal could not be written: the current context stays
+    /// where it was, and the command records nothing more in it (D31).
+    ContextNotRecorded { reason: String },
     /// The ticket could not be updated; it keeps its earlier state, which
     /// is always safe to ask about again.
     TicketNotUpdated { reason: String },
@@ -139,6 +143,9 @@ impl Link {
     /// Put the mutation's content and build its submission and ticket.
     /// Nothing is submitted and no ticket is written yet.
     pub async fn begin(&mut self, mutation: Mutation<'_>) -> Result<Sending> {
+        if self.interrupt.raised() {
+            return Err(self.interrupted());
+        }
         let submission = Submission {
             operation: OperationId::generate(),
             expected_project: self.project,
@@ -151,7 +158,11 @@ impl Link {
                 if let Some(observer) = self.observer() {
                     observer.uploading(submission.operation);
                 }
-                self.session.put(self.project, content, file).await?;
+                let put = self.session.put(self.project, content, file);
+                match self.interrupt.or(put).await {
+                    Some(put) => put?,
+                    None => return Err(WorkspaceError::UploadInterrupted),
+                }
             }
             (None, None) => {}
             (Some(_), None) | (None, Some(_)) => {
@@ -196,19 +207,24 @@ impl Link {
         if let Some(observer) = self.observer() {
             observer.submitting(operation);
         }
-        match self.session.submit(sending.submission.clone()).await {
+        let submit = self.session.submit(sending.submission.clone());
+        let Some(answer) = self.interrupt.or(submit).await else {
+            return Err(WorkspaceError::SubmissionInterrupted { id: operation });
+        };
+        match answer {
             Ok(view) => {
                 // Only a ticket still pending changes: one that a command
                 // which learned the outcome meanwhile settled stays so.
-                self.record(ticket, Ticket::accept);
+                self.write_ticket(ticket, Ticket::accept);
                 if let Some(observer) = self.observer() {
                     observer.accepted(&view);
                 }
+                self.write_context(operation, |recording| recording.accepted(operation));
                 Ok(view)
             }
             Err(ClientError::NotAccepted { code, message }) => {
                 let at = now();
-                self.record(ticket, |stored| stored.refuse(code, &message, at));
+                self.write_ticket(ticket, |stored| stored.refuse(code, &message, at));
                 Err(WorkspaceError::NotAccepted { code, message })
             }
             Err(
@@ -230,10 +246,19 @@ impl Link {
             observer.updated(&view);
         }
         while view.finished_at.is_none() {
-            tokio::time::sleep(POLL).await;
-            let next = match self.session.status(view.operation).await {
-                Ok(next) => next,
-                Err(error) => return Err(WorkspaceError::wait_lost(view, error.into())),
+            let status = async {
+                tokio::time::sleep(POLL).await;
+                self.session.status(view.operation).await
+            };
+            let next = match self.interrupt.or(status).await {
+                Some(Ok(next)) => next,
+                Some(Err(error)) => return Err(WorkspaceError::wait_lost(view, error.into())),
+                None => {
+                    return Err(WorkspaceError::Detached {
+                        id: view.operation,
+                        last: Some(Box::new(view)),
+                    });
+                }
             };
             if next != view
                 && let Some(observer) = self.observer()
@@ -284,7 +309,7 @@ impl Link {
         }
     }
 
-    fn checked(&self, operation: OperationId, view: OperationView) -> Result<OperationView> {
+    fn checked(&mut self, operation: OperationId, view: OperationView) -> Result<OperationView> {
         // A whole ID is not resolved in the Project (D27a), so check it
         // here: another Project's operation is not this one's to show (D30).
         if view.scope.project_id() != self.project {
@@ -318,11 +343,17 @@ impl Link {
         }
     }
 
+    pub(crate) fn interrupted(&self) -> WorkspaceError {
+        WorkspaceError::Interrupted {
+            target: self.target().clone(),
+        }
+    }
+
     /// Change a ticket as it is now ([`crate::ticket::Tickets::transact`])
     /// and keep the command's copy in step. A ticket that cannot be written
     /// keeps its earlier state, which is safe: the command goes on and says
     /// so.
-    fn record(&self, ticket: &mut Ticket, change: impl FnOnce(&mut Ticket) -> bool) {
+    fn write_ticket(&self, ticket: &mut Ticket, change: impl FnOnce(&mut Ticket) -> bool) {
         match self.tickets.transact(ticket.operation, change) {
             Ok(stored) => *ticket = stored,
             Err(error) => {
@@ -332,17 +363,39 @@ impl Link {
         }
     }
 
-    /// Apply what an operation changed on this machine, now that its
-    /// outcome is known (D33). Every command that learns an outcome calls
+    /// Apply what an operation changed on this machine, in its
+    /// configuration copy and in the context journal, now that its outcome
+    /// is known (D33). Every command that learns an outcome calls
     /// this; a ticket of another machine, or one whose effect was applied,
     /// is left alone. The effect stays in the ticket when it could not be
     /// written or the view does not say enough, so a later command tries
     /// again, and applying it again changes nothing. What was done, and
     /// what could not be, is told to the observer.
-    pub(crate) fn settle(&self, view: &OperationView) {
+    pub(crate) fn settle(&mut self, view: &OperationView) {
         if view.finished_at.is_none() {
             return;
         }
+        self.settle_ticket(view);
+        self.write_context(view.operation, |recording| recording.learned(view));
+    }
+
+    /// Write to the context journal. Failing to never fails the command: it
+    /// is told once and the journal is left alone (D31).
+    fn write_context(
+        &mut self,
+        operation: OperationId,
+        write: impl FnOnce(&mut Recording) -> std::result::Result<(), ContextError>,
+    ) {
+        if let Some(recording) = &mut self.recording
+            && let Err(error) = write(recording)
+        {
+            self.recording = None;
+            let reason = error.to_string();
+            self.note(operation, &LocalNote::ContextNotRecorded { reason });
+        }
+    }
+
+    fn settle_ticket(&self, view: &OperationView) {
         let Some(mut ticket) = self.tickets.of(view.operation) else {
             return;
         };
@@ -355,7 +408,7 @@ impl Link {
         let mut notes = Vec::new();
         // Decided on the ticket as it is under its lock: a command that
         // learns the same outcome at once applies the effect only once.
-        self.record(&mut ticket, |stored| settled(stored, view, &mut notes));
+        self.write_ticket(&mut ticket, |stored| settled(stored, view, &mut notes));
         for note in notes {
             self.note(view.operation, &note);
         }
@@ -404,13 +457,10 @@ enum Applied {
 }
 
 /// What a copy's answer to an outcome means for a person.
-fn told(took: Took, moved: LocalNote, name: &InstallationName, kind: OperationKind) -> Applied {
+fn told(took: Took, moved: LocalNote, copy: InstallationOn, kind: OperationKind) -> Applied {
     Applied::Settled(match took {
         Took::Now => Some(moved),
-        Took::MovedOn => Some(LocalNote::MovedOn {
-            installation: name.clone(),
-            kind,
-        }),
+        Took::MovedOn => Some(LocalNote::MovedOn { copy, kind }),
         Took::Before | Took::NoCopy => None,
     })
 }
@@ -427,12 +477,11 @@ fn apply(
     let Some(copy) = ticket.changes() else {
         return Ok(Applied::Settled(None));
     };
-    let installation = copy.name().clone();
     let (took, moved) = match (effect, detail) {
         (LocalEffect::Pushed { sent, .. }, OperationDetail::RevisionCreated(entry)) => {
             let number = entry.revision.number;
             let moved = LocalNote::Pushed {
-                installation,
+                copy: copy.of_installation(),
                 number,
             };
             (copy.pushed(sent, number)?, moved)
@@ -440,7 +489,7 @@ fn apply(
         (LocalEffect::Published { from, .. }, OperationDetail::Published(release)) => {
             let summary = &release.summary;
             let moved = LocalNote::Followed {
-                installation,
+                copy: copy.of_installation(),
                 release: summary.sequence,
                 version: summary.version.clone(),
             };
@@ -453,12 +502,12 @@ fn apply(
             return Ok(Applied::Settled(None));
         }
     };
-    Ok(told(took, moved, copy.name(), view.kind))
+    Ok(told(took, moved, copy.of_installation(), view.kind))
 }
 
 /// The operation a person names by an ID or a prefix (D30): one the server
 /// of this link's Project records, whoever sent it, else one this machine
-/// holds a ticket for in this Project and Target. Answers whether this
+/// holds a ticket for in this Project and Store. Answers whether this
 /// machine sent it.
 pub async fn find(link: &mut Link, prefix: &IdPrefix) -> Result<(OperationId, bool)> {
     let lookup = Lookup::Operation {
@@ -471,8 +520,8 @@ pub async fn find(link: &mut Link, prefix: &IdPrefix) -> Result<(OperationId, bo
             Ok((id, link.tickets.holds(id)))
         }
         Err(error) if error.code() == "not_found" => {
-            let target = link.target().clone();
-            match link.tickets.find_in(prefix, link.project, &target)? {
+            let store = link.endpoint.store();
+            match link.tickets.find_in(prefix, link.project, store)? {
                 Some(ticket) => Ok((ticket.operation, true)),
                 None => Err(error),
             }
@@ -486,7 +535,14 @@ pub async fn show(link: &mut Link, operation: OperationId, wait: bool) -> Result
     if wait && let Some(observer) = link.observer() {
         observer.tracking(operation);
     }
-    let mut view = link.status(operation).await?;
+    let interrupt = link.interrupt.clone();
+    let Some(status) = interrupt.or(link.status(operation)).await else {
+        return Err(WorkspaceError::Detached {
+            id: operation,
+            last: None,
+        });
+    };
+    let mut view = status?;
     // A finished operation was settled by the status; following it would
     // settle, and tell, a second time.
     if wait && view.finished_at.is_none() {

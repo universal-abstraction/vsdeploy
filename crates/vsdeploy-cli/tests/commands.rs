@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(code, Some(1), "{shown}");
         assert!(shown.contains("Continue? [y/N]"), "{shown}");
         assert!(
-            shown.contains("then `vsd revision rm 3`"),
+            shown.contains("then `vsd revision rm 3 -t box/main -i web`"),
             "the error names the copy: {shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);

@@ -2,7 +2,9 @@
 
 Errors print as `Error [CODE]: what failed and where`, then one line per
 detail: the `reason`, the `operation` with its whole ID and the command to
-read its `log`, and a `try` line when the code has one remedy. With `-o
+read its `log`, and a `try` line with what to run next (`or`: another way).
+Its commands name the Target and the Installation, so they can be copied as
+they are. With `-o
 json`: `{"schema": 13, "error": {"code": …, "message": …}}`. Find the message
 or code below.
 
@@ -62,8 +64,8 @@ about each problem ([install](install.md#5-create-a-store)).
 
 | Message | Cause and fix |
 | --- | --- |
-| `the copy of web does not exist yet; run vsd config init or vsd config pull` | as it says |
-| `unpushed_changes`: `the local copy of web has changes that were not pushed (app.env)` | `vsd config push`, then deploy; or `--allow-unpushed` to deploy the newest Revision without them. `(the Release)` is what a publish leaves: the copy follows the new Release until it is pushed |
+| `the local copy of web on box/main does not exist yet` | `vsd config pull` when the Installation has a Revision, else `vsd config init` |
+| `unpushed_changes`: `the local copy of web on box/main has changes that were not pushed (app.env)` | `vsd config push`, then deploy; or `--allow-unpushed` to deploy the newest Revision without them. `(the Release)` is what a publish leaves: the copy follows the new Release until it is pushed |
 | `… is the copy of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` and `NAME.settings.toml` beside it away, then `vsd config init` for a new Installation, or `vsd config pull` if it already has a Revision |
 | `not_found`, with a line `taken  the Installation from the context (@7)` | a value of the context no longer exists on the server (removed from another machine): name it, or choose again with `vsd context use` |
 | `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |

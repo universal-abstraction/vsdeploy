@@ -5,10 +5,13 @@
 //! pings while a person answers a question.
 use crate::{
     error::Result,
+    interrupt::Interrupt,
     operations::OperationObserver,
+    recording::Recording,
     remote::{Remote, Remotes, StoreEntry},
     target::Target,
     ticket::Tickets,
+    workdir::context::{Context, Journal},
 };
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
@@ -87,6 +90,8 @@ pub struct Link {
     pub(crate) project: ProjectId,
     pub(crate) tickets: Tickets,
     pub(crate) observer: Option<Arc<dyn OperationObserver>>,
+    pub(crate) recording: Option<Recording>,
+    pub(crate) interrupt: Interrupt,
 }
 impl Link {
     /// Reach the endpoint's server and open the session with its Store.
@@ -116,6 +121,8 @@ impl Link {
             project,
             tickets,
             observer: None,
+            recording: None,
+            interrupt: Interrupt::default(),
         }
     }
 
@@ -124,6 +131,29 @@ impl Link {
     pub fn observed(mut self, observer: Arc<dyn OperationObserver>) -> Self {
         self.observer = Some(observer);
         self
+    }
+
+    /// Stop the command when `interrupt` is raised.
+    #[must_use]
+    pub fn interruptible(mut self, interrupt: Interrupt) -> Self {
+        self.interrupt = interrupt;
+        self
+    }
+
+    /// The command runs in the working copy with this context journal:
+    /// every outcome it learns is recorded there (D31, D33).
+    #[must_use]
+    pub fn recorded_in(mut self, journal: Journal) -> Self {
+        self.recording = Some(Recording::new(journal));
+        self
+    }
+
+    /// Record the operations the command sends from here on with `context`.
+    /// Without a call its operations leave the current context as it is.
+    pub fn record(&mut self, context: Context) {
+        if let Some(recording) = &mut self.recording {
+            recording.begin(context);
+        }
     }
 
     pub fn endpoint(&self) -> &Endpoint {

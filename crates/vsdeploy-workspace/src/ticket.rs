@@ -308,17 +308,18 @@ impl Tickets {
         self.transact(operation, Ticket::accept)
     }
 
-    /// The one ticket of `project` on `target` whose operation starts with
-    /// `prefix`, or none.
+    /// The one ticket of `project` in `store` whose operation starts with
+    /// `prefix`, or none. The Store counts, not the Target: two Remotes may
+    /// name one Store.
     pub fn find_in(
         &self,
         prefix: &IdPrefix,
         project: ProjectId,
-        target: &Target,
+        store: StoreId,
     ) -> Result<Option<Ticket>> {
-        // Ambiguity counts only the tickets of this Project and Target.
+        // Ambiguity counts only the tickets of this Project and Store.
         self.find_where(prefix, |ticket| {
-            ticket.project == project && &ticket.target == target
+            (ticket.store, ticket.project) == (store, project)
         })
     }
 
@@ -548,9 +549,7 @@ mod tests {
             tickets.find(&prefix).unwrap_err().code(),
             "ambiguous_prefix"
         );
-        let found = tickets
-            .find_in(&prefix, mine.project, &mine.target)
-            .unwrap();
+        let found = tickets.find_in(&prefix, mine.project, mine.store).unwrap();
         assert_eq!(
             found,
             Some(mine),

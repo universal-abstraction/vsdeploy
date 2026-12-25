@@ -763,7 +763,7 @@ a created Installation, a pushed or copied Revision). The finish is recorded
 in the entry the operation was sent with, the one whose last operation it
 is, by whichever command learns the outcome (D33): the command that waited,
 or after `--no-wait` or Ctrl-C a later `vsd operation show` (whose default
-is that operation) or `vsd operation log` of it. A further operation of the same command (a chain, a
+is that operation), `vsd operation log` or `vsd operation list`. A further operation of the same command (a chain, a
 prune) stays with its entry and does not raise it again. A finish whose
 entry is no longer the top, because another terminal chose meanwhile, is
 recorded below the top and does not take that choice back. An operation that
@@ -967,9 +967,19 @@ profiles and stores are given to it.
   session checks what it is answered: the handshake's protocol and Store
   also when the server did not refuse, and that `Accepted` names the
   operation, kind and Project that were submitted.
+- **The `Link` keeps the journal and hears the interrupt.** It is given the
+  working copy's journal and the context the command acts with, and records
+  what D31 says at the same places it writes tickets; a front end only
+  chooses the context. An interrupt is a signal it is given once: every
+  wait of the command (an upload, a submission, a poll, a question) ends on
+  it with an error that says how far the command got, so no front end keeps
+  a second account of what was sent.
 - **Chains** (`deploy`, `rollback`, the prunes; D11) live in the workspace
   and take one confirmation callback, so the CLI's question and a TUI's
-  dialog are the same step. The editor of `config edit` and the search for
+  dialog are the same step. A chain that stops carries the steps that ran.
+- **Errors name facts, not commands.** The workspace says which copy, on
+  which Target, which operation; the front end turns that into what to run
+  or press. The editor of `config edit` and the search for
   `vsd-server` next to the client are the front end's.
 
 Order, each step leaving `make check` green: `vsdeploy-project`; the
