@@ -9,9 +9,9 @@ use crate::{
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, NetworkName, ReleaseId, RevisionId, attachment,
+    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, attachment,
     check::Check,
-    installation::{Installation, Selection},
+    installation::{Installation, RunIntent, Selection},
     manifest::{Artifact, ArtifactSource},
     network::Network,
     plan::Plan,
@@ -20,8 +20,8 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
-    NetworkDetail, NetworkMember, NetworkSummary, PlanView, ReleaseDetail, ReleaseSummary,
-    ReleaseUse, ReleaseUseKind, RevisionEntry, RevisionSummary,
+    NetworkDetail, NetworkMember, NetworkSummary, PlanView, Reasons, ReleaseDetail, ReleaseSummary,
+    ReleaseUse, ReleaseUseKind, ReplacedPlan, RevisionEntry, RevisionSummary,
 };
 
 pub(super) fn release_summary(
@@ -215,8 +215,38 @@ pub(super) fn revision_entry(
     })
 }
 
-/// What `revision` changed against the Revision it was pushed on; the
-/// config digests are compared here and never sent.
+/// The names of the configs that differ between two Revisions; their
+/// digests are compared here and never sent.
+struct ConfigDifferences {
+    added: BTreeSet<ConfigName>,
+    changed: BTreeSet<ConfigName>,
+    removed: BTreeSet<ConfigName>,
+}
+impl ConfigDifferences {
+    fn between(before: &Revision, after: &Revision) -> Self {
+        let (old, new) = (before.config(), after.config());
+        let only_in = |one: &BTreeMap<ConfigName, _>, other: &BTreeMap<ConfigName, _>| {
+            let names = one.keys().filter(|name| !other.contains_key(*name));
+            names.cloned().collect()
+        };
+        Self {
+            added: only_in(new, old),
+            changed: new
+                .iter()
+                .filter(|(name, digest)| old.get(*name).is_some_and(|before| before != *digest))
+                .map(|(name, _)| name.clone())
+                .collect(),
+            removed: only_in(old, new),
+        }
+    }
+    fn contains(&self, name: &ConfigName) -> bool {
+        [&self.added, &self.changed, &self.removed]
+            .into_iter()
+            .any(|names| names.contains(name))
+    }
+}
+
+/// What `revision` changed against the Revision it was pushed on.
 fn changes(db: &Connection, revision: &Revision) -> Result<Option<ConfigChanges>, PipelineError> {
     let Some(base) = revision.derived_from() else {
         return Ok(None);
@@ -224,34 +254,100 @@ fn changes(db: &Connection, revision: &Revision) -> Result<Option<ConfigChanges>
     let Some(before) = revisions::get(db, base)? else {
         return Ok(None);
     };
-    let (old, new) = (before.config(), revision.config());
-    let names = |filter: &dyn Fn(&ConfigName) -> bool, from: &BTreeMap<_, _>| {
-        from.keys().filter(|name| filter(name)).cloned().collect()
-    };
+    let configs = ConfigDifferences::between(&before, revision);
     Ok(Some(ConfigChanges {
         base,
         release_changed: before.release_id() != revision.release_id(),
-        added: names(&|name| !old.contains_key(name), new),
-        changed: names(
-            &|name| old.get(name).is_some_and(|d| new.get(name) != Some(d)),
-            new,
-        ),
-        removed: names(&|name| !new.contains_key(name), old),
+        added: configs.added.into_iter().collect(),
+        changed: configs.changed.into_iter().collect(),
+        removed: configs.removed.into_iter().collect(),
         settings_changed: before.settings() != revision.settings(),
     }))
 }
 
-/// A Plan with what its Promote does to each service, as it recorded when
-/// it was prepared (D37); `created` are the volumes its Prepare created.
-pub(super) fn plan_view(
+/// A Plan with the Revision and the Release it was made of.
+struct PlanOf<'a> {
+    plan: &'a Plan,
+    revision: &'a Revision,
+    release: &'a Release,
+}
+
+/// The Plan `plan` was prepared against with what it was made of. It goes
+/// with its Revision; nothing is claimed without it.
+fn prepared_against(
     db: &Connection,
     plan: &Plan,
-    created: Vec<vsdeploy_domain::LogicalName>,
-) -> Result<PlanView, PipelineError> {
-    let revision = revisions::get(db, plan.revision_id())?.ok_or(PipelineError::NotFound(
-        Missing::Revision(plan.revision_id()),
-    ))?;
+) -> Result<Option<(Plan, Revision, Release)>, PipelineError> {
+    let Some(id) = plan.prepared_against() else {
+        return Ok(None);
+    };
+    let Some(before) = plans::get(db, id)? else {
+        return Ok(None);
+    };
+    let Some(revision) = revisions::get(db, before.revision_id())? else {
+        return Ok(None);
+    };
     let release = release(db, revision.release_id())?;
+    Ok(Some((before, revision, release)))
+}
+
+fn replaced(
+    before: &PlanOf<'_>,
+    configs: &ConfigDifferences,
+    run_intent: RunIntent,
+) -> ReplacedPlan {
+    ReplacedPlan {
+        revision_number: before.revision.number(),
+        release: before.release.id(),
+        release_sequence: before.release.sequence(),
+        release_version: before.release.definition().version().clone(),
+        run_intent,
+        published: before.plan.published().to_vec(),
+        networks: before.plan.networks().to_vec(),
+        configs: before.revision.config().keys().cloned().collect(),
+        changed_configs: configs.changed.clone(),
+    }
+}
+
+/// Why a Promote of `after` touches the service `name` of it or of `before`.
+fn reasons(
+    name: &LogicalName,
+    after: &PlanOf<'_>,
+    before: Option<(&PlanOf<'_>, &ConfigDifferences)>,
+) -> Reasons {
+    let waits_for = after
+        .plan
+        .waits_for(name, before.map(|(before, _)| before.plan));
+    let Some((before, configs)) = before else {
+        return Reasons {
+            waits_for,
+            ..Reasons::default()
+        };
+    };
+    let service = |of: &PlanOf<'_>| {
+        let services = of.release.definition().sections().services();
+        services.get(name).cloned()
+    };
+    let (old, new) = (service(before), service(after));
+    let read = [&old, &new].into_iter().flatten().flat_map(|service| {
+        let mounted = service.configs().keys();
+        mounted.chain(service.env_file())
+    });
+    Reasons {
+        configs: read
+            .filter(|name| configs.contains(name))
+            .cloned()
+            .collect(),
+        manifest: old != new,
+        waits_for,
+    }
+}
+
+/// The services of other Installations on the networks a Plan joins.
+fn neighbours(
+    db: &Connection,
+    plan: &Plan,
+) -> Result<BTreeMap<NetworkName, Vec<NetworkMember>>, PipelineError> {
     let mut neighbours: BTreeMap<NetworkName, Vec<NetworkMember>> = BTreeMap::new();
     for joined in plan.networks() {
         if !neighbours.contains_key(&joined.name) {
@@ -260,40 +356,69 @@ pub(super) fn plan_view(
             neighbours.insert(joined.name.clone(), members);
         }
     }
+    Ok(neighbours)
+}
+
+/// A Plan with what its Promote does to each service, as it recorded when
+/// it was prepared (D37); `created` are the volumes its Prepare created.
+pub(super) fn plan_view(
+    db: &Connection,
+    plan: &Plan,
+    created: Vec<LogicalName>,
+) -> Result<PlanView, PipelineError> {
+    let revision = revisions::get(db, plan.revision_id())?.ok_or(PipelineError::NotFound(
+        Missing::Revision(plan.revision_id()),
+    ))?;
+    let release = release(db, revision.release_id())?;
+    let before = prepared_against(db, plan)?;
+    let before = before.as_ref().map(|(plan, revision, release)| PlanOf {
+        plan,
+        revision,
+        release,
+    });
+    let configs = before
+        .as_ref()
+        .map(|before| ConfigDifferences::between(before.revision, &revision));
+    let compared = before.as_ref().zip(configs.as_ref());
+    let after = PlanOf {
+        plan,
+        revision: &revision,
+        release: &release,
+    };
+    let run_intent = load_installation(db, plan.installation_id())?.run_intent();
+    let reasons = plan
+        .effects()
+        .keys()
+        .map(|name| (name.clone(), reasons(name, &after, compared)))
+        .collect();
+    let network_changes = match (&before, plan.prepared_against()) {
+        (Some(before), _) => attachment::changes(before.plan.networks(), plan.networks()),
+        (None, Some(_)) => Vec::new(),
+        (None, None) => attachment::changes(&[], plan.networks()),
+    };
     Ok(PlanView {
         plan: plan.id(),
         revision: revision.id(),
         revision_number: revision.number(),
+        copied_from: revision.copied_from().map(|source| source.number),
         release: release.id(),
         release_sequence: release.sequence(),
         release_version: release.definition().version().clone(),
+        configs: revision.config().keys().cloned().collect(),
+        volumes: revision.bindings().keys().cloned().collect(),
         prepared_against: plan.prepared_against(),
+        replaces: compared.map(|(before, configs)| replaced(before, configs, run_intent)),
         effects: plan.effects().clone(),
+        reasons,
         published: plan.published().to_vec(),
         networks: plan.networks().to_vec(),
-        network_changes: network_changes(db, plan)?,
-        neighbours,
+        network_changes,
+        neighbours: neighbours(db, plan)?,
         unattached: revision.settings().unattached(release.definition()),
         restart: plan.strategy().restart().clone(),
         created,
         created_at: plan.created_at(),
     })
-}
-
-/// What a Plan changes about the networks its services join. The Plan it was
-/// prepared against goes with its Revision; nothing is claimed without it.
-fn network_changes(
-    db: &Connection,
-    plan: &Plan,
-) -> Result<Vec<attachment::NetworkChange>, PipelineError> {
-    let before = match plan.prepared_against() {
-        Some(id) => match plans::get(db, id)? {
-            Some(before) => before.networks().to_vec(),
-            None => return Ok(Vec::new()),
-        },
-        None => Vec::new(),
-    };
-    Ok(attachment::changes(&before, plan.networks()))
 }
 
 pub(super) fn check_view(check: &Check) -> CheckView {

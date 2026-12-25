@@ -772,8 +772,12 @@ fn a_plan_records_what_happens_to_each_service_and_why() {
     ]
     .into();
     assert_eq!(new_db.effects(), &expected, "app waits for db");
+    let waits_for = |service: &str| new_db.waits_for(&name(service), Some(&deploy.plan));
+    assert_eq!(waits_for("app"), [name("db")].into());
+    assert!(waits_for("db").is_empty());
     assert_eq!(Plan::restore(new_db.to_record()).unwrap(), new_db);
     let same = plan(&installation, revision, &release);
+    assert!(same.waits_for(&name("app"), Some(&deploy.plan)).is_empty());
     let kept = effect_of(Action::Keep, Difference::Unchanged);
     assert!(same.effects().values().all(|effect| *effect == kept));
 

@@ -20,9 +20,10 @@ use vsdeploy_backend::{
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
     StoreId, StoreName, Timestamp, Version,
+    attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
     manifest::{BackendKind, IDENTITY_PATH, MANIFEST_PATH, ProjectDefinition, identity_file},
-    plan::{BackendPlan, DigestParts, Plan},
+    plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::{ArtifactIdentity, SourceProvenance},
     resource::NativeIdentity,
     source::{FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
@@ -187,12 +188,20 @@ impl Plans for FakeDeploy {
             .definition
             .sections()
             .services()
-            .keys()
-            .map(|name| {
+            .iter()
+            .map(|(name, service)| {
+                let of = |parts: &dyn std::fmt::Debug| Digest::of(format!("{parts:?}").as_bytes());
+                let own = |port: &&PublishedPort| port.service == *name;
+                let published: Vec<_> = input.published.iter().filter(own).collect();
+                let own = |joined: &&Attachment| joined.service == *name;
+                let networks: Vec<_> = input.networks.iter().filter(own).collect();
+                let read = service.configs().keys().chain(service.env_file());
+                let configs: Vec<_> = read.map(|name| (name, input.configs.get(name))).collect();
+                let artifact = input.artifacts.get(service.artifact());
                 let parts = DigestParts {
-                    image: Digest::of(name.as_str().as_bytes()),
-                    configuration: Digest::of(format!("{:?}", input.configs).as_bytes()),
-                    definition: Digest::of(b"definition"),
+                    image: of(&artifact.map(ArtifactIdentity::content)),
+                    configuration: of(&configs),
+                    definition: of(&(service, published, networks)),
                 };
                 (name.clone(), parts)
             })

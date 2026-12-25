@@ -54,7 +54,7 @@ sha256sum .out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz
 ```
 
 `vsd-server` must be the same build as `vsd`: the same version and the
-same protocol, which `vsd-server --version` prints (`0.9.0 protocol 34`). `vsd server install` takes
+same protocol, which `vsd-server --version` prints (`0.9.0 protocol 35`). `vsd server install` takes
 the one `install.sh` installed (in a build tree, the one next to `vsd`), or
 the file named with `--server-binary`, checked against `FILE.sha256` when
 that file exists. It runs on the server: a source build links
@@ -214,7 +214,7 @@ vsd doctor -t box/main
 ```
 
 ```text
-Doctor of box/main · vsd 0.9.0 (protocol 34) · vsd-server 0.9.0 (protocol 34)
+Doctor of box/main · vsd 0.9.0 (protocol 35) · vsd-server 0.9.0 (protocol 35)
   ok       server        vsd-server 0.9.0
   ok       linger        enabled for vsd
   ok       user manager  runs for vsd

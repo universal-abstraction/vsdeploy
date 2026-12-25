@@ -121,6 +121,12 @@ copy as `copy of #4`. So after a rollback:
   Release or a newer one need no flag. A rollback that fails its readiness
   leaves the baseline as it was.
 
+Before the Promote, vsd shows what changes against what runs now, and which
+services go down ([the plan table](../contracts/cli-output.md#the-plan-table)).
+Read the `Release` row: `same code` means that this rollback does not take
+back a fault in the code, because only settings or files changed since. Name
+an earlier Revision then.
+
 If you decline the rollback's Promote, the existing services keep running.
 The copy is now the newest Revision and its Plan stays prepared. A plain
 `vsd deploy` would take it. To drop copy #6 while #5 is still active, run

@@ -207,13 +207,18 @@ fn a_finished_deploy_step_is_one_readable_line() {
         release: crate::render::fixed_id::<ReleaseId>(38),
         release_sequence: ReleaseSequence::new(5),
         release_version: Version::new("1.0.1").unwrap(),
+        configs: std::collections::BTreeSet::new(),
+        volumes: std::collections::BTreeSet::new(),
         prepared_against: None,
+        replaces: None,
+        reasons: std::collections::BTreeMap::new(),
+        copied_from: None,
         effects,
         published: Vec::new(),
         networks: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
-        unattached: vec![LogicalName::new("api").unwrap()],
+        unattached: Vec::new(),
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         created_at: Timestamp::from_unix_millis(0),
@@ -222,8 +227,7 @@ fn a_finished_deploy_step_is_one_readable_line() {
     screen.update(&op, Instant::now(), &mut out);
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "  ✓ prepare  replaces api, keeps db           3.0s\n             \
-         api expects a network and joins none: see [networks] in `vsd config edit --settings`\n"
+        "  ✓ prepare  replaces api, keeps db           3.0s\n"
     );
 }
 

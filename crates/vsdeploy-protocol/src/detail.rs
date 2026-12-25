@@ -7,12 +7,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    LogicalName, NetworkName, PlanId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber,
-    Timestamp, Version,
+    ConfigName, LogicalName, NetworkName, PlanId, ReleaseId, ReleaseSequence, RevisionId,
+    RevisionNumber, Timestamp, Version,
     attachment::{Attachment, NetworkChange},
     check::{CheckName, CheckRun},
     effect::Effects,
     id::CheckId,
+    installation::RunIntent,
     plan::PublishedPort,
 };
 
@@ -57,11 +58,23 @@ pub struct PlanView {
     pub revision: RevisionId,
     /// The Revision's number (D29).
     pub revision_number: RevisionNumber,
+    /// The Revision this one is a copy of (D36).
+    pub copied_from: Option<RevisionNumber>,
     pub release: ReleaseId,
     pub release_sequence: ReleaseSequence,
     pub release_version: Version,
+    /// The configs the Revision has.
+    pub configs: BTreeSet<ConfigName>,
+    /// The volumes its services keep data in.
+    pub volumes: BTreeSet<LogicalName>,
     pub prepared_against: Option<PlanId>,
+    /// The version it was prepared against; `None` when nothing ran or that
+    /// Plan was removed since.
+    pub replaces: Option<ReplacedPlan>,
     pub effects: Effects,
+    /// What the effects do not say about their causes, for every service of
+    /// `effects`.
+    pub reasons: BTreeMap<LogicalName, Reasons>,
     pub published: Vec<PublishedPort>,
     /// The networks of the Store its services join.
     pub networks: Vec<Attachment>,
@@ -78,6 +91,38 @@ pub struct PlanView {
     /// The volumes its Prepare created.
     pub created: Vec<LogicalName>,
     pub created_at: Timestamp,
+}
+
+/// The version a Plan was prepared against: what its Promote replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedPlan {
+    pub revision_number: RevisionNumber,
+    pub release: ReleaseId,
+    pub release_sequence: ReleaseSequence,
+    pub release_version: Version,
+    /// What the Installation is asked to do when the server answers: after
+    /// `stop` nothing of this version runs, and a Promote starts every
+    /// service, also one its effects keep.
+    pub run_intent: RunIntent,
+    pub published: Vec<PublishedPort>,
+    pub networks: Vec<Attachment>,
+    /// The configs its Revision has.
+    pub configs: BTreeSet<ConfigName>,
+    /// Those the new Revision has with other content. The server compares
+    /// digests and sends none.
+    pub changed_configs: BTreeSet<ConfigName>,
+}
+
+/// Why a Promote touches one service, by the names a person knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reasons {
+    /// The configs it reads that were added, changed or removed.
+    pub configs: BTreeSet<ConfigName>,
+    /// Its section of the manifest is another one.
+    pub manifest: bool,
+    /// The services it waits for (`depends_on`) that do not simply keep
+    /// running.
+    pub waits_for: BTreeSet<LogicalName>,
 }
 
 /// A Check with every check as it ran.

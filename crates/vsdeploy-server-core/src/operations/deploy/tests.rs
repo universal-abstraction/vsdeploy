@@ -32,6 +32,7 @@ use vsdeploy_domain::{
 };
 
 mod networks;
+mod plan_view;
 
 fn none() -> BTreeSet<LogicalName> {
     BTreeSet::new()

@@ -107,8 +107,8 @@ pub(crate) fn check_lines(view: &OperationView) -> Vec<String> {
 }
 
 /// The word of an action, as planned and as done. With [`why`], the only
-/// place that words the effects of a deploy (D37): no strategy logic here.
-fn verb(action: Action, done: bool) -> &'static str {
+/// place that words the effects of a deploy in a line (D37): no strategy logic here.
+pub(super) fn verb(action: Action, done: bool) -> &'static str {
     match (action, done) {
         (Action::Replace, false) => "replaces",
         (Action::Replace, true) => "replaced",
@@ -195,7 +195,12 @@ pub(crate) fn count(count: impl Into<u64>, word: &str) -> String {
 
 /// "Release 5 (1.0.1)".
 pub(crate) fn release_name(sequence: ReleaseSequence, version: &Version) -> String {
-    format!("Release {sequence} ({version})")
+    format!("Release {}", release_number(sequence, version))
+}
+
+/// "5 (1.0.1)", where the word Release stands next to it already.
+pub(super) fn release_number(sequence: ReleaseSequence, version: &Version) -> String {
+    format!("{sequence} ({version})")
 }
 
 /// "Revision #3"; `wide` adds the ID.
@@ -390,23 +395,9 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
     parts.join(" · ")
 }
 
-/// What a deploy of this Plan does to each service, with why, and which ports
-/// it opens: what a person agrees to before its Promote.
-pub(crate) fn planned(plan: &PlanView) -> String {
-    [
-        Some(effects(&plan.effects, false, true)),
-        publishes(&plan.published),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(network_lines(plan))
-    .collect::<Vec<_>>()
-    .join("; ")
-}
-
 /// What a Plan changes about the networks of the Store, and the services
 /// that expect one and join none.
-pub(crate) fn network_lines(plan: &PlanView) -> Vec<String> {
+fn network_lines(plan: &PlanView) -> Vec<String> {
     let changes = plan.network_changes.iter().map(|change| {
         let (service, network) = (&change.service, &change.network);
         match &change.kind {
@@ -450,7 +441,7 @@ fn named(aliases: &BTreeSet<LogicalName>) -> String {
     }
 }
 
-fn listed(names: impl IntoIterator<Item = impl ToString>) -> String {
+pub(super) fn listed(names: impl IntoIterator<Item = impl ToString>) -> String {
     let names: Vec<String> = names.into_iter().map(|name| name.to_string()).collect();
     names.join(", ")
 }
@@ -471,7 +462,7 @@ fn next_to(members: &[NetworkMember]) -> String {
 }
 
 /// The reminder of `expects_network`; it refuses nothing.
-fn unattached(services: &[LogicalName]) -> Option<String> {
+pub(super) fn unattached(services: &[LogicalName]) -> Option<String> {
     (!services.is_empty()).then(|| {
         format!(
             "{} expects a network and joins none: see [networks] in `vsd config edit --settings`",
