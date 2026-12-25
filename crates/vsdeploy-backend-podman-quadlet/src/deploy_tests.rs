@@ -622,6 +622,114 @@ fn an_attached_service_has_its_names_per_network() {
     );
 }
 
+/// With a service that must not reach the internet, all meet on a closed
+/// network; the others keep the open one as their way out, without a name
+/// there, so that a name has one address. Published ports stay.
+#[test]
+fn services_meet_a_closed_one_on_a_closed_network() {
+    let manifest = MANIFEST.replace("[services.db]\n", "[services.db]\ninternet = false\n");
+    assert_ne!(manifest, MANIFEST);
+    let mut fixture = Fixture::with_manifest(&manifest);
+    let edge = NetworkId::generate();
+    fixture.networks = vec![attached("db", edge, &["store"])];
+    let rendered = fixture.render();
+    let native = fixture.runtime.native.clone();
+    let private = native.installation(fixture.installation);
+    let lines = |service: &str| -> Vec<String> {
+        let text = unit(&rendered, service).replace(&private, "NAME");
+        let lines = text
+            .lines()
+            .filter(|line| line.starts_with("Network") || line.starts_with("PublishPort"));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(
+        lines("web"),
+        [
+            "Network=NAME.network",
+            "Network=NAME-closed.network:alias=web",
+            "PublishPort=127.0.0.1:8080:8000/tcp",
+        ]
+    );
+    assert_eq!(
+        lines("db"),
+        [
+            "Network=NAME-closed.network:alias=db".to_owned(),
+            format!("Network=NAME-net-{edge}.network:alias=store"),
+        ]
+    );
+
+    fixture.networks.clear();
+    let plan = fixture.plan(fixture.render());
+    let current = network_ls(&fixture, true);
+    let (made, _) = network_commands(&fixture, &plan, &current, "inactive");
+    let [create] = made.as_slice() else {
+        panic!("one command: {made:?}");
+    };
+    assert!(
+        create.starts_with("podman network create --ignore --opt=isolate=strict --internal ")
+            && create.ends_with(" NAME-closed"),
+        "{create}"
+    );
+    let file = native
+        .unit_dir(fixture.installation)
+        .join(format!("{private}-closed.network"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nInternal=true\n"), "{text}");
+
+    // Without the mark again, the units are those of 0.8.0 and the file goes.
+    let open = Fixture {
+        definition: Fixture::new().definition,
+        ..fixture
+    };
+    let plan = open.plan(open.render());
+    let (left, _) = network_commands(&open, &plan, &current, "inactive");
+    assert_eq!(left, ["systemctl --user stop NAME-closed-network.service"]);
+    assert!(!file.exists());
+}
+
+/// A removal takes both networks of the Installation, also when its last
+/// Plan used one; and others are kept out only when both keep them out.
+#[test]
+fn the_closed_network_belongs_to_its_installation() {
+    let fixture = Fixture::new();
+    let store = fixture.runtime.native.store;
+    let installation = fixture.installation;
+    let network = |suffix: &str, internal: bool, options: &str| {
+        format!(
+            r#"{{"name":"vsdeploy-{store}-{installation}{suffix}","internal":{internal},"labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.installation":"{installation}"}},"options":{options}}}"#
+        )
+    };
+    let strict = r#"{"isolate":"strict"}"#;
+    let closed = network("-closed", true, strict);
+    for (open, isolated) in [(strict, true), ("{}", false)] {
+        let private = network("", false, open);
+        for listed in [
+            format!("[{private},{closed}]"),
+            format!("[{closed},{private}]"),
+        ] {
+            let mut work = Script::new(|_: &str| ok(&listed));
+            let podman = fixture.runtime.native.podman();
+            let found = crate::networks::isolation(podman, &mut work).unwrap();
+            assert_eq!(found, [(installation, isolated)].into());
+        }
+    }
+    let listed = format!("[{},{closed}]", network("", false, strict));
+    let mut work = Script::new(|line: &str| {
+        if line.contains("network ls") {
+            ok(&listed)
+        } else {
+            host(line)
+        }
+    });
+    crate::networks::remove(&fixture.runtime.native, installation, &mut work).unwrap();
+    let removed: Vec<&String> = work
+        .commands
+        .iter()
+        .filter(|line| line.starts_with("podman network rm "))
+        .collect();
+    assert_eq!(removed.len(), 2, "{removed:?}");
+}
+
 /// Each member brings its own file of the one network, so that no unit of an
 /// Installation stops the services of another; one that leaves takes its
 /// file away and leaves the network.

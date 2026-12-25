@@ -486,7 +486,7 @@ Lifecycles kept by these tables:
   removed (already absent counts as done), and the last
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.
-  Native objects are units, containers, its own network and volumes; a network
+  Native objects are units, containers, its own networks and volumes; a network
   of the Store stays
   ([server](../server.md#backend-port), removal).
 

@@ -67,6 +67,8 @@ release may change a published format; the
 - **Networks between Installations.** Services of several Installations meet
   on a network of the Store, for example behind one tunnel, and everything
   else of an Installation is closed to the others.
+- **A service without internet.** `internet = false` leaves a service, such as
+  a database, only the services of its Installation.
 - **A core without Podman.** Only the backend and the registry of backends name
   it, which prepares [0.12](#012).
 

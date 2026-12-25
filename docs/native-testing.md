@@ -65,6 +65,7 @@ check is a function of that file and a row here.
 | F17 | `vsd doctor` on the suite's Target, as text and JSON; `vsd doctor -t vm-sudo/absent` | every fact (`server`, `linger`, `user manager`, `podman`, `quadlet`, `network`, `journal`, `store`, `free space`) `ok`; for the absent Store exit 1, `problem  store  Store absent does not exist`, `Error [host_problems]` on standard error |
 | F18 | Named checks: a copy of the single template with three `[[checks]]` (`config` passes, `files` prints a colored line and exits 2, `token`), published and deployed without a terminal; `operation show` of the Check as JSON | the deploy exits 3; under `· check    runs 3 checks` come `├ ✓ config`, `├ ✗ files  exited with 2` and `└ ○ token  not run`, then `✗ check    files failed · 2 of 3 ran`; the error names `check "files"` and is followed by the output without escape sequences; JSON has `declared` with the three names and two runs |
 | F19 | Networks of the Store: `network create edge` and `mon`; Installations `shop` (on `edge` as `shop`), `blog` (on `mon` as `blog`), `caller` (on both, without a name) and `outsider` (on none); a settings file that names a network `egde`; `blog` asking for the name `shop` on `edge`; a new configuration of `shop`; `network remove` in use; `shop` detached; the removals | the mistyped network is refused at the push; `caller` opens `http://shop:8080` and `http://blog:8080` and reaches the internet; `outsider` reaches neither the name nor either address of `shop`, and `blog` not the name; the second `shop` is refused by Prepare; a deploy of `shop` keeps `caller`'s container; the removal is refused while used; the deploy that detaches says `app leaves edge (shop)` and the name is gone; removing `caller` leaves both networks, removing the networks leaves none in Podman |
+| F20 | A service without internet: a second service `inner` with `internet = false` next to `app`, its port published; deployed, then `vsd restart`; then the same without the mark; the removal | both times `app` and `inner` open each other by name, `app` reaches the internet, `inner` neither a name nor an address outside, and the published port of `inner` answers on the host; without the mark `inner` reaches the internet; the removal leaves no network of the Installation |
 
 ## Which stages a change needs
 
@@ -81,7 +82,7 @@ concerns and so which to read first.
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
 | `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, F14, F19 |
-| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, F5, F6, F14, F15, F16, F19 |
+| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, F5, F6, F14, F15, F16, F19, F20 |
 | `examples/` | 1, 2b |
 | a release | `make verify` |
 
@@ -93,7 +94,7 @@ if review or the final version changes it. Use fresh guest credentials and the
 runner's machine-ID and hostname checks for every lifecycle test.
 [Build and VM commands](development.md)
 
-1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F19). Inspect the
+1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F20). Inspect the
    reports for all five templates, update and rollback, refusal of a bad
    Check, volume ownership, interrupted publishes, Store restore, live logs
    and doctor. Also run `make advisories` with the current advisory database.
