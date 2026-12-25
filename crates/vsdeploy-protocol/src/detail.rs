@@ -2,8 +2,8 @@
 //! by the server from its records when it answers, with the same views the
 //! queries of those objects use.
 use crate::{
-    InstallationSummary, NetworkMember, NetworkSummary, OperationView, ReleaseDetail, RevisionEntry,
-    SettingsView,
+    InstallationSummary, NetworkMember, NetworkSummary, OperationView, ReleaseDetail,
+    RevisionEntry, SettingsView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

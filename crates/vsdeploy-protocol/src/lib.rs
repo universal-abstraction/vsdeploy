@@ -34,7 +34,7 @@ pub use query::{
     OperationLogDownload, OperationPage, Query, QueryInfo, QueryRequest, QueryResult,
     ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
     ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
-    RevisionPage, RevisionShow, RevisionSummary, RuntimeView, SettingsView, ServiceView,
+    RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView, SettingsView,
 };
 pub use session::{IDLE, PING_EVERY, SessionEnd};
 pub use submission::Submission;

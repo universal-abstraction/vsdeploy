@@ -219,11 +219,8 @@ fn a_name_means_one_service_to_every_member() {
     let first = deploying.attach(shop, release, &[("app", "edge", &["shop"])]);
     deploying.deploy(shop, first);
 
-    let refused = refusal(&deploying.push_settings(
-        other,
-        release,
-        joined(&[("app", "edge", &["shop"])]),
-    ));
+    let refused =
+        refusal(&deploying.push_settings(other, release, joined(&[("app", "edge", &["shop"])])));
     assert!(
         refused.contains(
             "service app of Installation shop of Project fixture on network edge; choose another"
@@ -231,11 +228,8 @@ fn a_name_means_one_service_to_every_member() {
         "{refused}"
     );
     // db is what the shop's own service calls its own database.
-    let refused = refusal(&deploying.push_settings(
-        other,
-        release,
-        joined(&[("db", "edge", &["db"])]),
-    ));
+    let refused =
+        refusal(&deploying.push_settings(other, release, joined(&[("db", "edge", &["db"])])));
     assert!(refused.contains("db would mean both"), "{refused}");
     // The same name on another network, until somebody is on both.
     let elsewhere = deploying.attach(other, release, &[("app", "mon", &["shop"])]);

@@ -83,7 +83,11 @@ fn a_port_changes_without_the_files_and_makes_a_revision() {
     let base = deploying.get(id).newest_number();
     let second = made(&deploying.set(id, "8081"));
     let db = deploying.fixture.store.read().unwrap();
-    let load = |revision| crate::store::revisions::get(&db, revision).unwrap().unwrap();
+    let load = |revision| {
+        crate::store::revisions::get(&db, revision)
+            .unwrap()
+            .unwrap()
+    };
     assert!(load(first).same_application(&load(second)));
     drop(db);
     assert_eq!(deploying.http(id), Some(8081));
@@ -234,7 +238,10 @@ fn the_settings_of_the_start_wait_for_the_first_push() {
     };
     let unknown: SettingsChange = [unknown].into_iter().collect();
     let refused = refusal(&deploying.run(create("main", unknown.into()), None));
-    assert!(refused.contains("does not declare port app.htp"), "{refused}");
+    assert!(
+        refused.contains("does not declare port app.htp"),
+        "{refused}"
+    );
     let id: InstallationId = output(&deploying.run(create("main", file("8080")), None));
     let settled: Configured = output(&deploying.set(id, "8081"));
     assert_eq!(settled.revision, None);

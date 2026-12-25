@@ -25,6 +25,7 @@ pub mod references;
 pub mod releases;
 pub mod remote;
 pub mod server_binary;
+pub mod settings;
 pub mod target;
 pub mod ticket;
 pub mod user;

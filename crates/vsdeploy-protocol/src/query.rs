@@ -18,10 +18,10 @@ use vsdeploy_domain::{
     operation::{AccessClass, Subject},
     payload::Payload,
     plan::PublishedPort,
+    release::GitCommit,
     release::SourceProvenance,
     resource::ResourceState,
     revision::CopiedFrom,
-    release::GitCommit,
     settings::{DeclaredSettings, InstallationSettings, SettingDifference, SettingsChange},
     status::{Health, RunState},
 };

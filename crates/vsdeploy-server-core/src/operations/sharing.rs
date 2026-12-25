@@ -40,7 +40,11 @@ fn port_taken(
     installation: InstallationId,
     settings: &InstallationSettings,
 ) -> Result<Option<RuleError>, StoreError> {
-    let own: Vec<_> = settings.ports().values().flat_map(BTreeMap::values).collect();
+    let own: Vec<_> = settings
+        .ports()
+        .values()
+        .flat_map(BTreeMap::values)
+        .collect();
     let mut others = plans::bindings_of_others(db, installation)?.into_iter();
     Ok(others
         .find(|(_, _, other)| own.iter().any(|binding| binding.conflicts_with(other)))

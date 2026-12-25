@@ -222,7 +222,8 @@ impl InstallationSettings {
     fn carried(&self, declared: &DeclaredSettings) -> Self {
         let mut next = self.clone();
         let names = declared.network_names();
-        next.connections.retain(|network, _| names.contains(network));
+        next.connections
+            .retain(|network, _| names.contains(network));
         for (service, networks) in &mut next.aliases {
             let of_service = declared.networks.get(service);
             networks.retain(|name, _| of_service.is_some_and(|all| all.contains_key(name)));
@@ -299,7 +300,10 @@ impl InstallationSettings {
             put(&mut self.ports, service.clone(), port.clone(), None);
         }
         let published: Vec<HostBinding> = self.bindings().map(|(.., host)| host).collect();
-        match dropped.iter().find(|(.., host, _)| !published.contains(host)) {
+        match dropped
+            .iter()
+            .find(|(.., host, _)| !published.contains(host))
+        {
             None => Ok(()),
             Some((service, port, host, key)) => Err(RuleError::PortDropped {
                 service: service.clone(),

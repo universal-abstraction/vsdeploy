@@ -12,7 +12,9 @@ use crate::{
     revision::{Base, Revision},
     rule::RuleError,
     settings::{FileChange, InstallationSettings, NextSettings, SettingsOrigin},
-    value::{Digest, InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp},
+    value::{
+        Digest, InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 

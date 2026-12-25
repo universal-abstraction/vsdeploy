@@ -243,9 +243,7 @@ impl Server {
         }
     }
     fn take(&mut self, input: &SettingsInput) -> Result<NextSettings, RuleError> {
-        let next = self
-            .origin
-            .next(Some(&self.now), input, &self.definition)?;
+        let next = self.origin.next(Some(&self.now), input, &self.definition)?;
         self.origin
             .revised(RevisionId::generate(), Some(&self.now), &next);
         self.now = next.settings.clone();
@@ -281,9 +279,8 @@ fn a_file_changes_what_it_gave_before_and_nothing_else() {
     // A new value in the file against the one on the server: nobody guesses.
     let refused = server.deliver("4000").unwrap_err().to_string();
     assert!(
-        refused.contains(
-            "port app.http: the file says 127.0.0.1:4000, the server has 127.0.0.1:3000"
-        ),
+        refused
+            .contains("port app.http: the file says 127.0.0.1:4000, the server has 127.0.0.1:3000"),
         "{refused}"
     );
     // The file took the server's value over: it leads again.
@@ -413,10 +410,7 @@ fn the_values_of_the_start_wait_for_the_first_revision() {
 fn a_change_travels_with_each_value_once() {
     let one = change([port("app.http", "1000"), network("edge", "false")]);
     let json = serde_json::to_string(&one).unwrap();
-    assert_eq!(
-        serde_json::from_str::<SettingsChange>(&json).unwrap(),
-        one
-    );
+    assert_eq!(serde_json::from_str::<SettingsChange>(&json).unwrap(), one);
     let twice = [port("app.http", "1"), port("app.http", "2")];
     let json = serde_json::to_string(&twice).unwrap();
     assert!(serde_json::from_str::<SettingsChange>(&json).is_err());

@@ -6,8 +6,8 @@ use crate::{
     id::{CheckId, DraftId},
     operation::{Phase, PromotePhase},
     plan::{BackendPlan, DigestParts, NewPlan, ServicePlan, Strategy},
-    resource::ResourceState,
     release::ReleaseRecord,
+    resource::ResourceState,
     testing::{MANIFEST, at, definition, installation, name, new_release, release},
     value::{Digest, InstanceIndex},
 };
@@ -456,7 +456,9 @@ fn a_newer_release_raises_the_baseline_even_when_a_downgrade_was_allowed() {
     };
     let operation = op();
     installation.begin_promotion(allowed, operation).unwrap();
-    installation.switch_promotion(&third, BTreeSet::new(), operation).unwrap();
+    installation
+        .switch_promotion(&third, BTreeSet::new(), operation)
+        .unwrap();
     assert_eq!(installation.baseline(), Some(third.sequence()));
     let deploy = prepared(&mut installation, &second);
     assert!(matches!(
@@ -619,7 +621,9 @@ fn a_promote_records_attention_before_it_stops_and_switches_before_new_code_star
             .unwrap_err(),
         RuleError::Transition(stranger)
     );
-    installation.switch_promotion(&release, BTreeSet::new(), operation).unwrap();
+    installation
+        .switch_promotion(&release, BTreeSet::new(), operation)
+        .unwrap();
     assert_eq!(installation.active().unwrap().plan(), deploy.plan.id());
     assert_eq!(installation.prepared(), None);
     assert_eq!(installation.run_intent(), RunIntent::Started);

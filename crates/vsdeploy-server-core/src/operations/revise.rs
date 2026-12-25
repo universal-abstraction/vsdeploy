@@ -45,14 +45,15 @@ impl Basis {
     }
 
     /// Make the Revision and check what it shares with other Installations.
-    fn create(
-        &mut self,
-        db: &Connection,
-        new: NewRevision<'_>,
-    ) -> Result<Revision, StepError> {
+    fn create(&mut self, db: &Connection, new: NewRevision<'_>) -> Result<Revision, StepError> {
         let definition = new.release.definition();
         let created = Revision::create(new, &mut self.installation, ResourceId::generate)?;
-        sharing::check(db, created.installation_id(), created.settings(), definition)??;
+        sharing::check(
+            db,
+            created.installation_id(),
+            created.settings(),
+            definition,
+        )??;
         Ok(created)
     }
 }

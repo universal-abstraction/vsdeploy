@@ -73,7 +73,7 @@ fn a_copy_keeps_private_files_and_its_state_under_the_installations_name() {
         choices: 2,
         base: Some(base(3, release)),
         pushed: digests(&copy.read().unwrap()),
-        settings: None,
+        old_settings: None,
     };
     save(&copy, &state);
     let file = root.path().join(".vsd/config/box/main/web.toml");
@@ -111,7 +111,7 @@ fn a_state_of_another_schema_or_installation_is_refused() {
         choices: 0,
         base: None,
         pushed: BTreeMap::new(),
-        settings: None,
+        old_settings: None,
     };
     // An Installation that had this name before left its copy here.
     save(&copy, &state);
@@ -119,8 +119,6 @@ fn a_state_of_another_schema_or_installation_is_refused() {
     assert!(matches!(foreign, CopyError::Foreign { found, .. } if found == state.installation));
     let text = foreign.to_string();
     assert!(text.contains("which had this name before"), "{text}");
-    // Every file to move is named.
-    assert!(text.contains(".settings.toml"), "{text}");
     let file = root.path().join(".vsd/config/box/main/web.toml");
     let text = fs::read_to_string(&file).unwrap();
     // The format before `choices` (D1: no reader of an earlier format).
@@ -153,38 +151,37 @@ fn unpushed_changes_name_every_changed_added_or_removed_file() {
 }
 
 /// A deploy of the newest Revision must not leave local edits behind (D30):
-/// a changed, added or removed file, changed settings, and a copy moved to
+/// a changed, added or removed file, and a copy moved to
 /// another Release than its base's (D31) all count.
 #[test]
-fn local_changes_cover_files_settings_and_the_release() {
+fn local_changes_cover_files_and_the_release() {
     let root = tempfile::tempdir().unwrap();
     let copy = copy(root.path());
     assert!(copy.unpushed().unwrap().is_empty(), "no copy, no changes");
     let (old, new) = (ReleaseId::generate(), ReleaseId::generate());
     let files: BTreeMap<_, _> = [(name("app.env"), b"A=1\n".to_vec())].into();
-    copy.replace(
-        &files,
-        &InstallationSettings::default(),
-        base(2, old),
-        false,
-    )
-    .unwrap();
+    copy.replace(&files, base(2, old), false).unwrap();
     assert!(copy.unpushed().unwrap().is_empty());
     edit(&copy, "app.env", b"A=2\n");
     assert_eq!(copy.unpushed().unwrap().files, [name("app.env")]);
     edit(&copy, "app.env", b"A=1\n");
-    write(&copy, &copy.settings, "[ports.web]\n".as_bytes());
-    let only_settings = copy.unpushed().unwrap();
-    assert!(only_settings.files.is_empty() && only_settings.settings);
-    assert_eq!(only_settings.to_string(), "the settings");
-    copy.replace(&files, &InstallationSettings::default(), base(2, old), true)
-        .unwrap();
+    // Ports of vsd 0.8 that were never sent stop a deploy too.
+    write(
+        &copy,
+        &copy.old_settings,
+        "[ports.web]\nhttp = 1\n".as_bytes(),
+    );
+    let refused = copy.unpushed().unwrap_err().to_string();
+    assert!(refused.contains("--port web.http=1"), "{refused}");
+    copy.replace(&files, base(2, old), false).unwrap_err();
+    copy.replace(&files, base(2, old), true).unwrap();
+    assert!(!copy.old_settings.exists());
     // A publish moved the copy to the new Release: that is a change to push.
     let mut state = copy.state().unwrap();
     state.release = new;
     save(&copy, &state);
     let moved = copy.unpushed().unwrap();
-    assert!(moved.release && moved.files.is_empty() && !moved.settings);
+    assert!(moved.release && moved.files.is_empty());
     assert_eq!(moved.to_string(), "the Release");
 }
 
@@ -196,7 +193,6 @@ fn sent(copy: &LocalCopy, release: ReleaseId) -> Sent {
         release,
         copy: Placement::of(&state),
         files: digests(&copy.read().unwrap()),
-        settings: state.settings,
     }
 }
 
@@ -209,13 +205,7 @@ fn at(copy: &LocalCopy) -> Placement {
 fn pulled(root: &Path, release: ReleaseId) -> LocalCopy {
     let copy = copy(root);
     let files: BTreeMap<_, _> = [(name("app.env"), b"A=1\n".to_vec())].into();
-    copy.replace(
-        &files,
-        &InstallationSettings::default(),
-        base(2, release),
-        false,
-    )
-    .unwrap();
+    copy.replace(&files, base(2, release), false).unwrap();
     copy
 }
 
@@ -239,13 +229,7 @@ fn a_copy_stands_on_a_pushed_revision_only_from_the_base_the_push_named() {
     assert_eq!(copy.state().unwrap(), state);
     // After a pull the copy stands elsewhere: an earlier push says nothing.
     let files = copy.read().unwrap();
-    copy.replace(
-        &files,
-        &InstallationSettings::default(),
-        base(7, new),
-        false,
-    )
-    .unwrap();
+    copy.replace(&files, base(7, new), false).unwrap();
     assert_eq!(copy.pushed(&sent, third).unwrap(), Took::MovedOn);
     assert_eq!(copy.state().unwrap().base, Some(base(7, new)));
     let gone = self::copy(tempfile::tempdir().unwrap().path());
@@ -333,13 +317,7 @@ fn a_publish_moves_a_copy_forward_only_and_never_against_a_choice() {
     let before = at(&copy);
     assert_eq!(copy.follow(&before, second, two).unwrap(), Took::Now);
     let files = copy.read().unwrap();
-    copy.replace(
-        &files,
-        &InstallationSettings::default(),
-        base(4, first),
-        true,
-    )
-    .unwrap();
+    copy.replace(&files, base(4, first), true).unwrap();
     assert_eq!(copy.follow(&before, third, three).unwrap(), Took::MovedOn);
     assert_eq!(copy.follow(&at(&copy), third, three).unwrap(), Took::Now);
     assert_eq!(copy.follow(&before, second, two).unwrap(), Took::MovedOn);
@@ -448,17 +426,8 @@ fn a_pull_replaces_the_files_and_removes_those_the_revision_does_not_have() {
     edit(&copy, "old.env", b"x");
     let release = ReleaseId::generate();
     let files: BTreeMap<_, _> = [(name("app.env"), b"A=1\n".to_vec())].into();
-    copy.replace(
-        &files,
-        &InstallationSettings::default(),
-        base(5, release),
-        false,
-    )
-    .unwrap();
+    copy.replace(&files, base(5, release), false).unwrap();
     assert_eq!(copy.read().unwrap(), files);
-    let (settings, digest) = copy.settings().unwrap();
-    assert_eq!(settings, InstallationSettings::default());
-    assert_eq!(digest, copy.state().unwrap().settings);
 }
 
 /// A pull changes nothing before it has the copy's lock, and looks for
@@ -474,14 +443,7 @@ fn a_pull_replaces_the_copy_only_under_its_lock() {
     let newer: BTreeMap<_, _> = [(name("other.env"), b"B=1\n".to_vec())].into();
     let pull = |copy: &LocalCopy, discard_local: bool| {
         let (copy, newer) = (copy.clone(), newer.clone());
-        std::thread::spawn(move || {
-            copy.replace(
-                &newer,
-                &InstallationSettings::default(),
-                base(4, release),
-                discard_local,
-            )
-        })
+        std::thread::spawn(move || copy.replace(&newer, base(4, release), discard_local))
     };
 
     let lock = copy.lock().unwrap();
@@ -581,7 +543,7 @@ fn an_unfinished_change_never_shows_as_a_local_one() {
 }
 
 /// What a failed pull wrote is put back: files it added go, files it
-/// replaced or removed come back, and so does the settings file, so the
+/// replaced or removed come back, so the
 /// copy shows no change of its own and a retry is not refused.
 #[test]
 fn a_failed_pull_puts_the_copy_back() {
@@ -593,35 +555,22 @@ fn a_failed_pull_puts_the_copy_back() {
     state.pushed = digests(&copy.read().unwrap());
     copy.lock().unwrap().store(&state).unwrap();
     let before = copy.read().unwrap();
-    let settings = copy.settings_bytes().unwrap();
     let recorded = copy.state_bytes().unwrap();
-    // A pull that got as far as some of its files and the settings.
+    // A pull that got as far as some of its files.
     fs::remove_file(copy.path(&name("old.env"))).unwrap();
     edit(&copy, "app.env", b"A=9\n");
     edit(&copy, "new.env", b"N=1\n");
-    write(&copy, &copy.settings, "[ports.web]\nhttp = 9\n".as_bytes());
     copy.lock()
         .unwrap()
-        .restore(&before, settings.as_deref(), recorded.as_deref())
+        .restore(&before, recorded.as_deref())
         .unwrap();
     assert_eq!(copy.read().unwrap(), before);
-    assert_eq!(copy.settings_bytes().unwrap(), settings);
     assert!(copy.unpushed().unwrap().is_empty());
-    // Without a settings file before, none is left.
-    let root = tempfile::tempdir().unwrap();
-    let fresh = self::copy(root.path());
-    write(&fresh, &fresh.settings, "x".as_bytes());
-    fresh
-        .lock()
-        .unwrap()
-        .restore(&BTreeMap::new(), None, None)
-        .unwrap();
-    assert_eq!(fresh.settings_bytes().unwrap(), None);
 }
 
 /// A pull whose state write fails after its new state file replaced the
 /// old one (the directory could not be synced) puts the state back with the
-/// files and settings: reopened, the copy is the clean copy it was, and a
+/// files: reopened, the copy is the clean copy it was, and a
 /// pull without `--discard-local` works; without a state before, none is
 /// left.
 #[test]
@@ -630,25 +579,16 @@ fn a_pull_that_fails_after_its_state_was_replaced_puts_the_state_back() {
     let release = ReleaseId::generate();
     let copy = pulled(root.path(), release);
     let files = copy.read().unwrap();
-    let settings = copy.settings_bytes().unwrap();
     let state = copy.state().unwrap();
     assert!(copy.unpushed().unwrap().is_empty());
     let newer: BTreeMap<_, _> = [(name("other.env"), b"B=1\n".to_vec())].into();
-    let pull = |copy: &LocalCopy| {
-        copy.replace(
-            &newer,
-            &InstallationSettings::default(),
-            base(4, ReleaseId::generate()),
-            false,
-        )
-    };
+    let pull = |copy: &LocalCopy| copy.replace(&newer, base(4, ReleaseId::generate()), false);
     private_files::faults::fail_after_rename(&copy.state);
     let error = pull(&copy).unwrap_err();
     assert!(error.to_string().contains("injected"), "{error}");
     let target: Target = "box/main".parse().unwrap();
     let reopened = LocalCopy::in_root(root.path(), &target, copy.installation(), copy.name());
     assert_eq!(reopened.read().unwrap(), files);
-    assert_eq!(reopened.settings_bytes().unwrap(), settings);
     let restored = reopened.state().unwrap();
     assert_eq!(restored, state, "base, Release and digests as they were");
     assert!(reopened.unpushed().unwrap().is_empty());
@@ -663,7 +603,6 @@ fn a_pull_that_fails_after_its_state_was_replaced_puts_the_state_back() {
     pull(&fresh).unwrap_err();
     assert_eq!(fresh.load().unwrap(), None);
     assert!(fresh.read().unwrap().is_empty());
-    assert_eq!(fresh.settings_bytes().unwrap(), None);
 }
 
 /// A copy without a state yet, the state `config init` starts it with for
@@ -686,7 +625,7 @@ impl Init {
             choices: 0,
             base: None,
             pushed: BTreeMap::new(),
-            settings: None,
+            old_settings: None,
         };
         let example = |file: &str, bytes: &[u8]| (name(file), bytes.to_vec());
         Self {
@@ -791,10 +730,9 @@ fn init_with_a_chosen_release_moves_the_copy() {
 }
 
 /// An example never replaces a file that is there, also one created after
-/// the copy was looked at; a settings file over its limit is refused, not
-/// read into memory.
+/// the copy was looked at.
 #[test]
-fn examples_never_replace_a_file_and_settings_stay_bounded() {
+fn examples_never_replace_a_file() {
     let root = tempfile::tempdir().unwrap();
     let release = ReleaseId::generate();
     let copy = pulled(root.path(), release);
@@ -815,11 +753,6 @@ fn examples_never_replace_a_file_and_settings_stay_bounded() {
             .unwrap()
     );
     assert_eq!(mode(&copy.path(&name("new.env"))), 0o600);
-
-    let limit = usize::try_from(settings_file::MAX_BYTES).unwrap();
-    fs::write(copy.settings_path(), vec![b'#'; limit + 1]).unwrap();
-    let refused = copy.unpushed().unwrap_err();
-    assert!(refused.to_string().contains("larger than"), "{refused}");
 }
 
 /// What another account left inside `.vsd/` before it was made private is

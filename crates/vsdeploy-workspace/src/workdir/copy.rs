@@ -1,15 +1,13 @@
 //! The configuration copy of one Installation in a working copy: the files
 //! in the private `.vsd/config/REMOTE/STORE/NAME/` (directories 0700, files
-//! 0600), a state file `NAME.toml` beside it, and the Installation's
-//! settings (published ports) in `NAME.settings.toml`, which go with every
-//! push.
+//! 0600), and a state file `NAME.toml` beside it.
 //!
 //! The state records what a push needs and what tells an unpushed change:
 //! the Release the files are for (D31: the copy owns the Release of a push),
 //! the Revision the copy is based on (its number is the base a push names,
 //! D29) and the digest of each file of that Revision. It stands in for the
 //! server Draft, so it is never guessed from another place.
-use super::{PrivateError, settings_file, staging};
+use super::{PrivateError, old_settings, staging};
 use crate::{
     private_files::{self, Staging, bounded_read},
     target::{InstallationOn, Target},
@@ -23,7 +21,7 @@ use std::{
 };
 use vsdeploy_domain::{
     ConfigName, Digest, InstallationId, InstallationName, ReleaseId, ReleaseSequence,
-    RevisionNumber, config_set::CONFIG_SET_MAX_BYTES, settings::InstallationSettings,
+    RevisionNumber, config_set::CONFIG_SET_MAX_BYTES,
 };
 
 /// Schema of the state file of a configuration copy.
@@ -43,15 +41,13 @@ pub enum CopyError {
     Invalid { path: PathBuf, reason: String },
     #[error(
         "{} is the copy of Installation {found}, which had this name before; move it away \
-         together with {} and {} to start a copy of {wanted}",
+         together with {} to start a copy of {wanted}",
         path.display(),
-        state.display(),
-        settings.display()
+        state.display()
     )]
     Foreign {
         path: PathBuf,
         state: PathBuf,
-        settings: PathBuf,
         found: InstallationId,
         wanted: Box<InstallationOn>,
     },
@@ -68,6 +64,14 @@ pub enum CopyError {
         "the local copy of {0} was changed by another command while it was edited; nothing was pushed"
     )]
     ChangedWhileEdited(InstallationOn),
+    /// vsd 0.8 kept the published ports beside the copy, and these were
+    /// never sent.
+    #[error(
+        "{} has ports or networks that were never sent; the server keeps them now: send them \
+         with `vsd installation set INSTALLATION {options}`, then delete the file",
+        path.display()
+    )]
+    OldSettings { path: PathBuf, options: String },
     /// A command was given the copy of another Installation than the one
     /// it acts on.
     #[error("the copy at {} is the copy of Installation {copy}, not of {installation}", path.display())]
@@ -109,9 +113,9 @@ fn io(operation: &'static str, path: &Path, source: std::io::Error) -> CopyError
     }
 }
 
-/// Where the copies of a Target's Installations are.
-fn directory_of(root: &Path, target: &Target) -> PathBuf {
-    root.join(".vsd/config")
+/// Where the files of a Target's Installations are under `private`.
+pub(crate) fn directory_of(root: &Path, private: &str, target: &Target) -> PathBuf {
+    root.join(private)
         .join(target.remote().to_string())
         .join(target.store().as_str())
 }
@@ -146,8 +150,9 @@ pub struct CopyState {
     pub base: Option<Base>,
     /// The files of the Revision the copy last pulled or pushed.
     pub pushed: BTreeMap<ConfigName, Digest>,
-    /// The settings file as last pulled or pushed.
-    pub settings: Option<Digest>,
+    /// The settings file of vsd 0.8 as last pulled or pushed, until that
+    /// file is gone.
+    pub old_settings: Option<Digest>,
 }
 
 /// The state file as TOML.
@@ -176,26 +181,22 @@ struct SchemaProbe {
 }
 
 /// What a copy has that the Revision it is based on does not: config files
-/// changed, added or removed, the settings file, and the Release.
+/// changed, added or removed, and the Release.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalChanges {
     pub files: Vec<ConfigName>,
-    pub settings: bool,
     /// The copy is for another Release than the Revision it is based on:
     /// what a publish leaves until the next push (the update path, D31).
     pub release: bool,
 }
 impl LocalChanges {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && !self.settings && !self.release
+        self.files.is_empty() && !self.release
     }
 }
 impl std::fmt::Display for LocalChanges {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut parts: Vec<String> = self.files.iter().map(ToString::to_string).collect();
-        if self.settings {
-            parts.push("the settings".to_owned());
-        }
         if self.release {
             parts.push("the Release".to_owned());
         }
@@ -212,7 +213,7 @@ pub struct LocalCopy {
     name: InstallationName,
     files: PathBuf,
     state: PathBuf,
-    settings: PathBuf,
+    old_settings: PathBuf,
 }
 impl LocalCopy {
     /// The copy of an Installation on `target` in the working copy at
@@ -223,7 +224,7 @@ impl LocalCopy {
         installation: InstallationId,
         name: &InstallationName,
     ) -> Self {
-        let parent = directory_of(root, target);
+        let parent = directory_of(root, ".vsd/config", target);
         Self {
             root: root.to_path_buf(),
             target: target.clone(),
@@ -231,14 +232,14 @@ impl LocalCopy {
             name: name.clone(),
             files: parent.join(name.as_str()),
             state: parent.join(format!("{name}.toml")),
-            settings: parent.join(format!("{name}.settings.toml")),
+            old_settings: parent.join(format!("{name}.settings.toml")),
         }
     }
 
     /// The Installations on `target` the working copy at `root` has a copy
     /// of, by the names of their state files.
     pub(crate) fn names(root: &Path, target: &Target) -> Result<Vec<InstallationName>, CopyError> {
-        let parent = directory_of(root, target);
+        let parent = directory_of(root, ".vsd/config", target);
         let entries = match fs::read_dir(&parent) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -258,7 +259,7 @@ impl LocalCopy {
     }
 
     /// Refuse a copy whose way from `.vsd/` is not this user's own: every
-    /// directory down to the copy, and its state and settings files, must
+    /// directory down to the copy, and its state file, must
     /// be real (no symbolic link), owned by the user and writable by no one
     /// else, so nothing can be put in place of what was checked. `.vsd/` itself is
     /// checked by [`super::WorkingCopy::copy`]; this covers what another
@@ -274,7 +275,7 @@ impl LocalCopy {
             .collect();
         paths.push((&self.files, true));
         paths.push((&self.state, false));
-        paths.push((&self.settings, false));
+        paths.push((&self.old_settings, false));
         for (path, directory) in paths {
             let info = match fs::symlink_metadata(path) {
                 Ok(info) => info,
@@ -332,10 +333,6 @@ impl LocalCopy {
     pub fn directory(&self) -> &Path {
         &self.files
     }
-    /// The settings file (published ports).
-    pub fn settings_path(&self) -> &Path {
-        &self.settings
-    }
     pub fn path(&self, name: &ConfigName) -> PathBuf {
         self.files.join(name.as_str())
     }
@@ -372,7 +369,6 @@ impl LocalCopy {
             return Err(CopyError::Foreign {
                 path: self.files.clone(),
                 state: self.state.clone(),
-                settings: self.settings.clone(),
                 found: document.installation,
                 wanted: Box::new(self.of_installation()),
             });
@@ -397,7 +393,7 @@ impl LocalCopy {
             choices: document.choices,
             base,
             pushed,
-            settings: document.settings,
+            old_settings: document.settings,
         }))
     }
 
@@ -439,7 +435,7 @@ impl LocalCopy {
         })
     }
 
-    /// The state, the files and the settings of a copy that must exist, as
+    /// The state and the files of a copy that must exist, as
     /// one version: read under the copy's lock, so a pull cannot change the
     /// copy between them and a push never pairs one base with other files.
     pub fn snapshot(&self) -> Result<Snapshot, CopyError> {
@@ -447,13 +443,8 @@ impl LocalCopy {
         let _copy = self.lock()?;
         let state = self.state()?;
         let files = self.read()?;
-        let (settings, settings_digest) = self.settings()?;
-        Ok(Snapshot {
-            state,
-            files,
-            settings,
-            settings_digest,
-        })
+        self.retire_old_settings(&state)?;
+        Ok(Snapshot { state, files })
     }
 
     /// Hold the copy's lock until the answer is dropped; only through it
@@ -562,26 +553,14 @@ impl LocalCopy {
         Ok(Started::Done { state, written })
     }
 
-    /// The digest of the settings file, if there is one.
-    fn settings_digest(&self) -> Result<Option<Digest>, CopyError> {
-        Ok(self.settings_bytes()?.map(|bytes| Digest::of(&bytes)))
-    }
-
-    /// The settings as they are in the file, with the digest of the very
-    /// bytes read, so what is sent and what is recorded are one version.
-    pub fn settings(&self) -> Result<(InstallationSettings, Option<Digest>), CopyError> {
-        self.ensure_own()?;
-        settings_file::read_digested(&self.settings).map_err(|reason| CopyError::Invalid {
-            path: self.settings.clone(),
-            reason,
-        })
+    fn retire_old_settings(&self, state: &CopyState) -> Result<(), CopyError> {
+        old_settings::retire(&self.old_settings, state.old_settings)
     }
 
     /// What differs from the Revision the copy is based on.
     fn changes(&self, state: &CopyState) -> Result<LocalChanges, CopyError> {
         Ok(LocalChanges {
             files: unpushed(&self.read()?, &state.pushed),
-            settings: self.settings_digest()? != state.settings,
             release: state.base.is_some_and(|base| base.release != state.release),
         })
     }
@@ -596,20 +575,12 @@ impl LocalCopy {
         }
         let _copy = self.lock()?;
         match self.load()? {
-            Some(state) => self.changes(&state),
+            Some(state) => {
+                self.retire_old_settings(&state)?;
+                self.changes(&state)
+            }
             None => Ok(LocalChanges::default()),
         }
-    }
-
-    /// Start the settings file from its template unless it exists, also
-    /// when a pull writes it at the same moment.
-    pub fn ensure_settings(&self) -> Result<(), CopyError> {
-        if self.settings.exists() {
-            return Ok(());
-        }
-        self.lock()?
-            .create_file(&self.settings, settings_file::TEMPLATE.as_bytes())
-            .map(drop)
     }
 
     /// Every file of the copy; anything but a regular file with a config
@@ -652,22 +623,21 @@ impl LocalCopy {
         Ok(files)
     }
 
-    /// Replace the copy with the files and settings of a Revision and stand
-    /// on it: what a pull does once it has the bytes. Files, settings and
-    /// state change under the copy's lock, so two pulls never leave the
+    /// Replace the copy with the files of a Revision and stand on it: what a
+    /// pull does once it has the bytes. Files and state change under the copy's lock, so two pulls never leave the
     /// files of one Revision with the state of another. Unless
     /// `discard_local`, changes that were never pushed are looked for again
     /// under the lock and refuse the pull, whatever a look before it found.
     pub fn replace(
         &self,
         files: &BTreeMap<ConfigName, Vec<u8>>,
-        settings: &InstallationSettings,
         base: Base,
         discard_local: bool,
     ) -> Result<(), CopyError> {
         let copy = self.lock()?;
         let current = self.load()?;
         if !discard_local && let Some(state) = &current {
+            self.retire_old_settings(state)?;
             let changed = self.changes(state)?;
             if !changed.is_empty() {
                 return Err(self.never_pushed(changed));
@@ -676,10 +646,7 @@ impl LocalCopy {
         // A pull chooses what the copy holds, its Release with it.
         let choices = current.map_or(0, |state| state.choices) + 1;
         let before = self.read()?;
-        let settings_before = self.settings_bytes()?;
         let state_before = self.state_bytes()?;
-        // The baseline is the text written, not a second read of the file.
-        let rendered = settings_file::render(settings);
         let state = CopyState {
             installation: self.installation,
             release: base.release,
@@ -687,17 +654,15 @@ impl LocalCopy {
             choices,
             base: Some(base),
             pushed: digests(files),
-            settings: Some(Digest::of(rendered.as_bytes())),
+            old_settings: None,
         };
-        let replaced = copy.write_all(files, &rendered, &state);
+        let replaced = copy.write_all(files, &state);
         if let Err(error) = replaced {
-            // Put back the files, the settings and the state as they were,
-            // the state too: its write can fail after its new file replaced
+            // Put back the files and the state as they were, the state too: its write can fail after its new file replaced
             // the old one (when the directory is synced), and a new state
             // over old files would show the old pushed files as changes. A
             // restore that fails too is told after the cause.
-            let restored =
-                copy.restore(&before, settings_before.as_deref(), state_before.as_deref());
+            let restored = copy.restore(&before, state_before.as_deref());
             return Err(match restored {
                 Ok(()) => error,
                 Err(restore) => CopyError::Invalid {
@@ -709,13 +674,8 @@ impl LocalCopy {
                 },
             });
         }
-        Ok(())
-    }
-
-    /// The bytes of the settings file, if there is one.
-    fn settings_bytes(&self) -> Result<Option<Vec<u8>>, CopyError> {
-        self.ensure_own()?;
-        read_if_there(&self.settings, settings_file::MAX_BYTES)
+        // Only what `discard_local` gives up is still there.
+        copy.put_back(&self.old_settings, None)
     }
 
     /// The bytes of the state file, if there is one.
@@ -749,10 +709,25 @@ impl LocalCopy {
                 state.choices += 1;
             }
             state.pushed.clone_from(&sent.files);
-            state.settings = sent.settings;
             (Took::Now, true)
         })?;
         Ok(took.unwrap_or(Took::NoCopy))
+    }
+
+    /// Take back what [`LocalCopy::pushed`] did for Revision `number`, which
+    /// was removed again: the copy stands where it stood `before`.
+    pub fn unmade(&self, before: &CopyState, number: RevisionNumber) -> Result<(), CopyError> {
+        self.update(|state| {
+            let stands = state.base.is_some_and(|base| base.number == number);
+            if stands {
+                state.base = before.base;
+                state.release = before.release;
+                state.followed = before.followed;
+                state.pushed.clone_from(&before.pushed);
+            }
+            ((), stands)
+        })
+        .map(drop)
     }
 
     /// Make the copy's files be for a published Release: what a publish
@@ -806,7 +781,7 @@ impl Locked<'_> {
             choices: state.choices,
             base: state.base.map(|base| base.number),
             base_release: state.base.map(|base| base.release),
-            settings: state.settings,
+            settings: state.old_settings,
             pushed: state
                 .pushed
                 .iter()
@@ -845,28 +820,24 @@ impl Locked<'_> {
         }
     }
 
-    /// The files, then the settings, then the state of a pull.
+    /// The files, then the state of a pull.
     fn write_all(
         &self,
         files: &BTreeMap<ConfigName, Vec<u8>>,
-        settings: &str,
         state: &CopyState,
     ) -> Result<(), CopyError> {
         self.write_files(files)?;
-        self.replace_file(&self.copy.settings, settings.as_bytes())?;
         self.store(state)
     }
 
-    /// Put back the files, the settings file and the state file a pull
+    /// Put back the files and the state file a pull
     /// found; a file that was not there is removed.
     fn restore(
         &self,
         files: &BTreeMap<ConfigName, Vec<u8>>,
-        settings: Option<&[u8]>,
         state: Option<&[u8]>,
     ) -> Result<(), CopyError> {
         self.write_files(files)?;
-        self.put_back(&self.copy.settings, settings)?;
         self.put_back(&self.copy.state, state)
     }
 
@@ -899,9 +870,6 @@ impl Locked<'_> {
 pub struct Snapshot {
     pub state: CopyState,
     pub files: BTreeMap<ConfigName, Vec<u8>>,
-    pub settings: InstallationSettings,
-    /// The digest of the settings file's bytes read, if there is one.
-    pub settings_digest: Option<Digest>,
 }
 
 /// The bytes of a file, if there is one; one larger than `limit` is
@@ -962,9 +930,8 @@ impl Placement {
 }
 
 /// What a push sent from a copy: the base it named and what the copy then
-/// holds.
+/// holds. A ticket of an older vsd may say more.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Sent {
     pub base: Option<RevisionNumber>,
     /// The Release the push was sent for.
@@ -973,7 +940,6 @@ pub struct Sent {
     /// push named another one.
     pub copy: Placement,
     pub files: BTreeMap<ConfigName, Digest>,
-    pub settings: Option<Digest>,
 }
 
 /// Files of the copy that differ from the last pulled or pushed Revision

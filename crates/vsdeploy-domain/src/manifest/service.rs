@@ -529,7 +529,10 @@ fn networks(
         }
         let aliases = names(&section, &network, aliases, LogicalName::new, problems);
         let network = problems.value(&section, LogicalName::new(network))?;
-        if found.insert(network, aliases?.into_iter().collect()).is_some() {
+        if found
+            .insert(network, aliases?.into_iter().collect())
+            .is_some()
+        {
             problems.invalid(&section, "names an entry twice");
         }
     }

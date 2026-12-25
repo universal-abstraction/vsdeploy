@@ -6,6 +6,7 @@ use crate::{
     link::Link,
     operations::{LocalNote, Mutation, OperationAnswer},
     references::BoundInstallation,
+    settings,
     ticket::LocalEffect,
     workdir::copy::{Base, CopyState, LocalCopy, Placement, Sent, Snapshot, Started, digests},
 };
@@ -16,9 +17,10 @@ use vsdeploy_domain::{
     config_set::ConfigSet,
     operation::{OperationKind, command::RevisionCreate},
     payload::Payload,
+    settings::SettingsChange,
 };
 use vsdeploy_protocol::{
-    ConfigDownload, PageLimit, ReleaseExamples, ReleaseList, ReleaseShow, RevisionConfigGet,
+    ConfigDownload, PageLimit, ReleaseExamples, ReleaseShow, RevisionConfigGet, RevisionEntry,
     RevisionList,
 };
 
@@ -26,16 +28,10 @@ fn input(error: impl std::fmt::Display) -> WorkspaceError {
     WorkspaceError::Input(error.to_string())
 }
 
-/// The newest Release of the Project.
-async fn newest_release(link: &mut Link) -> Result<ReleaseId> {
-    let query = ReleaseList {
-        limit: PageLimit::new(1)?,
-        before: None,
-    };
-    let (page, _) = link.ask(query).await?;
-    page.releases
-        .first()
-        .map(|release| release.id)
+/// The newest Release of the Project, which must have one.
+pub async fn newest_release(link: &mut Link) -> Result<ReleaseId> {
+    settings::newest_release(link)
+        .await?
         .ok_or_else(|| WorkspaceError::Input("the Project has no Release yet; publish one".into()))
 }
 
@@ -84,7 +80,7 @@ async fn state_for(
         choices: 0,
         base: None,
         pushed: BTreeMap::new(),
-        settings: None,
+        old_settings: None,
     })
 }
 
@@ -137,7 +133,6 @@ pub async fn init(
         match copy.start(&initial, chosen, wanted, files)? {
             Started::OnRelease(settled) => wanted = settled,
             Started::Done { state, written } => {
-                copy.ensure_settings()?;
                 let kept = examples
                     .files()
                     .keys()
@@ -157,10 +152,13 @@ pub async fn init(
     Err(moving_copy())
 }
 
-/// Whether an operation is a push: until it ends, the base the copy stands
-/// on is about to change.
+/// Whether an operation makes a Revision from the copy or beside it: until
+/// it ends, the base the copy stands on is about to change.
 fn is_a_push(kind: OperationKind) -> bool {
-    kind == OperationKind::RevisionCreate
+    matches!(
+        kind,
+        OperationKind::RevisionCreate | OperationKind::InstallationConfigure
+    )
 }
 
 /// What `config pull` did.
@@ -203,7 +201,7 @@ pub async fn pull(
         number: download.base,
         release: download.release,
     };
-    copy.replace(set.files(), &download.settings, base, discard_local)?;
+    copy.replace(set.files(), base, discard_local)?;
     Ok(ConfigPullView {
         installation: copy.installation(),
         revision: download.revision,
@@ -225,13 +223,17 @@ pub struct ConfigPushView {
 }
 
 /// How a push is sent.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Push {
     /// Send the copy for this Release instead of its own; the copy moves to
     /// it when the push succeeds (D31).
     pub release: Option<ReleaseId>,
     /// Push although a Revision was created since the copy's base (D29).
     pub allow_stale: bool,
+    /// Push for a Release a rollback left.
+    pub allow_rolled_back: bool,
+    /// Values of the installation config the new Revision gets besides.
+    pub change: SettingsChange,
     /// Send what an editor saved, unless a person chose since it was opened
     /// what the copy holds: the editor may have written an old text over it.
     pub edited: Option<Opened>,
@@ -255,7 +257,8 @@ impl Opened {
 }
 
 /// The Revision number a push names: the copy's base, or the newest one
-/// when only this machine's own copies were made since. The server refuses
+/// when only this machine's own copies and changes of the settings were made
+/// since. The server refuses
 /// a push that names another than the newest (D29).
 async fn base_to_name(
     link: &mut Link,
@@ -263,13 +266,62 @@ async fn base_to_name(
     base: Option<RevisionNumber>,
 ) -> Result<Option<RevisionNumber>> {
     match (base, installation.newest_number) {
-        (Some(base), Some(newest))
-            if base < newest && only_own_copies(link, installation.id, base, newest).await? =>
-        {
-            Ok(Some(newest))
+        (Some(base), Some(newest)) => {
+            let own = |entry: &RevisionEntry, link: &Link| {
+                same_files(entry)
+                    || entry.revision.copied_from.is_some()
+                        && link.tickets().holds(entry.revision.created_by)
+            };
+            let all = only_since(link, installation.id, (base, newest), own).await?;
+            Ok(Some(if all { newest } else { base }))
         }
-        _ => Ok(base),
+        (_, None) | (None, _) => Ok(base),
     }
+}
+
+/// Whether a Revision has the files and the Release of the one before it: a
+/// change of the settings, which a push takes from the server anyway.
+fn same_files(entry: &RevisionEntry) -> bool {
+    entry.changes.as_ref().is_some_and(|changes| {
+        !changes.release_changed
+            && changes.added.is_empty()
+            && changes.changed.is_empty()
+            && changes.removed.is_empty()
+    })
+}
+
+/// What a new Revision with the server's files, for `release` if one is
+/// named, changes in the copy: one that stands on the same files goes along.
+/// With the copy as it is now, for [`LocalCopy::unmade`].
+pub(crate) async fn goes_along(
+    link: &mut Link,
+    copy: &LocalCopy,
+    installation: &BoundInstallation,
+    release: Option<ReleaseId>,
+) -> Result<Option<(CopyState, LocalEffect)>> {
+    let copy = copy.of(installation.id)?;
+    link.catch_up(copy).await?.none(copy, is_a_push)?;
+    let Some(state) = copy.load()? else {
+        return Ok(None);
+    };
+    let (Some(base), Some(newest)) = (state.base, installation.newest_number) else {
+        return Ok(None);
+    };
+    let numbers = (base.number, newest);
+    if !only_since(link, installation.id, numbers, |entry, _| same_files(entry)).await? {
+        return Ok(None);
+    }
+    let effect = LocalEffect::Pushed {
+        root: copy.root().to_path_buf(),
+        name: installation.name.clone(),
+        sent: Sent {
+            base: Some(base.number),
+            release: release.unwrap_or(base.release),
+            copy: Placement::of(&state),
+            files: state.pushed.clone(),
+        },
+    };
+    Ok(Some((state, effect)))
 }
 
 /// The files of a push as a set the Release declares.
@@ -284,16 +336,18 @@ async fn configs_for(
     ConfigSet::new(files).map_err(input)
 }
 
-/// Whether every Revision since `base`, up to the newest number given, is a
-/// copy of an earlier one that this machine made (a rollback, D36): then
-/// nobody pushed since, and the person who made them knows of them (D29). A
-/// Revision that was removed cannot be told and counts as somebody's.
-async fn only_own_copies(
+/// Whether `accepted` takes every Revision since `base`, up to the newest
+/// number given (D29). One that was removed again counts for nothing; a
+/// Revision made after it no longer says what it changed.
+async fn only_since(
     link: &mut Link,
     installation: InstallationId,
-    base: RevisionNumber,
-    newest: RevisionNumber,
+    (base, newest): (RevisionNumber, RevisionNumber),
+    accepted: impl Fn(&RevisionEntry, &Link) -> bool,
 ) -> Result<bool> {
+    if base == newest {
+        return Ok(true);
+    }
     let since = newest.get().saturating_sub(base.get());
     let Some(limit) = u16::try_from(since)
         .ok()
@@ -307,13 +361,11 @@ async fn only_own_copies(
         before: None,
     };
     let (page, _) = link.ask(query).await?;
-    let own = page.revisions.iter().filter(|entry| {
-        let revision = &entry.revision;
-        (base < revision.number && revision.number <= newest)
-            && revision.copied_from.is_some()
-            && link.tickets().holds(revision.created_by)
+    let mut since = page.revisions.iter().filter(|entry| {
+        let number = entry.revision.number;
+        base < number && number <= newest
     });
-    Ok(u64::try_from(own.count()).is_ok_and(|own| own == since))
+    Ok(since.all(|entry| accepted(entry, link)))
 }
 
 /// Send the whole copy as a new Revision for its Release, naming the
@@ -330,12 +382,7 @@ pub async fn push(
     // The copy must be the Installation's own: its files go to that one.
     let copy = copy.of(installation.id)?;
     link.catch_up(copy).await?.none(copy, is_a_push)?;
-    let Snapshot {
-        mut state,
-        files,
-        settings,
-        settings_digest,
-    } = copy.snapshot()?;
+    let Snapshot { mut state, files } = copy.snapshot()?;
     if let Some(opened) = push.edited {
         opened.still(copy, &state)?;
     }
@@ -348,14 +395,13 @@ pub async fn push(
     // Swept by a later command when this one is killed: it holds secrets.
     let staging = copy.staging()?;
     let upload = staging.file(&encoded)?;
-    // One snapshot: the base named, the files and settings sent and the
+    // One snapshot: the base named, the files sent and the
     // digests recorded are one version of the copy.
     let sent = Sent {
         base: state.base.map(|base| base.number),
         release: state.release,
         copy: placement,
         files: digests(configs.files()),
-        settings: settings_digest,
     };
     let base = base_to_name(link, installation, sent.base).await?;
     let own_copy = base.filter(|_| base != sent.base);
@@ -363,9 +409,10 @@ pub async fn push(
         installation: installation.id,
         release: state.release,
         configs: Payload::of(&encoded)?,
-        settings,
+        change: push.change,
         base,
         allow_stale: push.allow_stale,
+        allow_rolled_back: push.allow_rolled_back,
     };
     let mutation = Mutation {
         request: request.into(),
@@ -442,20 +489,6 @@ pub async fn edit(link: &mut Link, copy: &LocalCopy, name: Option<ConfigName>) -
 pub fn differs_from_pushed(copy: &LocalCopy, file: &ConfigName) -> Result<bool> {
     copy.state()?;
     Ok(copy.unpushed()?.files.contains(file))
-}
-
-/// The settings file of the copy, ready for an editor: a missing file
-/// starts from the template.
-pub fn edit_settings(copy: &LocalCopy) -> Result<(PathBuf, Opened)> {
-    let choices = copy.load()?.map_or(0, |state| state.choices);
-    copy.ensure_settings()?;
-    Ok((copy.settings_path().to_path_buf(), Opened { choices }))
-}
-
-/// Check the settings file after it was edited, before a push sends it.
-pub fn check_settings(copy: &LocalCopy) -> Result<()> {
-    copy.settings()?;
-    Ok(())
 }
 
 /// The config to edit: the one named (it must be declared), or the only one.

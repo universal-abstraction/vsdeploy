@@ -6,8 +6,7 @@ use super::{
     DeclaredSettings, InstallationSettings, Setting, SettingKey, SettingsChange, change::same,
 };
 use crate::{
-    id::RevisionId, manifest::ProjectDefinition, release::GitCommit, rule::RuleError,
-    value::Reason,
+    id::RevisionId, manifest::ProjectDefinition, release::GitCommit, rule::RuleError, value::Reason,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -139,7 +138,9 @@ impl SettingsOrigin {
         let file = file
             .map(|file| self.from_file(file, newest, &declared))
             .transpose()?;
-        let mut change = file.as_ref().map_or_else(SettingsChange::default, |file| file.change.clone());
+        let mut change = file
+            .as_ref()
+            .map_or_else(SettingsChange::default, |file| file.change.clone());
         change.extend(input.change.iter().cloned());
         let settings = match newest {
             Some(newest) => newest.with(&change, definition)?,
@@ -255,7 +256,10 @@ impl SettingsOrigin {
     ) {
         self.before = Some((revision, self.file.clone()));
         if let Some(before) = before {
-            let changed = before.differences(&next.settings).into_iter().map(|d| d.key);
+            let changed = before
+                .differences(&next.settings)
+                .into_iter()
+                .map(|d| d.key);
             self.file.touched.extend(changed);
         }
         if let Some(file) = &next.file {

@@ -586,6 +586,7 @@ pub fn command_name(kind: OperationKind) -> &'static str {
         OperationKind::ReleasePublish => "release publish",
         OperationKind::ReleaseRemove => "release remove",
         OperationKind::InstallationCreate => "installation create",
+        OperationKind::InstallationConfigure => "installation set",
         OperationKind::InstallationRemove => "installation remove",
         OperationKind::RevisionCreate => "config push",
         OperationKind::RevisionCopy => "revision copy",
@@ -640,6 +641,7 @@ pub fn failed_run(view: &OperationView) -> Option<&vsdeploy_domain::check::Check
         OperationDetail::Published(_)
         | OperationDetail::InstallationCreated(_)
         | OperationDetail::RevisionCreated(_)
+        | OperationDetail::Settled(_)
         | OperationDetail::Prepared(_)
         | OperationDetail::Started { .. }
         | OperationDetail::Stopped(_)

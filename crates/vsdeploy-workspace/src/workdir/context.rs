@@ -19,7 +19,7 @@ use std::{
 use vsdeploy_domain::{
     InstallationId, InstallationName, OperationId, ProjectId, ReleaseId, ReleaseSequence,
     RevisionId, RevisionNumber, StoreId, Version,
-    operation::{OperationResult, OperationState},
+    operation::{Configured, OperationResult, OperationState},
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 
@@ -450,7 +450,10 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
     match result {
         OperationResult::Release(_) => advance(published(from, view)),
         OperationResult::Installation(_) => advance(created(from, view)),
-        OperationResult::Revision(_) => advance(revised(from, view)),
+        OperationResult::Revision(_)
+        | OperationResult::Configured(Configured {
+            revision: Some(_), ..
+        }) => advance(revised(from, view)),
         // What runs is the server's to tell, never the journal's (D30).
         OperationResult::Prepared(_)
         | OperationResult::Check(_)
@@ -458,6 +461,7 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
         | OperationResult::Promoted(_)
         | OperationResult::Network(_)
         | OperationResult::NetworkRemoved(_)
+        | OperationResult::Configured(Configured { revision: None, .. })
         | OperationResult::Done => Some(Vec::new()),
         OperationResult::ReleaseRemoved(removed) => forget(Forgotten::Release(removed.release)),
         OperationResult::RevisionRemoved(removed) => forget(Forgotten::Revision(removed.revision)),
@@ -498,7 +502,7 @@ fn created(from: &Context, view: &OperationView) -> Option<Context> {
     })
 }
 
-/// A pushed or copied Revision is the context's, with its Release and the
+/// A created Revision is the context's, with its Release and the
 /// Installation it belongs to.
 fn revised(from: &Context, view: &OperationView) -> Option<Context> {
     let Some(OperationDetail::RevisionCreated(entry)) = view.detail.as_deref() else {

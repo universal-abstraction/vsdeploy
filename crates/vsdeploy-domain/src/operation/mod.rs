@@ -29,9 +29,9 @@ use crate::{
     },
 };
 use command::{
-    Cancel, Check, InstallationConfigure, InstallationCreate, InstallationRemove, NetworkCreate, NetworkRemove, Prepare,
-    Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy, RevisionCreate, RevisionRemove,
-    Start, Stop,
+    Cancel, Check, InstallationConfigure, InstallationCreate, InstallationRemove, NetworkCreate,
+    NetworkRemove, Prepare, Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy,
+    RevisionCreate, RevisionRemove, Start, Stop,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;

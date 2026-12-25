@@ -53,6 +53,7 @@ cpus = 0.5
 [services.app]
 artifact = "app"
 limits = { memory = "64m" }
+ports = { http = 8080 }
 
 [configs."app.env"]
 example = "deploy/app.env.example"
