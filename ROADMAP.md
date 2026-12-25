@@ -41,37 +41,58 @@ release may change a published format; the
 
 ## 0.9
 
-**A clear picture of the state and an easier start.**
+**A clear picture of the state and an easier start.** Not released yet; the
+[release notes](docs/releases/0.9.0.md) describe what is done.
+
+### Done
 
 - **Named checks with their reasons.** Each check of a Release can have a
   name; the Check step shows every check and prints the output of the one
-  that failed (done).
+  that failed.
 - **An upgrade that sees a new server.** `vsd server upgrade` compares the
   protocol as well as the version, and install and upgrade print only the
-  steps still needed (done).
+  steps still needed.
 - **Failures that say why.** A failed deploy ends with the last words of the
   application or of Podman, says what is installed now and names the next
-  command (done).
+  command.
+- **More is refused before anything stops.** Promote reads the configuration
+  files and tries new host ports while the earlier version still runs.
 - **A check of the whole Project:** `vsd project check` lists every problem at
-  once and refuses what a publish would refuse (done).
+  once and refuses what a publish would refuse.
 - **Upgrades and backups without surprises.** A Store changes its format only
   for a client the server accepts, and a backup taken during an operation can
-  be restored (done).
+  be restored.
+- **Nothing left behind.** A cancelled or interrupted operation ends its builds
+  and checks, and removed configuration is gone from the server.
 - **Networks between Installations.** Services of several Installations meet
   on a network of the Store, for example behind one tunnel, and everything
-  else of an Installation is closed to the others (done).
-- **`vsd status`:** what runs, what is prepared, and what the local
-  configuration copy is based on, side by side.
+  else of an Installation is closed to the others.
+- **A core without Podman.** Only the backend and the registry of backends name
+  it, which prepares [0.12](#012).
+
+### Still open
+
+- **A lost connection ends in a clear error.** vsd notices soon that the server
+  is gone, says why the session ended, which operation was running and what to
+  run next. It does not connect again or go on with a deploy by itself
+  ([decision 56](docs/decisions.md#d56-a-lost-connection-ends-the-command);
+  [#29](https://github.com/universal-abstraction/vsdeploy/issues/29), [#30](https://github.com/universal-abstraction/vsdeploy/issues/30), [#31](https://github.com/universal-abstraction/vsdeploy/issues/31)).
 - **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store
-  ID in the profile, and a failed connection says whether SSH refused the
-  login, the server binary is missing or sudo does not work. A session that
-  ends early says why, and `vsd version` answers without the server.
-- **A lost connection is noticed.** vsd stops waiting for a server that is gone
-  instead of hanging, and an operation whose outcome is unknown always comes
-  with its ID and the command that finds out.
-- **`vsd remote list/show/example`:** the local profiles, shown without SSH.
+  ID in the profile ([#10](https://github.com/universal-abstraction/vsdeploy/issues/10)), and says whether SSH refused the login, the server
+  binary is missing or sudo does not work ([#11](https://github.com/universal-abstraction/vsdeploy/issues/11)). `vsd version` answers without
+  the server ([#37](https://github.com/universal-abstraction/vsdeploy/issues/37)).
+- **A Check with a lot of output** no longer ends the session ([#32](https://github.com/universal-abstraction/vsdeploy/issues/32)).
+- **`vsd status`:** what runs, what is prepared, and what the local
+  configuration copy is based on, side by side ([#12](https://github.com/universal-abstraction/vsdeploy/issues/12)).
+- **`vsd remote list/show/example`:** the local profiles, shown without SSH
+  ([#13](https://github.com/universal-abstraction/vsdeploy/issues/13)).
 - **Honest availability.** The Plan preview says when a deploy interrupts a
-  service, and `vsd installation show` shows a failed readiness as such.
+  service, and `vsd installation show` shows a failed readiness as such ([#20](https://github.com/universal-abstraction/vsdeploy/issues/20)).
+- **One more protocol change** before the release, with everything that needs a
+  new message in it ([#33](https://github.com/universal-abstraction/vsdeploy/issues/33)).
+- **The release itself:** the [release
+  qualification](docs/native-testing.md#release-qualification), the tag and the
+  first published archive. Until then vsd is built from source.
 
 ## 0.10
 
@@ -85,8 +106,6 @@ release may change a published format; the
   new services start.
 - **A diff of two Revisions:** configuration, settings and Release side by
   side, with secret values hidden.
-- **A wait that survives the connection:** `vsd deploy` connects again after a
-  lost link and goes on with the remaining steps.
 - **A local transport:** reach a server on the same machine without SSH. The
   setup of a server moves into a crate of its own first.
 - **Sudo with a password prompt.**
@@ -127,14 +146,14 @@ release may change a published format; the
 - **Registry images by tag** with authentication, pinned at publish.
 - **Every image of a build pinned,** also one named in `RUN --mount=…,from=`.
 - **Moving a built Release between Stores,** so staging and production run
-  the same image.
+  the same image ([#23](https://github.com/universal-abstraction/vsdeploy/issues/23)).
 
 ## 0.14
 
 **Application data.**
 
 - **Backups and restore of volumes,** guided by an application state
-  driver, and backups of volumes no driver manages.
+  driver, and backups of volumes no driver manages ([#22](https://github.com/universal-abstraction/vsdeploy/issues/22)).
 - **A cold copy of the volumes during Promote.**
 - **Volumes on a new host:** a restored Store takes over volumes that were
   copied there by hand.
@@ -203,7 +222,9 @@ Planned, not yet given a release; each can land in any minor release:
   members, renaming a network, and joining one without a restart.
 - **Less repetition in the manifest:** service defaults or `extends`, and a
   manifest split over several files.
-- **A guided merge** of two people's configuration edits.
+- **A guided merge** of two people's configuration edits ([#24](https://github.com/universal-abstraction/vsdeploy/issues/24)).
+- **A settings example that fits the Release:** `vsd config init` lists the
+  services and ports it declares ([#14](https://github.com/universal-abstraction/vsdeploy/issues/14)).
 - **Configuration editing on the server,** in a draft that becomes a
   Revision.
 - **`vsd installation stats`:** CPU, memory, network and disk use per service.
@@ -212,7 +233,8 @@ Planned, not yet given a release; each can land in any minor release:
 - **Cleanup policies:** batch cleanup, retention of old Releases and
   Revisions, and per-resource deletion.
 - **Configuration checks** against a schema the Project declares.
-- **Proxy settings for builds,** given to vsd instead of to Podman.
+- **Proxy settings for builds,** given to vsd instead of to Podman
+  ([#40](https://github.com/universal-abstraction/vsdeploy/issues/40)).
 - **Provenance:** the Git commit of a publish from a plain directory.
 - **Shell completion of object names,** and installing completion scripts
   for you.
@@ -221,3 +243,32 @@ Planned, not yet given a release; each can land in any minor release:
 Deferred capabilities and the hooks kept for them are in
 [docs/extensions.md](docs/extensions.md). Ideas and bugs are tracked as
 GitHub issues; open one to propose or discuss an item.
+
+## Known debts
+
+What is wrong or unfinished in the code that exists, apart from the features
+above. The ones a user can run into, and what to do until they are fixed, are in
+[limitations](docs/guide/limitations.md#known-problems). "Any" means that no
+release is chosen: the fix can land in any minor release.
+
+| Debt | Issue | Planned |
+| --- | --- | --- |
+| A lost connection is noticed late or not at all | [#29](https://github.com/universal-abstraction/vsdeploy/issues/29) | [0.9](#09) |
+| Different causes of a lost session end in the same words | [#30](https://github.com/universal-abstraction/vsdeploy/issues/30) | [0.9](#09) |
+| An operation with an unknown outcome is not always shown as such | [#31](https://github.com/universal-abstraction/vsdeploy/issues/31) | [0.9](#09) |
+| The result of a Check with a lot of output does not fit in a reply | [#32](https://github.com/universal-abstraction/vsdeploy/issues/32) | [0.9](#09) |
+| `vsd doctor` accepts a wrong Store ID, and advises an install when SSH fails | [#10](https://github.com/universal-abstraction/vsdeploy/issues/10), [#11](https://github.com/universal-abstraction/vsdeploy/issues/11) | [0.9](#09) |
+| Changes that need a new message wait for one protocol version | [#33](https://github.com/universal-abstraction/vsdeploy/issues/33) | [0.9](#09) |
+| The setup of a server lives in the crate of the local state | [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | [0.10](#010) |
+| Rules of the backend port that only the Podman backend knows | [#35](https://github.com/universal-abstraction/vsdeploy/issues/35) | [0.12](#012) |
+| An image in `RUN --mount=…,from=` is not pinned | [#39](https://github.com/universal-abstraction/vsdeploy/issues/39) | [0.13](#013) |
+| No test notices a changed field of CLI JSON or of a stored plan | [#34](https://github.com/universal-abstraction/vsdeploy/issues/34) | [1.0](#10) |
+| The archive depends on the C compiler of the machine that builds it; gaps in `install.sh` and CI | [#43](https://github.com/universal-abstraction/vsdeploy/issues/43) | [1.0](#10), parts any |
+| An interrupted `vsd config pull` can leave files of two Revisions; `copy.rs` and `scope.rs` are too large | [#41](https://github.com/universal-abstraction/vsdeploy/issues/41), [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | any |
+| The advice after a declined or interrupted deploy leaves out options that `vsd promote` needs | [#46](https://github.com/universal-abstraction/vsdeploy/issues/46) | any |
+| vsd panics when its output pipe is closed | [#36](https://github.com/universal-abstraction/vsdeploy/issues/36) | any |
+| `vsd logs` passes control sequences to the terminal | [#38](https://github.com/universal-abstraction/vsdeploy/issues/38) | any |
+| A protected Target asks only for the Installation's name | [#16](https://github.com/universal-abstraction/vsdeploy/issues/16) | any |
+| A Store restored next to the original controls the same services | [#21](https://github.com/universal-abstraction/vsdeploy/issues/21) | any |
+| Queries that slow down as the history grows | [#42](https://github.com/universal-abstraction/vsdeploy/issues/42) | any |
+| Commands differ in details; wording | [#18](https://github.com/universal-abstraction/vsdeploy/issues/18), [#19](https://github.com/universal-abstraction/vsdeploy/issues/19), [#37](https://github.com/universal-abstraction/vsdeploy/issues/37) | any |

@@ -1,6 +1,7 @@
 # Limitations
 
-What vsd does not do yet, where it is planned, and what to do until then.
+What vsd does not do yet, where it is planned, and what to do until then; the
+[known problems](#known-problems) are below.
 The [roadmap](../../ROADMAP.md) says what comes next; the hooks kept for
 these capabilities are in [extensions](../extensions.md).
 
@@ -24,3 +25,24 @@ these capabilities are in [extensions](../extensions.md).
 | a view over several servers | planned: several machines ([after 1.0](../../ROADMAP.md#after-10)) | one Target per command |
 | hosts without systemd, Docker | planned: Docker ([0.12](../../ROADMAP.md#012)), hosts without systemd ([after 1.0](../../ROADMAP.md#after-10)) | Linux with systemd and Podman 5.2 or later |
 | macOS or Windows clients | planned: more backends and places ([after 1.0](../../ROADMAP.md#after-10)) | a Linux client, for example in a VM |
+
+## Known problems
+
+What does not work as it should, and what to do until it is fixed. The complete
+list with its plan is in the [roadmap](../../ROADMAP.md#known-debts).
+
+| Problem | Until then |
+| --- | --- |
+| After a connection is lost without a word (a laptop that slept, a firewall), a command can hang instead of ending with an error ([#29](https://github.com/universal-abstraction/vsdeploy/issues/29)) | Ctrl-C, then `vsd operation list` for what the server does; the operation is not affected |
+| `SSH or server process failed` does not say why the session ended ([#30](https://github.com/universal-abstraction/vsdeploy/issues/30)) | `ssh -o BatchMode=yes HOST true`, then `vsd doctor` |
+| After an error while an operation is sent, the message can lack the operation's ID ([#31](https://github.com/universal-abstraction/vsdeploy/issues/31)) | look at `vsd operation list` before you repeat the command |
+| `vsd doctor` says `ok store` although the profile has another Store ID ([#10](https://github.com/universal-abstraction/vsdeploy/issues/10)) | compare the ID with `vsd store show` |
+| `vsd doctor` advises `vsd server install` when SSH itself fails ([#11](https://github.com/universal-abstraction/vsdeploy/issues/11)) | read the cause in parentheses; try plain `ssh` first |
+| A Check whose checks print very much passes, but `vsd deploy` stops with `wait_lost` ([#32](https://github.com/universal-abstraction/vsdeploy/issues/32)) | let the checks print less |
+| The hint after a declined or interrupted `deploy` leaves out options of `vsd promote` ([#46](https://github.com/universal-abstraction/vsdeploy/issues/46)) | add them yourself ([confirmation](operations.md#confirmation)), or run `vsd deploy` again |
+| A `vsd config pull` that was killed can leave files of two Revisions, which look like your edits ([#41](https://github.com/universal-abstraction/vsdeploy/issues/41)) | `vsd config pull --discard-local` |
+| An image named in `RUN --mount=…,from=IMAGE` is not pinned, and a changed tag causes no new build ([#39](https://github.com/universal-abstraction/vsdeploy/issues/39)) | name the image in a `FROM … AS STAGE` of its own and mount from that stage |
+| `vsd logs` prints control sequences of the application as they are ([#38](https://github.com/universal-abstraction/vsdeploy/issues/38)) | `vsd logs \| cat -v` when the application logs what strangers send it |
+| `vsd … \| head` can end with a panic and exit code 101 ([#36](https://github.com/universal-abstraction/vsdeploy/issues/36)) | ignore it; in a script, write the output to a file first |
+| On a protected Target the question asks only for the Installation's name ([#16](https://github.com/universal-abstraction/vsdeploy/issues/16)) | read the Target in the line above the question |
+| A Store restored under the same account next to the original controls the same services ([#21](https://github.com/universal-abstraction/vsdeploy/issues/21)) | rehearse a restore on a separate host or VM ([backups](operations.md#backups)) |

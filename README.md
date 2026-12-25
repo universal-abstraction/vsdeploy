@@ -26,7 +26,7 @@ deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Promote of Revision #1: starts app (new)
+Promote of Revision #1: starts app (new); publishes 127.0.0.1:8080
 Continue? [y/N] y
   ✓ promote  started app                      2.3s
 web runs Revision #1 · Release 1 (1.0.0)
@@ -104,19 +104,23 @@ output.
 
 ## Status
 
-0.8.0 is the first public release. It covers the lifecycle of an application
-on one server: publish, configure, deploy, update, roll back, logs, start,
-stop and removal. A deploy can interrupt the services it replaces;
-zero-downtime strategies are planned ([limitations](docs/guide/limitations.md),
-[release notes](docs/releases/0.8.0.md)).
+`main` is 0.9.0 in development; 0.8.0 is the first public version. No archive
+has been published yet, so vsd is [built from source](#building-from-source).
+
+vsd covers the lifecycle of an application on one server: publish, configure,
+deploy, update, roll back, logs, start, stop and removal, and networks between
+applications. A deploy can interrupt the services it replaces; zero-downtime
+strategies are planned. What is missing and what is known to be wrong is in the
+[limitations](docs/guide/limitations.md), what is done and still open for 0.9.0
+in the [roadmap](ROADMAP.md#09).
 
 ## Documentation
 
 | Document | Content |
 | --- | --- |
 | [User guide](docs/guide/README.md) | install, deploy, update, roll back, operate, troubleshoot |
-| [Roadmap](ROADMAP.md) | vision, principles, what comes next |
-| [Release notes](docs/releases/0.8.0.md) | platform, formats, upgrade policy, known issues |
+| [Roadmap](ROADMAP.md) | vision, principles, what is done, what comes next, known debts |
+| Release notes | [0.9.0](docs/releases/0.9.0.md) (in development), [0.8.0](docs/releases/0.8.0.md) |
 | [Architecture](docs/architecture.md) | components, operations, safety invariants |
 | [Domain](docs/domain.md) | the models and their operations |
 | [Server code](docs/server.md) | crates, layout, backend port, rules |

@@ -142,11 +142,12 @@ before it asks; `--dry-run` only shows.
 ## Commands
 
 ```text
-Deploy        deploy  prepare  check  promote  rollback
-Run           start  stop  restart  logs
-Objects       release  installation  config  revision  operation
-Working copy  project  context
-Setup         server  store  doctor  version  completions
+Set up               server  store  project  context
+Ship                 release  installation  network  config  deploy  rollback
+Run                  start  stop  restart  logs
+History              revision  operation
+Deploy step by step  prepare  check  promote
+Diagnose             doctor  version  completions
 ```
 
 `vsd help COMMAND...` and `-h, --help` on every command print help;

@@ -297,7 +297,7 @@ published ports) vsd generates itself.
 | --- | --- |
 | `vsd project check` (local) | manifest fields and values, references, cycles, path overlaps, Containerfile `FROM` rules, sources and private files |
 | `vsd release publish` (server) | the same again, then the build: base images, `RUN` steps, `COPY` of files you did not include |
-| `vsd prepare` | an image `VOLUME` not covered, an image `USER` that is a name with mounts, a host port another Installation uses, an `on_change = "confirm"` service the deploy would stop, not named with `--restart`, Podman older than 5 |
+| `vsd prepare` | an image `VOLUME` not covered, an image `USER` that is a name with mounts, a host port another Installation uses, an `on_change = "confirm"` service the deploy would stop, not named with `--restart`, Podman older than 5.2 |
 | `vsd check` | your `[[checks]]`: configuration and startability |
 | `vsd promote` | anything at runtime: a program writing to a read-only path, a failing health check, a crash on start |
 

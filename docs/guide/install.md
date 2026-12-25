@@ -14,7 +14,9 @@ vsd --version
 ```
 
 Or, for an x86-64 Linux client and server, from a release archive with both
-statically linked binaries. Download the archive and its `.sha256` from the
+statically linked binaries. **No archive has been published yet**; the first one
+comes with [0.9.0](../../ROADMAP.md#09), and until then `make archive` builds
+one ([development](../development.md)). Once there is one, download the archive and its `.sha256` from the
 [GitHub Releases](https://github.com/universal-abstraction/vsdeploy/releases) page, put them in one directory
 and run these commands there.
 
@@ -212,8 +214,8 @@ vsd doctor -t box/main
 ```
 
 ```text
-Doctor of box/main · vsd 0.8.0 · vsd-server 0.8.0
-  ok       server        vsd-server 0.8.0
+Doctor of box/main · vsd 0.9.0 (protocol 34) · vsd-server 0.9.0 (protocol 34)
+  ok       server        vsd-server 0.9.0
   ok       linger        enabled for vsd
   ok       user manager  runs for vsd
   ok       podman        Podman 5.4.2

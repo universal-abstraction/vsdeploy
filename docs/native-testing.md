@@ -123,7 +123,7 @@ runner's machine-ID and hostname checks for every lifecycle test.
    in the guest with a known row in an owned volume. Keep its application dump separate from the
    Store backup. Restore and verify both against the expected identities,
    references and data. At release, keep the compact fixture bytes from the
-   final binaries as versioned test inputs under `fixtures/compatibility/0.8.0/`
+   final binaries as versioned test inputs under `fixtures/compatibility/VERSION/`
    with their SHA-256, producing commit and format versions. A later fixture
    commit can point back to the immutable release tag. Use synthetic values.
    Keep credentials, VM disks and run logs out of the fixtures.

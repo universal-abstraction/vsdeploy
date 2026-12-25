@@ -131,7 +131,9 @@ variable is named. Then:
 what happens to each service and nothing runs differently yet. If you answer no:
 
 - what runs stays as it is;
-- the Plan stays prepared and checked, and `vsd promote` runs it later;
+- the Plan stays prepared and checked, and `vsd promote` runs it later, with
+  the `--restart` names you gave to `deploy`, and with `--allow-downgrade` after a
+  rollback to an older Release (the hint vsd prints leaves both out);
 - after a rollback, the copy of the earlier Revision stays the newest
   Revision, so a plain `vsd deploy` would deploy it; `vsd revision rm N`
   removes it.
@@ -158,7 +160,9 @@ question guards you against your own mistake; it is not an authorization.
 
 Every change is an operation with an ID, recorded on the server with its
 outcome and a log of what it did (build output, check output, native
-commands). A waiting command displays the current work phase on
+commands). If the connection is lost, the command ends
+with an error; the operation goes on at the server, and vsd neither connects again
+nor starts a further step. A waiting command displays the current work phase on
 stderr once it takes two seconds. Ctrl-C prints the ticket to follow and ends
 a `deploy`, a `rollback` or a prune at its current step; the operation itself
 goes on. The [exit codes](recipes.md#scripts-and-ci)

@@ -255,7 +255,7 @@ the context holds for staging.
   | the sources are captured or `[prepare]` runs | `interrupted` | nothing was published | the same command again |
   | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
   | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID --wait` |
-  | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted | the same command again; after `deploy` or `rollback`, `vsd promote` runs the prepared Plan |
+  | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted | the same command again; after `deploy` or `rollback`, `vsd promote` runs the prepared Plan ([options](operations.md#confirmation)) |
 
 - Useful paths (with `-o json`): the new Release of a publish,
   `.result.operation.state.Succeeded.result.Release`; the new Revision of a

@@ -170,16 +170,22 @@ classification with the destination, the SSH configuration in use (the
 profile's `ssh_config` or OpenSSH's default with `HOME`) and what arrived: a
 failure before the remote command started sent nothing, any other may have
 left a partial copy in `~/.cache/vsdeploy`. A missing `ssh` is named as such.
-`session.rs` speaks the session protocol over it (a reply waits at most 2
-minutes); `operations.rs` holds the server commands, each answering with its
-Target; `bootstrap.rs` installs the server and creates or shows Stores. Server
-errors keep the protocol's code (`not_found`, `busy`, `refused`, … in the CLI's
-JSON). A command that waits for an operation polls `Status` every second and
-fails with `operation_failed` when the outcome is not a success; that error
-carries the Target and the operation's state. Every command prints exactly one
-document: its result or its error.
+`session.rs` speaks the session protocol over it. It gives up when nothing
+arrives for 2 minutes, and the answers to its pings count, so a server that is
+alive but never answers a request keeps it waiting, and `ssh` runs without a
+keepalive of its own ([issue
+29](https://github.com/universal-abstraction/vsdeploy/issues/29)). A lost
+session ends the command; the client never opens another by itself ([decision
+56](../decisions.md#d56-a-lost-connection-ends-the-command)). `operations.rs`
+holds the server commands, each answering with its Target; `bootstrap.rs`
+installs the server and creates or shows Stores. Server errors keep the
+protocol's code (`not_found`, `busy`, `refused`, … in the CLI's JSON). A command
+that waits for an operation polls `Status` every second and fails with
+`operation_failed` when the outcome is not a success; that error carries the
+Target and the operation's state. Every command prints exactly one document: its
+result or its error.
 
 ## Host platform
 
-0.8.0 is qualified on Debian 13 with Podman 5.4.x and user systemd; the
+vsd is qualified on Debian 13 with Podman 5.4.x and user systemd; the
 disposable-VM base ([development](../development.md)) uses the same profile.
