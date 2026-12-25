@@ -50,6 +50,27 @@ pub async fn bundle(root: PathBuf, options: SourceOptions, checks: Checks) -> Re
         .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
 }
 
+/// The digest of the archive that [`bundle`] would make of the directory at
+/// `root`; `None` when a `[prepare]` step has to run first to tell.
+pub async fn directory_digest(root: PathBuf, checks: Checks) -> Result<Option<Digest>> {
+    tokio::task::spawn_blocking(move || {
+        let capture = capture(&root, &SourceOptions::default(), checks)?;
+        if capture.project.manifest().sections().prepare().is_some() {
+            return Ok(None);
+        }
+        let (_, _, digest) = write_archive(
+            capture.project_id,
+            capture.source,
+            &capture.files,
+            BTreeSet::new(),
+            std::io::sink(),
+        )?;
+        Ok(Some(digest))
+    })
+    .await
+    .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
+}
+
 fn bundle_sync(
     root: &Path,
     options: &SourceOptions,

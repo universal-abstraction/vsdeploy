@@ -14,7 +14,7 @@ mod policy;
 mod prepare;
 mod templates;
 
-pub use bundle::{Bundle, bundle};
+pub use bundle::{Bundle, bundle, directory_digest};
 pub use capture::SourceOptions;
 pub use description::*;
 pub use discovery::{

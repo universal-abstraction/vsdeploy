@@ -233,6 +233,20 @@ async fn a_health_check_of_the_containerfile_alone_is_warned_about() {
 }
 
 #[tokio::test]
+async fn the_digest_of_a_directory_is_that_of_its_bundle() {
+    let app = App::new("\"a\"", "");
+    app.write("a", "a");
+    let digest = project::directory_digest(app.root(), checks());
+    let digest = digest.await.unwrap();
+    assert_eq!(digest, Some(app.bundle().await.unwrap().digest));
+    let mark = app.at("mark").display().to_string();
+    let app = App::new("\"a\"", &prepared("\"out\"", &format!("touch {mark}")));
+    let digest = project::directory_digest(app.root(), checks());
+    assert_eq!(digest.await.unwrap(), None);
+    assert!(!Path::new(&mark).exists());
+}
+
+#[tokio::test]
 async fn a_failed_preparation_shows_its_status_and_the_end_of_its_output() {
     let script =
         "yes filler | head -n 9000; printf \"\\033[31mno module foo\\033[0m\\n\" >&2; exit 7";
