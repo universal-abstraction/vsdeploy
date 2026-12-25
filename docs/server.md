@@ -283,6 +283,12 @@ the operation's log.
     without vsd's labels refuses before anything stops. Every
     container joins it with its service name as alias, so services reach each
     other by name. `Lifecycle::remove` removes it with the Installation.
+  - The closed network ([decision 57](decisions.md#d57-a-service-can-be-kept-from-the-internet)):
+    when a service has `internet = false`, the Installation gets a second network,
+    `vsdeploy-STORE-INSTALLATION-closed`, with `Internal=true` and
+    `isolate=strict`. All its services are on it under their names; those with
+    internet are also on the first one, without a name there. The Plan's text
+    records that it is needed. `Lifecycle::remove` removes both.
   - Networks of the Store ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations)): the
     core passes the Plan's attachments (service, network, aliases). The Podman/Quadlet
     network of one is `vsdeploy-STORE-net-NETWORK`, `Internal=true` and

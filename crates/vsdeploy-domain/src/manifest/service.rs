@@ -143,6 +143,7 @@ pub struct Service {
     cap_add: BTreeSet<Capability>,
     ports: BTreeMap<LogicalName, u16>,
     expects_network: bool,
+    internet: bool,
     depends_on: BTreeSet<LogicalName>,
     healthcheck: Option<HealthCheck>,
     stop_grace_period: Duration,
@@ -196,6 +197,13 @@ impl Service {
     /// for who deploys it. The settings of the Installation attach it.
     pub fn expects_network(&self) -> bool {
         self.expects_network
+    }
+    /// Whether it may open connections to the internet and to the host. One
+    /// that may not still talks to the services of its Installation and to
+    /// the members of the networks it joins, and still answers on its
+    /// published ports (D57).
+    pub fn internet(&self) -> bool {
+        self.internet
     }
     pub fn depends_on(&self) -> &BTreeSet<LogicalName> {
         &self.depends_on
@@ -336,6 +344,7 @@ pub(super) fn service(
         cap_add: cap_add?,
         ports: ports?,
         expects_network: raw.expects_network.unwrap_or(false),
+        internet: raw.internet.unwrap_or(true),
         depends_on: depends_on?.into_iter().collect(),
         healthcheck: healthcheck?,
         stop_grace_period: stop_grace_period?,

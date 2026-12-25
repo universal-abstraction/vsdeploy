@@ -39,8 +39,11 @@ pub struct PlanInput<'a> {
     /// The Installation's resources the Revision binds.
     pub volumes: &'a BTreeMap<LogicalName, ResourceId>,
     pub published: &'a [PublishedPort],
-    /// The networks of the Store its services join, besides the private
-    /// network of the Installation, which every service is in.
+    /// The networks of the Store its services join. All services of the
+    /// Installation reach each other by name besides, also one that
+    /// [`Service::internet`] keeps from everything outside.
+    ///
+    /// [`Service::internet`]: vsdeploy_domain::manifest::Service::internet
     pub networks: &'a [Attachment],
     /// A private, empty directory for checking the rendered files; the core
     /// removes it afterwards.

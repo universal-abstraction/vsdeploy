@@ -64,6 +64,8 @@ release may change a published format; the
   be restored.
 - **Nothing left behind.** A cancelled or interrupted operation ends its builds
   and checks, and removed configuration is gone from the server.
+- **A service without internet.** `internet = false` leaves a service, such as
+  a database, only the services of its Installation.
 - **Networks between Installations.** Services of several Installations meet
   on a network of the Store, for example behind one tunnel, and everything
   else of an Installation is closed to the others.

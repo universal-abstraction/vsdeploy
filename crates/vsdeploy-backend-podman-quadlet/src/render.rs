@@ -7,7 +7,7 @@ use crate::{
     native::{
         DIGEST_LABEL, INSTALLATION_LABEL, Native, QUADLET, SERVICE_LABEL, STORE_LABEL, UnitValue,
     },
-    networks::{self, Network},
+    networks::{self, Network, Within},
     runtime::run,
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,10 @@ pub(crate) struct NativePlan {
     /// The autostart target of the instance.
     pub(crate) target: String,
     pub(crate) services: BTreeMap<LogicalName, NativeService>,
+    /// Whether a service must not reach the internet, so that the services
+    /// meet on a closed network (D57). A Plan of an earlier version has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) closed: bool,
     /// Native names of the volumes the services mount.
     pub(crate) volumes: Vec<String>,
     /// The declared checks as `podman run` arguments.
@@ -161,6 +165,7 @@ pub(crate) fn render(
         units: BTreeMap::new(),
         target: String::new(),
         services: BTreeMap::new(),
+        closed: context.closed(),
         volumes: input
             .volumes
             .values()
@@ -180,7 +185,7 @@ pub(crate) fn render(
     for check in sections.checks() {
         plan.checks.push(context.check(check)?);
     }
-    let networks = networks::joined(native, input.installation, input.networks);
+    let networks = networks::joined(native, input.installation, plan.closed, input.networks);
     check_with_generator(native, input.scratch, &plan, &networks, work)?;
     let text = serde_json::to_string(&plan)
         .map_err(|error| BackendError::refused(format!("cannot encode the plan: {error}")))?;
@@ -192,6 +197,12 @@ pub(crate) fn render(
 }
 
 impl Context<'_> {
+    /// Whether some service must not reach the internet.
+    fn closed(&self) -> bool {
+        let services = self.input.definition.sections().services();
+        services.values().any(|service| !service.internet())
+    }
+
     fn native_service(&self, name: &LogicalName, service: &Service) -> NativeService {
         NativeService {
             unit: self
@@ -418,12 +429,17 @@ impl Context<'_> {
             .iter()
             .filter(|joined| &joined.service == name)
             .collect();
-        if shared.is_empty() {
+        let within = match (self.closed(), service.internet()) {
+            (false, _) => Within::Open,
+            (true, true) => Within::Both,
+            (true, false) => Within::Closed,
+        };
+        if shared.is_empty() && within == Within::Open {
             // Byte for byte what 0.8.0 renders: an update restarts nothing.
             unit.push("Container", "Network", format!("{network}.network"));
             unit.push("Container", "NetworkAlias", name);
         } else {
-            for value in networks::values(self.native, self.installation, name, &shared) {
+            for value in networks::values(self.native, self.installation, name, within, &shared) {
                 unit.push("Container", "Network", value);
             }
         }

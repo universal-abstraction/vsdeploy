@@ -94,7 +94,7 @@ fn a_complete_manifest_becomes_a_typed_definition() {
     let service = &definition.sections().services()[&app];
     assert_eq!(service.artifact(), &app);
     assert!(service.read_only() && service.cap_add().is_empty());
-    assert!(!service.expects_network());
+    assert!(!service.expects_network() && service.internet());
     assert_eq!(service.limits().memory().as_str(), "256m");
     assert_eq!(service.limits().pids(), 512);
     assert_eq!(service.stop_grace_period(), Duration::from_secs(10));
@@ -123,6 +123,18 @@ fn a_complete_manifest_becomes_a_typed_definition() {
             "config/settings.json.example"
         ]
     );
+}
+
+#[test]
+fn a_service_can_be_kept_from_the_internet() {
+    let closed =
+        crate::testing::MANIFEST.replace("[services.app]\n", "[services.app]\ninternet = false\n");
+    let manifest = parse(&closed).unwrap();
+    let app = LogicalName::new("app").unwrap();
+    assert!(!manifest.sections().services()[&app].internet());
+    let text = closed.replace("internet = false", "internet = \"no\"");
+    let error = parse(&text).unwrap_err().to_string();
+    assert!(error.contains("internet"), "{error}");
 }
 
 #[test]

@@ -1590,3 +1590,33 @@ connection that ends without a word is noticed late: both are open for 0.9
 Considered: connecting again within a short time and only waiting for the running
 operation (two behaviors for one event, and a person cannot tell which one
 applies).
+
+## D57. A service can be kept from the internet
+
+**Accepted**. Refines D54 and D55.
+
+Nobody reaches a database from outside, but it could itself open connections
+anywhere, and so could whoever broke into it.
+
+- **It is a field of the service in the manifest**, `internet = false`, default
+  `true`. What a service needs is a property of the application, the same in
+  staging and production, so it is no setting of an Installation. The core
+  states the wish; a backend that cannot fulfil it must refuse the Plan.
+- **The wish covers everything outside**, also the local network and the host
+  itself, not only public addresses. What stays are the services of its
+  Installation and the members of the networks of the Store it joins, which are
+  closed too (D54).
+- **The others keep their way out.** With Podman the services then meet on a
+  second, internal network of the Installation; those with internet are also on
+  the first. A name exists only on the second, so it has one address.
+- **Published ports stay.** The question is who the service may call, not who may
+  call it, and a rootless Podman forwards a host port into an internal network
+  too.
+- **Without the field nothing changes:** the units are byte for byte the ones of
+  0.8.0, and no service restarts at an upgrade.
+
+Rejected: an internal network instead of the Installation's own, which takes the
+internet from every service; Compose's networks in the manifest, a second thing
+to name and connect for one yes or no; a firewall rule per container, which a
+rootless account cannot keep across restarts. Cost: the first use restarts every
+service of the Installation once.

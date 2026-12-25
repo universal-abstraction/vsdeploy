@@ -73,7 +73,7 @@ ProjectDefinition
       ArtifactSource::Image(ImageReference)    REGISTRY/PATH[:TAG]@sha256:DIGEST
   services: Map<LogicalName, Service { on_change, artifact, command, user, environment,
       env_file, configs, volumes, tmpfs, read_only, cap_add, ports, depends_on,
-      healthcheck, stop_grace_period, limits, expects_network }>
+      healthcheck, stop_grace_period, limits, expects_network, internet }>
       OnChange::{Restart, Confirm}
   configs: Map<ConfigName, ConfigSpec { example: RelativePath, required, secret_hint }>
   resources: Map<LogicalName, ResourceSpec { storage: Storage, management: Management }>
@@ -90,6 +90,9 @@ ProjectDefinition
   `Confirm` (a database), refuse until the deploy names it.
 - `expects_network` only asks for a reminder: a service with it that the settings
   attach to no network is named by the push and the Plan as `unattached`.
+- `internet = false` ([decision 57](decisions.md#d57-a-service-can-be-kept-from-the-internet))
+  keeps a service from opening connections outside its Installation and its
+  networks of the Store. The core only states it; how is the backend's.
 - The backend section (`[deployments.podman-quadlet]`) holds only an allowlist of
   extra native keys per service ([decision 20](decisions.md#d20-services-are-described-by-a-neutral-schema)) and is parsed by the backend's parser into
   its own type. The core sees it only as an opaque value (the backend kind and
