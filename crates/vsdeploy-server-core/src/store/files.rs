@@ -55,6 +55,15 @@ pub(super) fn set_mode(path: &Path, mode: u32) -> Result<(), StoreError> {
         .map_err(io("cannot set the mode of", path))
 }
 
+/// Remove a directory and everything in it; already absent counts as done.
+pub(super) fn remove_dir(path: &Path) -> Result<(), StoreError> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io("cannot remove", path)(error)),
+    }
+}
+
 /// Make the entries of a directory (creations, renames) durable.
 pub(super) fn sync_dir(path: &Path) -> Result<(), StoreError> {
     File::open(path)

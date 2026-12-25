@@ -1,20 +1,22 @@
 //! Content put before the command that consumes it (D28). A `Put` writes to a
 //! file of its own (`tmp/incoming/UUID.part`), which it owns until the bytes
 //! are checked; then the file becomes content under its address and belongs
-//! to the Store. A file whose request ends early goes with the request.
-use super::{Store, StoreError, StoreRoot, files, operations as journal, releases};
+//! to the Store. A file whose request ends early goes with the request. A
+//! configuration set holds secrets, so the operation that consumes it takes it
+//! into its workspace and it goes with that ([`claim`], D44).
+use super::{Store, StoreError, StoreRoot, files, installations, operations as journal, releases};
 use std::{
-    collections::BTreeSet,
     fs::File,
     io::Write,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
-use vsdeploy_domain::{Digest, Hasher, InstallationId, payload::Content};
+use vsdeploy_domain::{Digest, Hasher, InstallationId, OperationId, payload::Content};
 
-/// How long content nothing refers to is kept, and how long an incoming file
-/// may wait for its bytes: far longer than a `Put` and the `Submit` after it,
-/// since an idle session ends after a minute.
+/// How long content nothing refers to is kept, how long an incoming file may
+/// wait for its bytes, and how long a backup or a restore may take: far longer
+/// than a `Put` and the `Submit` after it, since an idle session ends after a
+/// minute.
 pub(crate) const GRACE: Duration = Duration::from_hours(24);
 
 impl StoreRoot {
@@ -22,11 +24,18 @@ impl StoreRoot {
     pub(crate) fn incoming(&self) -> PathBuf {
         self.tmp().join("incoming")
     }
-    /// The configuration set of an Installation's push, under its digest.
+    /// The configuration sets put for an Installation that no push took yet.
+    pub(crate) fn installation_sets(&self, installation: InstallationId) -> PathBuf {
+        self.sets().join(installation.to_string())
+    }
+    /// One of them, under its digest.
     pub(crate) fn set(&self, installation: InstallationId, digest: Digest) -> PathBuf {
-        self.sets()
-            .join(installation.to_string())
+        self.installation_sets(installation)
             .join(digest.to_string())
+    }
+    /// The configuration set a push took ([`claim`]).
+    fn claimed_set(&self, operation: OperationId) -> PathBuf {
+        self.workspace(operation).join("config-set")
     }
     /// Where content lives once it is stored.
     pub(crate) fn content(&self, content: &Content) -> PathBuf {
@@ -45,13 +54,29 @@ pub(crate) fn is_stored(root: &StoreRoot, content: &Content) -> bool {
     root.content(content).is_file()
 }
 
-/// Read a stored configuration set; its bytes were checked when it was put.
-pub(crate) fn read_set(
+/// Give the content a command consumes to its operation, under the write lock
+/// of the transaction that accepts it. A configuration set moves into the
+/// operation's workspace, so its secrets go with the workspace whatever the
+/// outcome; a source archive stays, since a Release will refer to it.
+pub(crate) fn claim(
     root: &StoreRoot,
-    installation: InstallationId,
-    digest: Digest,
-) -> Result<Vec<u8>, StoreError> {
-    let path = root.set(installation, digest);
+    operation: OperationId,
+    content: &Content,
+) -> Result<(), StoreError> {
+    match content {
+        Content::SourceArchive(_) => Ok(()),
+        Content::ConfigSet { .. } => {
+            let target = root.claimed_set(operation);
+            std::fs::rename(root.content(content), &target)
+                .map_err(files::io("cannot rename to", &target))
+        }
+    }
+}
+
+/// Read the configuration set an operation claimed; its bytes were checked
+/// when it was put.
+pub(crate) fn read_set(root: &StoreRoot, operation: OperationId) -> Result<Vec<u8>, StoreError> {
+    let path = root.claimed_set(operation);
     std::fs::read(&path).map_err(files::io("cannot read", &path))
 }
 
@@ -105,7 +130,9 @@ impl IncomingWriter {
     /// content address. This happens under the Store's write lock, which the
     /// collection of unreferenced content holds too: content already stored
     /// gets a new age instead, so it is not collected before the `Submit` that
-    /// follows (D28).
+    /// follows (D28). A configuration set of an Installation that is being
+    /// removed is refused under the same lock, so none appears after the
+    /// removal deleted them.
     pub(crate) fn store(mut self, store: &mut Store) -> Result<(), StoreError> {
         let payload = self.content.payload();
         if self.written != payload.size() {
@@ -127,6 +154,11 @@ impl IncomingWriter {
             .map(std::path::Path::to_path_buf)
             .ok_or(StoreError::PayloadMismatch("content has no directory"))?;
         let lock = store.write()?;
+        if let Content::ConfigSet { installation, .. } = &self.content
+            && let Some(installation) = installations::get(&lock, *installation)?
+        {
+            installation.ensure_active().map_err(StoreError::Rule)?;
+        }
         if target.is_file() {
             File::open(&target)
                 .and_then(|stored| stored.set_modified(std::time::SystemTime::now()))
@@ -165,11 +197,13 @@ pub(crate) struct Collected {
     pub(crate) incoming: usize,
     pub(crate) sources: usize,
     pub(crate) sets: usize,
+    pub(crate) staging: usize,
 }
 
-/// Remove what nothing owns any more (D28): incoming files older than
-/// [`GRACE`], and sources and configuration sets older than [`GRACE`] that no
-/// Release and no unfinished operation refers to. It holds the Store's write
+/// Remove what nothing owns any more (D28), once it is older than [`GRACE`]:
+/// incoming files, sources that no Release and no unfinished publish refers
+/// to, configuration sets no push took, and what a killed `store init`,
+/// `backup` or `restore` was building. For content it holds the Store's write
 /// lock, so acceptance (which checks content under the same lock) never sees
 /// content that goes before its commit, and a `Put` of stored content renews
 /// its age before this can take it. Names that are no digests are left alone.
@@ -178,19 +212,9 @@ pub(crate) fn collect(store: &mut Store, now: SystemTime) -> Result<Collected, S
     let id = store.info().id;
     let lock = store.write()?;
     let mut sources = releases::packages(&lock)?;
-    let mut sets = BTreeSet::new();
     for operation in journal::unfinished(&lock, id)? {
-        match operation.request().info().content() {
-            Some(Content::SourceArchive(payload)) => {
-                sources.insert(payload.digest());
-            }
-            Some(Content::ConfigSet {
-                installation,
-                payload,
-            }) => {
-                sets.insert((installation, payload.digest()));
-            }
-            None => {}
+        if let Some(Content::SourceArchive(payload)) = operation.request().info().content() {
+            sources.insert(payload.digest());
         }
     }
     let old = |path: &Path| -> Result<bool, StoreError> {
@@ -217,13 +241,11 @@ pub(crate) fn collect(store: &mut Store, now: SystemTime) -> Result<Collected, S
         }
     }
     for directory in entries(&root.sets())? {
-        let Some(installation) = name_of(&directory).and_then(|name| name.parse().ok()) else {
+        if name_of(&directory).is_none_or(|name| name.parse::<InstallationId>().is_err()) {
             continue;
-        };
+        }
         for path in entries(&directory)? {
-            let unused =
-                digest_of(&path).is_some_and(|digest| !sets.contains(&(installation, digest)));
-            if unused && old(&path)? {
+            if digest_of(&path).is_some() && old(&path)? {
                 remove(&path)?;
                 collected.sets += 1;
             }
@@ -232,7 +254,36 @@ pub(crate) fn collect(store: &mut Store, now: SystemTime) -> Result<Collected, S
         let _ = std::fs::remove_dir(&directory);
     }
     drop(lock);
+    // Large, and no transaction refers to them: removed without the lock.
+    for path in staging(&root)? {
+        if old(&path)? {
+            files::remove_dir(&path)?;
+            collected.staging += 1;
+        }
+    }
     Ok(collected)
+}
+
+/// The directories `store backup` builds in this Store's `tmp/`, and `store
+/// init` and `store restore` next to the Stores of the account.
+fn staging(root: &StoreRoot) -> Result<Vec<PathBuf>, StoreError> {
+    let named = |path: &Path, prefixes: &[&str]| {
+        name_of(path).is_some_and(|name| {
+            let unique = name.len().checked_sub(uuid::fmt::Hyphenated::LENGTH);
+            prefixes.iter().any(|prefix| name.starts_with(prefix))
+                && unique
+                    .and_then(|at| name.get(at..))
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        })
+    };
+    let mut found = entries(&root.tmp())?;
+    found.retain(|path| named(path, &["backup-"]));
+    if let Some(stores) = root.path().parent() {
+        let mut hidden = entries(stores)?;
+        hidden.retain(|path| named(path, &[".init-", ".restore-"]));
+        found.extend(hidden);
+    }
+    Ok(found)
 }
 
 /// The entries of a directory; none if it does not exist yet.

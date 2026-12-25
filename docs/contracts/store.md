@@ -37,8 +37,9 @@ stores/NAME/
   store.sqlite3              metadata, WAL mode
   payloads/sources/SHA256    verified source archives, read-only after writing
   payloads/sets/INSTALLATION_ID/SHA256
-                             configuration sets put for a push of that Installation
-                             mode 0600, never shared between Installations
+                             configuration sets put for that Installation and not yet
+                             taken by a push, mode 0600, never shared between
+                             Installations
   payloads/configs/INSTALLATION_ID/SHA256
                              configuration files of that Installation's Revisions,
                              mode 0600; never shared between Installations, so removing
@@ -53,8 +54,10 @@ stores/NAME/
                              to the content's address when its bytes are checked;
                              one left by a killed session is collected after a day
   tmp/OPERATION_ID/…         private workspace of one operation from its acceptance
-                             (a build's tmp/OPERATION_ID/ARTIFACT/, configuration files
-                             being stored), mode 0700; removed when the operation ends
+                             (a build's tmp/OPERATION_ID/ARTIFACT/, the configuration
+                             set of a push, configuration files being stored), mode
+                             0700; removed when the operation ends
+  tmp/backup-UUID/           the copy of the database a running `store backup` reads
 ```
 
 Several processes use a Store at once (sessions and one worker per operation,
@@ -81,8 +84,10 @@ the recovery of a later session or worker
   that the content is stored ([decision 28](../decisions.md#d28-content-before-intent)). A crash can
   leave an unreferenced payload, never a reference without a payload. Each session
   collects, under the write lock, sources no Release and no unfinished publish
-  refers to and configuration sets no unfinished push refers to, once they are a
-  day old ([decision 28](../decisions.md#d28-content-before-intent)).
+  refers to and configuration sets no push took, once they are a day old
+  ([decision 28](../decisions.md#d28-content-before-intent)). It also removes
+  what a killed `store init`, `store backup` or `store restore` left a day ago:
+  `stores/.init-NAME-UUID`, `tmp/backup-UUID` and `stores/.restore-NAME-UUID`.
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
   another number ("Store schema N, this server needs M"), except an older
   schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)): opening a Store of schema 11
@@ -104,6 +109,10 @@ deferred). Invariants, each covered by a test:
 - Configuration contents never enter an operation log, an error message or a
   change record; command output that may echo them (checks) is logged only as the
   application writes it, and the person is told so.
+- A configuration set lives no longer than its push: acceptance moves it into
+  the operation's workspace, which goes at every outcome. A set of an
+  Installation that is being removed or was removed is refused
+  ([decision 44](../decisions.md#d44-a-configuration-set-goes-with-its-push)).
 - `private get` is the only way to read a configuration back.
 
 ## Backup
@@ -434,12 +443,15 @@ Lifecycles kept by these tables:
   were made, the Plans with their ports, the configs and bindings, and the
   Revision. Afterwards the configuration payloads no remaining Revision uses
   are deleted, and the backend keeps only the mounted copies of the remaining
-  Revisions' configs. Both are computed from what the records still hold, so
-  any later removal finishes an interrupted one; no intermediate state is
-  stored. Resources stay: their data belongs to the Installation.
+  Revisions' configs. The names of those copies come from the files' content,
+  which is read before the transaction: a file that cannot be read refuses the
+  removal and nothing changes. What to keep is computed from what the records
+  still hold, so any later removal finishes an interrupted one; no intermediate
+  state is stored. Resources stay: their data belongs to the Installation.
 - **Installation removal.** `Deleting` is recorded first and blocks every other
-  operation. Then the Installation's native objects and its configuration
-  directory are removed (already absent counts as done), and the last
+  operation and every `Put` of a configuration set. Then the Installation's
+  native objects, its configuration directory and the sets no push took are
+  removed (already absent counts as done), and the last
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.
   Native objects are units, containers, the network and volumes

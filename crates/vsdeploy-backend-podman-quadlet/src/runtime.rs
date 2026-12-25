@@ -61,20 +61,28 @@ fn private_dir(path: &Path) -> Result<(), BackendError> {
         .map_err(io("cannot create a native directory"))
 }
 
-/// Write `bytes` to `path` as a new private file, through a temporary name.
+/// The extension of a private file while it is written.
+const UNFINISHED: &str = "vsdeploy-new";
+
+/// Write `bytes` to `path` as a new private file, through a temporary name
+/// that does not outlive a failure.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), BackendError> {
-    let temporary = path.with_extension("vsdeploy-new");
-    let mut file = std::fs::OpenOptions::new()
+    let temporary = path.with_extension(UNFINISHED);
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&temporary)
-        .map_err(io("cannot write a native file"))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(io("cannot write a native file"))?;
-    std::fs::rename(&temporary, path).map_err(io("cannot write a native file"))
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, path));
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        io("cannot write a native file")(error)
+    })
 }
 
 /// Make the configuration files a Plan mounts exist; present ones stay.
@@ -101,7 +109,8 @@ pub(crate) fn write_configs(
 }
 
 /// Remove the configuration files of an Installation whose keyed names are
-/// not in `keep`; files that are not keyed names are not vsd's and stay.
+/// not in `keep`, and those a killed worker left unfinished; files that are
+/// not keyed names are not vsd's and stay.
 pub(crate) fn retain_configs(
     native: &Native,
     installation: InstallationId,
@@ -110,8 +119,13 @@ pub(crate) fn retain_configs(
 ) -> Result<(), BackendError> {
     let directory = native.config_dir(installation);
     let stale = names_in(&directory, |name| {
-        name.parse::<Digest>()
-            .is_ok_and(|keyed| !keep.contains(&keyed))
+        let (keyed, unfinished) = match name.split_once('.') {
+            Some((keyed, UNFINISHED)) => (keyed, true),
+            Some(_) | None => (name, false),
+        };
+        keyed
+            .parse::<Digest>()
+            .is_ok_and(|keyed| unfinished || !keep.contains(&keyed))
     })?;
     for name in stale {
         remove_path(&directory.join(name), work)?;

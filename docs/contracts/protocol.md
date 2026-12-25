@@ -118,7 +118,7 @@ overlap.
   kind allows (a source archive 128 MiB, a configuration set 16 MiB) is refused
   with `InvalidRequest` before any byte is read; different bytes are refused
   with `InvalidRequest` and nothing is stored; a configuration set is put only
-  for an Installation of `project`. `Submit` carries no bytes. It may refer
+  for an Installation of `project`, and is `Refused` once its removal began. `Submit` carries no bytes. It may refer
   only to content put in the same session, unless its operation ID is already
   stored (a repeated submission), and acceptance checks the content is stored.
   A `Put` is not an operation: no ticket, no journal entry, harmless to

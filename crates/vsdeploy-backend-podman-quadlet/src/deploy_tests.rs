@@ -1170,7 +1170,13 @@ fn retained_configuration_files_are_exactly_the_kept_keyed_names() {
     let directory = fixture.runtime.native.config_dir(fixture.installation);
     std::fs::create_dir_all(&directory).unwrap();
     let (kept, stale) = (Digest::of(b"kept"), Digest::of(b"stale"));
-    for name in [kept.to_string(), stale.to_string(), "notes.txt".to_owned()] {
+    let unfinished = format!("{kept}.vsdeploy-new");
+    for name in [
+        kept.to_string(),
+        stale.to_string(),
+        unfinished.clone(),
+        "notes.txt".to_owned(),
+    ] {
         std::fs::write(directory.join(name), b"x").unwrap();
     }
     let mut work = Script::new(|_: &str| ok(""));
@@ -1183,6 +1189,7 @@ fn retained_configuration_files_are_exactly_the_kept_keyed_names() {
     .unwrap();
     assert!(directory.join(kept.to_string()).exists());
     assert!(!directory.join(stale.to_string()).exists());
+    assert!(!directory.join(unfinished).exists());
     assert!(
         directory.join("notes.txt").exists(),
         "not a keyed name, not ours"

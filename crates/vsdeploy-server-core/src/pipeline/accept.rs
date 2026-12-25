@@ -163,6 +163,9 @@ impl Pipeline<'_> {
         })
         .map_err(|error| decided(error.into()))?;
         journal::insert(&mut tx, &operation).map_err(|error| decided(error.into()))?;
+        if let Some(content) = submission.request.info().content() {
+            content::claim(&root, operation.id(), &content)?;
+        }
         tx.commit()?;
         Ok((operation, true))
     }

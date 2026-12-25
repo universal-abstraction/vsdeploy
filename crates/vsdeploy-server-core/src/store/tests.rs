@@ -525,10 +525,7 @@ fn put_content_is_checked_and_stored_under_its_digest() {
     writer.store(&mut fixture.store).unwrap();
     let path = root.set(installation, set.payload().digest());
     assert_eq!(mode(&path), 0o600);
-    assert_eq!(
-        super::content::read_set(&root, installation, set.payload().digest()).unwrap(),
-        b"set"
-    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"set");
 }
 
 /// Content put again is stored once and gets a new age, so the collection
@@ -710,40 +707,6 @@ fn a_damaged_backup_is_refused_and_leaves_no_store() {
     assert_eq!(leftovers.len(), 1, "{leftovers:?}");
 }
 
-/// Record an unfinished push of `configs` to `installation`.
-fn unfinished_push(
-    fixture: &mut Fixture,
-    installation: vsdeploy_domain::InstallationId,
-    release: ReleaseId,
-    configs: Payload,
-) {
-    use vsdeploy_domain::{
-        Digest, OperationId, Version,
-        operation::{AccessClass, NewOperation, Scope, command::RevisionCreate},
-        settings::InstallationSettings,
-    };
-    let push = RevisionCreate {
-        installation,
-        release,
-        configs,
-        settings: InstallationSettings::default(),
-        base: None,
-        allow_stale: false,
-    };
-    let info = fixture.info();
-    let unfinished = Operation::accept(NewOperation {
-        id: OperationId::generate(),
-        request_digest: Digest::of(b"push"),
-        request: push.into(),
-        scope: Scope::installation(info.id, PROJECT, installation),
-        access: AccessClass::Mutation,
-        server_version: Version::new("0.8.0").unwrap(),
-        accepted_at: at(30),
-    })
-    .unwrap();
-    commit_new(&mut fixture.store, &unfinished);
-}
-
 /// Make each file older than the grace period of collection.
 fn older_than_grace(paths: &[PathBuf], now: std::time::SystemTime) {
     let past = now - super::content::GRACE - std::time::Duration::from_mins(1);
@@ -756,8 +719,8 @@ fn older_than_grace(paths: &[PathBuf], now: std::time::SystemTime) {
 }
 
 /// D28: collection removes old content nothing refers to and keeps content a
-/// Release or an unfinished operation refers to, content younger than the
-/// grace period, and files that are not content.
+/// Release refers to, content younger than the grace period, and files that
+/// are not content.
 #[test]
 fn collection_removes_only_old_content_nothing_refers_to() {
     use super::content::{Collected, collect};
@@ -774,26 +737,23 @@ fn collection_removes_only_old_content_nothing_refers_to() {
     let released = source(b"archive");
     assert_eq!(released.payload().digest(), release.package());
     let (unused, fresh) = (source(b"unused"), source(b"fresh"));
-    let pushing = set(installation, b"pushing");
     let dropped = set(installation, b"dropped");
     let elsewhere = set(InstallationId::generate(), b"elsewhere");
     for (content, bytes) in [
         (released, &b"archive"[..]),
         (unused, b"unused"),
         (fresh, b"fresh"),
-        (pushing, b"pushing"),
         (dropped, b"dropped"),
         (elsewhere, b"elsewhere"),
     ] {
         put(&mut fixture.store, content, bytes);
     }
-    unfinished_push(&mut fixture, installation, release.id(), pushing.payload());
     let abandoned = root.incoming().join("left-by-a-killed-session.part");
     std::fs::write(&abandoned, b"partial").unwrap();
     let notes = root.sources().join("notes");
     std::fs::write(&notes, b"not content").unwrap();
     let now = std::time::SystemTime::now();
-    let mut old: Vec<PathBuf> = [released, unused, pushing, dropped, elsewhere]
+    let mut old: Vec<PathBuf> = [released, unused, dropped, elsewhere]
         .iter()
         .map(|content| root.content(content))
         .collect();
@@ -805,9 +765,10 @@ fn collection_removes_only_old_content_nothing_refers_to() {
         incoming: 1,
         sources: 1,
         sets: 2,
+        staging: 0,
     };
     assert_eq!(collected, expected);
-    for kept in [released, fresh, pushing] {
+    for kept in [released, fresh] {
         assert!(root.content(&kept).is_file(), "{kept:?}");
     }
     for gone in [unused, dropped, elsewhere] {
@@ -821,4 +782,36 @@ fn collection_removes_only_old_content_nothing_refers_to() {
         collect(&mut fixture.store, now).unwrap(),
         Collected::default()
     );
+}
+
+/// A killed `store backup`, `init` or `restore` leaves a directory with the
+/// Store's key or all of its configuration; a session removes it a day later.
+#[test]
+fn collection_removes_what_a_killed_backup_or_restore_was_building() {
+    use super::content::collect;
+    let mut fixture = Fixture::new();
+    let (tmp, stores) = (fixture.store.root().tmp(), fixture.stores());
+    let id = uuid::Uuid::new_v4();
+    let killed = [
+        tmp.join(format!("backup-{id}")),
+        stores.path().join(format!(".init-main-{id}")),
+        stores.path().join(format!(".restore-copy-{id}")),
+    ];
+    let foreign = [
+        tmp.join("backup-by-hand"),
+        tmp.join(id.to_string()),
+        stores.path().join(".restore-notes"),
+    ];
+    for path in killed.iter().chain(&foreign) {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("secret"), b"x").unwrap();
+    }
+    let now = std::time::SystemTime::now();
+    assert_eq!(collect(&mut fixture.store, now).unwrap().staging, 0);
+    older_than_grace(&killed, now);
+    older_than_grace(&foreign, now);
+    assert_eq!(collect(&mut fixture.store, now).unwrap().staging, 3);
+    assert!(killed.iter().all(|path| !path.exists()));
+    assert!(foreign.iter().all(|path| path.exists()));
+    assert!(fixture.store.root().path().exists());
 }
