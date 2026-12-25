@@ -55,8 +55,8 @@ pub enum RunIntent {
     Stopped,
 }
 
-/// Set when an operation was interrupted in a phase that is not safe to repeat
-/// blindly.
+/// Set by a Promote before anything stops, and kept with the phase it ended in
+/// and why when it did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attention {
     operation: OperationId,
@@ -85,7 +85,8 @@ impl Attention {
 /// Facts a Promote is checked against.
 #[derive(Clone, Copy, Debug)]
 pub struct Promotion<'a> {
-    /// The Checks recorded for the prepared Plan; the latest one decides.
+    /// The Checks of the prepared Plan in the order they were recorded; the
+    /// last one decides.
     pub checks: &'a [Check],
     /// The Plan the Promote names.
     pub plan: &'a Plan,
@@ -115,7 +116,8 @@ pub struct InstallationRecord {
     pub active: Option<Selection>,
     pub run_intent: RunIntent,
     /// The Release a Promote is compared with: an older one is a downgrade
-    /// (D36). The newest that has run, or the one a downgrade was allowed to.
+    /// (D36). The newest that was started, or the one a downgrade that became
+    /// ready was allowed to.
     pub baseline: Option<ReleaseSequence>,
     /// The newest Revision of this Installation that is not removed.
     pub latest_revision: Option<RevisionId>,
@@ -468,14 +470,14 @@ impl Installation {
     }
 
     /// Before new code starts: the prepared selection becomes active (nothing
-    /// is prepared until the next Prepare), the baseline rises to the
-    /// Release and the run intent is Started; the attention of the Promote
+    /// is prepared until the next Prepare), the baseline rises to a newer
+    /// Release, whatever the Promote allows, because its code may now change
+    /// the data, and the run intent is Started; the attention of the Promote
     /// stays. A downgrade lowers the baseline only once it is ready
     /// ([`Installation::complete_promotion`], D36).
     pub fn switch_promotion(
         &mut self,
         release: &Release,
-        allow_downgrade: bool,
         operation: OperationId,
     ) -> Result<(), RuleError> {
         self.ensure_active()?;
@@ -485,9 +487,7 @@ impl Installation {
         let prepared = self.prepared.ok_or(RuleError::NothingPrepared)?;
         self.active = Some(prepared);
         self.prepared = None;
-        if !allow_downgrade {
-            self.baseline = self.baseline.max(Some(release.sequence()));
-        }
+        self.baseline = self.baseline.max(Some(release.sequence()));
         self.run_intent = RunIntent::Started;
         self.touch(operation)
     }
@@ -514,15 +514,24 @@ impl Installation {
         self.touch(operation)
     }
 
-    /// A Promote that stopped before it finished leaves why in its attention.
-    pub fn explain_attention(&mut self, operation: OperationId, phase: Phase, reason: Reason) {
-        if self.attention.as_ref().map(Attention::operation) == Some(operation) {
+    /// `operation` ended without success in `phase`: when the attention is
+    /// its own, that says so; any other attention stays as it is.
+    /// Answers whether it changed.
+    pub fn explain_attention(
+        &mut self,
+        operation: OperationId,
+        phase: Phase,
+        reason: Reason,
+    ) -> bool {
+        let own = self.attention.as_ref().map(Attention::operation) == Some(operation);
+        if own {
             self.attention = Some(Attention {
                 operation,
                 phase,
                 reason,
             });
         }
+        own
     }
 
     /// Start or restart the active selection.
@@ -570,13 +579,6 @@ impl Installation {
         if self.latest_revision == Some(revision) {
             self.latest_revision = newest_remaining;
         }
-        Ok(())
-    }
-
-    /// Record an interruption in a phase that sets attention.
-    pub fn require_attention(&mut self, attention: Attention) -> Result<(), RuleError> {
-        self.touch(attention.operation)?;
-        self.attention = Some(attention);
         Ok(())
     }
 

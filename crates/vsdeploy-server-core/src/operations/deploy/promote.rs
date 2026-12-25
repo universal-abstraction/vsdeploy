@@ -5,14 +5,14 @@ use crate::{
     store::{checks, installations, releases},
 };
 use vsdeploy_domain::{
-    InstallationId, Reason, RuleError,
+    RuleError,
     check::Check,
     installation::{Promotion, Selection},
-    operation::{Phase, PromotePhase, Promoted, command::Promote},
+    operation::{PromotePhase, Promoted, command::Promote},
     plan::Plan,
 };
 
-use super::{Context, active_plan, backend, context, deploy, gone, plan_of, volumes};
+use super::{Context, active_plan, context, deploy, gone, plan_of, volumes};
 use crate::operations::configs::Files;
 
 /// Everything a Promote reads before it begins, with what its command
@@ -22,12 +22,13 @@ struct Promoting {
     plan: Plan,
     checks: Vec<Check>,
     old: Option<Plan>,
+    files: Files,
     allow_downgrade: bool,
 }
 
 fn promoting(steps: &Steps<'_, '_, Promote>, command: &Promote) -> Result<Promoting, StepError> {
     let id = command.installation;
-    steps.read(|db| {
+    let (context, plan, old, checks) = steps.read(|db| {
         let plan = match plan_of(db, id, command.plan)? {
             Ok(plan) => plan,
             Err(error) => return Ok(Err(error)),
@@ -38,14 +39,16 @@ fn promoting(steps: &Steps<'_, '_, Promote>, command: &Promote) -> Result<Promot
         };
         let old = active_plan(db, &context.installation)?;
         let checks = checks::of_plan(db, plan.id())?;
-        Ok(Ok(Promoting {
-            context,
-            plan,
-            checks,
-            old,
-            allow_downgrade: command.allow_downgrade,
-        }))
-    })?
+        Ok(Ok((context, plan, old, checks)))
+    })??;
+    Ok(Promoting {
+        files: Files::load(steps.root(), steps.key(), &context.revision)?,
+        context,
+        plan,
+        checks,
+        old,
+        allow_downgrade: command.allow_downgrade,
+    })
 }
 
 pub(in crate::operations) fn promote(
@@ -60,10 +63,7 @@ pub(in crate::operations) fn promote(
     }
     let id = command.installation;
     let volumes = volumes(&promoting.context.installation, &promoting.context.revision);
-    deploy
-        .resources
-        .verify(id, &volumes, ports.work)
-        .map_err(|error| backend(error, None))?;
+    deploy.resources.verify(id, &volumes, ports.work)?;
     let by = steps.operation();
     steps.enter_with(PromotePhase::StoppingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
@@ -78,10 +78,7 @@ pub(in crate::operations) fn promote(
         installations::update(tx, &current)?;
         Ok(())
     })?;
-    if let Err(error) = replace(&mut steps, deploy, &promoting, ports) {
-        explain(&mut steps, id, &error);
-        return Err(error);
-    }
+    replace(&mut steps, deploy, &promoting, ports)?;
     let promoted = Promoted {
         selection: Selection::new(promoting.context.revision.id(), promoting.plan.id()),
         effects: promoting.plan.effects().clone(),
@@ -108,11 +105,8 @@ fn replace(
 ) -> Result<(), StepError> {
     let id = promoting.plan.installation_id();
     let instance = promoting.plan.instance();
-    let cancel = steps.cancel_requested()?;
     let lifecycle = deploy.lifecycle;
-    lifecycle
-        .autostart(id, instance, false, ports.work)
-        .map_err(|error| backend(error, cancel))?;
+    lifecycle.autostart(id, instance, false, ports.work)?;
     let stopped = promoting.plan.stopped();
     let names: Vec<&str> = stopped
         .iter()
@@ -127,46 +121,19 @@ fn replace(
         }
     ));
     if let Some(old) = &promoting.old {
-        lifecycle
-            .stop(old, &stopped, ports.work)
-            .map_err(|error| backend(error, cancel))?;
+        lifecycle.stop(old, &stopped, ports.work)?;
     }
     let by = steps.operation();
     let release = &promoting.context.release;
     steps.enter_with(PromotePhase::StartingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
-        current.switch_promotion(release, promoting.allow_downgrade, by)?;
+        current.switch_promotion(release, by)?;
         installations::update(tx, &current)?;
         Ok(())
     })?;
-    let files = Files::load(steps.root(), steps.key(), &promoting.context.revision)?;
-    lifecycle
-        .start(&promoting.plan, &files.refs(), ports.work)
-        .map_err(|error| backend(error, None))?;
+    lifecycle.start(&promoting.plan, &promoting.files.refs(), ports.work)?;
     steps.enter(PromotePhase::WaitingForReadiness)?;
-    lifecycle
-        .ready(&promoting.plan, ports.work)
-        .map_err(|error| backend(error, None))?;
-    lifecycle
-        .autostart(id, instance, true, ports.work)
-        .map_err(|error| backend(error, None))?;
+    lifecycle.ready(&promoting.plan, ports.work)?;
+    lifecycle.autostart(id, instance, true, ports.work)?;
     Ok(())
-}
-
-/// Leave why a Promote stopped in its attention; the phase is the one it was in.
-fn explain(steps: &mut Steps<'_, '_, Promote>, id: InstallationId, error: &StepError) {
-    let by = steps.operation();
-    let reason = Reason::lossy(&error.to_string());
-    let phase = steps
-        .phase()
-        .ok()
-        .flatten()
-        .unwrap_or(Phase::Promote(PromotePhase::StoppingApplication));
-    let _ = steps.intend(|tx| {
-        if let Some(mut current) = installations::get(tx, id)? {
-            current.explain_attention(by, phase, reason);
-            installations::update(tx, &current)?;
-        }
-        Ok(())
-    });
 }

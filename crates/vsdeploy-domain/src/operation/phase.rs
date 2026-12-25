@@ -1,5 +1,5 @@
 //! Operation phases, typed per operation kind. Each phase declares its journal
-//! step kind and whether an interruption in it sets Installation attention.
+//! step kind.
 
 /// Kind of a journal step. Managed state adds `NonRepeatable` later
 /// (extensions).
@@ -69,19 +69,6 @@ pub enum Phase {
 impl Phase {
     pub fn step_kind(self) -> StepKind {
         StepKind::Repeatable
-    }
-    /// Promote has stopped or is stopping the running version, so an
-    /// interruption leaves the Installation in a state that needs a look.
-    pub fn sets_attention(self) -> bool {
-        match self {
-            Self::Promote(_) => true,
-            Self::Recording
-            | Self::Publish(_)
-            | Self::Prepare(_)
-            | Self::Check(_)
-            | Self::Control(_)
-            | Self::Removal(_) => false,
-        }
     }
 }
 

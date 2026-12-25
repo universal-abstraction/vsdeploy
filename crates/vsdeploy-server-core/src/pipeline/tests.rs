@@ -405,6 +405,29 @@ fn a_worker_that_finds_a_started_operation_interrupts_it() {
     );
 }
 
+/// Whoever finishes an operation, its workspace goes: it may hold secrets.
+#[test]
+fn no_workspace_stays_after_an_outcome() {
+    let mut fixture = Fixture::new();
+    let release = seeded(&mut fixture);
+    let mut pipeline = pipeline(&mut fixture);
+    let request = submission(ReleaseRemove {
+        release: release.id(),
+    });
+    let id = launched(&mut pipeline, &request).id();
+    let workspace = pipeline.store.root().workspace(id);
+    assert!(workspace.exists());
+    pipeline
+        .fail_unlaunched(id, "no user manager", &mut FakeWork::default())
+        .unwrap();
+    assert!(!workspace.exists());
+    assert!(matches!(
+        run(&mut pipeline, id, &FakeArtifacts::default()),
+        RunOutcome::AlreadyFinished(OperationState::Failed { .. })
+    ));
+    assert!(!workspace.exists());
+}
+
 /// The outcome after an injected fault and the recovery that follows it.
 fn remove_with(faults: Faults) -> (Option<OperationState>, bool, bool) {
     let mut fixture = Fixture::new();
@@ -550,7 +573,7 @@ fn a_phase_is_a_commit_point_where_a_cancel_request_stops_the_handler() {
     {
         let mut steps = Steps::<ReleasePublish>::new(&mut pipeline, id);
         steps.enter(PublishPhase::ReceivingSources).unwrap();
-        assert_eq!(steps.cancel_requested().unwrap(), None);
+        steps.stop_if_cancelled().unwrap();
     }
     assert_eq!(
         state(&pipeline, id),
@@ -566,9 +589,12 @@ fn a_phase_is_a_commit_point_where_a_cancel_request_stops_the_handler() {
 
     {
         let mut steps = Steps::<ReleasePublish>::new(&mut pipeline, id);
-        assert_eq!(steps.cancel_requested().unwrap(), Some(cancel.operation));
-        let error = steps.enter(PublishPhase::BuildingImages).unwrap_err();
-        assert!(matches!(error, StepError::Cancelled(by) if by == cancel.operation));
+        for stopped in [
+            steps.stop_if_cancelled(),
+            steps.enter(PublishPhase::BuildingImages),
+        ] {
+            assert!(matches!(stopped, Err(StepError::Cancelled)), "{stopped:?}");
+        }
     }
     assert_eq!(
         state(&pipeline, id),

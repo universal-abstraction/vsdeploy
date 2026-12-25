@@ -378,7 +378,7 @@ fn only_an_unfinished_operation_takes_a_cancel_request_and_keeps_the_first() {
 }
 
 #[test]
-fn interruption_reports_whether_the_phase_sets_attention() {
+fn an_interrupted_operation_keeps_the_phase_it_was_in() {
     let mut promote = accepted(Promote {
         installation: installation(),
         plan: PlanId::generate(),
@@ -390,23 +390,17 @@ fn interruption_reports_whether_the_phase_sets_attention() {
         .unwrap()
         .enter(PromotePhase::StartingApplication)
         .unwrap();
+    promote.interrupt(at(6)).unwrap();
     assert_eq!(
-        promote.interrupt(at(6)).unwrap(),
-        Some(Phase::Promote(PromotePhase::StartingApplication))
+        promote.state(),
+        &OperationState::Interrupted {
+            phase: Some(Phase::Promote(PromotePhase::StartingApplication))
+        }
     );
-    let mut start = accepted(Start {
-        installation: installation(),
-    });
-    start
-        .running::<Start>()
-        .unwrap()
-        .enter(ControlPhase::Starting)
-        .unwrap();
-    assert_eq!(start.interrupt(at(6)).unwrap(), None);
     let mut waiting = accepted(Stop {
         installation: installation(),
     });
-    assert_eq!(waiting.interrupt(at(6)).unwrap(), None);
+    waiting.interrupt(at(6)).unwrap();
     assert_eq!(
         waiting.state(),
         &OperationState::Interrupted { phase: None }

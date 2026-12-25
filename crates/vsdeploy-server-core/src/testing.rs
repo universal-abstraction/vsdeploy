@@ -347,6 +347,9 @@ pub(crate) fn configured_archive() -> Vec<u8> {
     )
 }
 
+/// What happens during a call of the fake backend, and how the call ends.
+pub(crate) type Event = Box<dyn FnOnce() -> Result<(), BackendError>>;
+
 /// A deploy backend that records each call as one line and answers from its
 /// settings.
 #[derive(Default)]
@@ -360,10 +363,28 @@ pub(crate) struct FakeDeploy {
     pub(crate) check_fails: Cell<bool>,
     pub(crate) check_breaks: Cell<bool>,
     pub(crate) not_ready: Cell<bool>,
+    /// Happens during the next start or stop whose line starts with this.
+    during: RefCell<Option<(&'static str, Event)>>,
 }
 impl FakeDeploy {
     fn call(&self, line: String) {
         self.calls.borrow_mut().push(line);
+    }
+    pub(crate) fn during(
+        &self,
+        call: &'static str,
+        event: impl FnOnce() -> Result<(), BackendError> + 'static,
+    ) {
+        *self.during.borrow_mut() = Some((call, Box::new(event)));
+    }
+    /// Record a call, and let what the test planned for it happen.
+    fn act(&self, line: String) -> Result<(), BackendError> {
+        let planned = self
+            .during
+            .borrow_mut()
+            .take_if(|(call, _)| line.starts_with(*call));
+        self.call(line);
+        planned.map_or(Ok(()), |(_, event)| event())
     }
 }
 impl vsdeploy_backend::Plans for FakeDeploy {
@@ -489,8 +510,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         _: &[vsdeploy_backend::ConfigFile<'_>],
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
-        self.call(format!("start {}", plan.id()));
-        Ok(())
+        self.act(format!("start {}", plan.id()))
     }
     fn stop(
         &self,
@@ -502,8 +522,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
             .iter()
             .map(vsdeploy_domain::LogicalName::as_str)
             .collect();
-        self.call(format!("stop {} [{}]", plan.id(), names.join(" ")));
-        Ok(())
+        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))
     }
     fn ready(
         &self,

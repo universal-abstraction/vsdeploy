@@ -488,22 +488,17 @@ impl Check {
         self.0.clone()
     }
 
-    /// The Check that decides whether `plan` may be promoted: the latest Check
-    /// of that Plan, which must have passed. A failed re-check blocks Promote
-    /// even if an earlier Check passed. Checks of one Installation never run
-    /// at the same time; should two share a timestamp, all of them must pass.
+    /// The Check that decides whether `plan` may be promoted: the last one of
+    /// that Plan in `checks`, which come in the order they were recorded, and
+    /// it must have passed. A failed re-check blocks Promote even if an
+    /// earlier Check passed. Times do not decide: the host's clock may have
+    /// been set back in between.
     pub fn deciding(plan: PlanId, checks: &[Check]) -> Result<&Check, RuleError> {
-        let of_plan = || checks.iter().filter(|check| check.0.plan_id == plan);
-        let latest = of_plan()
-            .map(|check| check.0.checked_at)
-            .max()
-            .ok_or(RuleError::NotChecked(plan))?;
-        let mut deciding = of_plan().filter(|check| check.0.checked_at == latest);
-        let first = deciding.next().ok_or(RuleError::NotChecked(plan))?;
-        if !first.passed() || deciding.any(|check| !check.passed()) {
-            return Err(RuleError::NotChecked(plan));
-        }
-        Ok(first)
+        checks
+            .iter()
+            .rfind(|check| check.0.plan_id == plan)
+            .filter(|check| check.passed())
+            .ok_or(RuleError::NotChecked(plan))
     }
 
     pub fn id(&self) -> CheckId {

@@ -352,7 +352,7 @@ A standalone operation prints a single result on stdout, for example
 | promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db` |
 | stop | `staging stopped` |
 | removals | `Release 4 (1.0.0) removed · 2 images freed`, `Revision 77d0e1f2 of staging removed · Release 4 (1.0.0)`, `Installation staging removed · 3 Revisions, 1 volume` |
-| `operation cancel` | `Cancel recorded for prepare 3f9c2a1b; it stops at its next step` |
+| `operation cancel` | `Cancel recorded for prepare 3f9c2a1b; it stops at its next step`; a promote or restart adds `, which may leave the application stopped` |
 
 A Check's line, as a result, as a step and in `operation show`, is the
 outcome recorded with the operation. Only a completed Check has a verdict;
@@ -376,10 +376,13 @@ prints its command, ID and state. With `--no-wait` an operation prints the
 accepted operation's ID and the recovery hint with the whole ID.
 A Promote (or `deploy --revision`, not `start`, `restart` or `rollback`) that
 leaves an older Revision running than the Installation's newest adds on
-stderr the command that makes what runs the newest (`revision copy`); a
-Promote that failed after the old version stopped adds `installed`, `try` and
-`or` lines to its error: what is installed now, fixing forward, going back
-(`vsd rollback`).
+stderr the command that makes what runs the newest (`revision copy`). A
+Promote that failed or was interrupted once it began to stop the application
+adds `installed`, `try` and `or` lines to its error: what is installed now and
+the ways on. Before the switch that is `vsd start`, which runs the earlier
+version again; after it, fixing forward and going back (`vsd rollback`, unless
+the Installation ran nothing before). A restart or stop that ended while it
+stopped the application adds `try`.
 
 **Prune**: on a terminal what goes and what stays, by number and age
 (`Release 4 (1.0.0), published 3 days ago`), and the question on stderr; then

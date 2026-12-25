@@ -12,7 +12,7 @@ use vsdeploy_domain::{
     },
 };
 
-use super::{ActiveSelection, active_selection, backend, deploy, every_service, gone, volumes};
+use super::{ActiveSelection, active_selection, deploy, every_service, gone, volumes};
 use crate::operations::configs::Files;
 
 pub(in crate::operations) fn start(
@@ -21,8 +21,8 @@ pub(in crate::operations) fn start(
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     let id = command.installation;
-    let active = startable(&steps, id, ports)?;
-    start_and_wait(&active, steps, ports)
+    let startable = startable(&steps, id, ports)?;
+    start_and_wait(&startable, steps, ports)
 }
 
 /// Stop every service of the active Plan, then start them again and wait
@@ -33,58 +33,55 @@ pub(in crate::operations) fn restart(
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     let id = command.installation;
-    let active = startable(&steps, id, ports)?;
+    let startable = startable(&steps, id, ports)?;
+    let plan = &startable.active.plan;
     steps.enter(ControlPhase::Stopping)?;
-    let cancel = steps.cancel_requested()?;
     deploy(ports)?
         .lifecycle
-        .stop(&active.plan, &every_service(&active.plan), ports.work)
-        .map_err(|error| backend(error, cancel))?;
-    start_and_wait(&active, steps, ports)
+        .stop(plan, &every_service(plan), ports.work)?;
+    start_and_wait(&startable, steps, ports)
+}
+
+/// The active selection with everything its start needs, read before anything
+/// stops.
+struct Startable {
+    active: ActiveSelection,
+    files: Files,
 }
 
 /// The active selection of an Installation that may start: not being
-/// removed, every recorded volume present (invariant 6).
+/// removed, every recorded volume present (invariant 6), its configuration
+/// readable.
 fn startable<C: Command>(
     steps: &Steps<'_, '_, C>,
     id: InstallationId,
     ports: &mut Ports<'_>,
-) -> Result<ActiveSelection, StepError> {
+) -> Result<Startable, StepError> {
     let Some(active) = active_selection(steps, id)? else {
         return Err(RuleError::NothingActive.into());
     };
     active.installation.ensure_active()?;
     let volumes = volumes(&active.installation, &active.revision);
-    deploy(ports)?
-        .resources
-        .verify(id, &volumes, ports.work)
-        .map_err(|error| backend(error, None))?;
-    Ok(active)
+    deploy(ports)?.resources.verify(id, &volumes, ports.work)?;
+    let files = Files::load(steps.root(), steps.key(), &active.revision)?;
+    Ok(Startable { active, files })
 }
 
 /// Start every service of the active Plan, wait for readiness, turn
 /// autostart on and record the start; the output names what started.
 fn start_and_wait<C: Command<Phase = ControlPhase, Output = Selection>>(
-    active: &ActiveSelection,
+    Startable { active, files }: &Startable,
     mut steps: Steps<'_, '_, C>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = active.installation.id();
     steps.enter(ControlPhase::Starting)?;
-    let files = Files::load(steps.root(), steps.key(), &active.revision)?;
-    let cancel = steps.cancel_requested()?;
     let lifecycle = deploy.lifecycle;
-    lifecycle
-        .start(&active.plan, &files.refs(), ports.work)
-        .map_err(|error| backend(error, cancel))?;
+    lifecycle.start(&active.plan, &files.refs(), ports.work)?;
     steps.enter(ControlPhase::WaitingForReadiness)?;
-    lifecycle
-        .ready(&active.plan, ports.work)
-        .map_err(|error| backend(error, None))?;
-    lifecycle
-        .autostart(id, active.plan.instance(), true, ports.work)
-        .map_err(|error| backend(error, None))?;
+    lifecycle.ready(&active.plan, ports.work)?;
+    lifecycle.autostart(id, active.plan.instance(), true, ports.work)?;
     let by = steps.operation();
     let now = steps.now();
     steps.record(|tx| {
@@ -107,14 +104,9 @@ pub(in crate::operations) fn stop(
     steps.enter(ControlPhase::Stopping)?;
     if let Some(active) = &active {
         active.installation.ensure_active()?;
-        let cancel = steps.cancel_requested()?;
         let lifecycle = deploy.lifecycle;
-        lifecycle
-            .autostart(id, active.plan.instance(), false, ports.work)
-            .map_err(|error| backend(error, cancel))?;
-        lifecycle
-            .stop(&active.plan, &every_service(&active.plan), ports.work)
-            .map_err(|error| backend(error, cancel))?;
+        lifecycle.autostart(id, active.plan.instance(), false, ports.work)?;
+        lifecycle.stop(&active.plan, &every_service(&active.plan), ports.work)?;
     }
     let by = steps.operation();
     steps.record(|tx| {

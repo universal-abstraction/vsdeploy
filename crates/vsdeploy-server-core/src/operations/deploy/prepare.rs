@@ -18,7 +18,7 @@ use vsdeploy_domain::{
     revision::Revision,
 };
 
-use super::{Context, active_plan, backend, context, deploy, gone, missing, plan_of, volumes};
+use super::{Context, active_plan, context, deploy, gone, missing, plan_of, volumes};
 use crate::operations::configs::Files;
 
 pub(in crate::operations) fn prepare(
@@ -135,10 +135,7 @@ fn render(
         published: rendering.published,
         scratch: &scratch,
     };
-    let rendered = deploy
-        .plans
-        .render(&input, ports.work)
-        .map_err(|error| backend(error, None))?;
+    let rendered = deploy.plans.render(&input, ports.work)?;
     let declared = rendering.release.definition().sections().services();
     let services = rendered
         .services
@@ -204,10 +201,7 @@ fn create_resources(
             name: &name,
             native: None,
         };
-        let native = deploy
-            .resources
-            .create(id, volume, ports.work)
-            .map_err(|error| backend(error, None))?;
+        let native = deploy.resources.create(id, volume, ports.work)?;
         created.push((name, native));
     }
     Ok(created)
@@ -233,12 +227,8 @@ pub(in crate::operations) fn check(
         return Err(RuleError::NotPrepared(plan.id()).into());
     }
     steps.enter(CheckPhase::RunningChecks)?;
-    let cancel = steps.cancel_requested()?;
     let volumes = volumes(&context.installation, &context.revision);
-    deploy
-        .resources
-        .verify(id, &volumes, ports.work)
-        .map_err(|error| backend(error, cancel))?;
+    deploy.resources.verify(id, &volumes, ports.work)?;
     let files = Files::load(steps.root(), steps.key(), &context.revision)?;
     let mut progress = Progress {
         steps: &mut steps,
@@ -250,8 +240,7 @@ pub(in crate::operations) fn check(
     if let Some(stopped) = progress.stopped.take() {
         return Err(stopped);
     }
-    let cancel = steps.cancel_requested()?.or(cancel);
-    let result = checked.map_err(|error| backend(error, cancel))?;
+    let result = checked?;
     let check_id = CheckId::from_operation(steps.operation());
     let operation = steps.operation();
     let now = steps.now();
@@ -276,7 +265,7 @@ struct Progress<'s, 'p, 'a> {
 }
 impl Progress<'_, '_, '_> {
     fn stop(&mut self, error: StepError) -> BackendError {
-        let cancelled = matches!(error, StepError::Cancelled(_));
+        let cancelled = matches!(error, StepError::Cancelled);
         self.stopped = Some(error);
         if cancelled {
             BackendError::Cancelled

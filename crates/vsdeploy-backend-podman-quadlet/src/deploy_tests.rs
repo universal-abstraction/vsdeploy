@@ -104,6 +104,16 @@ fn exit(code: i32) -> Result<Completed, RunError> {
     Ok(Completed::new(Some(code), Vec::new()))
 }
 
+/// The answer of `systemctl show` for the units `line` asks about, each in
+/// `state`.
+fn all(line: &str, state: &str) -> Result<Completed, RunError> {
+    let units = line
+        .split(' ')
+        .filter(|word| word.ends_with(".service") || word.ends_with(".target"))
+        .count();
+    ok(&format!("ActiveState={state}\nResult=success\nExecMainStatus=0\n\n").repeat(units))
+}
+
 const IMAGE: &str = r#"[{"RootFS":{"Layers":["sha256:1"]},"Config":{"User":"1000:1000"}}]"#;
 const POSTGRES: &str = r#"[{"RootFS":{"Layers":["sha256:2"]},"Config":{"User":"postgres","Volumes":{"/var/lib/postgresql/data":{}}}}]"#;
 
@@ -373,17 +383,14 @@ fn an_image_volume_covered_only_by_a_config_left_out_is_refused() {
 fn start_never_replaces_the_definition_of_a_running_unit() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
-    let mut first = Script::new(|_: &str| {
-        ok("ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n")
-    });
+    let mut first = Script::new(|line: &str| all(line, "inactive"));
     fixture.runtime.start(&plan, &[], &mut first).unwrap();
     assert!(first.commands.iter().any(|c| c.contains("daemon-reload")));
     let started = first.commands.last().unwrap();
     assert!(started.starts_with("systemctl --user start") && started.contains("-web.service"));
-    // The same Plan again changes no file, so nothing is asked.
-    let mut again = Script::new(|_: &str| ok(""));
+    // The same Plan again changes no file: running units are no obstacle.
+    let mut again = Script::new(|line: &str| all(line, "active"));
     fixture.runtime.start(&plan, &[], &mut again).unwrap();
-    assert!(!again.commands.iter().any(|c| c.contains("show")));
     // Another Plan would change the running web unit: refused, nothing started.
     let mut changed = Fixture::new();
     changed.installation = fixture.installation;
@@ -456,6 +463,66 @@ fn a_service_killed_while_stopping_reads_as_stopped() {
     );
 }
 
+/// systemd fails a stop that names a unit it does not know and stops the rest:
+/// what does not run is stopped, and a stop that left something running fails.
+#[test]
+fn a_unit_systemd_does_not_know_is_already_stopped() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let both = plan.services().keys().cloned().collect();
+    let answer = |state: &'static str| {
+        move |line: &str| {
+            if line.contains(" stop ") {
+                exit(5)
+            } else if line.contains("network exists") {
+                exit(1)
+            } else if line.contains(" show ") {
+                all(line, state)
+            } else {
+                ok("")
+            }
+        }
+    };
+    let mut start = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut start).unwrap();
+
+    let mut running = Script::new(answer("active"));
+    let error = fixture
+        .runtime
+        .stop(&plan, &both, &mut running)
+        .unwrap_err();
+    assert!(error.to_string().contains("-db.service"), "{error}");
+    let error = Lifecycle::remove(&fixture.runtime, fixture.installation, &mut running);
+    assert!(error.unwrap_err().to_string().contains("still runs"));
+
+    let mut gone = Script::new(answer("inactive"));
+    fixture.runtime.stop(&plan, &both, &mut gone).unwrap();
+    Lifecycle::remove(&fixture.runtime, fixture.installation, &mut gone).unwrap();
+    drop(fixture.home);
+}
+
+/// systemd refuses to start a unit that was started too often in a short
+/// time; only units that failed or restart are given a new count.
+#[test]
+fn a_start_forgets_earlier_failed_starts() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut first = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut first).unwrap();
+    for (state, reset) in [("failed", true), ("activating", true), ("active", false)] {
+        let mut work = Script::new(|line: &str| all(line, state));
+        fixture.runtime.start(&plan, &[], &mut work).unwrap();
+        let commands = &work.commands;
+        assert_eq!(
+            commands.iter().any(|c| c.contains(" reset-failed ")),
+            reset,
+            "{state}: {commands:?}"
+        );
+        assert!(commands.last().unwrap().contains(" start "), "{commands:?}");
+    }
+    drop(fixture.home);
+}
+
 /// `systemctl show` of two units as systemd 257 answers it: every value named,
 /// an empty line between units.
 const TWO_RUNNING: &str = "ActiveState=active\nNRestarts=0\n\nActiveState=active\nNRestarts=0\n";
@@ -468,10 +535,9 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     let mut fixture = Fixture::new();
     let first = fixture.render();
     let plan = fixture.plan(first.clone());
-    let inactive = "ActiveState=inactive\n\nActiveState=inactive\n\nActiveState=inactive\n";
     fixture
         .runtime
-        .start(&plan, &[], &mut Script::new(|_| ok(inactive)))
+        .start(&plan, &[], &mut Script::new(|line| all(line, "inactive")))
         .unwrap();
     let web = LogicalName::new("web").unwrap();
     let new_web = ArtifactIdentity::new(Digest::of(b"new web"), Digest::of(b"new web content"));
@@ -481,15 +547,13 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     assert_ne!(unit(&first, "web"), unit(&next, "web"));
     let next = fixture.plan(next);
     // The strategy stopped web; only its unit changes, so only it is asked.
-    let mut work = Script::new(|_: &str| ok("ActiveState=inactive\n"));
+    let mut work = Script::new(|line: &str| {
+        let running = line.contains("-db.service");
+        all(line, if running { "active" } else { "inactive" })
+    });
     fixture.runtime.start(&next, &[], &mut work).unwrap();
-    let shown: Vec<_> = work
-        .commands
-        .iter()
-        .filter(|c| c.contains(" show "))
-        .collect();
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(shown[0].contains("-web.service") && !shown[0].contains("-db.service"));
+    let asked = work.commands.iter().find(|c| c.contains(" show ")).unwrap();
+    assert!(asked.contains("-web.service") && !asked.contains("-db.service"));
     let postgres = LogicalName::new("postgres").unwrap();
     let other = ArtifactIdentity::new(Digest::of(b"other postgres"), Digest::of(b"other"));
     fixture.artifacts.insert(postgres, other);
@@ -696,12 +760,7 @@ fn a_failed_start_names_the_services_that_did_not_start() {
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
         } else if line.contains(" show ") {
-            // Before the start: every unit asked about is inactive.
-            let units = line
-                .split(' ')
-                .filter(|word| word.ends_with(".service"))
-                .count();
-            ok(&"ActiveState=inactive\n\n".repeat(units))
+            all(line, "inactive")
         } else {
             ok("")
         }
@@ -752,11 +811,7 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
         } else if line.contains(" show ") {
-            let units = line
-                .split(' ')
-                .filter(|word| word.ends_with(".service"))
-                .count();
-            ok(&"ActiveState=inactive\n\n".repeat(units))
+            all(line, "inactive")
         } else if line.starts_with("journalctl") {
             assert!(line.contains("--lines=3"), "{line}");
             ok(&journal)

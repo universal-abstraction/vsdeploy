@@ -206,6 +206,7 @@ pub(crate) fn start(
     write_configs(native, plan.installation_id(), configs, work)?;
     install(native, plan, &units, work)?;
     let names = units.units();
+    forget_failures(native, &names, work)?;
     let timeout = units
         .services
         .values()
@@ -221,6 +222,28 @@ pub(crate) fn start(
     if !run(work, &command, "systemctl start")?.success() {
         return Err(not_started(native, &units, work));
     }
+    Ok(())
+}
+
+/// Let `start` try again units that failed or that systemd is restarting: it
+/// counts their earlier starts and refuses one more soon after them.
+fn forget_failures(
+    native: &Native,
+    names: &[String],
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
+    let shown = show(native, names, &["ActiveState"], work)?;
+    let failing: Vec<String> = names
+        .iter()
+        .zip(&shown)
+        .filter(|(_, unit)| matches!(unit.get("ActiveState"), "failed" | "activating"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if failing.is_empty() {
+        return Ok(());
+    }
+    let command = native.systemctl().arg("reset-failed").args(failing);
+    succeed(work, &command, "systemctl reset-failed")?;
     Ok(())
 }
 
@@ -416,13 +439,42 @@ pub(crate) fn stop(
         .max()
         .unwrap_or(40)
         + 30;
+    stop_units(native, &names, Duration::from_secs(timeout), work)?;
+    clear_failed(native, &names, work)
+}
+
+/// Stop `names`. systemd answers with an error for a unit it does not know,
+/// such as one whose file it never read or Quadlet now refuses, also when it
+/// stopped the others; a unit it does not run is stopped as asked.
+fn stop_units(
+    native: &Native,
+    names: &[String],
+    timeout: Duration,
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
     let command = native
         .systemctl()
         .arg("stop")
         .args(names.iter().cloned())
-        .timeout(Duration::from_secs(timeout));
-    succeed(work, &command, "systemctl stop")?;
-    clear_failed(native, &names, work)
+        .timeout(timeout);
+    if run(work, &command, "systemctl stop")?.success() {
+        return Ok(());
+    }
+    let shown = show(native, names, &["ActiveState"], work)?;
+    let left: Vec<&str> = names
+        .iter()
+        .zip(&shown)
+        .filter(|(_, unit)| running(unit.get("ActiveState")))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if left.is_empty() {
+        work.note("systemctl stop failed, and nothing it was asked to stop runs");
+        return Ok(());
+    }
+    Err(BackendError::failed(format!(
+        "systemctl stop: {} still runs",
+        left.join(", ")
+    )))
 }
 
 /// A service that did not end on its stop signal within its grace period
@@ -534,12 +586,7 @@ pub(crate) fn remove(
     let mut stop = targets.clone();
     stop.extend(units);
     if !stop.is_empty() {
-        let command = native
-            .systemctl()
-            .arg("stop")
-            .args(stop)
-            .timeout(Duration::from_mins(6));
-        succeed(work, &command, "systemctl stop")?;
+        stop_units(native, &stop, Duration::from_mins(6), work)?;
     }
     remove_containers(native, installation, work)?;
     for target in &targets {

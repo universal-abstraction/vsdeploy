@@ -179,6 +179,9 @@ How the server pipeline keeps these states honest
   finished target is refused. The target's handler stops with `Failed` ("cancelled
   by operation …") at its next phase entry or after a native command returns
   `Cancelled`; once its native effects are done, the outcome is recorded instead.
+- **One end.** Every outcome but success is written in one place: the state of
+  the operation and, for a Promote, the phase and reason in the Installation's
+  `attention`, in one transaction ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)).
 
 Shortcuts that chain operations (for example "publish and redeploy") live only in
 the client. The server knows only individual operations.

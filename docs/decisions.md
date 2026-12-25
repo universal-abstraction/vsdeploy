@@ -1277,3 +1277,25 @@ A new backend is a crate, a `BackendKind` and a branch in the registry. The
 test `boundary` of `vsdeploy-backends` keeps it so: it refuses a dependency on
 a concrete backend elsewhere, and any word of a backend's mechanisms in the
 source and tests of the other crates.
+
+## D46. What can be known before the stop is checked before it
+
+**Accepted**. Refines D22 and D36.
+
+A Promote and a restart stop the application before they start it, so whatever
+refuses them after the stop is downtime. Some refusals were found only then,
+such as a configuration file that could not be read. And what a stopped Promote
+left behind was told by a separate write that a cancel or a dead worker skipped.
+
+- **Read first, then stop.** Promote, start and restart load the volumes'
+  state and every configuration file before anything stops.
+- **An outcome is written with what it means.** The state of an operation that
+  did not succeed and the Installation's `attention` (the phase it ended in,
+  the reason, who cancelled it) are one transaction, whoever writes it: the
+  worker or the recovery.
+- **Stopped is stopped.** A stop succeeds when nothing it names runs, also
+  when the service manager does not know one of them.
+- **Nothing is started by itself.** A Promote that ends before the switch
+  leaves the earlier version active and stopped; the error names `vsd start`.
+  Starting it again automatically belongs with automatic rollback
+  ([roadmap](../ROADMAP.md#011)), which needs one rule for both.

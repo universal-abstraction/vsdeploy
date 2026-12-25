@@ -78,18 +78,12 @@ pub(super) fn remove(
         Ok(())
     })?;
     if let Some(deploy) = deploy {
-        deploy
-            .lifecycle
-            .remove(id, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.lifecycle.remove(id, ports.work)?;
     }
     steps.enter(RemovalPhase::RemovingData)?;
     if let Some(deploy) = deploy {
         let volumes = native_volumes(&installation);
-        deploy
-            .resources
-            .remove(id, &volumes, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.resources.remove(id, &volumes, ports.work)?;
     }
     payloads::remove_configs(steps.root(), id)?;
     ports.work.note(&format!(
@@ -193,10 +187,7 @@ fn retain_configs(
     ));
     if let Some(deploy) = ports.deploy {
         let keep = super::configs::keyed_names(steps.root(), steps.key(), &remaining)?;
-        deploy
-            .lifecycle
-            .retain_configs(id, &keep, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.lifecycle.retain_configs(id, &keep, ports.work)?;
     }
     Ok(removed)
 }

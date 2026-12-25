@@ -3,12 +3,14 @@
 //! "Errors"). Plain on purpose: whole IDs, every fact, no abbreviation.
 use super::{checks::Checks, operations::check_findings};
 use crate::error::CliError;
-use vsdeploy_domain::operation::{OperationState, Phase, PromotePhase};
+use vsdeploy_domain::operation::{
+    ControlPhase, OperationKind, OperationState, Phase, PromotePhase,
+};
 use vsdeploy_project::ProjectError;
-use vsdeploy_protocol::OperationView;
+use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
     WorkspaceError,
-    operations::{description, failed_run, failure, negative_check, outcome_text},
+    operations::{OperationAnswer, description, failed_run, failure, negative_check, outcome_text},
     target::Target,
 };
 
@@ -102,8 +104,9 @@ fn headline(state: &OperationState) -> String {
 /// The facts below the first line, in the order a person acts on them.
 fn details(error: &CliError) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
-    if let Some((WorkspaceError::OperationFailed { operation, target }, _)) = error.cause() {
-        details.extend(operation_facts(operation, target));
+    if let Some((WorkspaceError::OperationFailed { operation, target }, steps)) = error.cause() {
+        details.extend(operation_facts(operation));
+        details.extend(way_on(operation, target, Before::of(steps)));
     }
     if let CliError::Project(ProjectError::Configuration(report)) = error {
         details.extend(
@@ -135,7 +138,7 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
     details
 }
 
-fn operation_facts(view: &OperationView, target: &Target) -> Vec<(&'static str, String)> {
+fn operation_facts(view: &OperationView) -> Vec<(&'static str, String)> {
     let reason = match &view.state {
         OperationState::Failed { error, .. } => Some(error.to_string()),
         // The first line names the check that failed and how.
@@ -170,20 +173,19 @@ fn operation_facts(view: &OperationView, target: &Target) -> Vec<(&'static str, 
         format!("{id} (accepted {}{took})", view.accepted_at.rfc3339()),
     ));
     facts.push(("log", format!("vsd operation log {id}")));
-    facts.extend(after_failed_promote(view, target));
     facts
 }
 
-/// A Promote that failed once the old version stopped leaves the new one
-/// installed (domain, "Promote records its intent"): say what that means
-/// and the two ways on, on the operation's Target: a bare `-i` would take
-/// the Target from the context or `VSD_TARGET`, which may be another one.
-fn after_failed_promote(view: &OperationView, target: &Target) -> Vec<(&'static str, String)> {
-    let OperationState::Failed {
-        phase:
-            Some(Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness)),
-        ..
-    } = view.state
+/// What an operation that did not finish left on its Installation, and how to
+/// go on: a Promote or restart stops the application before it starts it, so
+/// where it ended decides what is there now. The commands name the
+/// operation's Target: a bare `-i` would take it from the context or
+/// `VSD_TARGET`, which may be another one.
+fn way_on(view: &OperationView, target: &Target, before: Before) -> Vec<(&'static str, String)> {
+    let (OperationState::Failed {
+        phase: Some(phase), ..
+    }
+    | OperationState::Interrupted { phase: Some(phase) }) = &view.state
     else {
         return Vec::new();
     };
@@ -191,19 +193,81 @@ fn after_failed_promote(view: &OperationView, target: &Target) -> Vec<(&'static 
         .installation_name
         .as_ref()
         .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
-    vec![
+    let on = format!("-t {target} -i {name}");
+    match (phase, view.kind) {
+        (Phase::Promote(PromotePhase::StoppingApplication), _) => match before {
+            Before::Nothing => vec![("installed", "nothing yet, no service was started".to_owned())],
+            Before::AVersion | Before::Unknown => vec![
+                (
+                    "installed",
+                    "still what ran before; the services this deploy changes are stopped or stopping, and a reboot starts nothing"
+                        .to_owned(),
+                ),
+                ("try", format!("run it again: vsd start {on}")),
+            ],
+        },
+        (
+            Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
+            _,
+        ) => after_the_switch(&on, before),
+        (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
+            "try",
+            format!("the application is stopped or stopping, run it again: vsd start {on}"),
+        )],
+        (Phase::Control(ControlPhase::Stopping), OperationKind::Stop) => vec![
+            (
+                "try",
+                format!("a part of the application may still run, stop it again: vsd stop {on}"),
+            ),
+            ("or", format!("run it again: vsd start {on}")),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Once the old version stopped, a Promote makes the new one the installed
+/// version before it starts it (domain, "Promote records its intent").
+fn after_the_switch(on: &str, before: Before) -> Vec<(&'static str, String)> {
+    let old = match before {
+        Before::Nothing => "",
+        Before::AVersion | Before::Unknown => "what ran before is stopped, ",
+    };
+    let mut lines = vec![
         (
             "installed",
-            "the new version, which is not ready; the old one is stopped, `vsd start` runs the new one again and a reboot starts nothing"
-                .to_owned(),
+            format!(
+                "the new version, which did not become ready; {old}`vsd start` runs the new one again and a reboot starts nothing"
+            ),
         ),
-        (
-            "try",
-            format!("vsd logs -t {target} -i {name}, then fix forward"),
-        ),
-        (
-            "or",
-            format!("go back to what ran before: vsd rollback -t {target} -i {name}"),
-        ),
-    ]
+        ("try", format!("vsd logs {on}, then fix forward")),
+    ];
+    let back = match before {
+        Before::Nothing => return lines,
+        Before::AVersion => "go back to what ran before",
+        Before::Unknown => "go back to what ran before, if anything did",
+    };
+    lines.push(("or", format!("{back}: vsd rollback {on}")));
+    lines
+}
+
+/// Whether the Installation ran a version when its Plan was prepared, as the
+/// steps of a chain tell; a Promote on its own does not say.
+#[derive(Clone, Copy)]
+enum Before {
+    Nothing,
+    AVersion,
+    Unknown,
+}
+impl Before {
+    fn of(steps: &[OperationAnswer]) -> Self {
+        steps
+            .iter()
+            .find_map(|step| match step.operation.detail.as_deref() {
+                Some(OperationDetail::Prepared(plan)) => Some(plan.prepared_against),
+                Some(_) | None => None,
+            })
+            .map_or(Self::Unknown, |against| {
+                against.map_or(Self::Nothing, |_| Self::AVersion)
+            })
+    }
 }

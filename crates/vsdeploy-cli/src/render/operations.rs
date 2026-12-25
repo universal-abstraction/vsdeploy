@@ -251,9 +251,18 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
         } => started(installation, Some(effects), style),
         OperationDetail::Stopped(installation) => format!("{} stopped", installation.name),
         OperationDetail::Cancelled(operation) => format!(
-            "Cancel recorded for {} {}; it stops at its next step",
+            "Cancel recorded for {} {}; it stops at its next step{}",
             command_name(operation.kind),
-            style.id(operation.operation)
+            style.id(operation.operation),
+            // They stop the application before they start it.
+            if matches!(
+                operation.kind,
+                OperationKind::Promote | OperationKind::Restart
+            ) {
+                ", which may leave the application stopped"
+            } else {
+                ""
+            }
         ),
         OperationDetail::Gone => format!(
             "{} succeeded; what it made was removed since",
