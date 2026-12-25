@@ -320,15 +320,17 @@ fn why(plan: &PlanView, name: &LogicalName, effect: ServiceEffect) -> String {
             configuration,
             definition,
         }) => changed(plan, name, image, configuration, definition),
+        Cause::Dependency | Cause::Difference(Difference::Unchanged) | Cause::Requested
+            if stopped(plan) =>
+        {
+            "stopped now".to_owned()
+        }
         Cause::Dependency => {
             let waits_for = plan.reasons.get(name).map(|reasons| &reasons.waits_for);
             match waits_for {
                 Some(services) if !services.is_empty() => format!("needs {}", listed(services)),
                 Some(_) | None => "a service it needs changes".to_owned(),
             }
-        }
-        Cause::Difference(Difference::Unchanged) | Cause::Requested if stopped(plan) => {
-            "stopped now".to_owned()
         }
         Cause::Difference(Difference::Unchanged) | Cause::Requested => String::new(),
     };

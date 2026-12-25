@@ -284,7 +284,7 @@ async fn consent(
     if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
         let command = if copied { "Rollback" } else { "Deploy" };
         eprintln!(
-            "{}",
+            "\n{}",
             render::plan::table(command, on, plan, output::canvas())
         );
     }

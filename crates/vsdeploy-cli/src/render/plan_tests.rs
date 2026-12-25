@@ -309,6 +309,7 @@ fn a_stopped_installation_starts() {
     let mut plan = next_plan();
     old(&mut plan).run_intent = RunIntent::Stopped;
     plan.published = Vec::new();
+    effects(&mut plan, &[("worker", WAITS)]);
     effects(
         &mut plan,
         &[("app", replaced(false, false, true)), ("db", KEPT)],
@@ -325,6 +326,7 @@ Deploy of web on box/main: Revision #6 → #7
   SERVICE        ACTION          WHY
   app            starts          port http
   db             starts          stopped now
+  worker         starts          stopped now
 
   web is stopped now, and this starts it"
     );
