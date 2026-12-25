@@ -38,10 +38,12 @@ PREFIX` installs into `PREFIX/bin` and `PREFIX/libexec/vsdeploy` instead.
 ([development](../development.md)).
 
 The `.sha256` next to the archive only shows that the download is whole:
-whoever uploads one can upload the other. To check that an archive was
-built from the tagged code, build it again: the build is reproducible, so
-the same commit gives the same bytes. The SHA-256 of a released archive is
-also in the message of its annotated tag (`git show vVERSION`).
+whoever uploads one can upload the other. To check that an archive was built
+from the tagged code, build it again: with the same version of the system's
+C compiler the same commit gives the same bytes. Another version of it
+leaves its name in `vsd-server`, which then differs in those few bytes. The
+SHA-256 of a released archive is also in the message of its annotated tag
+(`git show vVERSION`).
 
 ```sh
 git clone --branch vVERSION https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
@@ -114,6 +116,19 @@ systemd-journald`.
 
 **Podman**: `podman --version` prints 5.2 or later (`sudo apt install podman`
 on Debian 13).
+
+### A server behind a proxy
+
+vsd starts Podman with a small environment of its own, so proxy variables set
+for the login or for systemd do not reach a build. Give them to Podman in
+`.config/containers/containers.conf` in the runtime account's home directory:
+
+```toml
+[engine]
+env = ["HTTPS_PROXY=http://proxy.example.org:3128", "NO_PROXY=localhost,127.0.0.1"]
+```
+
+A setting of vsd's own is planned ([roadmap](../../ROADMAP.md#smaller-features)).
 
 ## 3. How you reach the server: a Remote profile
 

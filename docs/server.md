@@ -141,41 +141,10 @@ Backends need not be alike: a later backend may lack a capability or an option,
 and the core refuses such a request itself, from what the backend declares, before
 any effect; the backend never discovers it halfway through.
 
-```rust
-pub trait Definitions {
-    /// Check the backend's section of a manifest that may still be incomplete.
-    fn check_section(&self, deployment: Option<&BackendDeployment>, sections: &ProjectSections)
-        -> Result<(), BackendError>;
-    /// Check the backend section and its templates of a received snapshot (the intake
-    /// validates once). The core never parses the section itself.
-    fn check(&self, definition: &ProjectDefinition, files: &SnapshotFiles<'_>)
-        -> Result<(), BackendError>;
-}
-
-pub trait Artifacts {
-    /// Build one artifact from an extracted, verified source workspace.
-    fn build(&self, request: &BuildRequest<'_>, work: &mut dyn Work)
-        -> Result<ArtifactIdentity, BackendError>;
-    /// Remove every native image labelled with this Store and the Release.
-    fn remove(&self, release: ReleaseId, work: &mut dyn Work) -> Result<(), BackendError>;
-}
-
-pub struct BuildRequest<'a> {
-    pub release: ReleaseId,         // the Store is the backend instance's own
-    pub operation: OperationId,
-    pub artifact: &'a LogicalName,
-    pub spec: &'a BuildSpec,
-    pub sources: &'a Path,          // extracted, verified snapshot
-    pub scratch: &'a Path,          // private, empty; the core removes it afterwards
-}
-
-/// What the core gives every long backend call: the only way to run a native
-/// command, and the operation's log.
-pub trait Work {
-    fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError>;
-    fn note(&mut self, line: &str);
-}
-```
+The signatures and what each call has to do are in `crates/vsdeploy-backend`:
+its comments are the contract, and the rules below say why it is so. `Work` is
+what the core gives every long call: the only way to run a native command, and
+the operation's log.
 
 - **B2. The core runs every child process.** A backend describes a
   `NativeCommand` (program, arguments, extra environment, time limit, whether

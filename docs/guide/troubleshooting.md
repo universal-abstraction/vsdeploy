@@ -31,6 +31,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
 | `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
+| `SSH or server process failed` | the connection ended and vsd cannot tell why. Run `ssh -o BatchMode=yes HOST true`, then `vsd doctor`. A clearer message is [planned](../../ROADMAP.md#09) |
 | `version_mismatch` | client and server builds differ, in version or protocol: `vsd version` shows both and which side is older. An older client: install the new `vsd`. An older server: `vsd server upgrade box` and the printed install command ([upgrading](install.md#upgrading-vsd-later)) |
 | `… runs vsd-server …, newer than this client …` | a colleague upgraded the server: install that `vsd` here. `--allow-downgrade` puts the older server back, which cannot open Stores the newer one updated |
 | `accepted by vsd-server …, this worker is …; nothing was run` | the server was upgraded while the operation waited: run the command again |
@@ -66,6 +67,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | --- | --- |
 | `Project is registered as "a"; this request names it "b"` | the Store knows this Project under its first name; keep `[project] name` |
 | the operation failed while building images | the build failed; `vsd operation log OPERATION_ID` prints the build output |
+| a base image cannot be pulled, and the server reaches the internet through a proxy | tell Podman about the proxy: [a server behind a proxy](install.md#a-server-behind-a-proxy) |
 | refused for lack of space | the Store's file system has less than 2 GiB free: [disk](operations.md#disk) |
 
 ## Configuration
@@ -105,6 +107,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
+| `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: `vsd operation show OPERATION_ID` with the ID from the error tells |
+| `wait_lost` | the connection was lost while vsd waited. The operation goes on at the server: `vsd operation show OPERATION_ID --wait`. A `deploy` does not go on with its next step by itself; when the operation has ended, run `vsd deploy` again |
 | `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it. If the message says that its worker is gone and that it could not be ended, the reason follows; vsd tries again with every command |
 | `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
 
