@@ -136,7 +136,7 @@ clone of the frozen base (new keys and machine ID, hostname checked before
 anything runs). Releases (suite `step3`): `vsd server install` with the printed administrator
 commands, `store init`, publish, list and show through both access modes, a
 publish interrupted while it builds by a cancel, by stopping its worker unit
-and by a reboot (the report records what each leaves behind), prune and remove, `store backup` and `restore`, and the refusal without
+and by a reboot (none leaves a build container, the report records the images), prune and remove, `store backup` and `restore`, and the refusal without
 linger. Installations and configuration (`step4`): a web-sqlite Project, Installation create (a taken name refused),
 list and show through both access modes, `config init`, `config edit --push`
 with a scripted editor, the files on the server (mode 0600, the same bytes), a

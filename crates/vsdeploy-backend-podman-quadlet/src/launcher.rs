@@ -60,6 +60,8 @@ impl Launcher for UserManagerLauncher {
             .args(["--user", "--quiet", "--collect", "--unit"])
             .arg(self.unit(operation))
             .args([
+                // Started means the program runs, not only that it was forked.
+                "--property=Type=exec",
                 "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=30s",
                 "--",
@@ -316,6 +318,10 @@ mod tests {
             ]
         );
         assert!(words.contains(&unit));
+        assert!(
+            words.iter().any(|word| word == "--property=Type=exec"),
+            "a worker that cannot be executed is a failed launch"
+        );
         assert!(
             command
                 .environment()

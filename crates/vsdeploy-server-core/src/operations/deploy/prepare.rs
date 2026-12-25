@@ -3,7 +3,7 @@ use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
     store::{StoreError, checks, installations, plans},
 };
-use vsdeploy_backend::{BackendError, CheckProgress, PlanInput, VolumeRef};
+use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
     InstallationId, PlanId, RuleError,
     check::{Check, CheckName, CheckRun},
@@ -234,13 +234,16 @@ pub(in crate::operations) fn check(
     let volumes = volumes(&context.installation, &context.revision);
     deploy.resources.verify(id, &volumes, ports.work)?;
     let files = Files::load(steps.root(), steps.key(), &context.revision)?;
+    let request = CheckRequest {
+        operation: steps.operation(),
+        plan: &plan,
+        configs: &files.refs(),
+    };
     let mut progress = Progress {
         steps: &mut steps,
         stopped: None,
     };
-    let checked = deploy
-        .plans
-        .check(&plan, &files.refs(), ports.work, &mut progress);
+    let checked = deploy.plans.check(&request, ports.work, &mut progress);
     if let Some(stopped) = progress.stopped.take() {
         return Err(stopped);
     }

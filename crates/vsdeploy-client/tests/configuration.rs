@@ -8,7 +8,7 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap, path::Path};
     use vsdeploy_backend::{
         Artifacts, BackendError, BuildRequest, Built, Completed, Definitions, Launcher,
-        NativeCommand, RunError, SnapshotFiles, StoredImage, Work,
+        NativeCommand, Quiescence, RunError, SnapshotFiles, StoredImage, Work,
     };
     use vsdeploy_client::{session::Session, transport::Connection};
     use vsdeploy_domain::{
@@ -96,6 +96,11 @@ schema = 2
     }
 
     struct Backend;
+    impl Quiescence for Backend {
+        fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
     impl Artifacts for Backend {
         fn build(
             &self,
@@ -150,6 +155,7 @@ schema = 2
                 clock: &Clock100,
                 version: version(),
                 launcher: &launcher,
+                quiescence: &Backend,
                 work_for: &mut work_for,
                 mutations: Ok(()),
                 probe: None,
@@ -174,6 +180,7 @@ schema = 2
         let mut ports = Ports {
             artifacts: &Backend,
             definitions: &Backend,
+            quiescence: &Backend,
             deploy: None,
             work: &mut notes,
         };

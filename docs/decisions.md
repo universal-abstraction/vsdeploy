@@ -1309,3 +1309,33 @@ a dead worker skipped.
   leaves the earlier version active and stopped; the error names `vsd start`.
   Starting it again automatically belongs with automatic rollback
   ([roadmap](../ROADMAP.md#011)), which needs one rule for both.
+
+## D47. An operation ends with its native work
+
+**Accepted**. Refines D5 and D6.
+
+Podman starts containers outside its own process group and outside the worker's
+unit. So neither the signal that stops a cancelled command nor the end of the
+unit reached the steps of a build or the command of a check: an operation was
+reported ended while its work went on, for as long as that work liked, and the
+next operation ran beside it (invariant 10).
+
+- **The backend ends what an operation left.** `Quiescence::settle(operation)`
+  finds it by a mark put on it when it starts, never by its age or its parent.
+  The Podman/Quadlet backend labels the container of a check with the operation
+  and runs the steps of a build in a slice named after it; the build's working
+  containers name that slice in their own record. Only the slice and these
+  containers are killed, never those of another operation, of a service or of
+  other programs.
+- **First the end, then the outcome.** A worker settles after every failure and
+  cancel, a recovery before it interrupts an operation. The commands of the
+  cleanup are not stopped by the cancel request that caused it, only by their
+  own time limit.
+- **What cannot be ended stays known.** A worker stores the outcome even if the
+  cleanup fails, and leaves its workspace: every later recovery tries again. An
+  abandoned operation stays unfinished until it is settled, so its Installation
+  stays busy, and the refusal says why. Every operation is recovered by itself:
+  one that cannot be read or ended holds up no other.
+- **A waiting client is a reason to look.** Asking for the state of an unfinished
+  operation runs the recovery too, at most every 10 seconds. Before, a client
+  waited without end for a worker that had died until another session started.

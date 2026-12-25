@@ -323,7 +323,7 @@ Images are built and kept on the server. What takes space and how to free it:
 | Releases a Revision uses (`IN USE` in `release list`) | remove the old Revisions first: `vsd revision prune --keep 5`, then `release prune` ([clean up](update-and-rollback.md#clean-up-old-versions)) |
 | configuration files of removed Revisions | removed with the Revision, from the Store and from the service's mounted copies |
 | volumes | removed with their Installation |
-| build working containers left by a build killed by a reboot (`podman ps --external` as the runtime account) | `podman rm --force NAME` while no build runs |
+| build working containers left by a build a reboot cut off | removed when the next command connects to the server, before the publish is shown as interrupted |
 
 Publication refuses when the Store's file system has less than 2 GiB free.
 

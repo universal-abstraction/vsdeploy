@@ -33,6 +33,21 @@ pub(crate) fn create_workspace(
     Ok(path)
 }
 
+/// The operations that have a workspace.
+pub(crate) fn workspaces(root: &StoreRoot) -> Result<Vec<OperationId>, StoreError> {
+    let tmp = root.tmp();
+    let entries = std::fs::read_dir(&tmp).map_err(files::io("cannot read", &tmp))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(files::io("cannot read", &tmp))?.file_name();
+        found.extend(
+            name.to_str()
+                .and_then(|name| name.parse::<OperationId>().ok()),
+        );
+    }
+    Ok(found)
+}
+
 /// Remove the workspace of an operation and everything in it.
 pub(crate) fn remove_workspace(root: &StoreRoot, operation: OperationId) -> Result<(), StoreError> {
     let path = root.workspace(operation);

@@ -124,7 +124,8 @@ Invariants required by every process model:
 8. A Release reference is registered in the same transaction that starts using it.
 9. An I/O error after a commit started means "outcome unknown", never "failed".
 10. Before the next mutation after an interruption, the backend confirms that the
-    interrupted operation's native work is quiescent.
+    interrupted operation's native work is quiescent, and ends what is not
+    ([decision 47](decisions.md#d47-an-operation-ends-with-its-native-work)).
 11. An operation is owned by the server, never by the client connection.
 
 Trust assumptions: whoever has SSH access and the runtime account are
@@ -169,16 +170,24 @@ How the server pipeline keeps these states honest
   releases it when the holder dies. A child the holder's process is starting
   shares the lock until it execs, so recovery may skip an abandoned operation
   once; it is conservative, and the next recovery takes it.
-- **Recovery.** A session or worker that starts interrupts every unfinished
-  operation whose lock is free and whose worker the launcher no longer sees
-  (invariant 10), and removes its workspace. A worker that finds its operation
-  already running (its predecessor died) or accepted by another server version
-  interrupts it instead of running it.
+- **Recovery.** A session that starts, or whose client asks for the state of an
+  unfinished operation (at most every 10 seconds), takes every unfinished
+  operation whose lock is free and whose worker the launcher no longer sees. The
+  backend ends what the operation left at work (invariant 10,
+  [decision 47](decisions.md#d47-an-operation-ends-with-its-native-work)), then it is
+  interrupted and its workspace removed. One that cannot be ended stays
+  unfinished and holds up only its own Installation. A workspace whose operation
+  is finished or was never stored is cleaned up the same way. A worker runs no
+  recovery, but one that finds its operation already running (its predecessor
+  died) or accepted by another server version interrupts it instead of running
+  it.
 - **Cancel** is an operation accepted and finished in one transaction: it
   records a cancel request (`by`, `at`) on its unfinished target and succeeds; a
   finished target is refused. The target's handler stops with `Failed` ("cancelled
   by operation …") at its next phase entry or after a native command returns
   `Cancelled`; once its native effects are done, the outcome is recorded instead.
+  The outcome of an operation that failed or was cancelled follows the end of
+  what it started.
 - **One end.** Every outcome but success is written in one place: the state of
   the operation and, for a Promote, the phase and reason in the Installation's
   `attention`, in one transaction ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)).

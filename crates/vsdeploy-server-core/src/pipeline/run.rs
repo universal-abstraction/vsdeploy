@@ -7,7 +7,7 @@ use crate::{
     operations,
     store::{StoreError, Tx, installations, operations as journal, payloads},
 };
-use vsdeploy_backend::{Artifacts, Definitions, Lifecycle, Plans, Resources, Work};
+use vsdeploy_backend::{Artifacts, Definitions, Lifecycle, Plans, Quiescence, Resources, Work};
 use vsdeploy_domain::{
     OperationId, Reason, RuleError, Timestamp,
     operation::{Operation, OperationState},
@@ -17,6 +17,8 @@ use vsdeploy_domain::{
 pub struct Ports<'a> {
     pub artifacts: &'a dyn Artifacts,
     pub definitions: &'a dyn Definitions,
+    /// Ends what a run that stopped early left at work.
+    pub quiescence: &'a dyn Quiescence,
     /// The deploy capabilities (B8); `None` for a backend without them, whose
     /// deploy commands are refused before any effect (B1).
     pub deploy: Option<Deploy<'a>>,
@@ -73,6 +75,8 @@ impl Pipeline<'_> {
             ports
                 .work
                 .note("the previous worker of this operation stopped before its outcome");
+            let settled = ports.quiescence.settle(id, ports.work);
+            settled.map_err(PipelineError::Unsettled)?;
             return self.interrupt(id);
         }
         if operation.server_version() != &self.version {
@@ -86,10 +90,21 @@ impl Pipeline<'_> {
         if operation.cancel_request().is_some() {
             return self.settle(id, &StepError::Cancelled, ports.work);
         }
-        match operations::dispatch(self, operation, ports) {
-            Ok(()) => Ok(()),
-            Err(error) => self.settle(id, &error, ports.work),
-        }
+        let Err(error) = operations::dispatch(self, operation, ports) else {
+            return Ok(());
+        };
+        // A refusal started nothing. After anything else the outcome waits
+        // until nothing of the operation runs; if that fails, the outcome is
+        // stored all the same, and the workspace that stays makes the next
+        // recovery try again.
+        let settled = match error {
+            StepError::Refused(_) => Ok(()),
+            StepError::Cancelled | StepError::Failed(_) | StepError::Store(_) => {
+                ports.quiescence.settle(id, ports.work)
+            }
+        };
+        self.settle(id, &error, ports.work)?;
+        settled.map_err(PipelineError::Unsettled)
     }
 
     /// Store the outcome of a handler that stopped: unknown after a failed
@@ -119,14 +134,12 @@ impl Pipeline<'_> {
     }
 
     /// Fail an accepted operation whose worker could not be started, and
-    /// remove its workspace; the caller holds its lock.
-    pub fn fail_unlaunched(
-        &mut self,
-        id: OperationId,
-        reason: &str,
-        work: &mut dyn Work,
-    ) -> Result<(), PipelineError> {
-        self.settle(id, &StepError::Failed(reason.to_owned()), work)?;
+    /// remove its workspace; the caller holds its lock. It needs no log: that
+    /// one cannot be opened is a reason too.
+    pub fn fail_unlaunched(&mut self, id: OperationId, reason: &str) -> Result<(), PipelineError> {
+        self.end(id, |operation, now| {
+            operation.fail(Reason::lossy(reason), now)
+        })?;
         payloads::remove_workspace(self.store.root(), id)?;
         Ok(())
     }

@@ -62,6 +62,7 @@ pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error>
         clock: &SystemClock,
         version: version()?,
         launcher: &*launcher,
+        quiescence: &*runtime,
         work_for: &mut work_for,
         mutations,
         probe: Some(probe),
@@ -91,6 +92,7 @@ pub(crate) fn worker(
     let mut ports = Ports {
         artifacts: &*runtime,
         definitions: vsdeploy_backends::definitions(info.backend),
+        quiescence: &*runtime,
         deploy: Some(deploy),
         work: &mut work,
     };

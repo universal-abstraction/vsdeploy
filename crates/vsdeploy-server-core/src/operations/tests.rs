@@ -72,6 +72,7 @@ impl Publish {
         let mut ports = Ports {
             artifacts: &self.artifacts,
             definitions: &self.definitions,
+            quiescence: &crate::testing::FakeQuiescence::default(),
             deploy: None,
             work: &mut work,
         };

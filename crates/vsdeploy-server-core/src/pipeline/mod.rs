@@ -12,6 +12,7 @@ mod steps;
 pub use accept::{Accepted, NotAccepted, Refusal};
 pub use cancel::StoredCancel;
 pub use lock::WorkspaceLock;
+pub use recover::{Recovered, Recovery};
 pub use run::{Deploy, Ports, RunOutcome};
 pub(crate) use steps::{StepError, Steps};
 
@@ -72,6 +73,9 @@ pub enum PipelineError {
     Refused(String),
     #[error("launcher: {0}")]
     Launcher(vsdeploy_backend::BackendError),
+    /// What an operation left at work could not be ended.
+    #[error("ending what the operation left running: {0}")]
+    Unsettled(vsdeploy_backend::BackendError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -190,7 +194,7 @@ impl PipelineError {
             Self::Rule(RuleError::RequestMismatch(_)) => ErrorCode::RequestMismatch,
             Self::Rule(_) | Self::Finished(_) | Self::Refused(_) => ErrorCode::Refused,
             Self::Store(StoreError::Busy(_)) => ErrorCode::Busy,
-            Self::Store(_) | Self::Launcher(_) => ErrorCode::Internal,
+            Self::Store(_) | Self::Launcher(_) | Self::Unsettled(_) => ErrorCode::Internal,
         }
     }
 }

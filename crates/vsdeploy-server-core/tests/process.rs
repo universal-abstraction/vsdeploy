@@ -181,6 +181,20 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
+    /// The cleanup after a cancel runs while the request still stands; its
+    /// time limit holds.
+    #[test]
+    fn a_cancel_request_does_not_stop_a_command_that_runs_despite_it() {
+        let setup = Setup::new();
+        let flag = Flag(Cell::new(true));
+        let mut work = setup.work(&flag);
+        let cleanup = shell("sleep 1; exit 3").despite_cancel();
+        assert_eq!(work.run(&cleanup).unwrap().code, Some(3));
+        let endless = shell("sleep 30").despite_cancel();
+        let error = work.run(&endless.timeout(Duration::from_millis(100)));
+        assert_eq!(error.unwrap_err(), RunError::TimedOut);
+    }
+
     #[test]
     fn a_group_left_behind_by_a_finished_command_is_killed() {
         let setup = Setup::new();

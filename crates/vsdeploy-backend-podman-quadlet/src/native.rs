@@ -19,6 +19,7 @@ pub(crate) struct Native {
     pub(crate) store: StoreId,
     home: PathBuf,
     env: [(String, String); 2],
+    despite_cancel: bool,
 }
 impl Native {
     pub(crate) fn new(account: &RuntimeAccount, store: StoreId) -> Self {
@@ -26,6 +27,14 @@ impl Native {
             store,
             home: account.home.clone(),
             env: crate::launcher::user_manager_env(account),
+            despite_cancel: false,
+        }
+    }
+    /// The same, with commands that a cancel request does not stop.
+    pub(crate) fn despite_cancel(&self) -> Self {
+        Self {
+            despite_cancel: true,
+            ..self.clone()
         }
     }
     /// `vsdeploy-STORE-INSTALLATION`: the network and the volumes, which carry
@@ -85,11 +94,17 @@ impl Native {
             .join(installation.to_string())
     }
     fn command(&self, program: &str) -> NativeCommand {
-        self.env
+        let command = self
+            .env
             .iter()
             .fold(NativeCommand::new(program), |command, (key, value)| {
                 command.env(key, value)
-            })
+            });
+        if self.despite_cancel {
+            command.despite_cancel()
+        } else {
+            command
+        }
     }
     pub(crate) fn podman(&self) -> NativeCommand {
         self.command("podman")

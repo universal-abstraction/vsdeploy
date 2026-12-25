@@ -4,7 +4,9 @@
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, path::Path};
-    use vsdeploy_backend::{BackendError, Completed, Launcher, NativeCommand, RunError, Work};
+    use vsdeploy_backend::{
+        BackendError, Completed, Launcher, NativeCommand, Quiescence, RunError, Work,
+    };
     use vsdeploy_client::{ClientError, session::Session, transport::Connection};
     use vsdeploy_domain::{
         OperationId, ProjectId, StoreId, StoreName, Timestamp, Version,
@@ -40,6 +42,12 @@ mod tests {
         }
     }
 
+    impl Quiescence for Launches {
+        fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
+
     struct Notes;
     impl Work for Notes {
         fn run(&mut self, _: &NativeCommand) -> Result<Completed, RunError> {
@@ -63,6 +71,7 @@ mod tests {
             clock: &Clock100,
             version: Version::new(env!("CARGO_PKG_VERSION")).unwrap(),
             launcher: &launcher,
+            quiescence: &launcher,
             work_for: &mut work_for,
             mutations: Ok(()),
             probe: None,

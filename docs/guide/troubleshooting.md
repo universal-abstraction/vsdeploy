@@ -95,7 +95,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
-| `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it |
+| `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it. If the message says that its worker is gone and that it could not be ended, the reason follows; vsd tries again with every command |
 | `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
 
 ## Running

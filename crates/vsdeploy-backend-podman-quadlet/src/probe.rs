@@ -1,19 +1,19 @@
 //! Reading what runs (B8): the declared checks, observation of an instance
 //! and bounded logs. Log bytes are captured, never written to a log.
 use crate::{
-    journal,
+    journal, leftovers,
     native::{DIGEST_LABEL, Native, STORE_LABEL},
-    render::{NativePlan, NativeService},
+    render::{NativeCheck, NativePlan, NativeService},
     runtime::{run, write_configs},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, time::Duration};
 use vsdeploy_backend::{
-    BackendError, CheckProgress, ConfigFile, InstanceStatus, LogRequest, LogText, NativeCommand,
+    BackendError, CheckProgress, CheckRequest, InstanceStatus, LogRequest, LogText, NativeCommand,
     Observed, RunError, Work,
 };
 use vsdeploy_domain::{
-    Digest, LogicalName, PlanId, Timestamp,
+    Digest, LogicalName, OperationId, PlanId, Timestamp,
     check::{CHECK_OUTPUT_MAX, CheckResult, CheckRun, CheckRunOutcome},
     logs::{LogCursor, LogFilter, LogSources},
     plan::Plan,
@@ -30,11 +30,15 @@ const PODMAN_PATIENCE: Duration = Duration::from_secs(10);
 /// timed out, and is told to `progress` as it ends (D40).
 pub(crate) fn check(
     native: &Native,
-    plan: &Plan,
-    configs: &[ConfigFile<'_>],
+    request: &CheckRequest<'_>,
     work: &mut dyn Work,
     progress: &mut dyn CheckProgress,
 ) -> Result<CheckResult, BackendError> {
+    let CheckRequest {
+        operation,
+        plan,
+        configs,
+    } = *request;
     let units = NativePlan::of(plan)?;
     let names = units.check_names();
     if units.checks.is_empty() {
@@ -46,12 +50,7 @@ pub(crate) fn check(
     let mut runs = Vec::new();
     for ((check, name), index) in units.checks.iter().zip(&names).zip(1..=total) {
         progress.starting(index, total, *name)?;
-        let command = native
-            .podman()
-            .args(check.arguments.iter().cloned())
-            .timeout(Duration::from_secs(check.timeout))
-            .keep_log_tail(CHECK_OUTPUT_MAX)
-            .complete_on_timeout();
+        let command = check_command(native, operation, check);
         work.note(&format!(
             "check {index}/{total} {name} of service {}",
             check.service
@@ -86,6 +85,9 @@ pub(crate) fn check(
             output_cut: completed.log_tail_cut,
         });
         progress.finished(index, &run)?;
+        if completed.timed_out {
+            leftovers::end_checks(native, operation, work)?;
+        }
         let passed = run.passed();
         runs.push(run);
         if !passed {
@@ -93,6 +95,20 @@ pub(crate) fn check(
         }
     }
     Ok(CheckResult::new(names, runs))
+}
+
+/// The `podman run` of a check, its container labelled with the operation: the
+/// Plan's arguments are those of every Check of it.
+fn check_command(native: &Native, operation: OperationId, check: &NativeCheck) -> NativeCommand {
+    let (subcommand, options) = check.arguments.split_at(1.min(check.arguments.len()));
+    native
+        .podman()
+        .args(subcommand.iter().cloned())
+        .arg(format!("--label={}", leftovers::check_label(operation)))
+        .args(options.iter().cloned())
+        .timeout(Duration::from_secs(check.timeout))
+        .keep_log_tail(CHECK_OUTPUT_MAX)
+        .complete_on_timeout()
 }
 
 fn state_of(load: &str, active: &str) -> RunState {

@@ -5,8 +5,8 @@ mod deploy;
 mod work;
 
 pub use deploy::{
-    CheckProgress, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation,
-    Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
+    CheckProgress, CheckRequest, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs,
+    Observation, Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
 };
 pub use work::{
     CAPTURE_MAX_BYTES, Capture, Completed, DEFAULT_TIMEOUT, NativeCommand, RunError, Work,
@@ -176,6 +176,17 @@ pub trait Launcher {
     /// Start `vsd-server worker` for `operation`; returns once it was started.
     fn launch(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError>;
     /// Whether the worker of `operation`, or any process it started, still
-    /// runs: `false` means its native work is quiescent (invariant 10).
+    /// runs. What the worker had others start for it, [`Quiescence`] ends.
     fn running(&self, operation: OperationId, work: &mut dyn Work) -> Result<bool, BackendError>;
+}
+
+/// Ends what an operation started and what outlives the commands that started
+/// it, such as the container of a check: a command that is stopped at its time
+/// limit, on a cancel or with its worker leaves it behind (invariant 10).
+pub trait Quiescence {
+    /// End and remove what `operation` left at work on the host. The
+    /// services of an Installation, its volumes and finished images are not
+    /// leftovers. Nothing left is a success, a cancel request does not stop
+    /// it, and it is safe to repeat.
+    fn settle(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError>;
 }

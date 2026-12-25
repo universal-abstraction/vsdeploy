@@ -97,6 +97,20 @@ pub(crate) fn unfinished_ids(
     rows.map(|row| encoding::parse(RECORD, &row?)).collect()
 }
 
+/// The operation that keeps an Installation busy, if any.
+pub(crate) fn unfinished_of(
+    db: &Connection,
+    installation: vsdeploy_domain::InstallationId,
+) -> Result<Option<OperationId>, StoreError> {
+    db.prepare_cached(
+        "SELECT id FROM operations WHERE installation_id = ?1 AND finished_at IS NULL",
+    )?
+    .query_row([installation.to_string()], |row| row.get::<_, String>(0))
+    .optional()?
+    .map(|id| encoding::parse(RECORD, &id))
+    .transpose()
+}
+
 /// Which operations of a Project to read: one Installation's or all, before
 /// an operation or from the newest, at most `limit`.
 pub(crate) struct Page {

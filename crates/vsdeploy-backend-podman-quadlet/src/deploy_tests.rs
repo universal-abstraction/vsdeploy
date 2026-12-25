@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     io::ErrorKind,
     net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use vsdeploy_backend::{Completed, NativeCommand, RunError};
@@ -87,6 +88,9 @@ impl<F: FnMut(&str) -> Result<Completed, RunError>> Work for Script<F> {
         if command.capture() == vsdeploy_backend::Capture::Head {
             line.push_str(" [head]");
         }
+        if command.runs_despite_cancel() {
+            line.push_str(" [despite cancel]");
+        }
         self.commands.push(line.clone());
         (self.answer)(&line)
     }
@@ -147,6 +151,10 @@ fn host(line: &str) -> Result<Completed, RunError> {
         return ok(if postgres { POSTGRES } else { IMAGE });
     }
     ok("")
+}
+
+fn operation() -> OperationId {
+    "01234567-89ab-cdef-0123-456789abcdef".parse().unwrap()
 }
 
 struct Fixture {
@@ -251,6 +259,19 @@ impl Fixture {
             created_by: OperationId::generate(),
         };
         Plan::restore(record).unwrap()
+    }
+    fn check(
+        &self,
+        plan: &Plan,
+        work: &mut dyn Work,
+        progress: &mut dyn vsdeploy_backend::CheckProgress,
+    ) -> Result<CheckResult, BackendError> {
+        let request = vsdeploy_backend::CheckRequest {
+            operation: operation(),
+            plan,
+            configs: &[],
+        };
+        self.runtime.check(&request, work, progress)
     }
 }
 
@@ -885,9 +906,7 @@ fn check_outcomes_separate_the_application_from_podman() {
                 ok("")
             }
         });
-        fixture
-            .runtime
-            .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
+        fixture.check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
     };
     let passed = outcome(ok("")).unwrap();
     assert!(passed.passed() && !passed.runs().is_empty());
@@ -958,10 +977,7 @@ fn the_second_of_three_checks_fails_and_ends_the_check() {
         }
     });
     let mut told = Told::default();
-    let result = fixture
-        .runtime
-        .check(&plan, &[], &mut work, &mut told)
-        .unwrap();
+    let result = fixture.check(&plan, &mut work, &mut told).unwrap();
     assert_eq!(
         told.0,
         [
@@ -1002,13 +1018,158 @@ fn a_timed_out_check_keeps_its_output() {
         }
     });
     let result = fixture
-        .runtime
-        .check(&plan, &[], &mut work, &mut vsdeploy_backend::Unobserved)
+        .check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
         .unwrap();
     let run = result.failed().unwrap();
     assert_eq!(run.outcome, CheckRunOutcome::TimedOut);
     assert_eq!(run.ended(), "timed out after 30s");
     assert_eq!(run.output, "waiting for the database\n");
+}
+
+/// A check runs under its operation's label. One stopped at its time limit
+/// may ignore the signal: its container is removed before the Check goes on,
+/// so nothing of it runs next to the application (D47).
+#[test]
+fn the_container_of_a_timed_out_check_is_removed() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let (mut timed_out, mut removals) = (false, 0);
+    let mut work = Script::new(|line: &str| {
+        if line.starts_with("podman run") {
+            timed_out = true;
+            Ok(Completed {
+                timed_out: true,
+                ..Completed::new(None, Vec::new())
+            })
+        } else if line.starts_with("podman ps --all") {
+            // Podman fails the first removal after it lost the monitor.
+            ok(if timed_out && removals < 2 {
+                "c1\nc2\n"
+            } else {
+                ""
+            })
+        } else if line.starts_with("podman rm") {
+            removals += 1;
+            exit(125)
+        } else {
+            ok("")
+        }
+    });
+    let result = fixture
+        .check(&plan, &mut work, &mut vsdeploy_backend::Unobserved)
+        .unwrap();
+    assert!(!result.passed());
+    let operation = operation();
+    let label = format!("io.vsdeploy.check={operation}");
+    let run = format!("podman run --label={label} --rm");
+    assert!(
+        work.commands.iter().any(|line| line.starts_with(&run)),
+        "{:#?}",
+        work.commands
+    );
+    let ended = work.commands.split_off(work.commands.len() - 5);
+    let list = format!("podman ps --all --quiet --filter=label={label} [despite cancel]");
+    let remove = "podman rm --force --time=0 c1 c2 [despite cancel]".to_owned();
+    assert_eq!(
+        ended,
+        [&list, &remove, &list, &remove, &list].map(Clone::clone)
+    );
+}
+
+/// A store of Podman with a working container of `operation()`'s build, one of
+/// another build and one of a service.
+fn podman_store(home: &Path) -> PathBuf {
+    let root = home.join("storage");
+    let record = |id: &str, slice: Option<String>| {
+        let data = root.join(format!("overlay-containers/{id}/userdata"));
+        std::fs::create_dir_all(&data).unwrap();
+        if let Some(slice) = slice {
+            let text = serde_json::json!({ "CommonBuildOpts": { "CgroupParent": slice } });
+            std::fs::write(data.join("buildah.json"), text.to_string()).unwrap();
+        }
+    };
+    let slice = crate::leftovers::build_slice;
+    record("mine", Some(slice(operation())));
+    record("other", Some(slice(OperationId::generate())));
+    record("service", None);
+    root
+}
+
+/// What a stopped operation leaves is killed and removed whatever the
+/// operation was, and nothing else is touched (D47). The cancel request that
+/// stopped it does not stop this.
+#[test]
+fn settling_ends_the_builds_and_checks_of_the_operation() {
+    let fixture = Fixture::new();
+    let root = podman_store(fixture.home.path());
+    let slice = crate::leftovers::build_slice(operation());
+    assert_eq!(slice, "vsdeploybuild0123456789abcdef0123456789abcdef.slice");
+    let mut work = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=active\n")
+        } else if line.starts_with("podman info") {
+            ok(&format!("overlay {}\n", root.display()))
+        } else if line.starts_with("podman rm") {
+            std::fs::remove_dir_all(root.join("overlay-containers/mine")).unwrap();
+            ok("")
+        } else {
+            ok("")
+        }
+    });
+    Quiescence::settle(&fixture.runtime, operation(), &mut work).unwrap();
+    for line in &work.commands {
+        assert!(line.ends_with(" [despite cancel]"), "{line}");
+    }
+    let changing: Vec<&str> = work
+        .commands
+        .iter()
+        .map(|line| line.trim_end_matches(" [despite cancel]"))
+        .filter(|line| {
+            [" kill ", " stop ", " rm "]
+                .iter()
+                .any(|verb| line.contains(verb))
+        })
+        .collect();
+    assert_eq!(
+        changing,
+        [
+            format!("systemctl --user kill --signal=SIGKILL {slice}").as_str(),
+            format!("systemctl --user stop {slice}").as_str(),
+            "podman rm --force --time=0 mine",
+        ]
+    );
+}
+
+/// Nothing left costs three questions and changes nothing; what cannot be
+/// removed is an error, so the operation is not taken for ended.
+#[test]
+fn settling_without_leftovers_changes_nothing_and_a_stuck_one_is_an_error() {
+    let fixture = Fixture::new();
+    let mut nothing = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=inactive\n")
+        } else if line.starts_with("podman info") {
+            ok("overlay /nonexistent/storage\n")
+        } else {
+            assert!(line.starts_with("podman ps "), "{line}");
+            ok("")
+        }
+    });
+    Quiescence::settle(&fixture.runtime, operation(), &mut nothing).unwrap();
+    assert_eq!(nothing.commands.len(), 3, "{:#?}", nothing.commands);
+
+    let root = podman_store(fixture.home.path());
+    let mut stuck = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=inactive\n")
+        } else if line.starts_with("podman info") {
+            ok(&format!("overlay {}\n", root.display()))
+        } else {
+            exit(125)
+        }
+    });
+    let error = Quiescence::settle(&fixture.runtime, operation(), &mut stuck).unwrap_err();
+    assert!(error.to_string().contains("podman rm"), "{error}");
 }
 
 /// A Plan prepared by 0.8.0 has unnamed checks: they take the default names.

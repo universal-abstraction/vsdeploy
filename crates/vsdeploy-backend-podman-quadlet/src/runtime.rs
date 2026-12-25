@@ -189,7 +189,7 @@ fn parse_show(text: &str, units: usize) -> Option<Vec<Shown>> {
     (shown.len() == units).then_some(shown)
 }
 
-fn running(state: &str) -> bool {
+pub(crate) fn running(state: &str) -> bool {
     matches!(
         state,
         "active" | "activating" | "deactivating" | "reloading"

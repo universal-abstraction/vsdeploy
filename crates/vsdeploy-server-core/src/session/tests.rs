@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     store::testing::{Fixture, MANIFEST, PROJECT},
-    testing::{FakeLauncher, FakeWork, FixedClock, source_archive},
+    testing::{FakeLauncher, FakeQuiescence, FakeWork, FixedClock, source_archive},
 };
 use vsdeploy_backend::{BackendError, Work};
 use vsdeploy_domain::{
@@ -85,6 +85,7 @@ fn replies(bytes: &[u8]) -> (HelloReply, Vec<ServerMessage>, Vec<Chunk>) {
 struct Host {
     fixture: Fixture,
     launcher: FakeLauncher,
+    quiescence: FakeQuiescence,
     mutations: Result<(), String>,
     /// The chunks of the last session.
     chunks: Vec<Chunk>,
@@ -94,6 +95,7 @@ impl Host {
         Self {
             fixture: Fixture::new(),
             launcher: FakeLauncher::default(),
+            quiescence: FakeQuiescence::default(),
             mutations: Ok(()),
             chunks: Vec::new(),
         }
@@ -108,6 +110,7 @@ impl Host {
             clock: &FixedClock,
             version: Version::new("0.8.0").unwrap(),
             launcher: &self.launcher,
+            quiescence: &self.quiescence,
             work_for: &mut work_for,
             mutations: self.mutations.clone(),
             probe: None,
@@ -341,6 +344,7 @@ fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
         clock: &FixedClock,
         version: Version::new("0.8.0").unwrap(),
         launcher: &BrokenLauncher,
+        quiescence: &FakeQuiescence::default(),
         work_for: &mut work_for,
         mutations: Ok(()),
         probe: None,
@@ -563,6 +567,68 @@ fn a_busy_installation_refuses_without_recording() {
             .unwrap()
             .is_none()
     );
+}
+
+fn start(installation: InstallationId) -> Submission {
+    Submission {
+        operation: OperationId::generate(),
+        expected_project: PROJECT,
+        request: vsdeploy_domain::operation::command::Start { installation }.into(),
+    }
+}
+
+/// An Installation kept busy by an operation whose worker died and that
+/// recovery cannot end: the refusal names the operation and the reason.
+#[test]
+fn a_busy_refusal_says_why_the_running_operation_does_not_end() {
+    let (mut host, installation) = host_with_installation();
+    let first = start(installation);
+    let submit = |submission| {
+        Script::default()
+            .hello(PROTOCOL, None)
+            .request(1, ClientRequest::Submit(submission))
+    };
+    host.serve(submit(first.clone())).2.unwrap();
+    host.launcher.running.borrow_mut().clear();
+    host.quiescence.stuck.borrow_mut().push(first.operation);
+    let (_, messages, result) = host.serve(submit(start(installation)));
+    result.unwrap();
+    let Reply::NotAccepted(refused) = body(&messages[0]) else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::Busy);
+    let named = refused.message.contains(&first.operation.to_string());
+    assert!(
+        named && refused.message.contains("ending the build"),
+        "{}",
+        refused.message
+    );
+}
+
+/// A client waits with `Status` in one session: when the worker dies, the
+/// answer is the outcome, without a new session.
+#[test]
+fn a_status_ends_an_operation_whose_worker_died() {
+    let (mut host, installation) = host_with_installation();
+    let submission = start(installation);
+    let status = ClientRequest::Status {
+        operation: submission.operation,
+    };
+    // The launcher of this session starts a worker that dies at once.
+    host.launcher.dies.set(true);
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .request(1, ClientRequest::Submit(submission))
+        .request(2, status);
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    let (Reply::Accepted(accepted), Reply::Status(status)) =
+        (body(&messages[0]), body(&messages[1]))
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(accepted.state, OperationState::Accepted);
+    assert_eq!(status.state, OperationState::Interrupted { phase: None });
 }
 
 /// D28: a `Put` that ends with its session takes its file with it, and a
