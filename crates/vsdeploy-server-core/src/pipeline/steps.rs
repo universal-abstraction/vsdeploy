@@ -36,9 +36,8 @@ impl StepError {
     pub(crate) fn backend(error: BackendError, cancel: Option<OperationId>) -> Self {
         match error {
             BackendError::Refused { reason } => Self::Refused(reason),
-            BackendError::Failed { .. } | BackendError::NotReady { .. } => {
-                Self::Failed(error.to_string())
-            }
+            BackendError::Failed { .. } => Self::Failed(format!("{error}; see the operation log")),
+            BackendError::NotReady { reason } => Self::Failed(reason),
             BackendError::Cancelled => {
                 cancel.map_or_else(|| Self::Failed("cancelled".to_owned()), Self::Cancelled)
             }

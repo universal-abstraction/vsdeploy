@@ -65,9 +65,12 @@ fn attempt(
     match work.run(command) {
         Ok(completed) => Ok(completed),
         Err(RunError::Cancelled) => Err(BackendError::Cancelled),
-        Err(error @ (RunError::TimedOut | RunError::Start(_) | RunError::OutputTooLarge)) => {
-            Err(failure(work, action, &error))
-        }
+        Err(
+            error @ (RunError::TimedOut
+            | RunError::Start(_)
+            | RunError::OutputTooLarge
+            | RunError::OutputIncomplete),
+        ) => Err(failure(work, action, &error)),
     }
 }
 

@@ -30,9 +30,10 @@ pub(crate) fn run(
 ) -> Result<Completed, BackendError> {
     work.run(command).map_err(|error| match error {
         RunError::Cancelled => BackendError::Cancelled,
-        other @ (RunError::TimedOut | RunError::Start(_) | RunError::OutputTooLarge) => {
-            BackendError::failed(format!("{action}: {other}"))
-        }
+        other @ (RunError::TimedOut
+        | RunError::Start(_)
+        | RunError::OutputTooLarge
+        | RunError::OutputIncomplete) => BackendError::failed(format!("{action}: {other}")),
     })
 }
 

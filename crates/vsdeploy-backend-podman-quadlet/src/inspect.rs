@@ -65,9 +65,10 @@ struct Empty {}
 fn failure(action: &str, error: &RunError) -> BackendError {
     match error {
         RunError::Cancelled => BackendError::Cancelled,
-        other @ (RunError::TimedOut | RunError::Start(_) | RunError::OutputTooLarge) => {
-            BackendError::failed(format!("{action}: {other}"))
-        }
+        other @ (RunError::TimedOut
+        | RunError::Start(_)
+        | RunError::OutputTooLarge
+        | RunError::OutputIncomplete) => BackendError::failed(format!("{action}: {other}")),
     }
 }
 

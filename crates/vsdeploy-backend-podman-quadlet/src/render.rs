@@ -637,7 +637,8 @@ fn check_with_generator(
         vsdeploy_backend::RunError::Cancelled => BackendError::Cancelled,
         other @ (vsdeploy_backend::RunError::TimedOut
         | vsdeploy_backend::RunError::Start(_)
-        | vsdeploy_backend::RunError::OutputTooLarge) => {
+        | vsdeploy_backend::RunError::OutputTooLarge
+        | vsdeploy_backend::RunError::OutputIncomplete) => {
             BackendError::failed(format!("the Quadlet generator: {other}"))
         }
     })?;
