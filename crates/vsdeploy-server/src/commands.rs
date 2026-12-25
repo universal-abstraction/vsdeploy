@@ -3,7 +3,7 @@ use crate::account::RuntimeHost;
 use std::path::Path;
 use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{HostPreparation, HostReport, StoreFacts, StoreNames};
+use vsdeploy_protocol::{HostPreparation, HostReport, PrepareAnswer, StoreFacts, StoreNames};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
@@ -157,11 +157,18 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
 /// can work under `account`. Any user may ask, before the account can be
 /// reached.
 pub(crate) fn prepare(account: &str, backend: BackendKind) -> Result<(), Error> {
-    let account = crate::account::named(account)?;
-    let preparation = vsdeploy_backends::host(backend, &account).preparation();
-    print(&HostPreparation {
-        in_place: preparation.in_place,
-        commands: preparation.commands,
+    print(&match crate::account::named(account) {
+        Ok(Some(account)) => {
+            let preparation = vsdeploy_backends::host(backend, &account).preparation();
+            PrepareAnswer::Ready(HostPreparation {
+                in_place: preparation.in_place,
+                commands: preparation.commands,
+            })
+        }
+        Ok(None) => PrepareAnswer::NoAccount,
+        Err(error) => PrepareAnswer::Failed {
+            reason: error.to_string(),
+        },
     })
 }
 

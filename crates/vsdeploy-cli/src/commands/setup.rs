@@ -18,23 +18,23 @@ use vsdeploy_workspace::{
 #[derive(Subcommand)]
 pub(crate) enum ServerCommand {
     /// Upload and verify vsd-server, print the administrator's commands
-    Install {
-        /// A Remote profile name
-        #[arg(value_name = "REMOTE")]
-        remote: RemoteName,
-        /// vsd-server of this client's version [default: the one install.sh installed]
-        #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
-        server_binary: Option<PathBuf>,
-    },
+    Install(ServerArgs),
     /// Like install, and report the version installed before
-    Upgrade {
-        /// A Remote profile name
-        #[arg(value_name = "REMOTE")]
-        remote: RemoteName,
-        /// vsd-server of this client's version [default: the one install.sh installed]
-        #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
-        server_binary: Option<PathBuf>,
-    },
+    Upgrade(ServerArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ServerArgs {
+    /// A Remote profile name
+    #[arg(value_name = "REMOTE")]
+    remote: RemoteName,
+    /// vsd-server of this client's version [default: the one install.sh installed]
+    #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+    server_binary: Option<PathBuf>,
+    /// Go back to an older vsd-server than the installed one, which cannot
+    /// open the Stores the newer one updated
+    #[arg(long)]
+    allow_downgrade: bool,
 }
 
 #[derive(Subcommand)]
@@ -73,22 +73,16 @@ fn server_binary(explicit: Option<PathBuf>) -> Result<ServerBinary> {
 }
 
 pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()> {
-    let (name, binary, upgrade) = match command {
-        ServerCommand::Install {
-            remote,
-            server_binary,
-        } => (remote, server_binary, false),
-        ServerCommand::Upgrade {
-            remote,
-            server_binary,
-        } => (remote, server_binary, true),
+    let (args, upgrade) = match command {
+        ServerCommand::Install(args) => (args, false),
+        ServerCommand::Upgrade(args) => (args, true),
     };
-    let (_, remote) = Home::from_environment()?.remotes().load(&name)?;
-    let binary = server_binary(binary)?;
+    let (_, remote) = Home::from_environment()?.remotes().load(&args.remote)?;
+    let binary = server_binary(args.server_binary)?;
     let installation = if upgrade {
-        bootstrap::upgrade(&remote, &binary).await?
+        bootstrap::upgrade(&remote, &binary, args.allow_downgrade).await?
     } else {
-        bootstrap::install(&remote, &binary).await?
+        bootstrap::install(&remote, &binary, args.allow_downgrade).await?
     };
     output::result(&installation, format)
 }

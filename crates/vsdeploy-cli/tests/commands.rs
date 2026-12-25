@@ -161,6 +161,37 @@ mod tests {
         bench
     }
 
+    /// A server of a later build is asked for its version only, and the
+    /// person is sent to the older side: putting this client's server over it
+    /// would leave Stores nothing here can open.
+    #[test]
+    fn a_newer_server_is_left_alone_and_the_client_is_the_side_to_upgrade() {
+        let bench = Bench::new();
+        let asked = bench.root().join("asked");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *--version*) echo '9.0.0 protocol 9999';; \
+             *) touch '{}'; exit 1;; esac\n",
+            asked.display()
+        );
+        std::fs::write(bench.root().join("bin/ssh"), script).unwrap();
+        let remedy = "upgrade vsd on this machine to 9.0.0";
+        for args in [
+            ["store", "init", "box/main"],
+            ["store", "show", "-tbox/main"],
+        ] {
+            let output = bench.run(&args, &[]);
+            let (_, stderr) = texts(&output);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.starts_with("Error [version_mismatch]"), "{stderr}");
+            assert!(stderr.contains(remedy), "{stderr}");
+        }
+        for command in ["version", "doctor"] {
+            let (stdout, _) = texts(&bench.run(&[command, "-tbox/main"], &[]));
+            assert!(stdout.contains(remedy), "{stdout}");
+        }
+        assert!(!asked.exists());
+    }
+
     /// Publish, create `web`, start its copy and push it through the
     /// editor: each step takes its scope from the one before.
     fn first_revision(bench: &Bench) {
