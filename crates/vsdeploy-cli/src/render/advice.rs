@@ -3,8 +3,10 @@
 //! command would take its Target and Installation from the context or the
 //! environment, which may name others.
 use crate::error::CliError;
-use vsdeploy_domain::operation::OperationKind;
-use vsdeploy_protocol::{ErrorCode, OperationDetail, PlanView};
+use vsdeploy_domain::operation::{
+    ControlPhase, OperationKind, OperationState, Phase, PromotePhase,
+};
+use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, PlanView};
 use vsdeploy_workspace::{
     WorkspaceError,
     operations::OperationAnswer,
@@ -65,7 +67,10 @@ fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str
         | WorkspaceError::SubmissionInterrupted { id }
         | WorkspaceError::Detached { id, .. } => follow(id),
         WorkspaceError::Interrupted { target } => left(target, steps),
-        // What failed says it all, or `operation_facts` does.
+        WorkspaceError::OperationFailed { operation, target } => {
+            way_on(operation, target, Before::of(steps))
+        }
+        // What failed says it all.
         WorkspaceError::Home(_)
         | WorkspaceError::Target(_)
         | WorkspaceError::RemoteName(_)
@@ -84,7 +89,6 @@ fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str
         | WorkspaceError::InvalidValue(_)
         | WorkspaceError::Input(_)
         | WorkspaceError::Transport(_)
-        | WorkspaceError::OperationFailed { .. }
         | WorkspaceError::UploadInterrupted
         | WorkspaceError::ChainStopped { .. }
         | WorkspaceError::ForeignSubmission { .. }
@@ -190,6 +194,100 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn, copied: bool) -
             "{head}; the Plan of Revision {number} stays prepared and checked: \
              `vsd promote {on}` runs it"
         )
+    }
+}
+
+/// What an operation that did not finish left on its Installation, and how to
+/// go on: a Promote or restart stops the application before it starts it, so
+/// where it ended decides what is there now.
+fn way_on(view: &OperationView, target: &Target, before: Before) -> Vec<(&'static str, String)> {
+    let (OperationState::Failed {
+        phase: Some(phase), ..
+    }
+    | OperationState::Interrupted { phase: Some(phase) }) = &view.state
+    else {
+        return Vec::new();
+    };
+    let name = view
+        .installation_name
+        .as_ref()
+        .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
+    let on = format!("-t {target} -i {name}");
+    match (phase, view.kind) {
+        (Phase::Promote(PromotePhase::StoppingApplication), _) => match before {
+            Before::Nothing => vec![("installed", "nothing yet, no service was started".to_owned())],
+            Before::AVersion | Before::Unknown => vec![
+                (
+                    "installed",
+                    "still what ran before; the services this deploy changes are stopped or stopping, and a reboot starts nothing"
+                        .to_owned(),
+                ),
+                ("try", format!("run it again: vsd start {on}")),
+            ],
+        },
+        (
+            Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
+            _,
+        ) => after_the_switch(&on, before),
+        (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
+            "try",
+            format!("the application is stopped or stopping, run it again: vsd start {on}"),
+        )],
+        (Phase::Control(ControlPhase::Stopping), OperationKind::Stop) => vec![
+            (
+                "try",
+                format!("a part of the application may still run, stop it again: vsd stop {on}"),
+            ),
+            ("or", format!("run it again: vsd start {on}")),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Once the old version stopped, a Promote makes the new one the installed
+/// version before it starts it (domain, "Promote records its intent").
+fn after_the_switch(on: &str, before: Before) -> Vec<(&'static str, String)> {
+    let old = match before {
+        Before::Nothing => "",
+        Before::AVersion | Before::Unknown => "what ran before is stopped, ",
+    };
+    let mut lines = vec![
+        (
+            "installed",
+            format!(
+                "the new version, which did not become ready; {old}`vsd start` runs the new one again and a reboot starts nothing"
+            ),
+        ),
+        ("try", format!("vsd logs {on}, then fix forward")),
+    ];
+    let back = match before {
+        Before::Nothing => return lines,
+        Before::AVersion => "go back to what ran before",
+        Before::Unknown => "go back to what ran before, if anything did",
+    };
+    lines.push(("or", format!("{back}: vsd rollback {on}")));
+    lines
+}
+
+/// Whether the Installation ran a version when its Plan was prepared, as the
+/// steps of a chain tell; a Promote on its own does not say.
+#[derive(Clone, Copy)]
+enum Before {
+    Nothing,
+    AVersion,
+    Unknown,
+}
+impl Before {
+    fn of(steps: &[OperationAnswer]) -> Self {
+        steps
+            .iter()
+            .find_map(|step| match step.operation.detail.as_deref() {
+                Some(OperationDetail::Prepared(plan)) => Some(plan.prepared_against),
+                Some(_) | None => None,
+            })
+            .map_or(Self::Unknown, |against| {
+                against.map_or(Self::Nothing, |_| Self::AVersion)
+            })
     }
 }
 
