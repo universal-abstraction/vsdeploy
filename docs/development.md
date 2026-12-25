@@ -31,7 +31,7 @@ CARGO_HOME="$PWD/.cargo-home" cargo install --locked cargo-deny
 | --- | --- |
 | `make check` | full offline gate: `make lint`, `make deny` and `make test` |
 | `make lint` | `cargo fmt --check`, clippy with `-D warnings`, Ruff check and format check |
-| `make test` | Rust workspace tests and a debug CLI build |
+| `make test` | Rust workspace tests, a debug CLI build, the tests of the scripts (`install.sh` among them) and the checksums of the fixtures |
 | `make deny` | the dependencies' licenses, sources and duplicates against `deny.toml`, offline |
 | `make advisories` | the dependencies against the RustSec advisories (fetches the database); before a release and when `Cargo.lock` changes |
 | `make build` | the release binaries `target/release/vsd` and `vsd-server` (`scripts/build_release.sh`); `./install.sh [PREFIX]` installs `vsd` into `PREFIX/bin` and `vsd-server`, with its SHA-256, into `PREFIX/libexec/vsdeploy` |
