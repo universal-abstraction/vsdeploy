@@ -10,7 +10,7 @@
 //! | the application's stdout and stderr | conmon, Podman's journald log driver | `CONTAINER_NAME` (kept across re-created containers); `PRIORITY` 6 stdout, 3 stderr |
 //! | the service manager about a unit | the user's systemd (`_SYSTEMD_USER_UNIT=init.scope`) | `USER_UNIT`, `MESSAGE_ID`, `PRIORITY` |
 //! | Podman's events | `podman` in the unit, health checks in a transient unit of their own | `PODMAN_EVENT`, `PODMAN_NAME`, `PODMAN_HEALTH_STATUS`; every health event has `PRIORITY` 5, healthy ones included |
-//! | what Podman's commands print (a removed container's ID) | `podman` in the unit | `_COMM=podman`, `_TRANSPORT=stdout`, no `CONTAINER_NAME` |
+//! | what Podman's commands print (why a container did not start; also the ID of each one started or removed) | `podman` in the unit | `_COMM=podman`, `_TRANSPORT=stdout`, no `CONTAINER_NAME` |
 use crate::render::NativeService;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -62,14 +62,23 @@ fn groups(services: &BTreeMap<&LogicalName, &NativeService>, sources: LogSources
         matches.extend((0..=MANAGER_NOTICE).map(|priority| ("PRIORITY", priority.to_string())));
         Group(matches)
     };
+    // Podman prints its errors with no field that marks them, next to the
+    // container IDs [`lines`] leaves out.
+    let podman = || {
+        let mut matches: Vec<_> = each("_SYSTEMD_USER_UNIT", |service| &service.unit).collect();
+        matches.push(("_COMM", "podman".to_owned()));
+        matches.push(("_TRANSPORT", "stdout".to_owned()));
+        Group(matches)
+    };
     match sources {
-        LogSources::Failures => vec![failures(), health(&["unhealthy"])],
+        LogSources::Failures => vec![failures(), podman(), health(&["unhealthy"])],
         LogSources::Application { stream } => {
-            vec![output(stream), failures(), health(&["unhealthy"])]
+            vec![output(stream), failures(), podman(), health(&["unhealthy"])]
         }
         LogSources::Events { stream } => vec![
             output(stream),
             Group(units().collect()),
+            podman(),
             health(&["unhealthy", "starting"]),
         ],
         LogSources::Raw => vec![
@@ -115,6 +124,22 @@ pub(crate) fn selection(
             .map(|pattern| format!("--grep={}", pattern.as_str())),
     );
     args
+}
+
+/// The fields of [`Entry`] and the cursor journalctl always adds; the other
+/// fields of an entry are several times its text.
+const FIELDS: &str = "_SYSTEMD_USER_UNIT,USER_UNIT,CONTAINER_NAME,PODMAN_EVENT,PODMAN_NAME,\
+    PODMAN_HEALTH_STATUS,PODMAN_HEALTH_FAILING_STREAK,SYSLOG_IDENTIFIER,_COMM,MESSAGE_ID,MESSAGE";
+
+/// The options that print the entries [`lines`] reads. `--all`: without it
+/// journalctl's JSON gives fields over 4096 bytes as null, and a long line
+/// would lose its message.
+pub(crate) fn format() -> [String; 3] {
+    [
+        "--output=json".to_owned(),
+        format!("--output-fields={FIELDS}"),
+        "--all".to_owned(),
+    ]
 }
 
 /// A time as systemd.time(7) writes it: `-600s` before now, `@SECONDS.MMM`
@@ -208,9 +233,13 @@ const MANAGER_WORDS: [(&str, &str); 5] = [
     ("7d4958e842da4a758f6c1cdc7b36dcc5", "starting"),
     ("39f53479d3a045ac8e11786248231fbf", "started"),
     ("de5b426a63be47a7b6ac3eaac82e2f6f", "stopping"),
-    ("9d1aaa27d60140bd96365438aad20286", "stopped"),
+    (STOPPED, "stopped"),
     ("be02cf6855d2428ba40df7e9d022f03d", "failed to start"),
 ];
+
+/// The catalog ID of "stopped": what a unit logged before it belongs to an
+/// earlier start.
+const STOPPED: &str = "9d1aaa27d60140bd96365438aad20286";
 
 /// Whether `text` has the form of a journald cursor
 /// (`s=…;i=…;b=…;m=…;t=…;x=…`, lower case hex): the only tokens this backend
@@ -260,15 +289,26 @@ pub(crate) fn chronological(output: &[u8]) -> Vec<u8> {
     ordered
 }
 
-/// `TIME SERVICE MESSAGE` lines of journalctl's JSON output, oldest first.
-/// The application's output is as it wrote it, without the newline conmon
-/// keeps; any other line starts with its source (`systemd: `, `podman: `),
-/// and is shortened unless `raw`. A line cut by the output bound is skipped.
-pub(crate) fn lines(
+/// One entry as `logs` shows it.
+struct Shown<'s> {
+    time: String,
+    /// The logical name of its service, or `-`.
+    service: &'s str,
+    source: Source,
+    /// The message, after its source unless it is the application's.
+    text: String,
+    /// The service manager's word that the unit stopped.
+    stopped: bool,
+}
+
+/// The entries of journalctl's JSON output, as they come. A line cut by the
+/// output bound is skipped, and so is the ID of a container Podman started or
+/// removed unless `raw`: it says nothing went wrong.
+fn shown<'s>(
     output: &[u8],
-    services: &BTreeMap<&LogicalName, &NativeService>,
+    services: &BTreeMap<&'s LogicalName, &'s NativeService>,
     raw: bool,
-) -> Vec<u8> {
+) -> Vec<Shown<'s>> {
     let by_unit: BTreeMap<&str, (&LogicalName, &NativeService)> = services
         .iter()
         .map(|(name, service)| (service.unit.as_str(), (*name, *service)))
@@ -277,47 +317,131 @@ pub(crate) fn lines(
         .iter()
         .map(|(name, service)| (service.container.as_str(), *name))
         .collect();
-    let mut text = Vec::new();
-    for line in output.split(|byte| *byte == b'\n') {
-        let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
-            continue;
-        };
-        let micros: u64 = entry.time.parse().unwrap_or_default();
-        let time = Timestamp::from_unix_millis(micros / 1000).rfc3339();
-        // systemd writes about a unit from init.scope: the unit it is about
-        // is USER_UNIT; a health check runs in a transient unit of its own.
-        let owner = [&entry.unit, &entry.about_unit]
-            .into_iter()
-            .flatten()
-            .find_map(|unit| by_unit.get(unit.as_str()));
-        let service = owner
-            .map(|(name, _)| *name)
-            .or_else(|| {
-                [&entry.container, &entry.podman_name]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|container| by_container.get(container.as_str()).copied())
+    output
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
+        .filter_map(|entry| {
+            let micros: u64 = entry.time.parse().unwrap_or_default();
+            // systemd writes about a unit from init.scope: the unit it is about
+            // is USER_UNIT; a health check runs in a transient unit of its own.
+            let owner = [&entry.unit, &entry.about_unit]
+                .into_iter()
+                .flatten()
+                .find_map(|unit| by_unit.get(unit.as_str()));
+            let service = owner
+                .map(|(name, _)| *name)
+                .or_else(|| {
+                    [&entry.container, &entry.podman_name]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|container| by_container.get(container.as_str()).copied())
+                })
+                .map_or("-", LogicalName::as_str);
+            let message = entry.message.as_ref().map_or_default(Field::text);
+            let message = message.strip_suffix('\n').unwrap_or(&message);
+            let source = entry.source();
+            let text = match &source {
+                Source::Podman if !raw && is_container_id(message) => return None,
+                Source::Application => message.to_owned(),
+                Source::PodmanEvent if !raw => format!("podman: {}", podman_event(&entry, message)),
+                Source::PodmanEvent | Source::Podman => format!("podman: {message}"),
+                Source::Manager if raw => format!("systemd: {message}"),
+                Source::Manager => {
+                    let unit = owner.map(|(_, native)| native.unit.as_str());
+                    format!(
+                        "systemd: {}",
+                        manager_line(entry.message_id.as_deref(), unit, message)
+                    )
+                }
+                Source::Other(identifier) => format!("{identifier}: {message}"),
+            };
+            Some(Shown {
+                time: Timestamp::from_unix_millis(micros / 1000).rfc3339(),
+                service,
+                source,
+                text,
+                stopped: entry.message_id.as_deref() == Some(STOPPED),
             })
-            .map_or("-", LogicalName::as_str);
-        let message = entry.message.as_ref().map_or_default(Field::text);
-        let message = message.strip_suffix('\n').unwrap_or(&message);
-        let shown = match entry.source() {
-            Source::Application => message.to_owned(),
-            Source::PodmanEvent if !raw => format!("podman: {}", podman_event(&entry, message)),
-            Source::PodmanEvent | Source::Podman => format!("podman: {message}"),
-            Source::Manager if raw => format!("systemd: {message}"),
-            Source::Manager => {
-                let unit = owner.map(|(_, native)| native.unit.as_str());
-                format!(
-                    "systemd: {}",
-                    manager_line(entry.message_id.as_deref(), unit, message)
-                )
-            }
-            Source::Other(identifier) => format!("{identifier}: {message}"),
-        };
-        text.extend_from_slice(format!("{time} {service} {shown}\n").as_bytes());
+        })
+        .collect()
+}
+
+fn is_container_id(message: &str) -> bool {
+    message.len() == 64 && message.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// `TIME SERVICE MESSAGE` lines of journalctl's JSON output, oldest first.
+/// The application's output is as it wrote it, without the newline conmon
+/// keeps; any other line starts with its source (`systemd: `, `podman: `),
+/// and is shortened unless `raw`.
+pub(crate) fn lines(
+    output: &[u8],
+    services: &BTreeMap<&LogicalName, &NativeService>,
+    raw: bool,
+) -> Vec<String> {
+    shown(output, services, raw)
+        .into_iter()
+        .map(|entry| format!("{} {} {}\n", entry.time, entry.service, entry.text))
+        .collect()
+}
+
+/// journalctl's arguments for what [`explanation`] reads: the default lines of
+/// `service` and where it stopped last.
+pub(crate) fn explanation_selection(name: &LogicalName, service: &NativeService) -> Vec<String> {
+    let filter = LogFilter {
+        sources: LogSources::default(),
+        since: None,
+        until: None,
+        grep: None,
+    };
+    let mut args = selection(&[(name, service)].into(), &filter);
+    args.extend([
+        "+".to_owned(),
+        format!("USER_UNIT={}", service.unit),
+        format!("MESSAGE_ID={STOPPED}"),
+    ]);
+    args.extend(format());
+    args
+}
+
+/// Why `service` failed, in its own words, oldest first, each line once: what
+/// the application, Podman and the health check said since the unit was last
+/// stopped, so nothing of the version before it. The service manager only says
+/// that it failed; its lines are the answer when there are no others.
+pub(crate) fn explanation(
+    output: &[u8],
+    name: &LogicalName,
+    service: &NativeService,
+) -> Vec<String> {
+    let entries = shown(output, &[(name, service)].into(), false);
+    let start = entries
+        .iter()
+        .rposition(|entry| entry.stopped)
+        .map_or(0, |at| at + 1);
+    let (manager, own): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .skip(start)
+        .filter(|entry| says_something(&entry.text))
+        .partition(|entry| matches!(entry.source, Source::Manager));
+    let told = if own.is_empty() { manager } else { own };
+    let mut lines: Vec<String> = Vec::new();
+    // A crash loop repeats itself; the newest of equal lines stays.
+    for entry in told.into_iter().rev() {
+        let line = entry.text.trim().to_owned();
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
     }
-    text
+    lines.reverse();
+    lines
+}
+
+/// Not the underline of a traceback, an empty line or a stack frame
+/// (`    at main (app.js:1:7)`), which push the error itself out of a tail.
+fn says_something(line: &str) -> bool {
+    let text = line.trim_start();
+    let frame = text.len() < line.len() && text.starts_with("at ");
+    !frame && text.contains(char::is_alphanumeric)
 }
 
 /// A Podman event in short: a health status with its failing streak, else
@@ -399,10 +523,9 @@ mod tests {
             .filter(|line| selects(&groups, &serde_json::from_str(line).unwrap()))
             .collect();
         let raw = matches!(sources, LogSources::Raw);
-        String::from_utf8(lines(selected.join("\n").as_bytes(), &services, raw))
-            .unwrap()
-            .lines()
-            .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        lines(selected.join("\n").as_bytes(), &services, raw)
+            .iter()
+            .map(|line| line.trim_end().split_once(' ').unwrap().1.to_owned())
             .collect()
     }
 
@@ -516,6 +639,10 @@ mod tests {
         expected.extend((0..=5).map(|priority| format!("PRIORITY={priority}")));
         expected.extend([
             "+".to_owned(),
+            format!("_SYSTEMD_USER_UNIT={PREFIX}-api.service"),
+            "_COMM=podman".to_owned(),
+            "_TRANSPORT=stdout".to_owned(),
+            "+".to_owned(),
             format!("PODMAN_NAME={container}"),
             "PODMAN_HEALTH_STATUS=unhealthy".to_owned(),
             "--since=-600s".to_owned(),
@@ -523,5 +650,80 @@ mod tests {
             "--grep=Traceback".to_owned(),
         ]);
         assert_eq!(selection(&services, &filter), expected);
+    }
+
+    /// Lines of the unit `api` in the shape of the samples: who wrote each,
+    /// and what.
+    fn told(lines: &[(&str, &str)]) -> Vec<String> {
+        let service = native("api");
+        let output: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .map(|(at, (who, message))| {
+                let mut entry = serde_json::json!({
+                    "__REALTIME_TIMESTAMP": (at * 1_000_000).to_string(),
+                    "MESSAGE": message,
+                });
+                let fields: &[(&str, &str)] = match *who {
+                    "app" => &[("CONTAINER_NAME", &service.container), ("_COMM", "conmon")],
+                    "podman" => &[("_SYSTEMD_USER_UNIT", &service.unit), ("_COMM", "podman")],
+                    "stopped" => &[("USER_UNIT", &service.unit), ("MESSAGE_ID", STOPPED)],
+                    _ => &[("USER_UNIT", &service.unit)],
+                };
+                for (field, value) in fields {
+                    entry[*field] = (*value).into();
+                }
+                entry.to_string()
+            })
+            .collect();
+        let name = LogicalName::new("api").unwrap();
+        explanation(output.join("\n").as_bytes(), &name, &service)
+    }
+
+    #[test]
+    fn an_explanation_is_what_the_application_said_since_the_last_stop() {
+        let lines = told(&[
+            ("app", "an error of the version before"),
+            ("stopped", "Stopped api."),
+            ("app", "Traceback (most recent call last):"),
+            ("app", "    ^^^^^^^^"),
+            ("app", "KeyError: 'DATABASE_URL'"),
+            ("systemd", "Failed with result 'exit-code'."),
+            ("app", "Traceback (most recent call last):"),
+            ("app", "KeyError: 'DATABASE_URL'"),
+            ("app", "    at main (app.js:1:7)"),
+            ("app", ""),
+            ("systemd", "Failed with result 'exit-code'."),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "Traceback (most recent call last):",
+                "KeyError: 'DATABASE_URL'"
+            ],
+            "a crash loop is told once, without what surrounds the error"
+        );
+    }
+
+    #[test]
+    fn an_explanation_falls_back_to_podman_and_then_to_the_service_manager() {
+        let id = "8816c0f5".repeat(8);
+        let port = "Error: cannot listen on 127.0.0.1:8080: address already in use";
+        assert_eq!(
+            told(&[
+                ("podman", &id),
+                ("podman", port),
+                ("systemd", "Failed with result 'exit-code'."),
+            ]),
+            [format!("podman: {port}")]
+        );
+        assert_eq!(
+            told(&[
+                ("podman", &id),
+                ("systemd", "Failed with result 'timeout'.")
+            ]),
+            ["systemd: Failed with result 'timeout'."]
+        );
+        assert_eq!(told(&[]), Vec::<String>::new());
     }
 }

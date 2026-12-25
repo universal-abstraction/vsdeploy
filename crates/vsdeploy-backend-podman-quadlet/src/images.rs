@@ -1,12 +1,14 @@
 //! Store images (D22): builds with pinned base images, registry images
 //! pulled by digest, the Store's image list and removal of its images. Every
 //! command runs through the core's `Work`.
-use crate::{containerfile, inspect};
+use crate::{
+    containerfile, inspect,
+    runtime::{run, succeed},
+};
 use std::time::Duration;
 use std::{collections::BTreeMap, path::Path};
 use vsdeploy_backend::{
-    BackendError, BuildRequest, Built, Completed, NativeCommand, RunError, RuntimeAccount,
-    StoredImage, Work,
+    BackendError, BuildRequest, Built, NativeCommand, RuntimeAccount, StoredImage, Work,
 };
 use vsdeploy_domain::{
     Digest, Hasher, OperationId, StoreId,
@@ -55,48 +57,13 @@ impl Podman {
     }
 }
 
-/// Run `command` to its end; a cancellation stays a cancellation, anything else
-/// is noted in the log and reported as a failure of `action`.
-fn attempt(
-    work: &mut dyn Work,
-    command: &NativeCommand,
-    action: &str,
-) -> Result<Completed, BackendError> {
-    match work.run(command) {
-        Ok(completed) => Ok(completed),
-        Err(RunError::Cancelled) => Err(BackendError::Cancelled),
-        Err(
-            error @ (RunError::TimedOut
-            | RunError::Start(_)
-            | RunError::OutputTooLarge
-            | RunError::OutputIncomplete),
-        ) => Err(failure(work, action, &error)),
-    }
-}
-
-/// Like [`attempt`], and the command must succeed.
-fn run(
-    work: &mut dyn Work,
-    command: &NativeCommand,
-    action: &str,
-) -> Result<Completed, BackendError> {
-    let completed = attempt(work, command, action)?;
-    if completed.success() {
-        return Ok(completed);
-    }
-    let code = completed
-        .code
-        .map_or_else(|| "a signal".to_owned(), |code| format!("exit code {code}"));
-    Err(failure(work, action, &format!("ended with {code}")))
-}
-
 fn failure(work: &mut dyn Work, action: &str, detail: &dyn std::fmt::Display) -> BackendError {
     work.note(&format!("{action}: {detail}"));
-    BackendError::failed(action)
+    BackendError::failed_with(action, detail)
 }
 
 /// `sha256:HEX` or `HEX` as Podman prints image IDs.
-fn image_id(text: &str) -> Option<Digest> {
+pub(crate) fn image_id(text: &str) -> Option<Digest> {
     let text = text.trim();
     text.strip_prefix("sha256:").unwrap_or(text).parse().ok()
 }
@@ -117,7 +84,7 @@ fn external_image(
     let present = match pull {
         PullPolicy::Pinned => {
             let exists = podman.command().args(["image", "exists", image]);
-            match attempt(work, &exists, "base image lookup")?.code {
+            match run(work, &exists, "base image lookup")?.code {
                 Some(0) => true,
                 Some(1) => false,
                 other => {
@@ -133,13 +100,13 @@ fn external_image(
             .command()
             .args(["pull", "--quiet", image])
             .timeout(timeout.unwrap_or(LONG_STEP));
-        run(work, &pull, "base image pull")?;
+        succeed(work, &pull, "base image pull")?;
     }
     let inspect = podman
         .command()
         .args(["image", "inspect", "--format={{.Id}}", image])
         .capture_output();
-    let output = run(work, &inspect, "base image inspection")?.output;
+    let output = succeed(work, &inspect, "base image inspection")?.output;
     String::from_utf8(output)
         .ok()
         .as_deref()
@@ -339,7 +306,7 @@ pub(crate) fn build(
             (key, registry_image(podman, request, reference, iid, work)?)
         }
     };
-    run(work, &command, "image build")?;
+    succeed(work, &command, "image build")?;
     let id = std::fs::read_to_string(&iidfile)
         .ok()
         .as_deref()
@@ -354,56 +321,39 @@ pub(crate) fn build(
     })
 }
 
-/// The Store and operation labels of an image; `None` when it is gone.
-fn labels(
+/// The images Podman lists with this Store's label and the operation label
+/// each carries, from one list: an image that is not in it is gone or not
+/// this Store's, and a list that failed says neither.
+fn labelled(
     podman: &Podman,
-    id: Digest,
     work: &mut dyn Work,
-) -> Result<Option<(String, String)>, BackendError> {
-    let format = format!(
-        "--format={{{{index .Labels \"{STORE_LABEL}\"}}}} {{{{index .Labels \"{OPERATION_LABEL}\"}}}}"
-    );
-    let inspect = podman
+) -> Result<BTreeMap<Digest, String>, BackendError> {
+    let list = podman
         .command()
-        .args(["image", "inspect", &format, &id.to_string()])
+        .args(["image", "ls", "--all", "--no-trunc"])
+        .arg(format!("--filter=label={STORE_LABEL}={}", podman.store))
+        .arg(format!(
+            "--format={{{{.ID}}}} {{{{index .Labels \"{OPERATION_LABEL}\"}}}}"
+        ))
         .capture_output();
-    let completed = attempt(work, &inspect, "image label check")?;
-    if !completed.success() {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&completed.output);
-    let (store, operation) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-    Ok(Some((store.to_owned(), operation.to_owned())))
+    let output = succeed(work, &list, "image listing")?.output;
+    String::from_utf8_lossy(&output)
+        .lines()
+        .map(|line| {
+            let (id, operation) = line.split_once(' ').unwrap_or((line, ""));
+            image_id(id)
+                .map(|id| (id, operation.trim().to_owned()))
+                .ok_or_else(|| failure(work, "image listing", &format!("unexpected line {line:?}")))
+        })
+        .collect()
 }
 
 pub(crate) fn list(podman: &Podman, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError> {
-    let list = podman
-        .command()
-        .args(["image", "ls", "--all", "--no-trunc", "--quiet"])
-        .arg(format!("--filter=label={STORE_LABEL}={}", podman.store))
-        .capture_output();
-    let output = run(work, &list, "image listing")?.output;
-    let mut ids = Vec::new();
-    for line in String::from_utf8_lossy(&output).lines() {
-        let id = image_id(line)
-            .ok_or_else(|| failure(work, "image listing", &format!("unexpected line {line:?}")))?;
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
     let mut images = Vec::new();
-    for id in ids {
-        let Some((store, operation)) = labels(podman, id, work)? else {
-            continue;
-        };
+    for (image, operation) in labelled(podman, work)? {
         match operation.parse() {
-            Ok(operation) if store == podman.store.to_string() => {
-                images.push(StoredImage {
-                    image: id,
-                    operation,
-                });
-            }
-            _ => work.note(&format!("image {id} lacks this Store's labels; ignored")),
+            Ok(operation) => images.push(StoredImage { image, operation }),
+            Err(_) => work.note(&format!("image {image} names no operation; ignored")),
         }
     }
     Ok(images)
@@ -417,7 +367,7 @@ pub(crate) fn list(podman: &Podman, work: &mut dyn Work) -> Result<Vec<StoredIma
 /// later removal.
 fn remove_image(podman: &Podman, id: Digest, work: &mut dyn Work) -> Result<(), BackendError> {
     let id = id.to_string();
-    let removal = attempt(
+    let removal = run(
         work,
         &podman.command().args(["image", "rm", &id]),
         "image removal",
@@ -426,7 +376,7 @@ fn remove_image(podman: &Podman, id: Digest, work: &mut dyn Work) -> Result<(), 
         work.note(&format!("removed image {id}"));
         return Ok(());
     }
-    let exists = attempt(
+    let exists = run(
         work,
         &podman.command().args(["image", "exists", &id]),
         "image removal check",
@@ -455,14 +405,18 @@ pub(crate) fn remove(
     images: &[Digest],
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    // Invariant 5: never remove an image without checking its Store label.
+    let owned = labelled(podman, work)?;
     for &id in images {
-        // Invariant 5: never remove an image without checking its Store label.
-        match labels(podman, id, work)? {
-            None => work.note(&format!("image {id} is already gone")),
-            Some((store, _)) if store == podman.store.to_string() => {
-                remove_image(podman, id, work)?;
-            }
-            Some(_) => work.note(&format!("image {id} is not this Store's; kept")),
+        if owned.contains_key(&id) {
+            remove_image(podman, id, work)?;
+        } else {
+            work.note(&format!(
+                "image {id} is already gone or not this Store's; nothing to remove"
+            ));
         }
     }
     Ok(())
@@ -472,6 +426,7 @@ pub(crate) fn remove(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use vsdeploy_backend::{Completed, RunError};
     use vsdeploy_domain::{
         LogicalName, OperationId, RelativePath, StoreId,
         manifest::{ArtifactSource, ProjectManifest},
@@ -730,22 +685,20 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_logged_and_cancellation_stays_cancellation() {
+    fn failures_say_why_and_cancellation_stays_cancellation() {
         let workspace = Workspace::new("refresh", "FROM registry.example/python:3\n");
         let mut failing = FakeWork::new(|command: &NativeCommand| {
             if command.arguments()[0] == "build" {
-                exited(125, "")
+                let mut failed = Completed::new(Some(125), Vec::new());
+                failed.log_tail = "+ false\nError: building at STEP \"RUN false\"\n".into();
+                Ok(failed)
             } else {
                 exited(0, &format!("sha256:{}", Digest::of(b"b")))
             }
         });
         assert_eq!(
             build(&podman(), &workspace.request(), &mut failing).unwrap_err(),
-            BackendError::failed("image build")
-        );
-        assert_eq!(
-            failing.notes.last().map(String::as_str),
-            Some("image build: ended with exit code 125")
+            BackendError::failed_with("image build", "Error: building at STEP \"RUN false\"")
         );
         let mut cancelled = FakeWork::new(|_: &NativeCommand| Err(RunError::Cancelled));
         assert_eq!(
@@ -863,25 +816,19 @@ mod tests {
         assert_eq!(fetching.key(), None);
     }
 
-    fn labelled(store: &str, operation: OperationId) -> String {
-        format!("{store} {operation}\n")
+    /// One line of the Store's image list.
+    fn listed(id: Digest, operation: &str) -> String {
+        format!("sha256:{id} {operation}\n")
     }
 
     #[test]
     fn the_list_names_the_store_images_with_their_operations() {
         let operation = OperationId::generate();
-        let (mine, foreign) = (Digest::of(b"mine"), Digest::of(b"foreign"));
-        let mut work = FakeWork::new(|command: &NativeCommand| {
-            let args = command.arguments();
-            match (args[1].as_str(), args.last().map(String::as_str)) {
-                ("ls", _) => exited(0, &format!("sha256:{mine}\nsha256:{foreign}\n{mine}\n")),
-                ("inspect", Some(id)) if id == mine.to_string() => {
-                    exited(0, &labelled(&store().to_string(), operation))
-                }
-                ("inspect", _) => exited(0, "<no value> <no value>\n"),
-                _ => exited(0, ""),
-            }
-        });
+        let (mine, odd) = (Digest::of(b"mine"), Digest::of(b"odd"));
+        // An image with two names is listed twice.
+        let line = listed(mine, &operation.to_string());
+        let answer = format!("{line}{}{line}", listed(odd, ""));
+        let mut work = FakeWork::new(|_: &NativeCommand| exited(0, &answer));
         let images = list(&podman(), &mut work).unwrap();
         assert_eq!(
             images,
@@ -890,36 +837,32 @@ mod tests {
                 operation
             }]
         );
+        assert_eq!(work.commands.len(), 1, "one list answers for every image");
         assert!(
             work.commands[0].contains(&format!("--filter=label=io.vsdeploy.store={}", store()))
         );
+        assert_eq!(work.notes.len(), 1, "{:?}", work.notes);
+        let mut broken = FakeWork::new(|_: &NativeCommand| exited(125, ""));
         assert_eq!(
-            work.notes.len(),
-            1,
-            "the foreign image is noted: {:?}",
-            work.notes
+            list(&podman(), &mut broken),
+            Err(BackendError::failed("image listing")),
+            "a list that failed is not an empty one"
         );
     }
 
     #[test]
     fn removal_checks_the_store_label_of_each_image() {
-        let (mine, foreign, gone) = (
-            Digest::of(b"mine"),
-            Digest::of(b"foreign"),
-            Digest::of(b"gone"),
-        );
+        let (mine, other) = (Digest::of(b"mine"), Digest::of(b"other"));
         let mut work = FakeWork::new(|command: &NativeCommand| {
-            let args = command.arguments();
-            match (args[1].as_str(), args.last().map(String::as_str)) {
-                ("inspect", Some(id)) if id == mine.to_string() => {
-                    exited(0, &labelled(&store().to_string(), OperationId::generate()))
-                }
-                ("inspect", Some(id)) if id == gone.to_string() => exited(125, ""),
-                ("inspect", _) => exited(0, "<no value> <no value>\n"),
-                _ => exited(0, ""),
-            }
+            exited(
+                0,
+                &match command.arguments()[1].as_str() {
+                    "ls" => listed(mine, "x"),
+                    _ => String::new(),
+                },
+            )
         });
-        remove(&podman(), &[mine, foreign, gone], &mut work).unwrap();
+        remove(&podman(), &[mine, other], &mut work).unwrap();
         let removed: Vec<_> = work.commands.iter().filter(|c| c[2] == "rm").collect();
         assert_eq!(removed, [&vec!["podman", "image", "rm", &mine.to_string()]]);
         assert!(
@@ -929,11 +872,27 @@ mod tests {
             "{:?}",
             work.notes
         );
-        assert!(
-            work.notes.iter().any(|note| note.contains("already gone")),
-            "{:?}",
-            work.notes
-        );
+        let mut broken = FakeWork::new(|_: &NativeCommand| exited(125, ""));
+        assert!(remove(&podman(), &[mine], &mut broken).is_err());
+    }
+
+    /// `podman image inspect` fails alike for a missing image and a broken
+    /// Podman; only a list that succeeds says the image is missing.
+    #[test]
+    fn an_image_is_missing_only_when_the_list_says_so() {
+        let id = Digest::of(b"image");
+        let read = |code: i32, list: String| {
+            let mut work = FakeWork::new(move |command: &NativeCommand| {
+                match command.arguments()[1].as_str() {
+                    "ls" => exited(code, &list),
+                    _ => exited(125, ""),
+                }
+            });
+            inspect::read(NativeCommand::new("podman"), id, &mut work)
+        };
+        assert_eq!(read(0, String::new()), Ok(None));
+        assert!(read(0, format!("sha256:{id}\n")).is_err());
+        assert!(read(125, String::new()).is_err());
     }
 
     /// `podman image rm` exits 2 when it removed the image but a build-cache
@@ -945,9 +904,7 @@ mod tests {
         let removal = |remains: bool| {
             let mut work = FakeWork::new(move |command: &NativeCommand| {
                 match command.arguments()[1].as_str() {
-                    "inspect" => {
-                        exited(0, &labelled(&store().to_string(), OperationId::generate()))
-                    }
+                    "ls" => exited(0, &listed(mine, "x")),
                     "rm" => exited(2, ""),
                     "exists" => exited(i32::from(!remains), ""),
                     other => panic!("unexpected podman image {other}"),

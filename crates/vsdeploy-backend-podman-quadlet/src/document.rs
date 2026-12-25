@@ -40,8 +40,29 @@ impl ExtraKey {
             Self::StopSignal => "StopSignal",
         }
     }
+    /// The `podman run` option that gives a check what the key gives its
+    /// service; `None` for one that has no meaning for a check, which runs
+    /// its own program and is never asked to stop.
+    pub(crate) fn check_argument(self, value: &str) -> Option<String> {
+        match self {
+            Self::ShmSize => Some(format!("--shm-size={value}")),
+            Self::Ulimit => Some(format!("--ulimit={value}")),
+            Self::RunInit => quadlet_bool(value).map(|on| format!("--init={on}")),
+            Self::WorkingDir => Some(format!("--workdir={value}")),
+            Self::Entrypoint | Self::StopSignal => None,
+        }
+    }
     fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|key| key.name() == text)
+    }
+}
+
+/// A boolean as Quadlet reads one.
+fn quadlet_bool(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "yes" | "true" | "on" => Some(true),
+        "0" | "no" | "false" | "off" => Some(false),
+        _ => None,
     }
 }
 

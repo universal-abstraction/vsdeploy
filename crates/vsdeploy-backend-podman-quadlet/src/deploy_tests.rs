@@ -146,8 +146,10 @@ impl Fixture {
             home: home.path().to_path_buf(),
         };
         let name = |text: &str| LogicalName::new(text).unwrap();
+        let mut runtime = PodmanRuntime::new(&account, StoreId::generate());
+        runtime.native.journal = home.path().to_path_buf();
         Self {
-            runtime: PodmanRuntime::new(&account, StoreId::generate()),
+            runtime,
             definition: ProjectManifest::parse(manifest.as_bytes())
                 .unwrap()
                 .into_definition()
@@ -536,22 +538,24 @@ fn systemctl_show_is_read_per_unit_and_an_odd_answer_is_logged() {
     drop(fixture.home);
 }
 
-/// Observation reads restarts and autostart from systemd and the start and
-/// health of each container from `podman ps`, for every Plan in two native
-/// commands.
-/// `podman container inspect` of two containers as Podman 5 prints it
-/// (abridged): db healthy with a passing check, web without a check and
-/// killed once for its memory.
+/// `podman container inspect` of two containers with `CONTAINER_FORMAT`, as
+/// Podman 5.4 prints it: db healthy with a passing check, web without a check
+/// and killed once for its memory.
 fn inspected_containers(db: &str, web: &str) -> String {
     format!(
-        r#"[{{"Name":"{db}","State":{{"Status":"running","Running":true,"OOMKilled":false,
-              "ExitCode":0,"StartedAt":"2023-11-14T23:13:20.123456789+01:00",
-              "Health":{{"Status":"healthy","FailingStreak":0,"Log":[
-                {{"Start":"2023-11-14T22:20:00.1Z","End":"2023-11-14T22:20:00.5Z","ExitCode":1,"Output":"not yet"}},
-                {{"Start":"2023-11-14T22:20:10.1Z","End":"2023-11-14T22:20:10.4Z","ExitCode":0,"Output":"accepting connections\n"}}]}}}},
-            "Config":{{"Labels":{{"io.vsdeploy.store":"s"}}}}}},
-           {{"Name":"{web}","State":{{"Status":"running","Running":true,"OOMKilled":true,
-              "ExitCode":0,"StartedAt":"2023-11-14T22:15:00Z"}},"Config":{{"Labels":null}}}}]"#
+        concat!(
+            r#"{{"Name":"{db}","State":{{"Running":true,"StartedAt":"2023-11-14T23:13:20.123456789+01:00","#,
+            r#""OOMKilled":false,"Health":{{"Status":"healthy","FailingStreak":0,"Log":["#,
+            r#"{{"Start":"2023-11-14T22:20:00.1Z","End":"2023-11-14T22:20:00.5Z","ExitCode":1,"Output":"not yet"}},"#,
+            r#"{{"Start":"2023-11-14T22:20:10.1Z","End":"2023-11-14T22:20:10.4Z","ExitCode":0,"Output":"accepting connections\n"}}"#,
+            r#"]}}}},"Digest":"{digest}"}}"#,
+            "\n",
+            r#"{{"Name":"{web}","State":{{"Running":true,"StartedAt":"2023-11-14T22:15:00Z","OOMKilled":true,"Health":null}},"Digest":""}}"#,
+            "\n",
+        ),
+        db = db,
+        web = web,
+        digest = Digest::of(b"definition"),
     )
 }
 
@@ -566,7 +570,7 @@ fn observing_host(fixture: &Fixture) -> impl FnMut(&str) -> Result<Completed, Ru
             .container(fixture.installation, InstanceIndex::FIRST, &name)
     };
     let (db_name, web_name) = (container("db"), container("web"));
-    let listed = format!(r#"[{{"Names":["{db_name}"]}},{{"Names":["{web_name}"]}}]"#);
+    let listed = format!("{db_name}\nvsdeploy-of-another-plan\n{web_name}\n");
     let inspected = inspected_containers(&db_name, &web_name);
     let unit = |restarts: u32, result: &str, memory: &str| {
         format!(
@@ -585,11 +589,12 @@ fn observing_host(fixture: &Fixture) -> impl FnMut(&str) -> Result<Completed, Ru
     move |line: &str| {
         if line.starts_with("podman ps") {
             assert!(
-                line.contains("--all") && line.contains("--format json"),
+                line.contains("--all") && line.contains("--format={{.Names}}"),
                 "{line}"
             );
             ok(&listed)
         } else if line.starts_with("podman container inspect") {
+            assert!(!line.contains("another-plan"), "{line}");
             ok(&inspected)
         } else if line.contains(" show ") {
             ok(&shown)
@@ -609,6 +614,9 @@ fn observation_reads_every_plan_in_three_commands_from_structured_sources() {
     let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
     assert_eq!(work.commands.len(), 3, "{:?}", work.commands);
     let status = &observed[&plan.id()];
+    let digest = |name| status.services[&LogicalName::new(name).unwrap()].digest;
+    assert_eq!(digest("db"), Some(Digest::of(b"definition")));
+    assert_eq!(digest("web"), None);
     let db = &status.services[&LogicalName::new("db").unwrap()].facts;
     assert_eq!(db.health, Some(vsdeploy_domain::status::Health::Healthy));
     assert_eq!((db.restarts, db.failing_streak), (Some(2), Some(0)));
@@ -649,13 +657,16 @@ fn removal_reads_network_labels_as_podman_prints_them() {
     let fixture = Fixture::new();
     let store = fixture.runtime.native.store;
     let installation = fixture.installation;
-    // `podman network inspect` of Podman 5.4: lower-case keys, unlike volumes.
+    let network = fixture.runtime.native.installation(installation);
+    // `podman network ls` of Podman 5.4: lower-case keys, unlike volumes.
     let ours = format!(
-        r#"[{{"name":"n","driver":"bridge","labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.installation":"{installation}"}}}}]"#
+        r#"[{{"name":"{network}","driver":"bridge","labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.installation":"{installation}"}}}}]"#
     );
     let mut work = Script::new(|line: &str| {
-        if line.contains("network inspect") {
+        if line.contains("network ls") {
             ok(&ours)
+        } else if line.contains("volume ls") {
+            ok("[]")
         } else {
             ok("")
         }
@@ -670,8 +681,10 @@ fn removal_reads_network_labels_as_podman_prints_them() {
     );
     // A network of the same name without our labels is left alone.
     let mut foreign = Script::new(|line: &str| {
-        if line.contains("network inspect") {
-            ok(r#"[{"name":"n","driver":"bridge"}]"#)
+        if line.contains("network ls") {
+            ok(&format!(r#"[{{"name":"{network}","driver":"bridge"}}]"#))
+        } else if line.contains("volume ls") {
+            ok("[]")
         } else {
             ok("")
         }
@@ -679,6 +692,24 @@ fn removal_reads_network_labels_as_podman_prints_them() {
     let error = Lifecycle::remove(&fixture.runtime, installation, &mut foreign).unwrap_err();
     assert!(error.to_string().contains("not removed"), "{error}");
     assert!(!foreign.commands.iter().any(|c| c.contains("network rm")));
+    // Podman that cannot answer is not a network that is not there.
+    let mut broken = Script::new(|line: &str| {
+        if line.contains("network ls") {
+            Ok(Completed {
+                log_tail: "Error: database is locked\n".to_owned(),
+                ..Completed::new(Some(125), Vec::new())
+            })
+        } else if line.contains("volume ls") {
+            ok("[]")
+        } else {
+            ok("")
+        }
+    });
+    let error = Lifecycle::remove(&fixture.runtime, installation, &mut broken).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "podman network ls failed: Error: database is locked"
+    );
     drop(fixture.home);
 }
 
@@ -758,7 +789,10 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
                 .count();
             ok(&"ActiveState=inactive\n\n".repeat(units))
         } else if line.starts_with("journalctl") {
-            assert!(line.contains("--lines=3"), "{line}");
+            assert!(
+                line.contains("--lines=200") && line.contains("-web") && !line.contains("-db"),
+                "{line}"
+            );
             ok(&journal)
         } else {
             ok("")
@@ -806,10 +840,14 @@ fn check_outcomes_separate_the_application_from_podman() {
     let timed_out = outcome(Err(RunError::TimedOut)).unwrap();
     assert!(!timed_out.passed());
     assert_eq!(run(timed_out).outcome, CheckRunOutcome::TimedOut);
-    assert!(matches!(
-        outcome(exit(125)),
-        Err(BackendError::Failed { .. })
-    ));
+    let podman = Completed {
+        log_tail: "Error: lookup init binary: not found\n".to_owned(),
+        ..Completed::new(Some(125), Vec::new())
+    };
+    assert_eq!(
+        outcome(Ok(podman)).unwrap_err().to_string(),
+        "podman run of a check failed: Error: lookup init binary: not found"
+    );
     assert_eq!(
         outcome(Err(RunError::Cancelled)),
         Err(BackendError::Cancelled)
@@ -943,24 +981,20 @@ fn a_missing_or_foreign_volume_is_refused_and_never_created_empty() {
         name: &name,
         native: None,
     };
-    let mut missing = Script::new(|line: &str| {
-        if line.contains("volume exists") {
-            exit(1)
-        } else {
-            ok("")
-        }
-    });
+    let mut missing = Script::new(|_: &str| ok("[]"));
     let error = fixture
         .runtime
         .verify(fixture.installation, &[volume], &mut missing)
         .unwrap_err();
     assert!(error.to_string().contains("never recreates"), "{error}");
-    let mut foreign = Script::new(|line: &str| {
-        if line.contains("volume inspect") {
-            ok(r#"[{"Labels":{"io.vsdeploy.store":"someone"}}]"#)
-        } else {
-            ok("")
-        }
+    let native = fixture
+        .runtime
+        .native
+        .volume(fixture.installation, volume.resource);
+    let mut foreign = Script::new(|_: &str| {
+        ok(&format!(
+            r#"[{{"Name":"{native}","Labels":{{"io.vsdeploy.store":"someone"}}}}]"#
+        ))
     });
     assert!(
         fixture
@@ -972,8 +1006,7 @@ fn a_missing_or_foreign_volume_is_refused_and_never_created_empty() {
 }
 
 /// The `[Container]` keys of Quadlet in Podman 5.4.2 (`supportedContainerKeys`
-/// of pkg/systemd/quadlet/quadlet.go at v5.4.2), the oldest Podman vsd
-/// accepts; any other key makes the generator refuse the whole unit.
+/// of pkg/systemd/quadlet/quadlet.go at v5.4.2); any other key makes the generator refuse the whole unit.
 const QUADLET_5_4_CONTAINER_KEYS: &[&str] = &[
     "AddCapability",
     "AddDevice",
@@ -1373,4 +1406,186 @@ fn a_grep_read_is_in_order_and_a_rotated_cursor_resumes_at_the_oldest() {
     assert_eq!(line_numbers(&rotated), ["20", "21", "22", "23", "24"]);
     assert!(rotated.lost);
     assert_eq!(rotated.cursor.unwrap().as_str(), cursor(24));
+}
+
+/// Values reach the container as the manifest gives them: Quadlet copies them
+/// into a systemd command line, which would expand `$` and `%` and end a value
+/// at a line break.
+#[test]
+fn unit_values_are_literal_and_cannot_add_lines() {
+    let manifest = MANIFEST.replace(
+        r#"command = ["gunicorn", "--bind", "0.0.0.0:8000"]"#,
+        r#"command = ["sh", "-c", "echo ${HOME} 5%\nVolume=/:/host"]
+environment = { PASSWORD = "p$HOME%h" }"#,
+    );
+    let fixture = Fixture::with_manifest(&manifest);
+    let web = unit(&fixture.render(), "web");
+    assert!(
+        web.contains(r#"Exec="sh" "-c" "echo $${HOME} 5%%\nVolume=/:/host""#),
+        "{web}"
+    );
+    assert!(
+        web.contains(r#"Environment="PASSWORD=p$$HOME%%h""#),
+        "{web}"
+    );
+    assert!(!web.lines().any(|line| line == "Volume=/:/host"), "{web}");
+}
+
+/// A Release published before the intake refused a value still renders, and a
+/// health check of one word is a program, not a line for a shell.
+#[test]
+fn an_older_release_still_renders_and_a_one_word_health_check_is_a_program() {
+    let rendered = |test: &str| {
+        let manifest = MANIFEST.replace(r#"["pg_isready", "-U", "shop"]"#, test);
+        unit(&Fixture::with_manifest(&manifest).render(), "db")
+    };
+    let one = rendered(r#"["/bin/check"]"#);
+    assert!(one.contains("HealthCmd=CMD /bin/check\n"), "{one}");
+    let compose = rendered(r#"["CMD-SHELL", "pg_isready || exit 1"]"#);
+    assert!(
+        compose.contains(r#"HealthCmd=["CMD-SHELL","pg_isready || exit 1"]"#),
+        "{compose}"
+    );
+}
+
+/// A missing image and a Podman that cannot answer are different failures.
+#[test]
+fn an_image_podman_cannot_read_is_not_called_missing() {
+    let fixture = Fixture::new();
+    let render = |list: Result<Completed, RunError>| {
+        let mut list = Some(list);
+        let mut work = Script::new(move |line: &str| {
+            if line.starts_with("podman image inspect") {
+                Ok(Completed {
+                    log_tail: "Error: database is locked\n".to_owned(),
+                    ..Completed::new(Some(125), Vec::new())
+                })
+            } else if line.starts_with("podman image ls") {
+                list.take().unwrap_or_else(|| ok(""))
+            } else {
+                host(line)
+            }
+        });
+        fixture
+            .runtime
+            .render(&fixture.input(), &mut work)
+            .unwrap_err()
+            .to_string()
+    };
+    let missing = render(ok(""));
+    assert!(missing.contains("is not on this host"), "{missing}");
+    let broken = render(exit(125));
+    assert!(!broken.contains("is not on this host"), "{broken}");
+}
+
+/// The services start one after another, so the limit of `systemctl start`
+/// covers them all; at that limit the services that are down are named.
+#[test]
+fn a_start_has_time_for_every_service_and_names_those_that_did_not_make_it() {
+    struct Limited(Option<Duration>);
+    impl Work for Limited {
+        fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError> {
+            let words = command.arguments().join(" ");
+            if words.starts_with("--user start ") {
+                self.0 = Some(command.time_limit());
+                return Err(RunError::TimedOut);
+            }
+            if words.contains(" show ") {
+                let units = words.matches(".service").count();
+                let state = if self.0.is_some() {
+                    "activating"
+                } else {
+                    "inactive"
+                };
+                return ok(&format!("ActiveState={state}\n\n").repeat(units));
+            }
+            ok("")
+        }
+        fn note(&mut self, _: &str) {}
+        fn wait(&mut self, _: Duration) -> Result<(), RunError> {
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let native = crate::render::NativePlan::of(&plan).unwrap();
+    let mut work = Limited(None);
+    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    assert_eq!(
+        error,
+        BackendError::not_ready(
+            "services db (activating), web (activating) did not start or become healthy; see \
+             `vsd logs`"
+        )
+    );
+    let each: u64 = native.services.values().map(|s| s.start_timeout).sum();
+    assert_eq!(native.services.len(), 2);
+    assert_eq!(work.0, Some(Duration::from_secs(90 + each + 60)));
+}
+
+/// The IDs Podman prints are entries of the journal but not lines of a log, so
+/// a read of N lines asks for older entries in their place.
+#[test]
+fn a_log_read_makes_up_for_the_container_ids_it_leaves_out() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let id = |n: u64| {
+        journal_entry(&plan, n)
+            .replace("conmon", "podman")
+            .replace("CONTAINER_NAME", "_PID")
+            .replace(&format!("line {n}"), &"8816c0f5".repeat(8))
+    };
+    let entry = |n| journal_entry(&plan, n);
+    let first = [entry(4), entry(5), entry(6), id(7), id(8)];
+    let second = [entry(1), entry(2), entry(3)]
+        .into_iter()
+        .chain(first.clone())
+        .collect::<Vec<_>>();
+    let answers = (
+        ok(&(first.join("\n") + "\n")),
+        ok(&(second.join("\n") + "\n")),
+    );
+    let (text, asked) = read_logs_with(&fixture, &plan, answers, None, None);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].contains("--lines=9"), "{asked:?}");
+    assert_eq!(line_numbers(&text), ["2", "3", "4", "5", "6"]);
+    assert_eq!(text.cursor.unwrap().as_str(), journal_cursor(8));
+}
+
+/// journalctl's JSON is several times the lines it becomes, so a bounded log
+/// loses only what the lines themselves exceed.
+#[test]
+fn a_log_keeps_the_newest_lines_up_to_its_bound() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let long = "x".repeat(300_000);
+    let entries: Vec<String> = (1..=5)
+        .map(|n| journal_entry(&plan, n).replace("line ", &format!("{long} ")))
+        .collect();
+    let (text, _) = read_logs(&fixture, &plan, ok(&entries.join("\n")), None);
+    assert!(text.truncated);
+    assert_eq!(line_numbers(&text), ["3", "4", "5"]);
+}
+
+/// A check runs with the service's native options that mean something to it.
+#[test]
+fn a_check_gets_the_native_options_of_its_service() {
+    let manifest = format!(
+        "{MANIFEST}\n[deployments.podman-quadlet]\nschema = 2\nservices.web.container = {{ \
+         ShmSize = \"64m\", Ulimit = \"nofile=1024\", RunInit = \"yes\", WorkingDir = \"/srv\", \
+         StopSignal = \"SIGINT\" }}\n"
+    );
+    let fixture = Fixture::with_manifest(&manifest);
+    let plan = fixture.plan(fixture.render());
+    let native = crate::render::NativePlan::of(&plan).unwrap();
+    let arguments = &native.checks[0].arguments;
+    for option in [
+        "--shm-size=64m",
+        "--ulimit=nofile=1024",
+        "--init=true",
+        "--workdir=/srv",
+    ] {
+        assert!(arguments.iter().any(|a| a == option), "{arguments:?}");
+    }
+    assert!(!arguments.iter().any(|a| a.contains("SIGINT")));
 }

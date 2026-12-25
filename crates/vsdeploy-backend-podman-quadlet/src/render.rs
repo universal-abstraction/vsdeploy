@@ -3,11 +3,11 @@
 //! backend reads back when it starts, stops or observes the Plan.
 use crate::{
     PodmanQuadletDeployment,
-    inspect::{ImageInfo, inspect, require_podman_5},
+    inspect::{ImageInfo, inspect, require_podman},
     native::{
-        DIGEST_LABEL, INSTALLATION_LABEL, Native, SERVICE_LABEL, STORE_LABEL, systemd_value,
-        systemd_word,
+        DIGEST_LABEL, INSTALLATION_LABEL, Native, QUADLET, SERVICE_LABEL, STORE_LABEL, UnitValue,
     },
+    runtime::run,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,7 +16,7 @@ use std::{
 };
 use vsdeploy_backend::{BackendError, PlanInput, Rendered, Work};
 use vsdeploy_domain::{
-    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, MountPath,
+    Argv, ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, MountPath,
     manifest::Service,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort, ServicePlan},
 };
@@ -120,7 +120,7 @@ pub(crate) fn render(
     input: &PlanInput<'_>,
     work: &mut dyn Work,
 ) -> Result<Rendered, BackendError> {
-    require_podman_5(native, work)?;
+    require_podman(native, work)?;
     let sections = input.definition.sections();
     let extras = PodmanQuadletDeployment::parse(input.definition.deployment(), sections)
         .map_err(BackendError::refused)?;
@@ -158,8 +158,8 @@ pub(crate) fn render(
     }
     let network = native.installation(input.installation);
     plan.units
-        .insert(format!("{network}.network"), context.network_file());
-    plan.target = context.target_file(&plan);
+        .insert(format!("{network}.network"), context.network_file()?);
+    plan.target = context.target_file(&plan)?;
     for check in sections.checks() {
         plan.checks.push(context.check(check)?);
     }
@@ -189,7 +189,8 @@ impl Context<'_> {
     }
 
     /// The `podman run` arguments of a check: its service's user,
-    /// environment, configs and limits, no network, no volumes.
+    /// environment, configs, memory and process limits and native options, no
+    /// network, no volumes.
     fn check(
         &self,
         check: &vsdeploy_domain::manifest::CheckSpec,
@@ -231,6 +232,11 @@ impl Context<'_> {
             }
             arguments.push(format!("--user={user}"));
         }
+        arguments.extend(
+            self.extras
+                .extras(name)
+                .filter_map(|(key, value)| key.check_argument(value)),
+        );
         self.check_files(service, &mut arguments);
         arguments.push(format!("--entrypoint={}", check.command().program()));
         arguments.push(image.id.to_string());
@@ -283,7 +289,7 @@ impl Context<'_> {
         let user = image.user_for(name, service)?;
         let generic = Values::Generic;
         let definition = Digest::of(
-            self.unit(name, service, user.as_deref(), &generic)
+            self.unit(name, service, user.as_deref(), &generic)?
                 .as_bytes(),
         );
         let parts = DigestParts {
@@ -296,7 +302,7 @@ impl Context<'_> {
             image: image.id.to_string(),
             digest,
         };
-        let text = self.unit(name, service, user.as_deref(), &real);
+        let text = self.unit(name, service, user.as_deref(), &real)?;
         let file = format!(
             "{}.container",
             self.native
@@ -345,7 +351,7 @@ impl Context<'_> {
         service: &Service,
         user: Option<&str>,
         values: &Values,
-    ) -> String {
+    ) -> Result<String, BackendError> {
         let mut unit = UnitText::default();
         self.unit_section(&mut unit, name, service);
         self.container_section(&mut unit, name, service, values);
@@ -353,14 +359,15 @@ impl Context<'_> {
         self.mounts_section(&mut unit, service, values);
         Self::health_section(&mut unit, service);
         Self::service_section(&mut unit, service);
-        unit.render()
+        unit.render(&format!("services.{name}"))
     }
 
     fn unit_section(&self, unit: &mut UnitText, name: &LogicalName, service: &Service) {
         unit.push(
             "Unit",
+            "Description",
             format!(
-                "Description=vsdeploy service {name} of Installation {}",
+                "vsdeploy service {name} of Installation {}",
                 self.installation
             ),
         );
@@ -368,8 +375,8 @@ impl Context<'_> {
             let other = self
                 .native
                 .service_unit(self.installation, self.instance, dependency);
-            unit.push("Unit", format!("Requires={other}"));
-            unit.push("Unit", format!("After={other}"));
+            unit.push("Unit", "Requires", &other);
+            unit.push("Unit", "After", &other);
         }
     }
 
@@ -384,33 +391,30 @@ impl Context<'_> {
             .native
             .container(self.installation, self.instance, name);
         let network = self.native.installation(self.installation);
-        unit.push("Container", format!("ContainerName={container}"));
-        unit.push("Container", format!("Image={}", values.image()));
-        unit.push("Container", "Pull=never".to_owned());
-        unit.push("Container", format!("Network={network}.network"));
-        unit.push("Container", format!("NetworkAlias={name}"));
+        unit.push("Container", "ContainerName", container);
+        unit.push("Container", "Image", values.image());
+        unit.push("Container", "Pull", "never");
+        unit.push("Container", "Network", format!("{network}.network"));
+        unit.push("Container", "NetworkAlias", name);
         for (label, value) in [
             (STORE_LABEL, self.native.store.to_string()),
             (INSTALLATION_LABEL, self.installation.to_string()),
             (SERVICE_LABEL, name.to_string()),
         ] {
-            unit.push("Container", format!("Label={label}={value}"));
+            unit.push("Container", "Label", format!("{label}={value}"));
         }
         if let Values::Real { digest, .. } = values {
-            unit.push("Container", format!("Label={DIGEST_LABEL}={digest}"));
+            unit.push("Container", "Label", format!("{DIGEST_LABEL}={digest}"));
         }
         if let Some(command) = service.command() {
-            let words: Vec<String> = command.words().iter().map(|w| systemd_word(w)).collect();
-            unit.push("Container", format!("Exec={}", words.join(" ")));
+            let words = command.words().iter().map(String::as_str);
+            unit.push_value("Container", "Exec", UnitValue::words(words));
         }
         for published in self.published(name) {
-            unit.push("Container", format!("PublishPort={}", publish(published)));
+            unit.push("Container", "PublishPort", publish(published));
         }
         for (key, value) in self.extras.extras(name) {
-            unit.push(
-                "Container",
-                format!("{}={}", key.name(), systemd_value(value)),
-            );
+            unit.push("Container", key.name(), value);
         }
     }
 
@@ -423,56 +427,64 @@ impl Context<'_> {
 
     fn runtime_section(unit: &mut UnitText, service: &Service, user: Option<&str>) {
         if let Some(user) = user {
-            unit.push("Container", format!("User={user}"));
+            unit.push("Container", "User", user);
             let (uid, gid) = user.split_once(':').unwrap_or((user, user));
             if uid != "0" {
-                unit.push("Container", format!("UserNS=keep-id:uid={uid},gid={gid}"));
+                unit.push(
+                    "Container",
+                    "UserNS",
+                    format!("keep-id:uid={uid},gid={gid}"),
+                );
             }
         }
         for (key, value) in service.environment() {
             let pair = format!("{key}={value}");
-            unit.push("Container", format!("Environment={}", systemd_word(&pair)));
+            let word = UnitValue::words([pair.as_str()]);
+            unit.push_value("Container", "Environment", word);
         }
-        unit.push("Container", format!("ReadOnly={}", service.read_only()));
-        unit.push("Container", "NoNewPrivileges=true".to_owned());
-        unit.push("Container", "DropCapability=ALL".to_owned());
+        unit.push("Container", "ReadOnly", service.read_only());
+        unit.push("Container", "NoNewPrivileges", "true");
+        unit.push("Container", "DropCapability", "ALL");
         for capability in service.cap_add() {
             unit.push(
                 "Container",
-                format!("AddCapability=CAP_{}", capability.name()),
+                "AddCapability",
+                format!("CAP_{}", capability.name()),
             );
         }
         let limits = service.limits();
         // Quadlet 5.4 has no `Memory=`: Podman's own limit, through its arguments.
         let memory = limits.memory().as_str();
-        unit.push("Container", format!("PodmanArgs=--memory={memory}"));
-        unit.push("Container", format!("PidsLimit={}", limits.pids()));
+        unit.push("Container", "PodmanArgs", format!("--memory={memory}"));
+        unit.push("Container", "PidsLimit", limits.pids());
         let grace = service.stop_grace_period().as_secs();
-        unit.push("Container", format!("StopTimeout={grace}"));
+        unit.push("Container", "StopTimeout", grace);
     }
 
     fn mounts_section(&self, unit: &mut UnitText, service: &Service, values: &Values) {
         let configs = self.native.config_dir(self.installation);
         for keyed in service.env_file().iter().filter_map(|c| self.present(c)) {
             let source = values.config(&configs, &keyed);
-            unit.push("Container", format!("EnvironmentFile={source}"));
+            unit.push("Container", "EnvironmentFile", source);
         }
         for (keyed, path) in self.mounted(service) {
             let source = values.config(&configs, &keyed);
-            unit.push("Container", format!("Volume={source}:{path}:ro,z"));
+            unit.push("Container", "Volume", format!("{source}:{path}:ro,z"));
         }
         for (resource, path) in service.volumes() {
             let volume = self.volume(resource);
-            unit.push("Container", format!("Volume={volume}:{path}"));
+            unit.push("Container", "Volume", format!("{volume}:{path}"));
             unit.push(
                 "Service",
-                format!("ExecStartPre=/usr/bin/podman volume exists {volume}"),
+                "ExecStartPre",
+                format!("/usr/bin/podman volume exists {volume}"),
             );
         }
         for (path, size) in service.tmpfs() {
             unit.push(
                 "Container",
-                format!("Tmpfs={path}:rw,size={}", size.as_str()),
+                "Tmpfs",
+                format!("{path}:rw,size={}", size.as_str()),
             );
         }
     }
@@ -488,64 +500,73 @@ impl Context<'_> {
         let Some(health) = service.healthcheck() else {
             return;
         };
-        let words: Vec<String> = health.test().words().to_vec();
-        let json = serde_json::to_string(&words).unwrap_or_default();
-        unit.push("Container", format!("HealthCmd={}", systemd_value(&json)));
+        unit.push("Container", "HealthCmd", health_command(health.test()));
         for (key, value) in [
             ("HealthInterval", health.interval()),
             ("HealthTimeout", health.timeout()),
             ("HealthStartPeriod", health.start_period()),
         ] {
-            unit.push("Container", format!("{key}={}s", value.as_secs()));
+            unit.push("Container", key, format!("{}s", value.as_secs()));
         }
-        unit.push("Container", format!("HealthRetries={}", health.retries()));
-        unit.push("Container", "HealthOnFailure=kill".to_owned());
-        unit.push("Container", "Notify=healthy".to_owned());
+        unit.push("Container", "HealthRetries", health.retries());
+        unit.push("Container", "HealthOnFailure", "kill");
+        unit.push("Container", "Notify", "healthy");
     }
 
     fn service_section(unit: &mut UnitText, service: &Service) {
-        unit.push("Service", "Restart=on-failure".to_owned());
-        unit.push("Service", "RestartSec=5s".to_owned());
-        unit.push(
-            "Service",
-            format!("TimeoutStartSec={}", start_timeout(service)),
-        );
+        unit.push("Service", "Restart", "on-failure");
+        unit.push("Service", "RestartSec", "5s");
+        unit.push("Service", "TimeoutStartSec", start_timeout(service));
         let stop = service.stop_grace_period().as_secs() + 30;
-        unit.push("Service", format!("TimeoutStopSec={stop}"));
+        unit.push("Service", "TimeoutStopSec", stop);
         if let Some(cpus) = service.limits().cpus() {
             let percent = (cpus.get() * 100.0).round();
-            unit.push("Service", format!("CPUQuota={percent}%"));
+            unit.push_value("Service", "CPUQuota", UnitValue::percentage(percent));
         }
     }
 
-    fn network_file(&self) -> String {
+    fn network_file(&self) -> Result<String, BackendError> {
         let mut unit = UnitText::default();
         let network = self.native.installation(self.installation);
-        unit.push("Network", format!("NetworkName={network}"));
+        unit.push("Network", "NetworkName", network);
         unit.push(
             "Network",
-            format!("Label={STORE_LABEL}={}", self.native.store),
+            "Label",
+            format!("{STORE_LABEL}={}", self.native.store),
         );
         unit.push(
             "Network",
-            format!("Label={INSTALLATION_LABEL}={}", self.installation),
+            "Label",
+            format!("{INSTALLATION_LABEL}={}", self.installation),
         );
-        unit.render()
+        unit.render("the network")
     }
 
-    fn target_file(&self, plan: &NativePlan) -> String {
+    fn target_file(&self, plan: &NativePlan) -> Result<String, BackendError> {
         let mut unit = UnitText::default();
         unit.push(
             "Unit",
+            "Description",
             format!(
-                "Description=vsdeploy Installation {} instance {}",
+                "vsdeploy Installation {} instance {}",
                 self.installation, self.instance
             ),
         );
         let units = plan.units();
-        unit.push("Unit", format!("Wants={}", units.join(" ")));
-        unit.push("Install", "WantedBy=default.target".to_owned());
-        unit.render()
+        unit.push("Unit", "Wants", units.join(" "));
+        unit.push("Install", "WantedBy", "default.target");
+        unit.render("the autostart target")
+    }
+}
+
+/// A health check as `HealthCmd=` takes it. Podman reads a JSON list of several
+/// words as an argument list, but hands a list of one word to a shell, which an
+/// image may lack; `CMD WORD` runs that word itself. One word with spaces keeps
+/// the shell: only a Release from before [`crate::intake`] refused it has one.
+fn health_command(test: &Argv) -> String {
+    match test.words() {
+        [program] if !program.contains(char::is_whitespace) => format!("CMD {program}"),
+        words => serde_json::to_string(words).unwrap_or_default(),
     }
 }
 
@@ -593,28 +614,38 @@ impl Values {
 /// An INI-style unit with its sections in the order they were first used.
 #[derive(Default)]
 struct UnitText {
-    sections: Vec<(&'static str, Vec<String>)>,
+    sections: Vec<(&'static str, Vec<(&'static str, UnitValue)>)>,
 }
 impl UnitText {
-    fn push(&mut self, section: &'static str, line: String) {
+    /// Add `key` with the text of `value` as it stands.
+    fn push(&mut self, section: &'static str, key: &'static str, value: impl std::fmt::Display) {
+        self.push_value(section, key, UnitValue::literal(value));
+    }
+    fn push_value(&mut self, section: &'static str, key: &'static str, value: UnitValue) {
         match self.sections.iter_mut().find(|(name, _)| *name == section) {
-            Some((_, lines)) => lines.push(line),
-            None => self.sections.push((section, vec![line])),
+            Some((_, lines)) => lines.push((key, value)),
+            None => self.sections.push((section, vec![(key, value)])),
         }
     }
-    fn render(&self) -> String {
+    /// The text of the unit of `subject`, refused if a value would not stay
+    /// on its own line: it could add keys nobody declared.
+    fn render(&self, subject: &str) -> Result<String, BackendError> {
         let mut text = String::new();
         for (index, (name, lines)) in self.sections.iter().enumerate() {
             if index > 0 {
                 text.push('\n');
             }
             let _ = writeln!(text, "[{name}]");
-            for line in lines {
-                text.push_str(line);
-                text.push('\n');
+            for (key, value) in lines {
+                let value = value.checked().map_err(|found| {
+                    BackendError::refused(format!(
+                        "{subject}: the value of {key} has {found}, which a unit file cannot hold"
+                    ))
+                })?;
+                let _ = writeln!(text, "{key}={value}");
             }
         }
-        text
+        Ok(text)
     }
 }
 
@@ -633,15 +664,12 @@ fn check_with_generator(
             .map_err(|error| BackendError::failed(format!("cannot prepare the check: {error}")))?;
     }
     let command = native.quadlet_dryrun(&directory).capture_output();
-    let completed = work.run(&command).map_err(|error| match error {
-        vsdeploy_backend::RunError::Cancelled => BackendError::Cancelled,
-        other @ (vsdeploy_backend::RunError::TimedOut
-        | vsdeploy_backend::RunError::Start(_)
-        | vsdeploy_backend::RunError::OutputTooLarge
-        | vsdeploy_backend::RunError::OutputIncomplete) => {
-            BackendError::failed(format!("the Quadlet generator: {other}"))
-        }
-    })?;
+    let completed = run(work, &command, "the Quadlet generator")?;
+    if completed.code == Some(NOT_FOUND) {
+        return Err(BackendError::refused(format!(
+            "the Quadlet generator {QUADLET} is missing; Podman's package installs it"
+        )));
+    }
     if !completed.success() {
         return Err(BackendError::refused(format!(
             "the Quadlet generator refused the rendered units: {}",
@@ -650,6 +678,9 @@ fn check_with_generator(
     }
     Ok(())
 }
+
+/// The exit code of a shell whose program does not exist.
+const NOT_FOUND: i32 = 127;
 
 /// The generator's own messages about a refusal, without its prefix, at
 /// most three; the rest of the output is the units it printed.
