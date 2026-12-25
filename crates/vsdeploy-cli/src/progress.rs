@@ -2,7 +2,7 @@
 //! it follows the observations of the mutation path (D33).
 use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -124,17 +124,14 @@ impl OperationObserver for Progress {
 pub(crate) async fn run(cli: Cli) -> Result<()> {
     let chain = cli.command.chain();
     let verbose = cli.command.verbose_checks();
-    let redraw = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let canvas = crate::output::canvas();
     let format = cli.format();
     let ui = Ui {
         format,
         progress: Arc::new(Progress::new(
-            Screen::new(redraw, chain, format == crate::output::Format::Json)
+            Screen::new(canvas.color, chain, format == crate::output::Format::Json)
                 .verbose(verbose)
-                .columns(
-                    terminal_size::terminal_size_of(io::stderr())
-                        .map(|(width, _)| usize::from(width.0)),
-                ),
+                .columns(canvas.columns),
         )),
         interrupt: Interrupt::default(),
     };
@@ -335,11 +332,6 @@ impl Screen {
                 let _ = writeln!(out, "{line}");
             }
             let _ = writeln!(out, "{}", step_line(view, width));
-        }
-        if let Some(OperationDetail::Prepared(plan)) = view.detail.as_deref() {
-            for line in crate::render::operations::network_lines(plan) {
-                let _ = writeln!(out, "{:indent$}{line}", "");
-            }
         }
         if self.verbose {
             Self::passed_output(view, out);

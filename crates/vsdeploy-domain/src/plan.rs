@@ -424,6 +424,24 @@ impl Plan {
     pub fn effects(&self) -> &Effects {
         &self.0.effects
     }
+    /// The services `name` waits for (`depends_on`, in this Plan or in
+    /// `running`, the one it was prepared against) that a Promote does not
+    /// simply keep: why an unchanged service restarts (D23).
+    pub fn waits_for(&self, name: &LogicalName, running: Option<&Self>) -> BTreeSet<LogicalName> {
+        [Some(self), running]
+            .into_iter()
+            .flatten()
+            .filter_map(|plan| plan.services().get(name))
+            .flat_map(|service| &service.depends_on)
+            .filter(|dependency| {
+                self.0
+                    .effects
+                    .get(*dependency)
+                    .is_some_and(|effect| effect.action != Action::Keep)
+            })
+            .cloned()
+            .collect()
+    }
     /// The running services a Promote of this Plan stops before it starts
     /// the Plan.
     pub fn stopped(&self) -> BTreeSet<LogicalName> {

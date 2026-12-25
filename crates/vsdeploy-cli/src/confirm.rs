@@ -163,21 +163,16 @@ impl Asking {
 
     /// Ask before anything is done.
     pub(crate) async fn ask(&self) -> Result<()> {
-        self.ask_after(None, UNCHANGED).await
+        self.ask_after(UNCHANGED).await
     }
 
-    /// Ask, after `shown` (what is about to happen, when the command line
-    /// printed above does not say it all). `declined` says what a refusal
-    /// leaves behind: a question that comes after a command's first steps
-    /// must not claim that nothing was changed.
-    pub(crate) async fn ask_after(&self, shown: Option<&str>, declined: &str) -> Result<()> {
+    /// Ask after a command's first steps. `declined` says what a refusal
+    /// leaves behind: it must not claim that nothing was changed.
+    pub(crate) async fn ask_after(&self, declined: &str) -> Result<()> {
         if self.question == Question::None {
             return Ok(());
         }
         self.possible()?;
-        if let Some(shown) = shown {
-            eprintln!("{shown}");
-        }
         match (self.question, &self.name) {
             (Question::Name, Some(name)) => {
                 type_name(&format!("{} is protected.", self.target), name, declined).await

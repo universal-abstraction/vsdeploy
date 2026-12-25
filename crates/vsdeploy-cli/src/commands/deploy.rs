@@ -8,7 +8,7 @@
 )]
 use super::at;
 use crate::{
-    confirm::{Asking, Weight},
+    confirm::{Asking, Question, Weight},
     error::{CliError, Result},
     options::{Agreed, OnInstallation, Waiting, Written},
     output::{self, Format},
@@ -270,21 +270,26 @@ async fn to_deploy(
 }
 
 /// The question between Check and Promote of a chain: the Plan is known
-/// and nothing runs differently yet. `copied`: the chain made the Revision,
-/// as a rollback does.
+/// and nothing runs differently yet. The person sees the table of the Plan
+/// first, also when nothing is asked, so a log has it too; the JSON and ID
+/// forms show it only with a question. `copied`: the chain made the
+/// Revision, as a rollback does.
 async fn consent(
     asking: &Asking,
+    format: Format,
     on: &InstallationOn,
     copied: bool,
     plan: &PlanView,
 ) -> vsdeploy_workspace::Result<()> {
-    let shown = format!(
-        "Promote of Revision {}: {}",
-        plan.revision_number,
-        render::operations::planned(plan)
-    );
+    if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
+        let command = if copied { "Rollback" } else { "Deploy" };
+        eprintln!(
+            "\n{}",
+            render::plan::table(command, on, plan, output::canvas())
+        );
+    }
     let declined = render::unfinished::not_promoted(plan, on, copied);
-    asking.ask_after(Some(&shown), &declined).await
+    asking.ask_after(&declined).await
 }
 
 /// A deploy of the newest Revision runs the code of its Release. When the
@@ -339,7 +344,8 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         .link
         .record(with_revision(context, revision.id, &revision.label));
     let on = stage.on(&installation);
-    let consent = async |plan: &PlanView| consent(&asking, &on, false, plan).await;
+    let format = stage.format();
+    let consent = async |plan: &PlanView| consent(&asking, format, &on, false, plan).await;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,
         restart: named(args.restart),
@@ -379,7 +385,8 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let context = stage.context(Some(&installation));
     stage.link.record(context);
     let on = stage.on(&installation);
-    let consent = async |plan: &PlanView| consent(&asking, &on, true, plan).await;
+    let format = stage.format();
+    let consent = async |plan: &PlanView| consent(&asking, format, &on, true, plan).await;
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;

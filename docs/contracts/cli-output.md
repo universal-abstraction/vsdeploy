@@ -289,17 +289,24 @@ deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
   ✓ check    2 checks passed                  5.0s
              ├ ✓ migrate                      3.1s
              └ ✓ worker                       1.9s
-Promote of Revision #3: replaces api (image), keeps db; publishes 127.0.0.1:8080
+Deploy of staging on box/main: Revision #2 → #3
+
+  CHANGES  NOW        AFTER
+  Release  4 (1.0.0)  5 (1.0.1)
+
+  SERVICE  ACTION     WHY
+  api      replaces   image
+
+  Down during the switch: api
+  Keeps running: db
 Continue? [y/N] y
   ✓ promote  replaced api, kept db           12.0s
 staging runs Revision #3 · Release 5 (1.0.1)
 ```
 
-The first line is what the command acts on; the question comes only when the
-command asks ([confirmation](cli-arguments.md#confirmation)) and shows what
-the Promote does to each service and why ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)),
-and the host addresses the version publishes; one that other hosts reach is
-marked `(open to other hosts)`.
+The first line is what the command acts on. Between Check and Promote comes
+[the plan table](#the-plan-table); the question follows it only when the
+command asks ([confirmation](cli-arguments.md#confirmation)).
 
 ```text
 $ vsd rollback -i staging --yes
@@ -309,11 +316,61 @@ rollback of staging on box/main (context) · to Revision #2 · Release 4 (1.0.0)
   ✓ check          2 checks passed                  5.0s
                    ├ ✓ migrate                      3.1s
                    └ ✓ worker                       1.9s
+Rollback of staging on box/main: Revision #3 → #4 (copy of #2)
+  …
   ✓ promote        replaced api, kept db           12.0s
 staging runs Revision #4 · Release 4 (1.0.0)
 ```
 
 Durations end in one column, for the step lines and the lines under them.
+
+### The plan table
+
+`deploy` and `rollback` show on standard error what the Promote is about to
+do, before it stops anything. The table is the same for every command that
+runs a Plan, with a question and without one, so the log of a script has it
+too. With `-o json` and `-o id` it is shown only before a question.
+
+```text
+Deploy of web on box/main: Revision #6 → #7
+
+  CHANGES        NOW             AFTER
+  Release        2 (1.3.0)       3 (1.4.0)
+  Port app.http  127.0.0.1:3457  0.0.0.0:3457
+  app.env        as in #6        changed
+
+  SERVICE        ACTION          WHY
+  app            replaces        image, app.env, port http
+  db             replaces        image (allowed by --restart)
+  worker         restarts        needs app
+  legacy         stops           not in Release 3
+
+  ! Port app.http will be open to other hosts: 0.0.0.0:3457
+  ! Stops for good: legacy
+  Down during the switch: app, db, worker
+Continue? [y/N]
+```
+
+- **What changes** against the version that runs: the Release (`same code`
+  when it is the same one), then only the ports, networks and configuration
+  files that differ. A port without a host address is `closed`. Of a file
+  the table says which Revision has it, or `changed`, `new` or `none`, never
+  what is in it.
+- **Every service the Promote touches, and why:** `image`, the names of its
+  changed files, ports and networks, `project.toml` when its section there
+  changed, `needs app` for one that only waits for another, and `how vsd
+  runs it` when nothing of the Project changed, as after an upgrade of vsd.
+- **`!` marks what is easy to regret:** a port that opens to other hosts, a
+  service that stops for good, and an older Release, whose volumes keep the
+  data they have now.
+- **Last, next to the question, what goes down.** Services that keep running
+  are one line, and a number when there are more than six. After `vsd stop`
+  every service starts, and the table says that.
+- Networks that are joined also name who is there already: all members
+  reach each other.
+- On a narrow terminal the last column breaks into lines; when that is not
+  enough, every row becomes a few short lines. Without a terminal no line is
+  broken.
 
 ### The Check step
 

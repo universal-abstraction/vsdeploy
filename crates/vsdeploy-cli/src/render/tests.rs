@@ -42,13 +42,17 @@ fn plan_view(effects: Effects) -> PlanView {
         release: fixed_id::<ReleaseId>(8),
         release_sequence: ReleaseSequence::new(5),
         release_version: Version::new("1.0.1").unwrap(),
+        configs: std::collections::BTreeSet::new(),
+        volumes: std::collections::BTreeSet::new(),
         prepared_against: None,
+        replaces: None,
+        reasons: std::collections::BTreeMap::new(),
+        copied_from: None,
         effects,
         published: Vec::new(),
         networks: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
-        unattached: Vec::new(),
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         created_at: Timestamp::from_unix_millis(0),
@@ -92,7 +96,6 @@ fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry
         prepared: false,
         latest: true,
         has_run: false,
-        unattached: Vec::new(),
         changes: None,
     }
 }
@@ -447,55 +450,6 @@ fn network_member(project: &str, service: &str, names: &[&str], prepared: bool) 
         aliases: aliases(names),
         prepared,
     }
-}
-
-/// What a person agrees to before the Promote, also after a rollback to a
-/// Revision from before the network.
-#[test]
-fn a_plan_says_who_joins_and_leaves_a_network() {
-    use vsdeploy_domain::attachment::{NetworkChange, NetworkChangeKind};
-    let change = |service: &str, kind| NetworkChange {
-        service: LogicalName::new(service).unwrap(),
-        network: "edge".parse().unwrap(),
-        kind,
-    };
-    let mut plan = plan_view(Effects::new());
-    plan.network_changes = vec![
-        change(
-            "api",
-            NetworkChangeKind::Leaves {
-                aliases: aliases(&["api"]),
-            },
-        ),
-        change(
-            "web",
-            NetworkChangeKind::Joins {
-                aliases: aliases(&["shop"]),
-            },
-        ),
-        change(
-            "cart",
-            NetworkChangeKind::Renamed {
-                from: aliases(&["cart"]),
-                to: aliases(&[]),
-            },
-        ),
-    ];
-    let member = network_member("tunnel", "cloudflared", &[], false);
-    plan.neighbours = [("edge".parse().unwrap(), vec![member])].into();
-    plan.unattached = vec![LogicalName::new("worker").unwrap()];
-    let planned = operations::planned(&plan);
-    let lines: Vec<&str> = planned.split("; ").skip(1).collect();
-    assert_eq!(
-        lines,
-        [
-            "api leaves edge (api)",
-            "web joins edge as shop (with cloudflared of tunnel/main)",
-            "cart on edge is without a name instead of cart",
-            "worker expects a network and joins none: see [networks] in `vsd config edit \
-             --settings`",
-        ]
-    );
 }
 
 #[test]

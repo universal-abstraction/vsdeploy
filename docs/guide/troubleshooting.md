@@ -5,7 +5,7 @@ detail: the `reason`, the `operation` with its whole ID and the command to
 read its `log`, and a `try` line with what to run next (`or`: another way).
 Its commands name the Target and the Installation, so they can be copied as
 they are. With `-o
-json`: `{"schema": 14, "error": {"code": …, "message": …}}`. Find the message
+json`: `{"schema": 15, "error": {"code": …, "message": …}}`. Find the message
 or code below.
 
 ## Setting up

@@ -11,6 +11,7 @@ pub(crate) mod checks;
 pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
+pub(crate) mod plan;
 mod table;
 pub(crate) mod unfinished;
 

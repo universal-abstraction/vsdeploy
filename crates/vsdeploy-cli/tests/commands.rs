@@ -612,7 +612,7 @@ mod tests {
         assert!(stdout.contains("config push"), "{stdout}");
         assert!(!stdout.contains("revision copy"), "{stdout}");
         let (stdout, _) = bench.ok(&["release", "list", "--json"]);
-        assert!(stdout.contains("\"schema\": 14"), "{stdout}");
+        assert!(stdout.contains("\"schema\": 15"), "{stdout}");
         assert!(stdout.contains("\"target\": \"box/main\""), "{stdout}");
         let (stdout, _) = bench.ok(&["installation", "create", "api", "-q"]);
         assert_eq!(stdout.trim().len(), 36, "an ID: {stdout}");
@@ -735,7 +735,7 @@ mod tests {
     fn recorded_check(stdout: &str) -> (Option<bool>, Option<String>) {
         use vsdeploy_domain::operation::{OperationResult, OperationState};
         let document: Document = serde_json::from_str(stdout).unwrap();
-        assert_eq!(document.schema, 14, "{stdout}");
+        assert_eq!(document.schema, 15, "{stdout}");
         let code = document.error.as_ref().map(|error| error.code.clone());
         let view = match (document.result, document.error) {
             (Some(answered), None) => answered.operation,
@@ -992,13 +992,21 @@ mod tests {
         let bench = scaffolded();
         first_revision(&bench);
         support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
-        bench.ok(&["deploy", "--yes"]);
+        let (_, shown) = bench.ok(&["deploy", "--yes"]);
+        assert!(
+            shown.contains("\nDeploy of web on box/main: first start, Revision #1\n"),
+            "the table is shown without a question too: {shown}"
+        );
+        let (_, shown) = bench.ok(&["deploy", "--yes", "-o", "json"]);
+        assert!(!shown.contains("Deploy of web"), "{shown}");
         bench.ok(&["revision", "copy", "1", "--yes"]);
         bench.ok(&["deploy", "--yes"]);
         // #2 runs; the rollback to #1 makes #3 and is declined at Promote.
         let (code, shown) = on_terminal(&bench, &["rollback", "1"], "n");
         assert_eq!(code, Some(1), "{shown}");
-        assert!(shown.contains("Continue? [y/N]"), "{shown}");
+        let table = shown.find("Rollback of web on box/main: Revision #2 → #3 (copy of #1)");
+        let question = shown.find("Continue? [y/N]");
+        assert!(table.is_some() && table < question, "{shown}");
         assert!(
             shown.contains("then `vsd revision rm 3 -t box/main -i web`"),
             "the error names the copy: {shown}"

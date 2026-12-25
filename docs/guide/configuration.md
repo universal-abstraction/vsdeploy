@@ -63,8 +63,8 @@ http = 8080                    # 127.0.0.1:8080
   takes the port of every IPv4 address, `[::]` of every address. A new port
   that something else on the host uses is refused by Promote before the running
   version stops.
-- Prepare and the question before a Promote show the published addresses, and
-  which of them are open to other hosts.
+- Prepare shows the published addresses, and which of them are open to other
+  hosts. Before the Promote, `deploy` shows the ports that change.
 - Ports below 1024 need a host setting (`net.ipv4.ip_unprivileged_port_start`)
   because Podman runs rootless; a reverse proxy on 80/443 is the usual way.
 
