@@ -688,7 +688,10 @@ any ticket of the machine); a whole ID without `-t` is first looked up
   among the tickets, which say where it was sent; a ticket the server confirms is marked so; `operation ls` lists the server's
 operations and marks which this machine sent, with the tickets the server
 has not confirmed apart. A command that would act on stale local state
-says so before it acts (a deploy with unpushed local changes).
+says so before it acts (a deploy with unpushed local changes). Code is
+different: an edited directory is the normal state of work, so a deploy of
+the newest Revision only warns when the directory's archive is not the one
+its Release was published from, and never refuses.
 
 ## D31. The local context of a working copy
 

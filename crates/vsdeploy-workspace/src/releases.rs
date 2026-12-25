@@ -8,7 +8,8 @@ use crate::{
     workdir::copy::{LocalCopy, Placement},
 };
 use vsdeploy_domain::{
-    ProjectName, ReleaseId, ReleaseSequence, operation::command::ReleasePublish, payload::Payload,
+    Digest, ProjectName, ReleaseId, ReleaseSequence, operation::command::ReleasePublish,
+    payload::Payload, release::SourceProvenance,
 };
 use vsdeploy_protocol::{
     ArtifactView, PageLimit, ReleaseDetail, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
@@ -80,6 +81,16 @@ pub async fn list(
 pub async fn show(link: &mut Link, release: ReleaseId) -> Result<ReleaseDetail> {
     let (detail, _) = link.ask(ReleaseShow { release }).await?;
     Ok(*detail)
+}
+
+/// Whether a Release was published from other code than the archive of a
+/// directory with the digest `directory` holds. `None` for a Release of a Git
+/// commit, whose archive names the commit: it cannot be compared.
+pub fn differs_from(release: &ReleaseSummary, directory: Digest) -> Option<bool> {
+    match release.source {
+        SourceProvenance::Directory => Some(release.package != directory),
+        SourceProvenance::Git { .. } => None,
+    }
 }
 
 /// Where a Release has an artifact's image from.

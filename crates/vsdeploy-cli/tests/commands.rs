@@ -252,6 +252,7 @@ mod tests {
         );
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
         a_rollback_starts_with_a_copy(&bench);
+        code_that_is_not_published_is_named(&bench);
         // The context's Installation is a new one: no copy follows.
         bench.ok(&["installation", "create", "api"]);
         let (_, stderr) = bench.ok(&["release", "publish"]);
@@ -259,6 +260,26 @@ mod tests {
             stderr.contains("`vsd config push -t box/main -i web --release 3`"),
             "{stderr}"
         );
+    }
+
+    /// D30: a deploy says when the directory has other code than the
+    /// Release it deploys, and goes on; what a publish leaves out does not
+    /// count.
+    fn code_that_is_not_published_is_named(bench: &Bench) {
+        let warning = "is not the code of Release 1 (1.0.0), which this deploys";
+        let deploy = ["deploy", "--yes", "--allow-unpushed"];
+        std::fs::write(bench.app().join(".vsd/note"), "private").unwrap();
+        let stderr = bench.refused(&deploy);
+        assert!(!stderr.contains(warning), "{stderr}");
+        let manifest = bench.app().join("deploy/project.toml");
+        let before = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("{before}\n# changed\n")).unwrap();
+        let stderr = bench.refused(&deploy);
+        assert!(stderr.contains(warning), "{stderr}");
+        assert!(stderr.contains("deploy stopped: prepare"), "{stderr}");
+        let stderr = bench.refused(&[&deploy[..2], &["--revision", "1"]].concat());
+        assert!(!stderr.contains(warning), "{stderr}");
+        std::fs::write(&manifest, before).unwrap();
     }
 
     /// D36: a rollback copies the Revision it goes back to as the newest and

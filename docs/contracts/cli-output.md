@@ -79,7 +79,10 @@ everywhere, `--version` on `vsd` itself.
   gives the push for them (`No configuration copy follows the new Release:
   … vsd config push -t box/main -i web --release 6`). A rollback and a
   `revision copy` say that the local copy keeps its own files, and a push
-  over a Revision this machine copied says that too. None of them changes the
+  over a Revision this machine copied says that too. A `deploy` of the
+  newest Revision warns when the directory has other code than the Release
+  it deploys (`vsd: the code in … is not the code of Release 5 (1.0.1),
+  which this deploys; …`). None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit

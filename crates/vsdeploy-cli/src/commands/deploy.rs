@@ -14,14 +14,16 @@ use crate::{
     output::{self, Format},
     progress::Ui,
     render,
-    run::{Action, Stage, revision_label, with_revision},
+    run::{Action, Stage, release_label, revision_label, with_revision},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
 };
 use std::collections::BTreeSet;
+use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{
     IdPrefix, LogicalName, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
 };
+use vsdeploy_project as project;
 use vsdeploy_protocol::{
     LogLines, OperationView, PlanView,
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
@@ -30,6 +32,7 @@ use vsdeploy_workspace::{
     WorkspaceError,
     deploy::{self, CopyOf, Deployable, PromoteOptions},
     references::{self, BoundInstallation, BoundPlan},
+    releases,
     target::InstallationOn,
 };
 
@@ -284,6 +287,29 @@ async fn consent(
     asking.ask_after(Some(&shown), &declined).await
 }
 
+/// A deploy of the newest Revision runs the code of its Release. When the
+/// code in the directory is another one, say so and go on: it may be work
+/// in progress, or a publish that was forgotten.
+async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> Result<()> {
+    let release = releases::show(&mut stage.link, label.release)
+        .await?
+        .summary;
+    let root = stage.site.copy.root().to_path_buf();
+    match project::directory_digest(root, manifest_definitions()).await {
+        Ok(Some(directory)) if releases::differs_from(&release, directory) == Some(true) => {
+            eprintln!(
+                "vsd: the code in {} is not the code of {}, which this deploys; `vsd release \
+                 publish` publishes it",
+                stage.site.copy.root().display(),
+                release_label(&label.release_label)
+            );
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("vsd: cannot tell whether the code here is published: {error}"),
+    }
+    Ok(())
+}
+
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
@@ -301,6 +327,9 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         yes: args.agreed.yes,
     };
     eprintln!("{}", stage.acting(&action));
+    if args.revision.is_none() {
+        unpublished_code_hint(&mut stage, &revision.label).await?;
+    }
     // The question comes after Prepare and Check: without a terminal the
     // chain must not start.
     let asking = stage.asking(&action);
