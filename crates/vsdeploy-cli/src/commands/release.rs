@@ -177,7 +177,7 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
         revision: publishing.git_ref,
     };
     let work = project::bundle(
-        site.copy.root().to_path_buf(),
+        site.copy()?.root().to_path_buf(),
         options,
         manifest_definitions(),
     );
@@ -201,7 +201,7 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
         .place
         .lineage()
         .and_then(|entry| entry.installation.as_ref());
-    let following = stage.site.copy.following(stage.link.target(), at);
+    let following = stage.site.copy()?.following(stage.link.target(), at);
     let publish = Publish {
         no_cache: publishing.no_cache,
         follows: following.copy(),

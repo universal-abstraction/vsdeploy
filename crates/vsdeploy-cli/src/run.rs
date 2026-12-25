@@ -14,7 +14,7 @@ use crate::{
 };
 use std::path::Path;
 use vsdeploy_domain::{ReleaseId, RevisionId};
-use vsdeploy_project as project;
+use vsdeploy_project::{self as project, DiscoveryError, ProjectError};
 use vsdeploy_protocol::{
     InstallationSelector, OperationView,
     selector::{Found, Lookup, ReleaseLabel, ReleaseLookup, RevisionLabel, RevisionLookup},
@@ -51,10 +51,25 @@ pub(crate) fn working_copy() -> Result<WorkingCopy> {
 pub(crate) struct Site {
     pub(crate) home: Home,
     pub(crate) user: UserConfig,
-    pub(crate) copy: WorkingCopy,
-    pub(crate) journal: Journal,
+    /// The Project the command runs in, if it runs in one.
+    pub(crate) work: Option<Work>,
     entries: Option<Entries>,
     variables: Variables,
+}
+
+/// The working copy of a Project and its context journal.
+pub(crate) struct Work {
+    pub(crate) copy: WorkingCopy,
+    pub(crate) journal: Journal,
+}
+
+/// Whether the command runs outside a Project: no candidate is found from
+/// the current directory up.
+pub(crate) fn outside(error: &CliError) -> bool {
+    matches!(
+        error,
+        CliError::Project(ProjectError::Discovery(DiscoveryError::NotFound(_)))
+    )
 }
 
 impl Site {
@@ -62,22 +77,50 @@ impl Site {
     /// be read is not used, and the command says so: every command works
     /// without it when its values are given (D31).
     pub(crate) fn find() -> Result<Self> {
-        let copy = working_copy()?;
+        Self::with(Some(working_copy()?))
+    }
+
+    /// [`Site::find`] for a command that needs no Project: outside of one
+    /// there is no context.
+    pub(crate) fn anywhere() -> Result<Self> {
+        match working_copy() {
+            Ok(copy) => Self::with(Some(copy)),
+            Err(error) if outside(&error) => Self::with(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn with(copy: Option<WorkingCopy>) -> Result<Self> {
         let home = Home::from_environment()?;
         let user = UserConfig::load(&home.user_config())?;
-        let journal = copy.journal()?;
-        let entries = journal.read().unwrap_or_else(|error| {
-            eprintln!("vsd: the context is not used: {error}");
-            None
+        let work = match copy {
+            Some(copy) => {
+                let journal = copy.journal()?;
+                Some(Work { copy, journal })
+            }
+            None => None,
+        };
+        let entries = work.as_ref().and_then(|work| {
+            work.journal.read().unwrap_or_else(|error| {
+                eprintln!("vsd: the context is not used: {error}");
+                None
+            })
         });
         Ok(Self {
             home,
             user,
-            copy,
-            journal,
+            work,
             entries,
             variables: Variables::read(),
         })
+    }
+
+    /// The working copy of a command that runs only in a Project.
+    pub(crate) fn copy(&self) -> Result<&WorkingCopy> {
+        match &self.work {
+            Some(work) => Ok(&work.copy),
+            None => Err(CliError::Usage("the command runs in a Project".into())),
+        }
     }
 
     /// The journal as it was when the command started.
@@ -167,15 +210,27 @@ impl<'a> Stage<'a> {
         Self::at(ui, site, place).await
     }
 
+    /// [`Stage::open`] for a command about an object of the Store, which
+    /// runs in any directory.
+    pub(crate) async fn on_store(ui: &'a Ui, scope: Scope<'_>) -> Result<Stage<'a>> {
+        let site = Site::anywhere()?;
+        let place = site.place(&scope)?;
+        Self::at(ui, site, place).await
+    }
+
     /// Reach the server of a place that is already known.
     pub(crate) async fn at(ui: &'a Ui, site: Site, place: Place) -> Result<Stage<'a>> {
         let endpoint = Endpoint::of(&site.home.remotes(), place.target.value.clone())?;
         let place = place.on_store(endpoint.store(), site.entries())?;
-        let link = Link::open(endpoint, site.copy.project(), site.home.tickets())
+        let project = site.work.as_ref().map(|work| work.copy.project());
+        let link = Link::open(endpoint, project, site.home.tickets())
             .await?
             .observed(ui.progress.clone())
-            .interruptible(ui.interrupt.clone())
-            .recorded_in(site.journal.clone());
+            .interruptible(ui.interrupt.clone());
+        let link = match &site.work {
+            Some(work) => link.recorded_in(work.journal.clone()),
+            None => link,
+        };
         Ok(Self {
             ui,
             site,
@@ -297,7 +352,7 @@ impl<'a> Stage<'a> {
         let target = self.link.target();
         Ok(self
             .site
-            .copy
+            .copy()?
             .copy(target, installation.id, &installation.name)?)
     }
 
@@ -372,7 +427,9 @@ impl<'a> Stage<'a> {
             context,
             operation: None,
         };
-        if let Err(error) = self.site.journal.apply(&[change], false) {
+        if let Some(work) = &self.site.work
+            && let Err(error) = work.journal.apply(&[change], false)
+        {
             eprintln!("vsd: cannot record the context: {error}");
         }
     }

@@ -529,7 +529,7 @@ mod tests {
         assert!(stdout.contains("config push"), "{stdout}");
         assert!(!stdout.contains("revision copy"), "{stdout}");
         let (stdout, _) = bench.ok(&["release", "list", "--json"]);
-        assert!(stdout.contains("\"schema\": 13"), "{stdout}");
+        assert!(stdout.contains("\"schema\": 14"), "{stdout}");
         assert!(stdout.contains("\"target\": \"box/main\""), "{stdout}");
         let (stdout, _) = bench.ok(&["installation", "create", "api", "-q"]);
         assert_eq!(stdout.trim().len(), 36, "an ID: {stdout}");
@@ -560,6 +560,60 @@ mod tests {
         assert!(stdout.contains("installation  api\n"), "{stdout}");
         let stderr = bench.refused(&["context", "use", "-i", "nobody"]);
         assert!(stderr.starts_with("Error [not_found]:"), "{stderr}");
+    }
+
+    /// A network belongs to the Store, so its commands run in any directory;
+    /// inside a Project they take the Target of its context.
+    #[test]
+    fn networks_are_managed_outside_of_any_project() {
+        let bench = scaffolded();
+        // The first command of a Target takes `-t`.
+        let outside = |args: &[&str]| {
+            let output = bench.run(args, &[]);
+            let (stdout, stderr) = texts(&output);
+            (output.status.code(), stdout, stderr)
+        };
+        let done = |args: &[&str]| {
+            let (code, stdout, stderr) = outside(args);
+            assert_eq!(code, Some(0), "{args:?}: {stderr}");
+            stdout
+        };
+        let (code, _, stderr) = outside(&["network", "list"]);
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.starts_with("Error [target_not_selected]"),
+            "{stderr}"
+        );
+        let stdout = done(&["network", "create", "edge", "-t", "box/main"]);
+        assert_eq!(stdout, "Network edge created on box/main\n");
+        let (code, _, stderr) = outside(&["network", "create", "edge", "-t", "box/main"]);
+        assert_eq!(code, Some(1));
+        assert!(stderr.contains("edge"), "{stderr}");
+        // What happened to it is asked for the same way.
+        let operation = stderr
+            .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+            .find(|word| word.len() == 36)
+            .expect(&stderr);
+        let (code, stdout, stderr) = outside(&["operation", "show", operation]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("network create"), "{stdout}");
+
+        let (stdout, _) = bench.ok(&["network", "list"]);
+        assert!(stdout.starts_with("NAME  "), "{stdout}");
+        assert!(stdout.contains("\nedge  "), "{stdout}");
+        let (stdout, _) = bench.ok(&["network", "show", "edge"]);
+        assert!(
+            stdout.starts_with("Network edge  on box/main\n"),
+            "{stdout}"
+        );
+        let (stdout, _) = bench.ok(&["network", "remove", "edge", "--yes", "-t", "box/main"]);
+        assert_eq!(stdout, "Network edge removed on box/main\n");
+        // The working copy's context is about its Installations.
+        let (stdout, _) = bench.ok(&["context", "list"]);
+        assert_eq!(stdout.lines().count(), 2, "{stdout}");
+        let stderr = bench.refused(&["network", "show", "edge"]);
+        assert!(stderr.starts_with("Error [not_found]:"), "{stderr}");
+        assert!(stderr.contains("vsd network create"), "{stderr}");
     }
 
     /// A command in the Project: its exit code, standard output and error.
@@ -598,7 +652,7 @@ mod tests {
     fn recorded_check(stdout: &str) -> (Option<bool>, Option<String>) {
         use vsdeploy_domain::operation::{OperationResult, OperationState};
         let document: Document = serde_json::from_str(stdout).unwrap();
-        assert_eq!(document.schema, 13, "{stdout}");
+        assert_eq!(document.schema, 14, "{stdout}");
         let code = document.error.as_ref().map(|error| error.code.clone());
         let view = match (document.result, document.error) {
             (Some(answered), None) => answered.operation,

@@ -1,11 +1,11 @@
-//! Human output and the versioned JSON presentation contract (schema 13).
+//! Human output and the versioned JSON presentation contract (schema 14).
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style};
 use serde::Serialize;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
 use vsdeploy_workspace::WorkspaceError;
 
-const SCHEMA: u32 = 13;
+const SCHEMA: u32 = 14;
 
 /// What a command prints on standard output (`-o`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]

@@ -16,6 +16,7 @@ pub mod home;
 pub mod installations;
 pub mod interrupt;
 pub mod link;
+pub mod networks;
 pub mod operations;
 mod private_files;
 pub mod pruning;

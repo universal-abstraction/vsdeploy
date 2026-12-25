@@ -51,7 +51,7 @@ impl Publish {
         );
         let submission = Submission {
             operation,
-            expected_project: PROJECT,
+            expected_project: Some(PROJECT),
             request: ReleasePublish {
                 project_name: name.parse().unwrap(),
                 package,

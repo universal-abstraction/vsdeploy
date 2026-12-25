@@ -3,14 +3,16 @@ use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
     store::{StoreError, checks, installations, plans},
 };
+use std::collections::BTreeMap;
 use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
-    InstallationId, PlanId, RuleError,
+    InstallationId, NetworkId, NetworkName, PlanId, ProjectId, RuleError,
+    attachment::{Attachment, attachments, check_names},
     check::{Check, CheckName, CheckRun},
     id::CheckId,
     installation::{Installation, Preparation},
     operation::{
-        CheckOutcome, CheckPhase, PreparePhase, Prepared, Scope,
+        CheckOutcome, CheckPhase, PreparePhase, Prepared,
         command::{Check as CheckCommand, Prepare},
     },
     plan::{NewPlan, Plan, PublishedPort, ServicePlan, published_ports},
@@ -19,11 +21,11 @@ use vsdeploy_domain::{
 };
 
 use super::{Context, active_plan, context, deploy, gone, missing, plan_of, volumes};
-use crate::operations::configs::Files;
+use crate::operations::{configs::Files, network};
 
 pub(in crate::operations) fn prepare(
     command: &Prepare,
-    scope: Scope,
+    project: ProjectId,
     mut steps: Steps<'_, '_, Prepare>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
@@ -44,9 +46,8 @@ pub(in crate::operations) fn prepare(
     } = context?;
     installation.ensure_active()?;
     let published = published_ports(&revision, &release);
-    if let Some(taken) = steps.read(|db| port_taken(db, id, &published))? {
-        return Err(taken.into());
-    }
+    let networks = steps.read(|db| shared(db, &revision, &release, &published))??;
+    let attachments = attachments(&revision, &networks)?;
     steps.enter(PreparePhase::Rendering)?;
     let files = Files::load(steps.root(), steps.key(), &revision)?;
     let plan = render(
@@ -59,6 +60,8 @@ pub(in crate::operations) fn prepare(
             files: &files,
             installation: &installation,
             published: &published,
+            networks: &networks,
+            attachments: &attachments,
             active: active.as_ref(),
         },
         ports,
@@ -71,14 +74,15 @@ pub(in crate::operations) fn prepare(
     };
     steps.record(|tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
-        // Another Installation may have been prepared since the first look.
-        if let Some(taken) = port_taken(tx, id, &published)? {
-            return Err(taken.into());
+        // Another Installation may have been prepared since the first look,
+        // or a network removed; an equal name made again is another network.
+        if shared(tx, &revision, &release, &published)?? != networks {
+            return Err(StepError::Refused(NETWORK_REPLACED.to_owned()));
         }
         for (name, native) in created {
             current.record_resource_created(&name, native, by)?;
         }
-        plans::insert(tx, scope.project_id(), &plan)?;
+        plans::insert(tx, project, &plan)?;
         let preparation = Preparation {
             plan: &plan,
             revision: &revision,
@@ -87,6 +91,23 @@ pub(in crate::operations) fn prepare(
         installations::update(tx, &current)?;
         Ok(prepared)
     })
+}
+
+const NETWORK_REPLACED: &str = "a network of the settings was replaced meanwhile; prepare again";
+
+/// What the Plan shares with the other Installations of the Store, next to
+/// their active and prepared Plans: its ports are free, the networks it
+/// joins exist, and every name on them stays clear.
+fn shared(
+    db: &rusqlite::Connection,
+    revision: &Revision,
+    release: &Release,
+    published: &[PublishedPort],
+) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
+    match port_taken(db, revision.installation_id(), published)? {
+        Some(taken) => Ok(Err(taken)),
+        None => joined(db, revision, release),
+    }
 }
 
 /// Why these ports cannot be published: the active or prepared Plan of another
@@ -106,6 +127,24 @@ fn port_taken(
     }))
 }
 
+/// The networks the Revision joins, if they exist and every name on them
+/// stays clear next to the active and prepared Plans of the Store.
+fn joined(
+    db: &rusqlite::Connection,
+    revision: &Revision,
+    release: &Release,
+) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
+    let settings = revision.settings();
+    let networks = match network::named(db, settings)? {
+        Ok(networks) if !networks.is_empty() => networks,
+        none_or_refused => return Ok(none_or_refused),
+    };
+    let services = release.definition().sections().services();
+    let candidate = settings.membership(services.keys().cloned().collect());
+    let others = plans::neighbours(db, revision.installation_id())?;
+    Ok(check_names(&candidate, &others).map(|()| networks))
+}
+
 struct Rendering<'a> {
     command: &'a Prepare,
     installation: &'a Installation,
@@ -113,6 +152,8 @@ struct Rendering<'a> {
     release: &'a Release,
     files: &'a Files,
     published: &'a [PublishedPort],
+    networks: &'a BTreeMap<NetworkName, NetworkId>,
+    attachments: &'a [Attachment],
     /// The Plan active now: the new one records what its Promote does to
     /// each service after it, and is refused without the consent that needs
     /// (D23, D37).
@@ -137,6 +178,7 @@ fn render(
         configs: &configs,
         volumes: rendering.revision.bindings(),
         published: rendering.published,
+        networks: rendering.attachments,
         scratch: &scratch,
     };
     let rendered = deploy.plans.render(&input, ports.work)?;
@@ -153,6 +195,7 @@ fn render(
         id: PlanId::generate(),
         strategy: rendering.command.strategy.clone(),
         services,
+        networks: rendering.networks.clone(),
         backend: rendered.backend,
         created_at: steps.now(),
         created_by: steps.operation(),

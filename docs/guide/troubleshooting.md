@@ -5,7 +5,7 @@ detail: the `reason`, the `operation` with its whole ID and the command to
 read its `log`, and a `try` line with what to run next (`or`: another way).
 Its commands name the Target and the Installation, so they can be copied as
 they are. With `-o
-json`: `{"schema": 13, "error": {"code": …, "message": …}}`. Find the message
+json`: `{"schema": 14, "error": {"code": …, "message": …}}`. Find the message
 or code below.
 
 ## Setting up
@@ -39,6 +39,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
 | `Podman … found; Podman 5.2 or later is needed` | upgrade Podman on the server |
 | `network-online.target is inactive, …` | the services wait up to 90 s for it at every start; run the two commands the message names |
+| `the network of these Installations is from before 0.9.0 …` | an application deployed by vsd 0.8.0 can still be reached from other Installations by address; `vsd restart` it once |
 | `podman version failed: …` | Podman is there and could not answer; the rest of the line is its own message |
 
 ## Writing the manifest
@@ -81,6 +82,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |
 | `config X is not declared by the Release` | the copy has a file the Release does not declare: remove it, or move the copy to the right Release |
 | `services.S.ports.P is not declared by the Release` | the settings name a port the manifest does not have |
+| `network X does not exist; create it with …` | a typo in the `[networks]` settings, or the network was not made in this Store yet: `vsd network ls` |
+| `the settings attach service S to a network, but the Release has no such service` | the table is named after the service of the manifest: `[networks.web]` |
 | `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
 | `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
@@ -95,6 +98,10 @@ about each problem ([install](install.md#5-create-a-store)).
 | `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port in the settings |
 | `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
+| `the name shop is taken: it means service … on network edge; …` | another service has this name on the network: choose another in the settings |
+| `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
+| `X expects a network and joins none …` (a warning) | the manifest has `expects_network = true` and the settings attach the service to no network ([shared networks](configuration.md#shared-networks)) |
+| `network X is used by …` | `vsd network rm` counts stopped services too: take them out of the `[networks]` settings, push and deploy, or remove their Installations |
 | `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
 | `Plan … was prepared with other --restart services` | prepare and promote with the same `--restart` names, or use `vsd deploy` |

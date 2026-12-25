@@ -12,7 +12,14 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
     ("Set up", &["server", "store", "project", "context"]),
     (
         "Ship",
-        &["release", "installation", "config", "deploy", "rollback"],
+        &[
+            "release",
+            "installation",
+            "network",
+            "config",
+            "deploy",
+            "rollback",
+        ],
     ),
     ("Run", &["start", "stop", "restart", "logs"]),
     ("History", &["revision", "operation"]),

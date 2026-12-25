@@ -294,13 +294,13 @@ async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> 
     let release = releases::show(&mut stage.link, label.release)
         .await?
         .summary;
-    let root = stage.site.copy.root().to_path_buf();
+    let root = stage.site.copy()?.root().to_path_buf();
     match project::directory_digest(root, manifest_definitions()).await {
         Ok(Some(directory)) if releases::differs_from(&release, directory) == Some(true) => {
             eprintln!(
                 "vsd: the code in {} is not the code of {}, which this deploys; `vsd release \
                  publish` publishes it, `vsd config push --release N` takes a Release that has it",
-                stage.site.copy.root().display(),
+                stage.site.copy()?.root().display(),
                 release_label(&label.release_label)
             );
         }

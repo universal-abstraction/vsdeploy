@@ -1,17 +1,18 @@
 //! Operations in `text` and `wide`: one line per finished operation, naming
 //! what it made or changed (docs/contracts/cli-output.md, "Operations").
 use super::Style;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    LogicalName, ReleaseSequence, RevisionId, RevisionNumber, Version,
+    LogicalName, NetworkName, ReleaseSequence, RevisionId, RevisionNumber, Version,
+    attachment::NetworkChangeKind,
     check::CheckRun,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
     plan::PublishedPort,
 };
 use vsdeploy_protocol::{
-    CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
-    RevisionEntry,
+    CheckView, InstallationSummary, NetworkMember, OperationDetail, OperationView, PlanView,
+    ReleaseDetail, RevisionEntry,
 };
 use vsdeploy_workspace::{
     operations::outcome_text,
@@ -235,6 +236,9 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             style.on_target(),
             style.id(installation.id)
         ),
+        OperationDetail::NetworkCreated(network) => {
+            format!("Network {} created{}", network.name, style.on_target())
+        }
         OperationDetail::RevisionCreated(entry) => revision_created(view, entry, style),
         OperationDetail::Prepared(plan) => prepared(view, plan, style),
         OperationDetail::Checked(check) => {
@@ -377,10 +381,13 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
         let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
         names.join(", ")
     };
-    format!(
-        "{name} pushed to {} · {release} · {configs}",
-        installation(view)
-    )
+    let mut parts = vec![
+        format!("{name} pushed to {}", installation(view)),
+        release,
+        configs,
+    ];
+    parts.extend(unattached(&entry.unattached));
+    parts.join(" · ")
 }
 
 /// What a deploy of this Plan does to each service, with why, and which ports
@@ -392,8 +399,85 @@ pub(crate) fn planned(plan: &PlanView) -> String {
     ]
     .into_iter()
     .flatten()
+    .chain(network_lines(plan))
     .collect::<Vec<_>>()
     .join("; ")
+}
+
+/// What a Plan changes about the networks of the Store, and the services
+/// that expect one and join none.
+pub(crate) fn network_lines(plan: &PlanView) -> Vec<String> {
+    let changes = plan.network_changes.iter().map(|change| {
+        let (service, network) = (&change.service, &change.network);
+        match &change.kind {
+            NetworkChangeKind::Joins { aliases } => {
+                format!(
+                    "{service} joins {}{}",
+                    member(network, aliases),
+                    next_to(plan.neighbours.get(network).map_or(&[], Vec::as_slice))
+                )
+            }
+            NetworkChangeKind::Leaves { aliases } if aliases.is_empty() => {
+                format!("{service} leaves {network}")
+            }
+            NetworkChangeKind::Leaves { aliases } => {
+                format!("{service} leaves {network} ({})", listed(aliases))
+            }
+            NetworkChangeKind::Renamed { from, to } => format!(
+                "{service} on {network} is {} instead of {}",
+                named(to),
+                named(from)
+            ),
+        }
+    });
+    changes.chain(unattached(&plan.unattached)).collect()
+}
+
+/// "edge as shop, cart", or "edge" for a member without a name.
+pub(super) fn member(network: &NetworkName, aliases: &BTreeSet<LogicalName>) -> String {
+    if aliases.is_empty() {
+        network.to_string()
+    } else {
+        format!("{network} as {}", listed(aliases))
+    }
+}
+
+fn named(aliases: &BTreeSet<LogicalName>) -> String {
+    if aliases.is_empty() {
+        "without a name".to_owned()
+    } else {
+        listed(aliases)
+    }
+}
+
+fn listed(names: impl IntoIterator<Item = impl ToString>) -> String {
+    let names: Vec<String> = names.into_iter().map(|name| name.to_string()).collect();
+    names.join(", ")
+}
+
+/// Who a service that joins a network meets there: all reach every port of
+/// each other.
+fn next_to(members: &[NetworkMember]) -> String {
+    if members.is_empty() {
+        return String::new();
+    }
+    let who = members.iter().map(|member| {
+        format!(
+            "{} of {}/{}",
+            member.service, member.project, member.installation_name
+        )
+    });
+    format!(" (with {})", listed(who))
+}
+
+/// The reminder of `expects_network`; it refuses nothing.
+fn unattached(services: &[LogicalName]) -> Option<String> {
+    (!services.is_empty()).then(|| {
+        format!(
+            "{} expects a network and joins none: see [networks] in `vsd config edit --settings`",
+            listed(services)
+        )
+    })
 }
 
 /// "publishes 127.0.0.1:8080, 0.0.0.0:9090 (open to other hosts)"; `None`
@@ -425,6 +509,7 @@ fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String 
         effects(&plan.effects, false, style.wide),
     ];
     parts.extend(publishes(&plan.published));
+    parts.extend(network_lines(plan));
     if !plan.created.is_empty() {
         let names: Vec<String> = plan.created.iter().map(ToString::to_string).collect();
         parts.push(format!("created volumes {}", names.join(", ")));
@@ -452,7 +537,11 @@ fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) ->
             count(removed.revisions, "Revision"),
             count(removed.resources, "volume")
         ),
+        OperationResult::NetworkRemoved(removed) => {
+            format!("Network {} removed{}", removed.name, style.on_target())
+        }
         OperationResult::Release(_)
+        | OperationResult::Network(_)
         | OperationResult::Installation(_)
         | OperationResult::Revision(_)
         | OperationResult::Prepared(_)

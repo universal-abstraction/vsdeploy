@@ -41,6 +41,7 @@ data      volume   created (vsd-…-data)
 | latest | the newest Revision (what `deploy` would prepare) |
 | attention | set after a Promote that did not finish: why, in which phase and which operation |
 | autostart | whether it comes back after a reboot |
+| network | only for an Installation last started by vsd 0.8.0: other Installations can reach its services by address until `vsd restart` |
 | services | observed now; a line under them for each service whose health check fails (with what the check printed) or whose last run ended badly (an exit code, out of memory, killed, timed out); `-o wide` adds whether each runs the active definition, its `on_change`, its memory, its tasks and its last exit |
 
 `installation list` observes every Installation the same way: STATE is what

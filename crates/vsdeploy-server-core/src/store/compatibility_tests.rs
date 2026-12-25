@@ -32,11 +32,22 @@ fn count(db: &Connection, table: &str) -> i64 {
     column(db, &format!("SELECT count(*) FROM {table}"))[0]
 }
 
-/// `value` read as a `T` and written again is `value`.
+/// `value` read as a `T` and written again is `value`, besides the networks
+/// of the settings, which 0.8.0 did not have and which are empty.
 fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::Value) {
     let read: T = serde_json::from_value(value.clone())
         .unwrap_or_else(|error| panic!("{column} of 0.8.0 is not readable: {error}: {value}"));
-    let written = serde_json::to_value(&read).unwrap();
+    let mut written = serde_json::to_value(&read).unwrap();
+    for settings in ["", "/RevisionCreate/settings"] {
+        let object = written
+            .pointer_mut(settings)
+            .and_then(|v| v.as_object_mut());
+        if let Some(object) = object
+            && object.contains_key("ports")
+        {
+            assert_eq!(object.remove("networks"), Some(serde_json::json!({})));
+        }
+    }
     assert_eq!(&written, value, "{column} of 0.8.0 changed its meaning");
 }
 
@@ -82,7 +93,7 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
     let version = |db: &Connection| schema::version(db).unwrap();
     assert_eq!(version(&Connection::open(database).unwrap()), 11);
     let store = Store::open(&stores, &name()).unwrap();
-    assert_eq!(version(&store.db), 12);
+    assert_eq!(version(&store.db), 13);
     let results: Vec<CheckResult> = column::<String>(&store.db, "SELECT result FROM checks")
         .iter()
         .map(|result| serde_json::from_str(result).unwrap())
@@ -98,6 +109,31 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
     assert_eq!(count(&store.db, "check_runs"), 0);
 }
 
+/// Operations of the Store need a nullable `project_id`; the rows keep their
+/// order, which pages and the change stream continue by, and the tables are
+/// those of a new Store.
+#[test]
+fn a_migrated_store_keeps_the_order_of_its_rows_and_equals_a_new_one() {
+    let (_home, stores) = store_of_080();
+    let ordered = |db: &Connection| {
+        ["operations", "changes"].map(|table| {
+            let query = format!("SELECT rowid || ' ' || project_id FROM {table} ORDER BY rowid");
+            column::<String>(db, &query)
+        })
+    };
+    let tables = |db: &Connection| {
+        column::<String>(
+            db,
+            "SELECT name || ': ' || sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+        )
+    };
+    let before = ordered(&Connection::open(stores.root(&name()).database()).unwrap());
+    assert!(before.iter().all(|rows| !rows.is_empty()));
+    let store = Store::open(&stores, &name()).unwrap();
+    assert_eq!(ordered(&store.db), before);
+    assert_eq!(tables(&store.db), tables(&Fixture::new().store.db));
+}
+
 /// Looking at a Store, and copying it before an upgrade, leaves it to the
 /// server that wrote it (D42).
 #[test]
@@ -111,7 +147,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 12"),
+        detail.ends_with("schema 11; the next session updates it to 13"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);
@@ -123,7 +159,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let info = Store::restore(&stores, &copy, &backup).unwrap();
     assert_eq!(info, found.info());
     let copy = FoundStore::open(&stores, &copy).unwrap();
-    assert_eq!(copy.schema().unwrap(), 12);
+    assert_eq!(copy.schema().unwrap(), 13);
 }
 
 #[test]

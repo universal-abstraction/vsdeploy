@@ -5,6 +5,7 @@ use crate::{
     testing::{FakeArtifacts, FakeDeploy, run_command_with, source_archive_with},
 };
 use std::collections::BTreeSet;
+use vsdeploy_backend::BackendError;
 use vsdeploy_domain::operation::{
     Prepared, Promoted, RemovedInstallation, RemovedRelease, RemovedRevision,
 };
@@ -19,7 +20,7 @@ use vsdeploy_domain::{
     },
     payload::Payload,
     plan::Strategy,
-    settings::{HostBinding, InstallationSettings},
+    settings::{HostBinding, InstallationSettings, Networks},
 };
 use vsdeploy_domain::{
     PlanId,
@@ -29,6 +30,8 @@ use vsdeploy_domain::{
         command::{Check as CheckCommand, Prepare, Promote, Restart, Start, Stop},
     },
 };
+
+mod networks;
 
 fn none() -> BTreeSet<LogicalName> {
     BTreeSet::new()
@@ -138,9 +141,12 @@ impl Deploying {
         state
     }
     fn publish(&mut self) -> ReleaseId {
+        self.publish_of(MANIFEST)
+    }
+    fn publish_of(&mut self, manifest: &str) -> ReleaseId {
         let archive = source_archive_with(
             PROJECT,
-            MANIFEST,
+            manifest,
             &[("deploy/settings.json.example", b"{}")],
         );
         let request = ReleasePublish {
@@ -164,22 +170,26 @@ impl Deploying {
         release: ReleaseId,
         port: Option<&str>,
     ) -> RevisionId {
+        let name = |text: &str| LogicalName::new(text).unwrap();
+        let ports = port.map(|binding| {
+            let http = [(name("http"), binding.parse::<HostBinding>().unwrap())];
+            (name("app"), http.into())
+        });
+        let settings = InstallationSettings::new(ports.into_iter().collect(), Networks::new());
+        output(&self.push_settings(installation, release, settings))
+    }
+    fn push_settings(
+        &mut self,
+        installation: InstallationId,
+        release: ReleaseId,
+        settings: InstallationSettings,
+    ) -> OperationState {
         let files = [(
             "settings.json".parse().unwrap(),
             b"{\"token\": \"secret\"}".to_vec(),
         )]
         .into();
         let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
-        let name = |text: &str| LogicalName::new(text).unwrap();
-        let settings = port.map_or_else(InstallationSettings::default, |binding| {
-            InstallationSettings::new(
-                [(
-                    name("app"),
-                    [(name("http"), binding.parse::<HostBinding>().unwrap())].into(),
-                )]
-                .into(),
-            )
-        });
         let request = RevisionCreate {
             installation,
             release,
@@ -188,7 +198,7 @@ impl Deploying {
             base: self.get(installation).newest_number(),
             allow_stale: true,
         };
-        output(&self.run(request, Some(&bytes)))
+        self.run(request, Some(&bytes))
     }
     fn prepare(
         &mut self,
@@ -294,6 +304,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
         [
             "verify 1".to_owned(),
             "listen 127.0.0.1:8080".to_owned(),
+            format!("networks of {plan}"),
             "autostart false".to_owned(),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -426,7 +437,7 @@ impl Deploying {
             };
             let cancel = vsdeploy_protocol::Submission {
                 operation: vsdeploy_domain::OperationId::generate(),
-                expected_project: PROJECT,
+                expected_project: Some(PROJECT),
                 request: vsdeploy_domain::operation::command::Cancel {
                     operation: running.id(),
                 }
@@ -494,6 +505,25 @@ fn a_promote_whose_stop_fails_leaves_the_earlier_version_to_start() {
     assert!(deploying.get(id).attention().is_none());
 }
 
+/// A network of vsd's name that vsd did not make is found while the running
+/// version still runs.
+#[test]
+fn a_foreign_network_is_found_before_anything_stops() {
+    let mut deploying = Deploying::new();
+    let (id, running, next) = deploying.next_version();
+    let foreign = || Err(BackendError::refused("network edge exists without labels"));
+    deploying.backend.during("networks of", foreign);
+    let promote = deploying.promote(id, next, none());
+    deploying.backend.during("networks of", foreign);
+    let restart = deploying.run(Restart { installation: id }, None);
+    for state in [promote, restart] {
+        assert!(refusal(&state).contains("without labels"), "{state:?}");
+    }
+    let stopped = |call: &String| call.starts_with("stop") || call.starts_with("autostart");
+    assert!(!deploying.calls().iter().any(stopped));
+    assert_eq!(deploying.get(id).active().unwrap().plan(), running);
+}
+
 /// What a start needs is read before the running version stops.
 #[test]
 fn unreadable_configuration_is_found_before_anything_stops() {
@@ -513,7 +543,7 @@ fn unreadable_configuration_is_found_before_anything_stops() {
             deploying
                 .calls()
                 .iter()
-                .find(|call| !call.starts_with("verify")),
+                .find(|call| !call.starts_with("verify") && !call.starts_with("networks")),
             None
         );
     }
@@ -665,6 +695,7 @@ fn start_and_stop_follow_the_active_plan_and_the_run_intent() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            format!("networks of {plan}"),
             format!("start {plan}"),
             format!("ready {plan}"),
             "autostart true".to_owned()
@@ -688,6 +719,7 @@ fn restart_stops_then_starts_the_active_plan_and_waits_for_readiness() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            format!("networks of {plan}"),
             format!("stop {plan} [app db]"),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -824,7 +856,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
         installation: InstallationSelector::Id(id),
         observe: true,
     };
-    let store = |d: &Deploying| answer(&d.fixture.store, PROJECT, &show.clone().into(), None);
+    let store = |d: &Deploying| answer(&d.fixture.store, Some(PROJECT), &show.clone().into(), None);
     let QueryResult::Installation(detail) = store(&deploying).unwrap().result else {
         panic!("expected a detail");
     };
@@ -839,7 +871,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     };
     let shown = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &show.clone().into(),
         Some(&mut probe),
     );
@@ -848,6 +880,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     };
     let Some(RuntimeView::Observed {
         autostart,
+        isolated: Some(true),
         services,
     }) = &detail.runtime
     else {
@@ -874,7 +907,7 @@ fn logs_need_the_backend(
     };
     let answered = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &logs.clone().into(),
         Some(probe),
     )
@@ -891,12 +924,18 @@ fn logs_need_the_backend(
         after: Some(cursor),
         ..logs.clone()
     };
-    let answered = answer(&deploying.fixture.store, PROJECT, &next.into(), Some(probe)).unwrap();
+    let answered = answer(
+        &deploying.fixture.store,
+        Some(PROJECT),
+        &next.into(),
+        Some(probe),
+    )
+    .unwrap();
     assert_eq!(
         answered.download,
         b"2026-11-16T12:00:01.000Z app after c1\n"
     );
-    let without = answer(&deploying.fixture.store, PROJECT, &logs.into(), None);
+    let without = answer(&deploying.fixture.store, Some(PROJECT), &logs.into(), None);
     assert!(without.is_err(), "logs need the backend");
 }
 
@@ -911,7 +950,7 @@ fn revisions_come_newest_first_with_their_place_in_the_installation() {
     deploying.deploy(id, first);
     let second = deploying.push(id, release, None);
     let ask = |query: QueryRequest| {
-        answer(&deploying.fixture.store, PROJECT, &query, None)
+        answer(&deploying.fixture.store, Some(PROJECT), &query, None)
             .unwrap()
             .result
     };
@@ -968,7 +1007,7 @@ fn operations_come_newest_first_and_logs_after_an_offset() {
     deploying.deploy(id, first);
     deploying.push(id, release, None);
     let ask = |query: QueryRequest| {
-        answer(&deploying.fixture.store, PROJECT, &query, None)
+        answer(&deploying.fixture.store, Some(PROJECT), &query, None)
             .unwrap()
             .result
     };
@@ -1021,7 +1060,7 @@ fn log_parts_follow_the_offset(deploying: &Deploying, prepare: vsdeploy_domain::
     let read = |offset| {
         answer(
             &deploying.fixture.store,
-            PROJECT,
+            Some(PROJECT),
             &OperationLog {
                 operation: prepare,
                 offset,
@@ -1255,7 +1294,7 @@ fn a_list_observes_its_installations_together_and_records_alone_observe_nothing(
     };
     let listed = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &list.into(),
         Some(&mut probe),
     );
@@ -1275,7 +1314,7 @@ fn a_list_observes_its_installations_together_and_records_alone_observe_nothing(
     };
     let shown = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &records.into(),
         Some(&mut probe),
     );
@@ -1317,6 +1356,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
+            | OperationDetail::NetworkCreated(_)
             | OperationDetail::Gone) => panic!("neither a Plan nor what runs: {other:?}"),
         }
     };
@@ -1350,8 +1390,12 @@ fn previous_revision(deploying: &Deploying, id: InstallationId) -> RevisionId {
             revision: RevisionLookup::Previous,
         }],
     };
-    let answered =
-        crate::queries::answer(&deploying.fixture.store, PROJECT, &previous.into(), None);
+    let answered = crate::queries::answer(
+        &deploying.fixture.store,
+        Some(PROJECT),
+        &previous.into(),
+        None,
+    );
     let QueryResult::Resolved(resolved) = answered.unwrap().result else {
         panic!("a resolution answers with what it found");
     };

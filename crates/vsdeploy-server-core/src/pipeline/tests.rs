@@ -28,7 +28,7 @@ fn pipeline(fixture: &mut Fixture) -> Pipeline<'_> {
 fn submission(request: impl Into<OperationRequest>) -> Submission {
     Submission {
         operation: OperationId::generate(),
-        expected_project: PROJECT,
+        expected_project: Some(PROJECT),
         request: request.into(),
     }
 }
@@ -135,7 +135,7 @@ fn an_accepted_operation_is_stored_and_a_resubmission_returns_it() {
         state(&pipeline, operation.id()),
         Some(OperationState::Accepted)
     );
-    assert_eq!(operation.scope().project_id(), PROJECT);
+    assert_eq!(operation.scope().project_id(), Some(PROJECT));
     assert_eq!(
         changed(&pipeline)[before..],
         [ChangedObject::Operation(operation.id())]
@@ -146,7 +146,7 @@ fn an_accepted_operation_is_stored_and_a_resubmission_returns_it() {
         other @ (Accepted::Done(_) | Accepted::Launch { .. }) => panic!("{other:?}"),
     }
     let mut other = remove.clone();
-    other.expected_project = ProjectId::generate();
+    other.expected_project = Some(ProjectId::generate());
     let error = pipeline.accept(&other).unwrap_err();
     assert_eq!(error.code(), ErrorCode::RequestMismatch, "{error}");
 }
@@ -163,7 +163,7 @@ fn acceptance_refuses_before_storing_anything() {
     let mut foreign = submission(ReleaseRemove {
         release: release.id(),
     });
-    foreign.expected_project = ProjectId::generate();
+    foreign.expected_project = Some(ProjectId::generate());
     for (submission, code) in [
         (&unknown, ErrorCode::NotFound),
         (&foreign, ErrorCode::ProjectMismatch),

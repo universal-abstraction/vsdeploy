@@ -11,12 +11,11 @@ use crate::{
     output::{self, Format},
     progress::Ui,
     render::{self, Render},
-    run::{Site, Stage, closed, on_target},
+    run::{Site, Stage, closed, on_target, outside},
     scope::{Field, Origin, Scope, Unwritten, Wanted},
 };
 use clap::Subcommand;
 use vsdeploy_domain::{IdPrefix, OperationId};
-use vsdeploy_project::{DiscoveryError, ProjectError};
 use vsdeploy_protocol::{InstallationSelector, PageLimit, selector::Lookup};
 use vsdeploy_workspace::{
     history,
@@ -213,15 +212,6 @@ struct Located {
     sent_here: bool,
 }
 
-/// Whether the command runs outside a Project: no candidate is found from
-/// the current directory up.
-fn outside(error: &CliError) -> bool {
-    matches!(
-        error,
-        CliError::Project(ProjectError::Discovery(DiscoveryError::NotFound(_)))
-    )
-}
-
 /// Find the operation a command names and reach the server that has it. A
 /// whole ID names one operation wherever it is: with a ticket of it on this
 /// machine and no `-t`, the ticket says where, so a printed `vsd operation
@@ -291,8 +281,8 @@ async fn by_ticket(ui: &Ui, ticket: &Ticket, site: Option<Site>) -> Result<Locat
         .observed(ui.progress.clone())
         .interruptible(ui.interrupt.clone());
     Ok(Located {
-        link: match site {
-            Some(site) => link.recorded_in(site.journal),
+        link: match site.and_then(|site| site.work) {
+            Some(work) => link.recorded_in(work.journal),
             None => link,
         },
         operation: ticket.operation,

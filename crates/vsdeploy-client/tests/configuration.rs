@@ -249,7 +249,7 @@ schema = 2
         let mut session = Session::start(connection, store).await.unwrap();
         let submission = Submission {
             operation: OperationId::generate(),
-            expected_project: project,
+            expected_project: Some(project),
             request,
         };
         if let (Some(bytes), Some(content)) = (upload, submission.request.info().content()) {
@@ -281,7 +281,7 @@ schema = 2
             .id;
         let (connection, thread) = connect(home);
         let mut session = Session::start(connection, store).await.unwrap();
-        let answer = session.query(project, query).await.unwrap();
+        let answer = session.query(Some(project), query).await.unwrap();
         // The session goes on after a download.
         let after = session
             .request(ClientRequest::Status {

@@ -11,6 +11,7 @@ mod files;
 pub(crate) mod images;
 pub(crate) mod installations;
 pub(crate) mod logs;
+pub(crate) mod networks;
 pub(crate) mod operations;
 pub(crate) mod payloads;
 pub(crate) mod plans;

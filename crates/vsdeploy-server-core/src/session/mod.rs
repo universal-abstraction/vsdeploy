@@ -405,7 +405,7 @@ impl<W: Write> Server<'_, W> {
             let reference = Reference::Installation(*installation);
             let found = store
                 .read()
-                .and_then(|db| scoped::exists(&db, store.info().id, project, reference));
+                .and_then(|db| scoped::exists(&db, store.info().id, Some(project), reference));
             match found {
                 Ok(true) => {}
                 Ok(false) => {

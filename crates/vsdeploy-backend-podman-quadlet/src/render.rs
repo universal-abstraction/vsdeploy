@@ -7,6 +7,7 @@ use crate::{
     native::{
         DIGEST_LABEL, INSTALLATION_LABEL, Native, QUADLET, SERVICE_LABEL, STORE_LABEL, UnitValue,
     },
+    networks::{self, Network},
     runtime::run,
 };
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ use std::{
 use vsdeploy_backend::{BackendError, PlanInput, Rendered, Work};
 use vsdeploy_domain::{
     Argv, ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, MountPath,
+    attachment::Attachment,
     manifest::Service,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort, ServicePlan},
 };
@@ -29,7 +31,8 @@ const SCHEMA: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub(crate) struct NativePlan {
     pub(crate) schema: u32,
-    /// Files of the Installation's unit directory, by file name.
+    /// The service files of the Installation's unit directory, by file name;
+    /// its networks have theirs from [`Network`].
     pub(crate) units: BTreeMap<String, String>,
     /// The autostart target of the instance.
     pub(crate) target: String,
@@ -76,9 +79,14 @@ impl NativePlan {
 
     /// Decode and check the plan text of a stored Plan.
     pub(crate) fn of(plan: &Plan) -> Result<Self, BackendError> {
-        let native: Self = serde_json::from_str(plan.backend().as_str()).map_err(|error| {
+        let mut native: Self = serde_json::from_str(plan.backend().as_str()).map_err(|error| {
             BackendError::refused(format!("the stored plan text is invalid: {error}"))
         })?;
+        // A Plan prepared by 0.8.0 also holds its network, as that version
+        // made it.
+        native
+            .units
+            .retain(|file, _| !file.ends_with(networks::EXTENSION));
         let same_services = native.services.keys().eq(plan.services().keys());
         if native.schema != SCHEMA || !same_services {
             return Err(BackendError::refused(
@@ -86,6 +94,18 @@ impl NativePlan {
             ));
         }
         Ok(native)
+    }
+    /// Every file of the Installation's unit directory: the services' and
+    /// those of the networks they join.
+    pub(crate) fn files(
+        &self,
+        networks: &[Network],
+    ) -> Result<BTreeMap<String, String>, BackendError> {
+        let mut files = self.units.clone();
+        for network in networks {
+            files.insert(network.file(), network.text()?);
+        }
+        Ok(files)
     }
     /// Units of `services` that the Plan has, in name order.
     pub(crate) fn units_of(&self, services: &BTreeSet<LogicalName>) -> Vec<String> {
@@ -156,14 +176,12 @@ pub(crate) fn render(
             .insert(name.clone(), context.native_service(name, service));
         parts.insert(name.clone(), service_parts);
     }
-    let network = native.installation(input.installation);
-    plan.units
-        .insert(format!("{network}.network"), context.network_file()?);
     plan.target = context.target_file(&plan)?;
     for check in sections.checks() {
         plan.checks.push(context.check(check)?);
     }
-    check_with_generator(native, input.scratch, &plan, work)?;
+    let networks = networks::joined(native, input.installation, input.networks);
+    check_with_generator(native, input.scratch, &plan, &networks, work)?;
     let text = serde_json::to_string(&plan)
         .map_err(|error| BackendError::refused(format!("cannot encode the plan: {error}")))?;
     let backend = BackendPlan::new(text).map_err(BackendError::refused)?;
@@ -394,8 +412,21 @@ impl Context<'_> {
         unit.push("Container", "ContainerName", container);
         unit.push("Container", "Image", values.image());
         unit.push("Container", "Pull", "never");
-        unit.push("Container", "Network", format!("{network}.network"));
-        unit.push("Container", "NetworkAlias", name);
+        let shared: Vec<&Attachment> = self
+            .input
+            .networks
+            .iter()
+            .filter(|joined| &joined.service == name)
+            .collect();
+        if shared.is_empty() {
+            // Byte for byte what 0.8.0 renders: an update restarts nothing.
+            unit.push("Container", "Network", format!("{network}.network"));
+            unit.push("Container", "NetworkAlias", name);
+        } else {
+            for value in networks::values(self.native, self.installation, name, &shared) {
+                unit.push("Container", "Network", value);
+            }
+        }
         for (label, value) in [
             (STORE_LABEL, self.native.store.to_string()),
             (INSTALLATION_LABEL, self.installation.to_string()),
@@ -525,23 +556,6 @@ impl Context<'_> {
         }
     }
 
-    fn network_file(&self) -> Result<String, BackendError> {
-        let mut unit = UnitText::default();
-        let network = self.native.installation(self.installation);
-        unit.push("Network", "NetworkName", network);
-        unit.push(
-            "Network",
-            "Label",
-            format!("{STORE_LABEL}={}", self.native.store),
-        );
-        unit.push(
-            "Network",
-            "Label",
-            format!("{INSTALLATION_LABEL}={}", self.installation),
-        );
-        unit.render("the network")
-    }
-
     fn target_file(&self, plan: &NativePlan) -> Result<String, BackendError> {
         let mut unit = UnitText::default();
         unit.push(
@@ -613,12 +627,17 @@ impl Values {
 
 /// An INI-style unit with its sections in the order they were first used.
 #[derive(Default)]
-struct UnitText {
+pub(crate) struct UnitText {
     sections: Vec<(&'static str, Vec<(&'static str, UnitValue)>)>,
 }
 impl UnitText {
     /// Add `key` with the text of `value` as it stands.
-    fn push(&mut self, section: &'static str, key: &'static str, value: impl std::fmt::Display) {
+    pub(crate) fn push(
+        &mut self,
+        section: &'static str,
+        key: &'static str,
+        value: impl std::fmt::Display,
+    ) {
         self.push_value(section, key, UnitValue::literal(value));
     }
     fn push_value(&mut self, section: &'static str, key: &'static str, value: UnitValue) {
@@ -629,7 +648,7 @@ impl UnitText {
     }
     /// The text of the unit of `subject`, refused if a value would not stay
     /// on its own line: it could add keys nobody declared.
-    fn render(&self, subject: &str) -> Result<String, BackendError> {
+    pub(crate) fn render(&self, subject: &str) -> Result<String, BackendError> {
         let mut text = String::new();
         for (index, (name, lines)) in self.sections.iter().enumerate() {
             if index > 0 {
@@ -654,12 +673,13 @@ fn check_with_generator(
     native: &Native,
     scratch: &std::path::Path,
     plan: &NativePlan,
+    networks: &[Network],
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
     let directory = scratch.join("quadlet");
     std::fs::create_dir_all(&directory)
         .map_err(|error| BackendError::failed(format!("cannot prepare the check: {error}")))?;
-    for (file, text) in &plan.units {
+    for (file, text) in plan.files(networks)? {
         std::fs::write(directory.join(file), text)
             .map_err(|error| BackendError::failed(format!("cannot prepare the check: {error}")))?;
     }

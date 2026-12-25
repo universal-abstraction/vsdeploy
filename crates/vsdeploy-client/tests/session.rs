@@ -107,7 +107,7 @@ mod tests {
         let project = ProjectId::generate();
         let submission = Submission {
             operation: OperationId::generate(),
-            expected_project: project,
+            expected_project: Some(project),
             request: ReleasePublish {
                 project_name: "fixture".parse().unwrap(),
                 package: Payload::of(&std::fs::read(&archive).unwrap()).unwrap(),
@@ -142,7 +142,10 @@ mod tests {
         }
         .into();
         let reply = session
-            .request(ClientRequest::Query { project, query })
+            .request(ClientRequest::Query {
+                project: Some(project),
+                query,
+            })
             .await
             .unwrap();
         assert!(

@@ -17,14 +17,20 @@ pub use phase::{
 pub use record::{NewOperation, Operation, OperationRecord, Running};
 
 use crate::{
-    id::{CheckId, InstallationId, OperationId, PlanId, ProjectId, ReleaseId, RevisionId, StoreId},
+    id::{
+        CheckId, InstallationId, NetworkId, OperationId, PlanId, ProjectId, ReleaseId, RevisionId,
+        StoreId,
+    },
     installation::Selection,
     payload::Content,
-    value::{InstallationName, LogicalName, Reason, ReleaseSequence, Timestamp, Version},
+    value::{
+        InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, Timestamp, Version,
+    },
 };
 use command::{
-    Cancel, Check, InstallationCreate, InstallationRemove, Prepare, Promote, ReleasePublish,
-    ReleaseRemove, Restart, RevisionCopy, RevisionCreate, RevisionRemove, Start, Stop,
+    Cancel, Check, InstallationCreate, InstallationRemove, NetworkCreate, NetworkRemove, Prepare,
+    Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy, RevisionCreate, RevisionRemove,
+    Start, Stop,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
@@ -38,37 +44,97 @@ pub enum AccessClass {
     Destructive,
 }
 
-/// Where an operation acts: the Store, the Project and, for an Installation
-/// command, the Installation. Derived at acceptance from the loaded subject.
+/// Where an operation acts, derived at acceptance from the loaded subject: on
+/// an object of the Store itself, of a Project, or of an Installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Scope {
-    store: StoreId,
-    project: ProjectId,
-    installation: Option<InstallationId>,
+#[serde(try_from = "ScopeFields", into = "ScopeFields")]
+pub enum Scope {
+    Store {
+        store: StoreId,
+    },
+    Project {
+        store: StoreId,
+        project: ProjectId,
+    },
+    Installation {
+        store: StoreId,
+        project: ProjectId,
+        installation: InstallationId,
+    },
 }
 impl Scope {
+    pub fn store(store: StoreId) -> Self {
+        Self::Store { store }
+    }
     pub fn project(store: StoreId, project: ProjectId) -> Self {
-        Self {
-            store,
-            project,
-            installation: None,
-        }
+        Self::Project { store, project }
     }
     pub fn installation(store: StoreId, project: ProjectId, installation: InstallationId) -> Self {
-        Self {
+        Self::Installation {
             store,
             project,
-            installation: Some(installation),
+            installation,
         }
     }
     pub fn store_id(&self) -> StoreId {
-        self.store
+        match self {
+            Self::Store { store }
+            | Self::Project { store, .. }
+            | Self::Installation { store, .. } => *store,
+        }
     }
-    pub fn project_id(&self) -> ProjectId {
-        self.project
+    /// `None` for an operation on an object of the Store itself.
+    pub fn project_id(&self) -> Option<ProjectId> {
+        match self {
+            Self::Store { .. } => None,
+            Self::Project { project, .. } | Self::Installation { project, .. } => Some(*project),
+        }
     }
     pub fn installation_id(&self) -> Option<InstallationId> {
-        self.installation
+        match self {
+            Self::Store { .. } | Self::Project { .. } => None,
+            Self::Installation { installation, .. } => Some(*installation),
+        }
+    }
+    /// Whether a client that expects `project` may act on what lies here: an
+    /// object of a Project only when it is that Project's, an object of the
+    /// Store always, because it belongs to none.
+    pub fn open_to(&self, project: Option<ProjectId>) -> bool {
+        self.project_id().is_none_or(|own| project == Some(own))
+    }
+}
+
+/// The form a [`Scope`] is written in: one flat record, whatever its kind.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Scope")]
+struct ScopeFields {
+    store: StoreId,
+    project: Option<ProjectId>,
+    installation: Option<InstallationId>,
+}
+impl From<Scope> for ScopeFields {
+    fn from(scope: Scope) -> Self {
+        Self {
+            store: scope.store_id(),
+            project: scope.project_id(),
+            installation: scope.installation_id(),
+        }
+    }
+}
+impl TryFrom<ScopeFields> for Scope {
+    type Error = crate::rule::RuleError;
+    fn try_from(fields: ScopeFields) -> Result<Self, Self::Error> {
+        let store = fields.store;
+        match (fields.project, fields.installation) {
+            (None, None) => Ok(Self::Store { store }),
+            (Some(project), None) => Ok(Self::Project { store, project }),
+            (Some(project), Some(installation)) => Ok(Self::Installation {
+                store,
+                project,
+                installation,
+            }),
+            (None, Some(_)) => Err(crate::rule::RuleError::Scope),
+        }
     }
 }
 
@@ -76,12 +142,27 @@ impl Scope {
 /// it belongs to the expected Project and derives the [`Scope`] from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
+    /// The Store itself (network create and list).
+    Store,
+    Network(NetworkId),
     /// The expected Project itself (publish, Installation create).
     Project,
     Release(ReleaseId),
     Installation(InstallationId),
     /// Another operation: the command takes its scope and access class.
     Operation(OperationId),
+}
+
+impl Subject {
+    /// Whether an operation on this object may have `scope`.
+    pub fn lies_in(&self, scope: Scope) -> bool {
+        match self {
+            Self::Store | Self::Network(_) => matches!(scope, Scope::Store { .. }),
+            Self::Project | Self::Release(_) => matches!(scope, Scope::Project { .. }),
+            Self::Installation(id) => scope.installation_id() == Some(*id),
+            Self::Operation(_) => true,
+        }
+    }
 }
 
 /// How a command is authorized.
@@ -205,6 +286,8 @@ commands!(
     Stop,
     Restart,
     Cancel,
+    NetworkCreate,
+    NetworkRemove,
 );
 
 impl OperationKind {
@@ -227,6 +310,8 @@ impl OperationKind {
             | Self::Prepare
             | Self::Check
             | Self::Promote
+            | Self::NetworkCreate
+            | Self::NetworkRemove
             | Self::Cancel => None,
         }
     }
@@ -246,6 +331,8 @@ impl OperationKind {
             | Self::RevisionRemove
             | Self::Prepare
             | Self::Check
+            | Self::NetworkCreate
+            | Self::NetworkRemove
             | Self::Cancel => None,
         }
     }
@@ -313,6 +400,13 @@ pub struct RemovedInstallation {
     pub resources: u32,
 }
 
+/// What a `network remove` removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedNetwork {
+    pub network: NetworkId,
+    pub name: NetworkName,
+}
+
 macro_rules! results {
     ($($variant:ident($output:ty)),+ $(,)?) => {
         /// The stored result of a succeeded operation; each command's `Output`
@@ -354,6 +448,8 @@ results!(
     ReleaseRemoved(RemovedRelease),
     RevisionRemoved(RemovedRevision),
     InstallationRemoved(RemovedInstallation),
+    Network(NetworkId),
+    NetworkRemoved(RemovedNetwork),
 );
 
 impl From<()> for OperationResult {

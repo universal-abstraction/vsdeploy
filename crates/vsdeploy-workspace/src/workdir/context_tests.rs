@@ -431,6 +431,7 @@ fn pushed(context: &Context) -> (OperationResult, OperationDetail) {
         prepared: false,
         latest: true,
         has_run: false,
+        unattached: Vec::new(),
         changes: None,
     };
     (

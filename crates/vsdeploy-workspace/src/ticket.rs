@@ -39,8 +39,9 @@ pub struct Ticket {
     pub target: Target,
     /// The Store the handshake confirmed; a later query checks it again.
     pub store: StoreId,
-    /// The Project the submission expected.
-    pub project: ProjectId,
+    /// The Project the submission expected; an operation on an object of the
+    /// Store needs none.
+    pub project: Option<ProjectId>,
     /// The Installation it acts on, if any.
     pub installation: Option<InstallationId>,
     pub kind: OperationKind,
@@ -117,7 +118,11 @@ impl Ticket {
             project: submission.expected_project,
             installation: match submission.request.info().subject() {
                 Subject::Installation(id) => Some(id),
-                Subject::Project | Subject::Release(_) | Subject::Operation(_) => None,
+                Subject::Store
+                | Subject::Network(_)
+                | Subject::Project
+                | Subject::Release(_)
+                | Subject::Operation(_) => None,
             },
             kind: submission.request.info().kind(),
             request_digest: submission.digest()?,
@@ -308,18 +313,18 @@ impl Tickets {
         self.transact(operation, Ticket::accept)
     }
 
-    /// The one ticket of `project` in `store` whose operation starts with
-    /// `prefix`, or none. The Store counts, not the Target: two Remotes may
+    /// The one ticket of `project`, or of no Project, in `store` whose
+    /// operation starts with `prefix`, or none. The Store counts, not the Target: two Remotes may
     /// name one Store.
     pub fn find_in(
         &self,
         prefix: &IdPrefix,
-        project: ProjectId,
+        project: Option<ProjectId>,
         store: StoreId,
     ) -> Result<Option<Ticket>> {
-        // Ambiguity counts only the tickets of this Project and Store.
+        // Ambiguity counts only the tickets this command may see.
         self.find_where(prefix, |ticket| {
-            (ticket.store, ticket.project) == (store, project)
+            ticket.store == store && ticket.project.is_none_or(|own| project == Some(own))
         })
     }
 
@@ -415,7 +420,7 @@ mod tests {
     fn ticket(at: u64) -> Ticket {
         let submission = vsdeploy_protocol::Submission {
             operation: OperationId::generate(),
-            expected_project: vsdeploy_domain::ProjectId::generate(),
+            expected_project: Some(vsdeploy_domain::ProjectId::generate()),
             request: vsdeploy_domain::operation::command::Start {
                 installation: vsdeploy_domain::InstallationId::generate(),
             }

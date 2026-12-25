@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 12 (11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 13 (11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -91,7 +91,8 @@ the recovery of a later session, after what the operation left running has ended
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
   another number ("Store schema N, this server needs M"), except an older
   schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
-  (0.8.0) gets the `check_runs` table and schema 12 in one write transaction,
+  (0.8.0) gets the tables `check_runs`, `networks` and `plan_networks`, and `project_id` of
+  `operations` and `changes` may be NULL from then on, in one write transaction,
   and `store restore` of a backup of schema 11 does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
@@ -101,7 +102,8 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the change to schema 12 only adds a table).
+  0.8.0 does not check, and the changes up to schema 13 leave every row it knows as it
+  is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
 
@@ -183,8 +185,9 @@ CREATE TABLE projects (
 ) STRICT;
 CREATE TABLE operations (
   id TEXT PRIMARY KEY,             -- client-chosen OperationId
-  project_id TEXT NOT NULL,        -- no foreign key: a first publish runs before
-                                   -- its Project is registered
+  project_id TEXT,                 -- NULL: an operation of the Store itself; no
+                                   -- foreign key: a first publish runs before its
+                                   -- Project is registered
   installation_id TEXT REFERENCES installations(id),  -- scope
   kind TEXT NOT NULL,
   access TEXT NOT NULL,
@@ -282,7 +285,7 @@ CREATE TABLE revisions (
   installation_id TEXT NOT NULL REFERENCES installations(id),
   release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE RESTRICT,
   number INTEGER NOT NULL CHECK (number >= 1),  -- RevisionNumber
-  settings TEXT NOT NULL,          -- JSON InstallationSettings (ports)
+  settings TEXT NOT NULL,          -- JSON InstallationSettings (ports, networks)
   derived_from TEXT,               -- the newest Revision when it was created; no foreign key
   copied_from TEXT,                -- the Revision a copy repeats; no foreign key
   copied_number INTEGER,           -- its RevisionNumber, readable after it is removed
@@ -357,9 +360,26 @@ CREATE TABLE check_runs (
   run TEXT NOT NULL,               -- JSON CheckRun, written when the check ends
   PRIMARY KEY (operation_id, position)
 ) STRICT;
+CREATE TABLE networks (  -- networks of the Store, joined by services of any Installation
+  id TEXT PRIMARY KEY,             -- NetworkId
+  name TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('Active', 'Deleting', 'Removed')),
+  lifecycle TEXT NOT NULL,         -- JSON Lifecycle
+  created_by TEXT NOT NULL REFERENCES operations(id),
+  updated_by TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE UNIQUE INDEX networks_name ON networks(name) WHERE state <> 'Removed';
+CREATE TABLE plan_networks (
+  plan_id TEXT NOT NULL REFERENCES plans(id),
+  service TEXT NOT NULL,           -- LogicalName
+  network_id TEXT NOT NULL REFERENCES networks(id),
+  aliases TEXT NOT NULL,           -- JSON: the names it has there
+  PRIMARY KEY (plan_id, service, network_id)
+) STRICT;
+CREATE INDEX plan_networks_network ON plan_networks(network_id);
 CREATE TABLE changes (
   cursor INTEGER PRIMARY KEY AUTOINCREMENT,
-  project_id TEXT NOT NULL,
+  project_id TEXT,                 -- NULL for an object of the Store
   object TEXT NOT NULL,            -- JSON ChangedObject
   operation_id TEXT NOT NULL REFERENCES operations(id)
 ) STRICT;
@@ -377,7 +397,10 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 - `BackendPlan` is UTF-8 JSON text written by the backend and opaque to the
   core, so a Plan can be read with `sqlite3` like other records (S2).
 - The host bindings a Plan publishes are rows of `plan_ports`, so Prepare
-  finds a binding another Installation uses with one query.
+  finds a binding another Installation uses with one query. The networks its
+  services join are rows of `plan_networks`: the members of a network are those
+  of active and prepared Plans. Settings written before 0.9.0 have no
+  `networks` and read as none.
 - Plans and Checks are removed with their Revision or their Installation
   (below); no other cleanup exists yet ([extensions](../extensions.md)).
 - Changes (S4): a Plan is announced like other objects; a Check by its
@@ -449,7 +472,7 @@ Lifecycles kept by these tables:
   Revision. One transaction moves `latest_revision` to the newest other
   Revision when it named the removed one, then deletes the Checks of the
   Revision's Plans and the Checks that name one of them as running when they
-  were made, the Plans with their ports, the configs and bindings, and the
+  were made, the Plans with their ports and networks, the configs and bindings, and the
   Revision. Afterwards the configuration payloads no remaining Revision uses
   are deleted, and the backend keeps only the mounted copies of the remaining
   Revisions' configs. The names of those copies come from the files' content,
@@ -463,7 +486,8 @@ Lifecycles kept by these tables:
   removed (already absent counts as done), and the last
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.
-  Native objects are units, containers, the network and volumes
+  Native objects are units, containers, its own network and volumes; a network
+  of the Store stays
   ([server](../server.md#backend-port), removal).
 
 ## Changes
@@ -474,7 +498,7 @@ means removed). One rule, applied by the write transaction itself rather than by
 handlers:
 
 - every transaction appends one row per object it inserts, updates or deletes
-  (Release, Installation, Revision, Plan) and one `Operation` row whenever it
+  (Release, Installation, Revision, Plan, network) and one `Operation` row whenever it
   writes an operation's state: acceptance, each phase, the outcome;
 - an object appears once per transaction; object rows come before the
   operation's row, so a client that sees an outcome also sees what it wrote;

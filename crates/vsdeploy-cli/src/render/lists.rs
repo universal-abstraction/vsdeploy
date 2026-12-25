@@ -12,8 +12,8 @@ use vsdeploy_domain::{
     release::SourceProvenance,
 };
 use vsdeploy_protocol::{
-    InstallationEntry, InstallationPage, InstallationSummary, ReleasePage, ReleaseSummary,
-    ReleaseUseKind, RevisionEntry, RevisionPage, RuntimeView,
+    InstallationEntry, InstallationPage, InstallationSummary, NetworkPage, NetworkSummary,
+    ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage, RuntimeView,
 };
 use vsdeploy_workspace::{
     history::{HistoryEntry, OperationHistory},
@@ -136,6 +136,29 @@ pub(super) fn installations(page: &InstallationPage, style: &Style<'_>) -> Resul
     table(&page.installations, INSTALLATIONS, style)
 }
 
+const NETWORKS: &[Column<NetworkSummary>] = &[
+    text("NAME", |row, _| row.name.to_string()),
+    text("STATE", |row, _| lifecycle(&row.lifecycle).to_owned()),
+    text("CREATED", |row, style| {
+        row.created_at
+            .map_or_else(|| NONE.to_owned(), |at| time(at, style))
+    }),
+    wide("ID", |row, style| style.id(row.id)),
+];
+
+pub(super) fn networks(page: &NetworkPage, style: &Style<'_>) -> Result<String> {
+    table(&page.networks, NETWORKS, style)
+}
+
+/// Whether an object exists, in one word.
+pub(super) fn lifecycle(lifecycle: &Lifecycle) -> &'static str {
+    match lifecycle {
+        Lifecycle::Active => "active",
+        Lifecycle::Deleting { .. } => "being removed",
+        Lifecycle::Removed { .. } => "removed",
+    }
+}
+
 /// What a Revision changed against the one that was newest when it was
 /// pushed: what a person compares when choosing where to roll back. A copy
 /// (a rollback) names the Revision it repeats instead.
@@ -207,6 +230,9 @@ const REVISIONS: &[Column<RevisionEntry>] = &[
             })
             .collect();
         joined(&ports)
+    }),
+    wide("NETWORKS", |row, _| {
+        joined(&super::details::attached(&row.revision.settings))
     }),
     wide("BASE", |row, style| {
         row.revision

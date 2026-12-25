@@ -10,6 +10,7 @@ mod journal;
 mod launcher;
 mod leftovers;
 mod native;
+mod networks;
 mod probe;
 mod publish;
 mod render;
@@ -28,7 +29,8 @@ use vsdeploy_backend::{
 
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName, OperationId, PlanId, StoreId, ValueError,
+    Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId, StoreId,
+    ValueError,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     plan::Plan,
@@ -160,6 +162,9 @@ impl Lifecycle for PodmanRuntime {
     ) -> Result<(), BackendError> {
         publish::publishable(bindings, work)
     }
+    fn networks_usable(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError> {
+        networks::usable(&self.native, plan, work)
+    }
     fn start(
         &self,
         plan: &Plan,
@@ -194,6 +199,9 @@ impl Lifecycle for PodmanRuntime {
         work: &mut dyn Work,
     ) -> Result<(), BackendError> {
         runtime::remove(&self.native, installation, work)
+    }
+    fn remove_network(&self, network: NetworkId, work: &mut dyn Work) -> Result<(), BackendError> {
+        networks::remove_shared(&self.native, network, work)
     }
     fn retain_configs(
         &self,

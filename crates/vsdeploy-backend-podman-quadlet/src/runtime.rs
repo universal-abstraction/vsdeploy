@@ -3,6 +3,7 @@
 use crate::{
     journal,
     native::{INSTALLATION_LABEL, Native, RESOURCE_LABEL, STORE_LABEL},
+    networks::{self, Network},
     render::NativePlan,
 };
 use serde::Deserialize;
@@ -157,13 +158,15 @@ pub(crate) fn retain_configs(
     Ok(())
 }
 
+/// The systemd unit Quadlet generates for the file of a service.
+fn service_of(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".container")?;
+    Some(format!("{stem}.service"))
+}
+
 /// The systemd unit Quadlet generates for a file of the unit directory.
 fn unit_of(file: &str) -> Option<String> {
-    if let Some(stem) = file.strip_suffix(".container") {
-        return Some(format!("{stem}.service"));
-    }
-    file.strip_suffix(".network")
-        .map(|stem| format!("{stem}-network.service"))
+    service_of(file).or_else(|| networks::unit_of(file))
 }
 
 /// The named properties of one unit, as `systemctl show` reported them.
@@ -242,7 +245,9 @@ pub(crate) fn start(
 ) -> Result<(), BackendError> {
     let units = NativePlan::of(plan)?;
     write_configs(native, plan.installation_id(), configs, work)?;
-    install(native, plan, &units, work)?;
+    let networks = networks::of_plan(native, plan);
+    networks::ensure(native, plan, &networks, work)?;
+    install(native, plan, &units, &networks, work)?;
     let names = units.units();
     forget_failures(native, &names, work)?;
     // `After=` starts the services one after another, so their times add up.
@@ -387,19 +392,37 @@ fn shortened(line: &str, most: usize) -> String {
     format!("{kept}…")
 }
 
+/// Whether a service of the Installation runs, by the files of its unit
+/// directory.
+pub(crate) fn running_services(
+    native: &Native,
+    installation: InstallationId,
+    work: &mut dyn Work,
+) -> Result<bool, BackendError> {
+    let units: Vec<String> = names_in(&native.unit_dir(installation), |_| true)?
+        .iter()
+        .filter_map(|file| service_of(file))
+        .collect();
+    let shown = show(native, &units, &["ActiveState"], work)?;
+    Ok(shown.iter().any(|unit| running(unit.get("ActiveState"))))
+}
+
 /// Make the unit directory exactly the Plan's files and write its target;
-/// refuse to change or remove a file whose unit runs. An unchanged service
+/// refuse to change or remove a file whose service runs. The file of a
+/// network may change while it is used: it says how the network is made the
+/// next time, and [`networks::ensure`] decides when that is. An unchanged service
 /// renders a byte-identical unit in every Release (D22), so it is not touched.
 fn install(
     native: &Native,
     plan: &Plan,
     units: &NativePlan,
+    networks: &[Network],
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
     let directory = native.unit_dir(plan.installation_id());
     private_dir(&directory)?;
-    let changes = unit_changes(&directory, units)?;
-    let touched: Vec<String> = changes.keys().filter_map(|file| unit_of(file)).collect();
+    let changes = unit_changes(&directory, units.files(networks)?)?;
+    let touched: Vec<String> = changes.keys().filter_map(|file| service_of(file)).collect();
     let states = show(native, &touched, &["ActiveState"], work)?;
     if let Some((unit, _)) = touched
         .iter()
@@ -410,6 +433,8 @@ fn install(
             "{unit} runs and its definition would change; stop it first"
         )));
     }
+    let dropped = changes.iter().filter(|(_, text)| text.is_none());
+    networks::stop_dropped(native, dropped.map(|(file, _)| file), work)?;
     for (name, text) in &changes {
         let path = directory.join(name);
         match text {
@@ -437,29 +462,23 @@ fn install(
     Ok(())
 }
 
-/// The unit files that differ from the Plan's: the new text, or `None` for a
-/// file the Plan no longer has.
-fn unit_changes<'a>(
+/// The unit files that differ from `wanted`: the new text, or `None` for a
+/// file that is not wanted.
+fn unit_changes(
     directory: &Path,
-    units: &'a NativePlan,
-) -> Result<BTreeMap<String, Option<&'a String>>, BackendError> {
+    mut wanted: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, Option<String>>, BackendError> {
     let mut changes = BTreeMap::new();
     for entry in std::fs::read_dir(directory).map_err(io("cannot read the unit directory"))? {
         let entry = entry.map_err(io("cannot read the unit directory"))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let current = std::fs::read_to_string(entry.path()).ok();
-        match units.units.get(&name) {
-            Some(text) if current.as_ref() == Some(text) => {}
-            other => {
-                changes.insert(name, other);
-            }
+        let text = wanted.remove(&name);
+        if text.is_none() || current != text {
+            changes.insert(name, text);
         }
     }
-    for (name, text) in &units.units {
-        if !directory.join(name).exists() {
-            changes.insert(name.clone(), Some(text));
-        }
-    }
+    changes.extend(wanted.into_iter().map(|(name, text)| (name, Some(text))));
     Ok(changes)
 }
 
@@ -488,7 +507,7 @@ pub(crate) fn stop(
 /// Stop `names`. systemd answers with an error for a unit it does not know,
 /// such as one whose file it never read or Quadlet now refuses, also when it
 /// stopped the others; a unit it does not run is stopped as asked.
-fn stop_units(
+pub(crate) fn stop_units(
     native: &Native,
     names: &[String],
     timeout: Duration,
@@ -640,7 +659,7 @@ pub(crate) fn remove(
         &native.systemctl().arg("daemon-reload"),
         "systemctl daemon-reload",
     )?;
-    remove_network(native, installation, work)?;
+    networks::remove(native, installation, work)?;
     remove_path(&native.installation_data(installation), work)
 }
 
@@ -712,40 +731,28 @@ fn remove_containers(
 
 type Labels = BTreeMap<String, String>;
 
-/// A named Podman object whose labels vsd checks before it touches it.
-#[derive(Clone, Copy, Debug)]
-enum Labelled {
-    Network,
-    Volume,
-}
-
-/// One entry of `podman volume ls` or `podman network ls`, which spell the
-/// same fields differently.
+/// One entry of `podman volume ls`.
 #[derive(Deserialize)]
 struct Listed {
-    #[serde(rename = "Name", alias = "name")]
+    #[serde(rename = "Name")]
     name: String,
-    #[serde(rename = "Labels", alias = "labels", default)]
+    #[serde(rename = "Labels", default)]
     labels: Option<Labels>,
 }
 
-/// The labels of the Installation's networks or volumes that exist, by name.
+/// The labels of the Installation's volumes that exist, by name.
 /// Asked as a list, because only a list that succeeded says that something is
 /// missing: `podman volume exists` also exits 1 when Podman itself is broken.
-fn existing(
+fn existing_volumes(
     native: &Native,
-    kind: Labelled,
     installation: InstallationId,
     work: &mut dyn Work,
 ) -> Result<BTreeMap<String, Labels>, BackendError> {
-    let (object, action) = match kind {
-        Labelled::Network => ("network", "podman network ls"),
-        Labelled::Volume => ("volume", "podman volume ls"),
-    };
+    let action = "podman volume ls";
     let name = native.installation(installation);
     let list = native
         .podman()
-        .args([object, "ls", "--format", "json"])
+        .args(["volume", "ls", "--format", "json"])
         .arg(format!("--filter=name={name}"))
         .capture_output();
     let completed = succeed(work, &list, action)?;
@@ -758,37 +765,10 @@ fn existing(
         .collect())
 }
 
-fn owned(labels: &BTreeMap<String, String>, expected: &[(&str, String)]) -> bool {
+pub(crate) fn owned(labels: &BTreeMap<String, String>, expected: &[(&str, String)]) -> bool {
     expected
         .iter()
         .all(|(key, value)| labels.get(*key) == Some(value))
-}
-
-fn remove_network(
-    native: &Native,
-    installation: InstallationId,
-    work: &mut dyn Work,
-) -> Result<(), BackendError> {
-    let name = native.installation(installation);
-    let networks = existing(native, Labelled::Network, installation, work)?;
-    let Some(found) = networks.get(&name) else {
-        return Ok(());
-    };
-    let expected = [
-        (STORE_LABEL, native.store.to_string()),
-        (INSTALLATION_LABEL, installation.to_string()),
-    ];
-    if !owned(found, &expected) {
-        return Err(BackendError::refused(format!(
-            "network {name} does not carry this Installation's labels; not removed"
-        )));
-    }
-    succeed(
-        work,
-        &native.podman().args(["network", "rm", &name]),
-        "podman network rm",
-    )?;
-    Ok(())
 }
 
 fn volume_labels(
@@ -811,7 +791,7 @@ pub(crate) fn create_volume(
 ) -> Result<NativeIdentity, BackendError> {
     let name = native.volume(installation, volume.resource);
     let expected = volume_labels(native, installation, &volume);
-    match existing(native, Labelled::Volume, installation, work)?.get(&name) {
+    match existing_volumes(native, installation, work)?.get(&name) {
         Some(found) if owned(found, &expected) => {
             work.note(&format!(
                 "volume {name} exists with this resource's labels; adopted"
@@ -849,7 +829,7 @@ pub(crate) fn verify_volumes(
     if volumes.is_empty() {
         return Ok(());
     }
-    let existing = existing(native, Labelled::Volume, installation, work)?;
+    let existing = existing_volumes(native, installation, work)?;
     for volume in volumes {
         let name = native.volume(installation, volume.resource);
         let expected = volume_labels(native, installation, volume);
@@ -881,7 +861,7 @@ pub(crate) fn remove_volumes(
     if volumes.is_empty() {
         return Ok(());
     }
-    let existing = existing(native, Labelled::Volume, installation, work)?;
+    let existing = existing_volumes(native, installation, work)?;
     for volume in volumes {
         let name = native.volume(installation, volume.resource);
         let expected = volume_labels(native, installation, volume);

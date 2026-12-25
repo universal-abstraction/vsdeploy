@@ -253,7 +253,7 @@ fn submit_command(
     }
     let submission = vsdeploy_protocol::Submission {
         operation,
-        expected_project: crate::store::testing::PROJECT,
+        expected_project: Some(crate::store::testing::PROJECT),
         request,
     };
     let mut pipeline = Pipeline::new(
@@ -540,6 +540,13 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         }
         Ok(())
     }
+    fn networks_usable(
+        &self,
+        plan: &vsdeploy_domain::plan::Plan,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        self.act(format!("networks of {}", plan.id()))
+    }
     fn start(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
@@ -588,6 +595,13 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
     ) -> Result<(), BackendError> {
         self.act("remove runtime".to_owned())
     }
+    fn remove_network(
+        &self,
+        network: vsdeploy_domain::NetworkId,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        self.act(format!("remove network {network}"))
+    }
     fn retain_configs(
         &self,
         _: vsdeploy_domain::InstallationId,
@@ -631,6 +645,7 @@ impl vsdeploy_backend::Observation for FakeDeploy {
                 let status = vsdeploy_backend::InstanceStatus {
                     services,
                     autostart: true,
+                    isolated: Some(true),
                 };
                 (plan.id(), status)
             })

@@ -95,12 +95,12 @@ impl Endpoint {
     }
 }
 
-/// An open session with a Target's Store for one Project, with what the
-/// mutation path needs around it.
+/// An open session with a Target's Store, for one Project or for the Store's
+/// own objects alone, with what the mutation path needs around it.
 pub struct Link {
     pub(crate) session: Session,
     pub(crate) endpoint: Endpoint,
-    pub(crate) project: ProjectId,
+    pub(crate) project: Option<ProjectId>,
     pub(crate) tickets: Tickets,
     pub(crate) observer: Option<Arc<dyn OperationObserver>>,
     pub(crate) recording: Option<Recording>,
@@ -108,8 +108,13 @@ pub struct Link {
 }
 impl Link {
     /// Reach the endpoint's server and open the session with its Store.
-    /// `project` is the Project every request of the command expects.
-    pub async fn open(endpoint: Endpoint, project: ProjectId, tickets: Tickets) -> Result<Self> {
+    /// `project` is the Project every request of the command expects; without
+    /// one it reaches only objects of the Store itself.
+    pub async fn open(
+        endpoint: Endpoint,
+        project: Option<ProjectId>,
+        tickets: Tickets,
+    ) -> Result<Self> {
         let ssh = endpoint.remote().ssh();
         let session = Session::open(&ssh, endpoint.target().store(), endpoint.store()).await?;
         Ok(Self::over(session, endpoint, project, tickets))
@@ -120,14 +125,19 @@ impl Link {
     pub async fn start(
         connection: Connection,
         endpoint: Endpoint,
-        project: ProjectId,
+        project: Option<ProjectId>,
         tickets: Tickets,
     ) -> Result<Self> {
         let session = Session::start(connection, endpoint.store()).await?;
         Ok(Self::over(session, endpoint, project, tickets))
     }
 
-    fn over(session: Session, endpoint: Endpoint, project: ProjectId, tickets: Tickets) -> Self {
+    fn over(
+        session: Session,
+        endpoint: Endpoint,
+        project: Option<ProjectId>,
+        tickets: Tickets,
+    ) -> Self {
         Self {
             session,
             endpoint,
@@ -174,9 +184,6 @@ impl Link {
     }
     pub fn target(&self) -> &Target {
         self.endpoint.target()
-    }
-    pub fn project(&self) -> ProjectId {
-        self.project
     }
     pub fn tickets(&self) -> &Tickets {
         &self.tickets

@@ -2,9 +2,8 @@
 //! place that turns a selector, a prefix, a number or a default into an
 //! object, for `Resolve` and for the queries that take an Installation
 //! selector. Every answer carries the label a person knows the object by.
-use super::same_project;
 use crate::{
-    pipeline::{Missing, PipelineError},
+    pipeline::{Missing, PipelineError, check_project, named},
     store::{installations, operations, plans, prefixes, releases, revisions, scoped},
 };
 use rusqlite::Connection;
@@ -23,7 +22,7 @@ use vsdeploy_protocol::{
 /// Every lookup in one read snapshot; the first that fails fails the query.
 pub(super) fn resolve(
     db: &Connection,
-    project: ProjectId,
+    project: Option<ProjectId>,
     query: &Resolve,
 ) -> Result<Resolved, PipelineError> {
     if query.lookups.is_empty() || query.lookups.len() > LOOKUPS_MAX {
@@ -39,17 +38,21 @@ pub(super) fn resolve(
     Ok(Resolved { found })
 }
 
-fn find(db: &Connection, project: ProjectId, lookup: &Lookup) -> Result<Found, PipelineError> {
+fn find(
+    db: &Connection,
+    project: Option<ProjectId>,
+    lookup: &Lookup,
+) -> Result<Found, PipelineError> {
     match lookup {
         Lookup::Release(which) => {
-            let release = release(db, project, which)?;
+            let release = release(db, named(project)?, which)?;
             Ok(Found {
                 reference: Reference::Release(release.id()),
                 label: Label::Release(release_label(&release)),
             })
         }
         Lookup::Installation(selector) => {
-            let installation = installation(db, project, selector)?;
+            let installation = installation(db, named(project)?, selector)?;
             Ok(Found {
                 reference: Reference::Installation(installation.id()),
                 label: Label::Installation {
@@ -62,7 +65,7 @@ fn find(db: &Connection, project: ProjectId, lookup: &Lookup) -> Result<Found, P
             installation: selector,
             revision: which,
         } => {
-            let installation = installation(db, project, selector)?;
+            let installation = installation(db, named(project)?, selector)?;
             let revision = revision(db, &installation, which)?;
             Ok(Found {
                 reference: Reference::Revision {
@@ -75,14 +78,16 @@ fn find(db: &Connection, project: ProjectId, lookup: &Lookup) -> Result<Found, P
         Lookup::Plan {
             installation: selector,
             plan: which,
-        } => found_plan(db, &installation(db, project, selector)?, which),
+        } => found_plan(db, &installation(db, named(project)?, selector)?, which),
         Lookup::Operation {
             installation: selector,
             operation,
         } => {
             let installation = selector
                 .as_ref()
-                .map(|selector| installation(db, project, selector).map(|found| found.id()))
+                .map(|selector| {
+                    Ok::<_, PipelineError>(installation(db, named(project)?, selector)?.id())
+                })
                 .transpose()?;
             let found =
                 prefixes::operations(db, project, installation, operation, CANDIDATES_MAX + 1)?;
@@ -263,7 +268,7 @@ pub(super) fn installation(
         }
     };
     let installation = load(db, id)?;
-    same_project(project, installation.project_id())?;
+    check_project(Some(project), Some(installation.project_id()))?;
     Ok(installation)
 }
 

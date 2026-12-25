@@ -1506,3 +1506,71 @@ with no files, a memory limit below 6 MiB) had no place.
   directory at once.
 
 The checks a backend adds stay behind the port's `Definitions` (D41).
+
+## D54. A network of the Store connects Installations
+
+**Accepted**. Refines D11 and D14.
+
+One Installation runs a tunnel or a proxy and reaches services of others, also
+of other Projects. Until now they could only meet at a port published on the
+host.
+
+- **The Store owns the network.** It is a named object with its own commands
+  (`vsd network`), so replacing the Installation with the tunnel does not
+  disturb the others, a mistyped name is a refusal instead of a second network,
+  and no Installation's removal takes it away. Its name does not change:
+  settings name it. An operation on it belongs to no Project.
+- **The attachment is a setting of the Installation**, next to its published
+  ports: `[networks.SERVICE]`, a network and the names the service has there.
+  One Release runs as staging and production, which cannot both be `shop` on
+  one network. The attachment is part of the Revision, so a Revision still
+  says everything that runs; a rollback takes an attachment back, and the Plan
+  and the question before a Promote show it.
+- **The manifest only reminds.** `expects_network = true` on a service makes a
+  push and a Plan say that it joins no network. It attaches nothing, refuses
+  nothing and is part of neither the unit nor the digest.
+- **Every name an attached service sees means exactly one service.** It sees
+  the services of its own Installation and the names on all its networks. A
+  check of one network alone is not enough: a name `db` on the network would
+  take the requests a member sends to its own `db`, and two networks with a
+  common member could both have a `shop`. Prepare refuses what would break the
+  rule, against the active and prepared Plans of the Store, and once more in the
+  transaction that records the Plan. One name on two networks without a common
+  member is allowed.
+- **Active and prepared Plans use a network**, also of a stopped Installation.
+  The Store refuses a removal then; the backend's own "in use" knows only
+  running containers.
+- **The shared network carries only traffic between members.** It is internal
+  and isolated; a member stays in its Installation's network, which keeps its
+  way out to the internet and its private names. A service without attachments
+  renders byte for byte as before.
+
+Rejected: a network owned by an Installation (replacing it would first detach
+everybody); attachments as objects of their own, which join without a deploy
+but leave the Revision incomplete; attachments in `project.toml`; names of the
+form `shop.edge`, which go to the outside DNS while the application is stopped.
+Cost: joining restarts the service once, members reach every port of each
+other, and a new Release can be refused for a service name another member took.
+
+## D55. An Installation's network keeps the others out
+
+**Accepted**. Refines D14.
+
+Installations do not find each other by name, but Podman forwards packets
+between its networks: every container of the account could reach every other one
+by address, while the guide told people to run Redis without a password because
+only its own Installation reaches it.
+
+- **Every network of an Installation has `isolate=strict`.** Podman then drops
+  what comes from any other of its networks, also from one without the option,
+  so closing one Installation does not wait for the others.
+- **An existing network is replaced when nothing runs in it.** Podman cannot
+  change the option, and replacing the network stops its containers. A deploy
+  that keeps services running leaves it and says so in its log; `vsd restart`
+  stops them all and closes it. `vsd doctor` and `installation show` name what is
+  still open.
+- **The network is not part of a Plan.** An older Plan keeps its text and its
+  services their unit files; how a network is made is this server's.
+
+Cost: a published port of one Installation is no longer reachable from another
+one by the host's own address, only by `host.containers.internal`.

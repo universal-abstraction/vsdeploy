@@ -5,6 +5,7 @@
     clippy::zero_sized_map_values,
     reason = "a resource spec is two one-variant hooks today (docs/extensions.md); maps of them keep the shape later variants fill"
 )]
+pub mod attachment;
 pub mod check;
 pub mod config_set;
 pub mod draft;
@@ -14,6 +15,7 @@ pub mod id;
 pub mod installation;
 pub mod logs;
 pub mod manifest;
+pub mod network;
 pub mod operation;
 pub mod payload;
 pub mod plan;
@@ -33,13 +35,14 @@ pub mod value;
 mod testing;
 
 pub use id::{
-    CheckId, DraftId, InstallationId, InvalidId, OperationId, PlanId, ProjectId, ReleaseId,
-    ResourceId, RevisionId, StoreId,
+    CheckId, DraftId, InstallationId, InvalidId, NetworkId, OperationId, PlanId, ProjectId,
+    ReleaseId, ResourceId, RevisionId, StoreId,
 };
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};
 pub use rule::RuleError;
 pub use value::{
     Argv, ConfigName, ContainerUser, Digest, DraftGeneration, EnvName, Hasher, ImageReference,
-    InstallationName, InstanceIndex, LogicalName, MountPath, ProjectName, Reason, RelativePath,
-    ReleaseSequence, RevisionNumber, StoreKey, StoreName, Timestamp, ValueError, Version,
+    InstallationName, InstanceIndex, LogicalName, MountPath, NetworkName, ProjectName, Reason,
+    RelativePath, ReleaseSequence, RevisionNumber, StoreKey, StoreName, Timestamp, ValueError,
+    Version,
 };

@@ -456,6 +456,8 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
         | OperationResult::Check(_)
         | OperationResult::Selection(_)
         | OperationResult::Promoted(_)
+        | OperationResult::Network(_)
+        | OperationResult::NetworkRemoved(_)
         | OperationResult::Done => Some(Vec::new()),
         OperationResult::ReleaseRemoved(removed) => forget(Forgotten::Release(removed.release)),
         OperationResult::RevisionRemoved(removed) => forget(Forgotten::Revision(removed.revision)),

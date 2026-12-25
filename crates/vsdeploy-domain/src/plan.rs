@@ -1,14 +1,15 @@
 //! Immutable Plans produced by Prepare, with what their Promote does to each
 //! service (D37).
 use crate::{
+    attachment::{Attachment, attachments},
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
-    id::{InstallationId, OperationId, PlanId, RevisionId},
+    id::{InstallationId, NetworkId, OperationId, PlanId, RevisionId},
     manifest::OnChange,
     release::Release,
     revision::Revision,
     rule::RuleError,
     settings::HostBinding,
-    value::{Digest, Hasher, InstanceIndex, LogicalName, Timestamp, ValueError},
+    value::{Digest, Hasher, InstanceIndex, LogicalName, NetworkName, Timestamp, ValueError},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -283,6 +284,8 @@ pub struct NewPlan {
     pub id: PlanId,
     pub strategy: Strategy,
     pub services: Services,
+    /// The networks the Revision's settings name.
+    pub networks: BTreeMap<NetworkName, NetworkId>,
     pub backend: BackendPlan,
     pub created_at: Timestamp,
     pub created_by: OperationId,
@@ -304,6 +307,9 @@ pub struct PlanRecord {
     /// this Plan, and the ones only the Plan it is prepared against has.
     pub effects: Effects,
     pub published: Vec<PublishedPort>,
+    /// The networks of the Store its services join, besides the private
+    /// network of the Installation.
+    pub networks: Vec<Attachment>,
     pub backend: BackendPlan,
     pub created_at: Timestamp,
     pub created_by: OperationId,
@@ -313,8 +319,8 @@ pub struct PlanRecord {
 pub struct Plan(PlanRecord);
 impl Plan {
     /// A Plan for `revision` lists exactly the services of its Release, with
-    /// their policies and dependencies, and publishes the ports the
-    /// Revision's settings bind. `active` is the Plan that runs: the new
+    /// their policies and dependencies, publishes the ports the Revision's
+    /// settings bind and joins the networks they name. `active` is the Plan that runs: the new
     /// Plan records what its Promote does to each service after it (D37),
     /// and is refused when that needs a consent its strategy does not have
     /// (D23).
@@ -356,6 +362,7 @@ impl Plan {
             services: new.services,
             effects,
             published: published_ports(revision, release),
+            networks: attachments(revision, &new.networks)?,
             backend: new.backend,
             created_at: new.created_at,
             created_by: new.created_by,
@@ -433,6 +440,10 @@ impl Plan {
     }
     pub fn published(&self) -> &[PublishedPort] {
         &self.0.published
+    }
+    /// The networks of the Store its services join.
+    pub fn networks(&self) -> &[Attachment] {
+        &self.0.networks
     }
     pub fn backend(&self) -> &BackendPlan {
         &self.0.backend

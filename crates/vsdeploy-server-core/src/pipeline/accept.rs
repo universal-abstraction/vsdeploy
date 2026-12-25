@@ -9,13 +9,13 @@
 //! A refusal is a [`Refusal`], which only this module builds and only before
 //! its transaction commits, so a reply built from it can promise that the
 //! submission left nothing behind.
-use super::{Missing, Pipeline, PipelineError, WorkspaceLock};
+use super::{Missing, Pipeline, PipelineError, WorkspaceLock, check_project, named};
 use crate::store::{
-    StoreError, content, installations, operations as journal, payloads, releases, scoped,
+    StoreError, content, installations, networks, operations as journal, payloads, releases, scoped,
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
-    Digest, OperationId, StoreId,
+    Digest, OperationId, ProjectId, StoreId,
     operation::{
         Access, AccessClass, NewOperation, Operation, OperationRequest, Scope, Subject,
         command::Cancel,
@@ -88,6 +88,7 @@ fn decided(error: PipelineError) -> NotAccepted {
         PipelineError::NotFound(_)
         | PipelineError::Ambiguous { .. }
         | PipelineError::ProjectMismatch { .. }
+        | PipelineError::ProjectMissing
         | PipelineError::Rule(_)
         | PipelineError::Finished(_)
         | PipelineError::Invalid(_)
@@ -216,7 +217,7 @@ impl Pipeline<'_> {
 fn check_references(
     db: &Connection,
     store: StoreId,
-    project: vsdeploy_domain::ProjectId,
+    project: Option<ProjectId>,
     submission: &Submission,
 ) -> Result<(), PipelineError> {
     for reference in submission.request.info().references() {
@@ -236,17 +237,22 @@ fn derive(
     let info = submission.request.info();
     let expected = submission.expected_project;
     let (scope, subject_access) = match info.subject() {
-        Subject::Project => (Scope::project(store, expected), None),
+        Subject::Store => (Scope::store(store), None),
+        Subject::Network(id) => {
+            networks::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Network(id)))?;
+            (Scope::store(store), None)
+        }
+        Subject::Project => (Scope::project(store, named(expected)?), None),
         Subject::Release(id) => {
             let release =
                 releases::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Release(id)))?;
-            check_project(submission, release.project_id())?;
+            check_project(expected, Some(release.project_id()))?;
             (Scope::project(store, release.project_id()), None)
         }
         Subject::Installation(id) => {
             let installation = installations::get(db, id)?
                 .ok_or(PipelineError::NotFound(Missing::Installation(id)))?;
-            check_project(submission, installation.project_id())?;
+            check_project(expected, Some(installation.project_id()))?;
             let project = installation.project_id();
             (Scope::installation(store, project, id), None)
         }
@@ -274,20 +280,6 @@ fn subject_operation(
 ) -> Result<Operation, PipelineError> {
     let operation =
         journal::get(db, store, id)?.ok_or(PipelineError::NotFound(Missing::Operation(id)))?;
-    check_project(submission, operation.scope().project_id())?;
+    check_project(submission.expected_project, operation.scope().project_id())?;
     Ok(operation)
-}
-
-fn check_project(
-    submission: &Submission,
-    actual: vsdeploy_domain::ProjectId,
-) -> Result<(), PipelineError> {
-    if actual == submission.expected_project {
-        Ok(())
-    } else {
-        Err(PipelineError::ProjectMismatch {
-            expected: submission.expected_project,
-            actual,
-        })
-    }
 }

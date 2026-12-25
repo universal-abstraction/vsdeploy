@@ -18,8 +18,8 @@ pub(crate) use steps::{StepError, Steps};
 
 use crate::store::{Store, StoreError};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, OperationId, ProjectId, ReleaseId, RevisionId, RuleError,
-    Timestamp, Version,
+    InstallationId, InstallationName, NetworkId, NetworkName, OperationId, ProjectId, ReleaseId,
+    RevisionId, RuleError, Timestamp, Version,
 };
 use vsdeploy_protocol::ErrorCode;
 
@@ -62,6 +62,9 @@ pub enum PipelineError {
         expected: ProjectId,
         actual: ProjectId,
     },
+    /// The subject belongs to a Project and the request names none.
+    #[error("the request names no Project")]
+    ProjectMissing,
     #[error(transparent)]
     Rule(#[from] RuleError),
     #[error("operation {0} has already finished")]
@@ -88,6 +91,8 @@ pub enum Missing {
     Installation(InstallationId),
     InstallationName(InstallationName),
     Revision(RevisionId),
+    Network(NetworkId),
+    NetworkName(NetworkName),
     /// An object a command declares, missing from its scope (D27b).
     Reference(vsdeploy_domain::Reference),
     /// Content a command consumes that is not stored (D28).
@@ -125,6 +130,11 @@ impl std::fmt::Display for Missing {
             Self::Installation(id) => write!(f, "Installation {id} not found"),
             Self::InstallationName(name) => write!(f, "Installation {name} not found"),
             Self::Revision(id) => write!(f, "Revision {id} not found"),
+            Self::Network(id) => write!(f, "network {id} not found"),
+            Self::NetworkName(name) => write!(
+                f,
+                "the Store has no network {name}; `vsd network create {name}` creates it"
+            ),
             Self::Reference(reference) => match reference {
                 vsdeploy_domain::Reference::Revision { installation, .. }
                 | vsdeploy_domain::Reference::Plan { installation, .. } => write!(
@@ -190,12 +200,34 @@ impl PipelineError {
             Self::NotFound(_) => ErrorCode::NotFound,
             Self::Ambiguous { .. } => ErrorCode::AmbiguousPrefix,
             Self::ProjectMismatch { .. } => ErrorCode::ProjectMismatch,
-            Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::Invalid(_) | Self::ProjectMissing => ErrorCode::InvalidRequest,
             Self::Rule(RuleError::RequestMismatch(_)) => ErrorCode::RequestMismatch,
             Self::Rule(_) | Self::Finished(_) | Self::Refused(_) => ErrorCode::Refused,
             Self::Store(StoreError::Busy(_)) => ErrorCode::Busy,
             Self::Store(_) | Self::Launcher(_) | Self::Unsettled(_) => ErrorCode::Internal,
         }
+    }
+}
+
+/// The Project a request must name because its subject belongs to one.
+pub(crate) fn named(expected: Option<ProjectId>) -> Result<ProjectId, PipelineError> {
+    expected.ok_or(PipelineError::ProjectMissing)
+}
+
+/// Refuse a subject of the Project `actual` unless the request expects it; an
+/// object of the Store itself (`None`) belongs to no Project.
+pub(crate) fn check_project(
+    expected: Option<ProjectId>,
+    actual: Option<ProjectId>,
+) -> Result<(), PipelineError> {
+    let Some(actual) = actual else {
+        return Ok(());
+    };
+    let expected = named(expected)?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(PipelineError::ProjectMismatch { expected, actual })
     }
 }
 

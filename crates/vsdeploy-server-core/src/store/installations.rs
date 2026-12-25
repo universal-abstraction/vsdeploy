@@ -73,6 +73,10 @@ pub(crate) fn delete_contents(tx: &mut Tx<'_>, id: InstallationId) -> Result<(),
         "DELETE FROM plan_ports WHERE plan_id IN (SELECT id FROM plans WHERE installation_id = ?1)",
         [&id],
     )?;
+    tx.execute(
+        "DELETE FROM plan_networks WHERE plan_id IN (SELECT id FROM plans WHERE installation_id = ?1)",
+        [&id],
+    )?;
     tx.execute("DELETE FROM plans WHERE installation_id = ?1", [&id])?;
     tx.execute("DELETE FROM revisions WHERE installation_id = ?1", [&id])?;
     tx.execute("DELETE FROM resources WHERE installation_id = ?1", [&id])?;
@@ -131,7 +135,8 @@ pub(crate) fn page(
     rows.map(|row| row?.restore(db)).collect()
 }
 
-fn state(lifecycle: &Lifecycle) -> &'static str {
+/// The column that the unique names of what is not removed are kept by.
+pub(super) fn state(lifecycle: &Lifecycle) -> &'static str {
     match lifecycle {
         Lifecycle::Active => "Active",
         Lifecycle::Deleting { .. } => "Deleting",

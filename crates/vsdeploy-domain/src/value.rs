@@ -305,6 +305,9 @@ text_value! {
     Version = "version", version;
     /// Name of a service, artifact or resource: `[a-z][a-z0-9-]{0,47}`.
     LogicalName = "logical name", logical;
+    /// Name of a network of a Store: `[a-z][a-z0-9-]{0,47}`; unique among the
+    /// Store's networks that are not removed.
+    NetworkName = "network name", logical;
     /// Name of a Store within its runtime account: `[a-z][a-z0-9-]{0,31}`; it
     /// is also its directory name (docs/contracts/store.md, S1).
     StoreName = "Store name", store_name;

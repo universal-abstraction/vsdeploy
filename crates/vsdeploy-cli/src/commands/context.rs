@@ -185,7 +185,7 @@ async fn switched(
         context.target = target;
         return Ok(context);
     };
-    let mut link = Link::open(endpoint, copy.project(), home.tickets()).await?;
+    let mut link = Link::open(endpoint, Some(copy.project()), home.tickets()).await?;
     let [found] = link.resolve([Lookup::Installation(selector)]).await?;
     run::closed(link, ()).await;
     let bound = references::installation(found)?;

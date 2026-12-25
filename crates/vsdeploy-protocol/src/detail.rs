@@ -1,12 +1,15 @@
 //! What a finished operation did (D25): the objects its result names, built
 //! by the server from its records when it answers, with the same views the
 //! queries of those objects use.
-use crate::{InstallationSummary, OperationView, ReleaseDetail, RevisionEntry};
+use crate::{
+    InstallationSummary, NetworkMember, NetworkSummary, OperationView, ReleaseDetail, RevisionEntry,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    LogicalName, PlanId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, Timestamp,
-    Version,
+    LogicalName, NetworkName, PlanId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber,
+    Timestamp, Version,
+    attachment::{Attachment, NetworkChange},
     check::{CheckName, CheckRun},
     effect::Effects,
     id::CheckId,
@@ -41,6 +44,7 @@ pub enum OperationDetail {
     Stopped(InstallationSummary),
     /// The operation a cancel was recorded on.
     Cancelled(Box<OperationView>),
+    NetworkCreated(NetworkSummary),
     /// The object the result names was removed since.
     Gone,
 }
@@ -59,6 +63,16 @@ pub struct PlanView {
     pub prepared_against: Option<PlanId>,
     pub effects: Effects,
     pub published: Vec<PublishedPort>,
+    /// The networks of the Store its services join.
+    pub networks: Vec<Attachment>,
+    /// What that changes against the Plan it was prepared against; empty when
+    /// that Plan was removed since.
+    pub network_changes: Vec<NetworkChange>,
+    /// The services of other Installations on those networks now: they and
+    /// the services of this Plan reach every port of each other.
+    pub neighbours: BTreeMap<NetworkName, Vec<NetworkMember>>,
+    /// The services that expect a network and join none.
+    pub unattached: Vec<LogicalName>,
     /// The `confirm` services named with `--restart`.
     pub restart: BTreeSet<LogicalName>,
     /// The volumes its Prepare created.

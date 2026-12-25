@@ -3,6 +3,7 @@
 use crate::{
     journal, leftovers,
     native::{Native, STORE_LABEL},
+    networks,
     render::{NativeCheck, NativePlan, NativeService},
     runtime::{self, run, write_configs},
 };
@@ -135,7 +136,7 @@ fn state_of(load: &str, active: &str) -> RunState {
 /// `systemctl --user show` of all their service units and targets
 /// (`UnitFileState` of a target is its autostart), one `podman ps` of the
 /// Store's containers and a `podman container inspect` of the Plans' own,
-/// matched by container name. Only structured sources: JSON and unit properties.
+/// matched by container name, and one `podman network ls`. Only structured sources: JSON and unit properties.
 pub(crate) fn observe(
     native: &Native,
     plans: &[&Plan],
@@ -159,6 +160,8 @@ pub(crate) fn observe(
         .map(|service| service.container.as_str())
         .collect();
     let containers = containers(native, &wanted, work);
+    let podman = native.podman().timeout(PODMAN_PATIENCE);
+    let isolation = networks::isolation(podman, work).unwrap_or_default();
     let mut shown = shown.iter();
     let mut observed = BTreeMap::new();
     for (plan, native_plan) in &rendered {
@@ -176,6 +179,7 @@ pub(crate) fn observe(
         let status = InstanceStatus {
             services,
             autostart: target.get("UnitFileState") == "enabled",
+            isolated: isolation.get(&plan.installation_id()).copied(),
         };
         observed.insert(plan.id(), status);
     }

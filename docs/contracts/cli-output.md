@@ -205,7 +205,8 @@ written or anything is submitted.
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
 `rollback`, `start`, `stop`, `restart`, `installation create|remove`, `config
-push`, `release remove`, `revision copy|remove`, `operation cancel`): one line
+push`, `release remove`, `revision copy|remove`, `network create|remove`,
+`operation cancel`): one line
 per finished
 operation of a chain, then the command result. The client's existing wait
 loop publishes typed state changes to an optional observer. The CLI starts a
@@ -370,6 +371,7 @@ A standalone operation prints a single result on stdout, for example
 | --- | --- |
 | publish | `Release 5 (1.0.1) published on box/main · 9f3e1a2b · built api · reused db` |
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
+| `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
@@ -424,8 +426,8 @@ Kept 2 Releases:
   b3501403  5 (1.1.0)  used by a Revision
 ```
 
-**Lists** (`release`, `installation`, `revision`, `operation`): a table,
-newest first.
+**Lists** (`release`, `installation`, `revision`, `operation`, `network`): a table,
+newest first, networks by name.
 
 `installation ls` defaults to all non-removed Installations in the selected
 Project and Target. The client library follows the server's bounded pages,
@@ -441,9 +443,10 @@ TUI will use the same ordered rows.
 | --- | --- | --- |
 | `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
-| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, settings; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, BASE, CREATED BY |
+| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, settings; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`web on edge as shop`), BASE, CREATED BY |
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
+| `network ls` | NAME, STATE (active, deleting), CREATED | ID |
 | `context ls` | @ (the entry's serial, typed as `@N`), TARGET, INSTALLATION, RELEASE, REVISION, OPERATION; the first row is the current context | STORE, INSTALLATION ID, RELEASE ID, REVISION ID |
 
 A missing value is `-`. When more rows remain, standard error says how to
@@ -460,7 +463,10 @@ frame, so a page of large rows is shorter and says so the same way.
 "key value" lines, then small tables (services, artifacts, configs,
 resources). Under the services of `installation show`, one line per
 service whose health check fails (exit code, streak, what it printed) or
-whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT.
+whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT. A service on a network of the
+Store adds the column NETWORKS (`edge as shop`). `network show` lists the
+members: SERVICE, PROJECT, INSTALLATION (`main (prepared)` before the Promote
+that joins it) and NAMES.
 
 **Text streams** (`logs`, `operation log`): the text as it is; their notes on
 standard error. `logs --follow` and `operation log --follow` print as the

@@ -142,6 +142,7 @@ pub struct Service {
     read_only: bool,
     cap_add: BTreeSet<Capability>,
     ports: BTreeMap<LogicalName, u16>,
+    expects_network: bool,
     depends_on: BTreeSet<LogicalName>,
     healthcheck: Option<HealthCheck>,
     stop_grace_period: Duration,
@@ -190,6 +191,11 @@ impl Service {
     /// Named TCP ports the service listens on inside its container.
     pub fn ports(&self) -> &BTreeMap<LogicalName, u16> {
         &self.ports
+    }
+    /// Whether it is of no use without a network of the Store: a reminder
+    /// for who deploys it. The settings of the Installation attach it.
+    pub fn expects_network(&self) -> bool {
+        self.expects_network
     }
     pub fn depends_on(&self) -> &BTreeSet<LogicalName> {
         &self.depends_on
@@ -329,6 +335,7 @@ pub(super) fn service(
         read_only: raw.read_only.unwrap_or(true),
         cap_add: cap_add?,
         ports: ports?,
+        expects_network: raw.expects_network.unwrap_or(false),
         depends_on: depends_on?.into_iter().collect(),
         healthcheck: healthcheck?,
         stop_grace_period: stop_grace_period?,

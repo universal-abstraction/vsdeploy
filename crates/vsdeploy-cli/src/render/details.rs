@@ -2,6 +2,7 @@
 //! (docs/contracts/cli-output.md, "Details", "Prune", "Local commands").
 use super::{
     Style,
+    lists::lifecycle,
     operations::{count, release_name, revision_name},
     table::{Column, NONE, table, text, time, wide},
 };
@@ -10,14 +11,15 @@ use crate::error::Result;
 use vsdeploy_domain::{
     manifest::{OnChange, Storage},
     resource::ResourceState,
+    settings::InstallationSettings,
     status::{Health, LastExit, RunState},
 };
 use vsdeploy_project::{
     ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
 };
 use vsdeploy_protocol::{
-    InstallationDetail, ReleaseDetail, ReleaseUseKind, ResourceView, RevisionEntry, RuntimeView,
-    ServerBuild, ServiceView,
+    ConfigChanges, InstallationDetail, NetworkDetail, NetworkMember, ReleaseDetail, ReleaseUseKind,
+    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -58,6 +60,55 @@ fn or_none<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
 /// "by 3f9c2a1b, 2 hours ago".
 fn made(by: impl std::fmt::Display, at: vsdeploy_domain::Timestamp, style: &Style<'_>) -> String {
     format!("{} by {}", time(at, style), style.id(by))
+}
+
+pub(super) fn network(network: &NetworkDetail, style: &Style<'_>) -> Result<String> {
+    let summary = &network.summary;
+    let header = format!("Network {}{}", summary.name, style.header_target());
+    let head = fields(
+        header,
+        &[
+            ("state", lifecycle(&summary.lifecycle).to_owned()),
+            ("created", or_none(summary.created_at, |at| time(at, style))),
+        ],
+    );
+    let members = if network.members.is_empty() {
+        "No service joins it yet.".to_owned()
+    } else {
+        table(&network.members, MEMBERS, &style.without_columns())?
+    };
+    Ok(sections(vec![head, members]))
+}
+
+const MEMBERS: &[Column<NetworkMember>] = &[
+    text("SERVICE", |member, _| member.service.to_string()),
+    text("PROJECT", |member, _| member.project.to_string()),
+    text("INSTALLATION", |member, _| {
+        let prepared = if member.prepared { " (prepared)" } else { "" };
+        format!("{}{prepared}", member.installation_name)
+    }),
+    text("NAMES", |member, _| joined(&member.aliases)),
+];
+
+/// "web on edge as shop", for every attachment of the settings.
+pub(super) fn attached(settings: &InstallationSettings) -> Vec<String> {
+    let all = settings.networks().iter().flat_map(|(service, joined)| {
+        joined.iter().map(move |(network, aliases)| {
+            let member = super::operations::member(network, aliases);
+            format!("{service} on {member}")
+        })
+    });
+    all.collect()
+}
+
+/// "edge as shop, mon": the networks of the Store a service joins.
+fn networks(service: &ServiceView) -> String {
+    joined(
+        service
+            .networks
+            .iter()
+            .map(|attachment| super::operations::member(&attachment.name, &attachment.aliases)),
+    )
 }
 
 pub(super) fn release(release: &ReleaseDetail, style: &Style<'_>) -> Result<String> {
@@ -229,16 +280,33 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
         );
         rows.push(("attention", reason));
     }
-    if let Some(RuntimeView::Observed { autostart, .. }) = &detail.runtime {
-        rows.push((
-            "autostart",
-            if *autostart { "yes" } else { "no" }.to_owned(),
-        ));
-    }
+    rows.extend(detail.runtime.iter().flat_map(instance_rows));
     if let Some(at) = summary.created_at {
         rows.push(("created", made(detail.created_by, at, style)));
     }
     fields(header, &rows)
+}
+
+/// What was observed of the instance as a whole.
+fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
+    let RuntimeView::Observed {
+        autostart,
+        isolated,
+        ..
+    } = runtime
+    else {
+        return Vec::new();
+    };
+    let autostart = if *autostart { "yes" } else { "no" };
+    let open = (*isolated == Some(false)).then(|| {
+        let text =
+            "open to other Installations by address, as before 0.9.0; `vsd restart` closes it";
+        ("network", text.to_owned())
+    });
+    [("autostart", autostart.to_owned())]
+        .into_iter()
+        .chain(open)
+        .collect()
 }
 
 /// The observed state, with the services that do not run, or why it could
@@ -269,6 +337,11 @@ pub(super) fn runtime_text(runtime: &RuntimeView, style: &Style<'_>) -> Result<S
     runtime_table(runtime, style)
 }
 
+type ServiceRow<'a> = (&'a vsdeploy_domain::LogicalName, &'a ServiceView);
+
+/// Where the services' table has `PORTS`.
+const PORTS_COLUMN: usize = 5;
+
 fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
     let services = match runtime {
         RuntimeView::NothingActive => return Ok("Nothing runs yet.".to_owned()),
@@ -278,7 +351,7 @@ fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
         RuntimeView::Observed { services, .. } => services,
     };
     let rows: Vec<_> = services.iter().collect();
-    let columns: &[Column<(&vsdeploy_domain::LogicalName, &ServiceView)>] = &[
+    let mut columns: Vec<Column<ServiceRow<'_>>> = vec![
         text("SERVICE", |row, _| row.0.to_string()),
         text("STATE", |row, _| run_state(row.1.state).to_owned()),
         text("HEALTH", |row, _| {
@@ -316,8 +389,15 @@ fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
             or_none(row.1.facts.last_exit, exit_words)
         }),
     ];
+    // Most Installations join no network of the Store.
+    if services
+        .values()
+        .any(|service| !service.networks.is_empty())
+    {
+        columns.insert(PORTS_COLUMN + 1, text("NETWORKS", |row, _| networks(row.1)));
+    }
     let notes = service_notes(services);
-    let table = table(&rows, columns, style)?;
+    let table = table(&rows, &columns, style)?;
     Ok(if notes.is_empty() {
         table
     } else {
@@ -411,6 +491,27 @@ fn resources(detail: &InstallationDetail, style: &Style<'_>) -> Result<String> {
     table(&rows, columns, style)
 }
 
+/// What a Revision changed against its base.
+fn changed(changes: &ConfigChanges, style: &Style<'_>) -> String {
+    let mut parts = vec![format!("against {}", style.id(changes.base))];
+    for (verb, names) in [
+        ("added", &changes.added),
+        ("changed", &changes.changed),
+        ("removed", &changes.removed),
+    ] {
+        if !names.is_empty() {
+            parts.push(format!("{verb} {}", joined(names)));
+        }
+    }
+    if changes.release_changed {
+        parts.push("another Release".to_owned());
+    }
+    if changes.settings_changed {
+        parts.push("settings changed".to_owned());
+    }
+    parts.join(", ")
+}
+
 pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
     let revision = &entry.revision;
     let header = format!(
@@ -427,25 +528,7 @@ pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
     ]
     .into_iter()
     .filter_map(|(set, mark)| set.then_some(mark));
-    let changes = or_none(entry.changes.as_ref(), |changes| {
-        let mut parts = vec![format!("against {}", style.id(changes.base))];
-        for (verb, names) in [
-            ("added", &changes.added),
-            ("changed", &changes.changed),
-            ("removed", &changes.removed),
-        ] {
-            if !names.is_empty() {
-                parts.push(format!("{verb} {}", joined(names)));
-            }
-        }
-        if changes.release_changed {
-            parts.push("another Release".to_owned());
-        }
-        if changes.settings_changed {
-            parts.push("settings changed".to_owned());
-        }
-        parts.join(", ")
-    });
+    let changes = or_none(entry.changes.as_ref(), |changes| changed(changes, style));
     let ports = revision
         .settings
         .ports()
@@ -469,6 +552,7 @@ pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
             ("status", joined(marks)),
             ("configs", joined(&revision.configs)),
             ("ports", joined(ports)),
+            ("networks", joined(attached(&revision.settings))),
             ("changes", changes),
         ],
     )
@@ -661,7 +745,7 @@ pub(super) fn inspection(inspection: &Inspection) -> String {
 
 pub(super) fn config_init(view: &ConfigInitView, style: &Style<'_>) -> String {
     format!(
-        "{}\nNext: vsd config edit; vsd config edit --settings to publish a port; then vsd config push",
+        "{}\nNext: vsd config edit; vsd config edit --settings to publish a port or join a network; then vsd config push",
         fields(
             format!("Configuration copy at {}", view.directory.display()),
             &[

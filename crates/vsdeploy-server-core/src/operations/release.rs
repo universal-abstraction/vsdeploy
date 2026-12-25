@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_backend::{BuildRequest, Built};
 use vsdeploy_domain::operation::RemovedRelease;
 use vsdeploy_domain::{
-    Digest, LogicalName, OperationId, ReleaseId, RuleError,
+    Digest, LogicalName, OperationId, ProjectId, ReleaseId, RuleError,
     operation::{
-        PublishPhase, Scope,
+        PublishPhase,
         command::{ReleasePublish, ReleaseRemove},
     },
     release::{ArtifactIdentity, ProjectRegistration, Release, ReleaseRecord},
@@ -30,14 +30,14 @@ pub(crate) const PUBLISH_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// the outcome is unknown, and otherwise by a later collection.
 pub(super) fn publish(
     command: &ReleasePublish,
-    scope: Scope,
+    project: ProjectId,
     mut steps: Steps<'_, '_, ReleasePublish>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     check_free_space(steps.root().available_bytes()?)?;
     let host = super::images::collect(&steps, ports)?;
     steps.enter(PublishPhase::ReceivingSources)?;
-    let snapshot = receive(command, scope, &steps, ports)?;
+    let snapshot = receive(command, project, &steps, ports)?;
     steps.enter(PublishPhase::BuildingImages)?;
     let reuse = if command.no_cache {
         ports.work.note("no cache: every artifact is built again");
@@ -60,7 +60,7 @@ pub(super) fn publish(
             artifacts: built.clone(),
             missing,
         };
-        record(command, scope, publication, steps)
+        record(command, project, publication, steps)
     });
     let new: Vec<Digest> = built
         .values()
@@ -90,7 +90,7 @@ pub(crate) fn check_free_space(available: u64) -> Result<(), StepError> {
 /// under its registered name.
 fn receive(
     command: &ReleasePublish,
-    scope: Scope,
+    project: ProjectId,
     steps: &Steps<'_, '_, ReleasePublish>,
     ports: &mut Ports<'_>,
 ) -> Result<Snapshot, StepError> {
@@ -102,11 +102,10 @@ fn receive(
         ports.definitions,
     )
     .map_err(|error| intake_error(&error))?;
-    let project = snapshot.inventory.project_id();
-    if project != scope.project_id() {
+    let archived = snapshot.inventory.project_id();
+    if archived != project {
         return Err(StepError::Refused(format!(
-            "the archive belongs to Project {project}, not to {}",
-            scope.project_id()
+            "the archive belongs to Project {archived}, not to {project}"
         )));
     }
     let name = snapshot.definition.sections().name();
@@ -203,7 +202,7 @@ struct Publication {
 /// on its first publish, together with the outcome.
 fn record(
     command: &ReleasePublish,
-    scope: Scope,
+    project: ProjectId,
     publication: Publication,
     steps: Steps<'_, '_, ReleasePublish>,
 ) -> Result<(), StepError> {
@@ -215,7 +214,6 @@ fn record(
     } = publication;
     let now = steps.now();
     let by = steps.operation();
-    let project = scope.project_id();
     steps.record(|tx| {
         // The Project numbers its own Releases and gives no number twice
         // (D35); its first publish registers it with number 1.

@@ -31,7 +31,7 @@ fn outside_project_show_and_cancel_reject_a_ticket_for_another_target() {
     let directory = tempfile::tempdir().unwrap();
     let submission = Submission {
         operation: OperationId::generate(),
-        expected_project: ProjectId::generate(),
+        expected_project: Some(ProjectId::generate()),
         request: Start {
             installation: InstallationId::generate(),
         }

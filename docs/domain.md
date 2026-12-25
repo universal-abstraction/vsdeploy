@@ -73,7 +73,7 @@ ProjectDefinition
       ArtifactSource::Image(ImageReference)    REGISTRY/PATH[:TAG]@sha256:DIGEST
   services: Map<LogicalName, Service { on_change, artifact, command, user, environment,
       env_file, configs, volumes, tmpfs, read_only, cap_add, ports, depends_on,
-      healthcheck, stop_grace_period, limits }>
+      healthcheck, stop_grace_period, limits, expects_network }>
       OnChange::{Restart, Confirm}
   configs: Map<ConfigName, ConfigSpec { example: RelativePath, required, secret_hint }>
   resources: Map<LogicalName, ResourceSpec { storage: Storage, management: Management }>
@@ -88,6 +88,8 @@ ProjectDefinition
 - `OnChange` ([decision 23](decisions.md#d23-what-a-deploy-does-to-each-service); `on_change` in the manifest, default `restart`) is what a
   deploy may do to a service whose definition changed: replace it, or, with
   `Confirm` (a database), refuse until the deploy names it.
+- `expects_network` only asks for a reminder: a service with it that the settings
+  attach to no network is named by the push and the Plan as `unattached`.
 - The backend section (`[deployments.podman-quadlet]`) holds only an allowlist of
   extra native keys per service ([decision 20](decisions.md#d20-services-are-described-by-a-neutral-schema)) and is parsed by the backend's parser into
   its own type. The core sees it only as an opaque value (the backend kind and
@@ -153,6 +155,28 @@ Installation
 - "Busy" is not a field: it is a running operation of this Installation (one at a
   time, enforced by a unique index in the Store).
 
+## Network (aggregate)
+
+```text
+Network
+  id: NetworkId, name: NetworkName               unique among networks not removed; never changes
+  lifecycle: Active | Deleting { operation } | Removed
+```
+
+- Owned by the Store and part of no Project
+  ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations)).
+  Its members are not stored with it: they are the attachments of the active
+  and prepared Plans.
+- **Every name an attached service sees means exactly one service.** It sees the
+  services of its own Installation and the aliases on all networks it joins.
+  Prepare refuses a Plan (`NameAmbiguous`) that would give a name a second
+  meaning, for its own services or for another member. The Plans of one
+  Installation, active and prepared, do not conflict with each other.
+- `network remove` is refused while the network has a member (`NetworkInUse`,
+  which lists them), running or not. `Deleting` is recorded first and refuses
+  new members; a repeated removal finishes an interrupted one.
+- Removing an Installation ends its memberships and leaves the network.
+
 ## Resource (permanent binding, part of Installation)
 
 ```text
@@ -172,8 +196,8 @@ Resource
   refuses (invariant 6).
 - Never removed except with the Installation. Bindings are a union over all
   Revisions: a Release that omits a resource leaves its data in place.
-- Networks are not Resources: they hold no data, and the backend recreates them
-  from the Plan.
+- The networks a backend makes are not Resources: they hold no data, and the
+  backend recreates them when a start finds them missing.
 
 ## Draft (aggregate, next stage)
 
@@ -207,7 +231,8 @@ Revision
   release_id
   config: Map<ConfigName, Digest>
   bindings: Map<LogicalName, ResourceId>         resources this Release uses
-  settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>> }
+  settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>>,
+                                                 networks: Map<service, Map<NetworkName, Set<alias>>> }
   derived_from: Option<RevisionId>               the newest Revision when it was created
   copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats
   created_at, created_by: OperationId
@@ -234,7 +259,7 @@ never hides a Revision its author did not see. A rollback deploys a copy, so
 what runs afterwards is the newest Revision.
 
 Settings are what differs per Installation but is
-not a file of the application: in the first release the host side of the ports
+not a file of the application: the host side of the ports
 the Release's services declare (`HostBinding`: an IP address, default
 `127.0.0.1`, and a port). They are a typed value of `RevisionCreate`, not a file
 of the configuration set, are not secret, and pass through the same rule: a
@@ -242,7 +267,11 @@ port name the Release does not declare is refused; a declared port without a
 binding is reachable only inside the Installation's network. Prepare refuses a
 binding that the active or prepared Plan of another Installation of the Store
 already uses; a port taken by something else on the host fails at start.
-Later per-Installation values (network attachments, routes) join the settings.
+They also hold which networks of the Store a service joins and the names it has
+there (an empty set for a member that only calls others). A push or a copy is
+refused when a service or a network does not exist
+([Network](#network-aggregate)). Later per-Installation values (routes) join
+the settings.
 
 One rule creates every Revision from a complete set of configuration files, in one
 transaction: every required config is present, every file is declared by the
@@ -266,6 +295,7 @@ Plan
   instance: InstanceIndex                        0
   services: Map<LogicalName, ServicePlan { on_change, depends_on, parts: DigestParts }>
   effects: Map<LogicalName, ServiceEffect { action, cause }>   what its Promote does
+  networks: List<Attachment { service, network: NetworkId, name, aliases }>   from the settings
   backend: BackendPlan                           opaque to the core: rendered native files
   created_at, created_by: OperationId
 ```
@@ -341,7 +371,8 @@ Check
 Operation
   id: OperationId (client-generated), request_digest: Digest
   request: OperationRequest            one command, as the client submitted it
-  scope: Scope { store, project, installation: Option<InstallationId> }
+  scope: Scope::{Store, Project, Installation}   the Store itself, one Project of it,
+                                       or one Installation of a Project
   access: AccessClass                  scope and access: derived at acceptance
   state: OperationState::{Accepted, Running { phase }, Succeeded { result },
                           Failed { phase?, error }, Interrupted { phase? },
@@ -352,7 +383,7 @@ Operation
 ```
 
 - Each mutation is a command type (`operation::command`) that declares, next to
-  its parameters, its subject (`Subject`: Project, Release, Installation or another
+  its parameters, its subject (`Subject`: the Store, a network, Project, Release, Installation or another
   operation), the other objects it refers to (`references`, [decision 27b](decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types)), its access
   class, its phases and its output. `commands!` is the
   only list of commands; it builds `OperationKind` and the `OperationRequest`
@@ -398,6 +429,9 @@ submitting the operation again after an interruption is safe.
 | `installation create` | M | Project | InstallationId | yes |
 | `installation list`, `show` | R | Project / Installation | views, observed status | — |
 | `installation remove` | D | Installation | — | yes, while Deleting |
+| `network create` | M | Store | NetworkId | refused: the name is taken |
+| `network list`, `show` | R | Store | views | — |
+| `network remove` | M | Store | — | yes, while Deleting |
 | `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
 | `revision copy` (`RevisionCopy`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
 | `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade ([decision 11](decisions.md#d11-only-the-client-chains-operations), [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | | | |

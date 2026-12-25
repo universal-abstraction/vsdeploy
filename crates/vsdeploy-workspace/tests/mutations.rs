@@ -103,7 +103,7 @@ mod tests {
             let connection = Connection::from_streams(Box::pin(write), Box::pin(read));
             let remotes = Remotes::new(&self.directory.path().join("config"));
             let endpoint = Endpoint::of(&remotes, target.parse().unwrap()).unwrap();
-            let link = Link::start(connection, endpoint, self.project, self.tickets())
+            let link = Link::start(connection, endpoint, Some(self.project), self.tickets())
                 .await
                 .unwrap();
             (link, thread)
@@ -159,7 +159,7 @@ mod tests {
             let connection = Connection::from_streams(Box::pin(write), Box::pin(read));
             let remotes = Remotes::new(&self.directory.path().join("config"));
             let endpoint = Endpoint::of(&remotes, "box/main".parse().unwrap()).unwrap();
-            let link = Link::start(connection, endpoint, self.project, self.tickets())
+            let link = Link::start(connection, endpoint, Some(self.project), self.tickets())
                 .await
                 .unwrap();
             (link, thread)

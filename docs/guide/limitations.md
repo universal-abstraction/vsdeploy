@@ -15,7 +15,9 @@ these capabilities are in [extensions](../extensions.md).
 | replicas, several instances of a service | planned with rolling deploys ([after 1.0](../../ROADMAP.md#after-10)) | one container per service |
 | ingress, TLS, domains | planned: ingress ([0.15](../../ROADMAP.md#015)) | a reverse proxy on the host ([recipes](recipes.md#a-domain-with-tls)) |
 | ports below 1024 | planned with ingress ([0.15](../../ROADMAP.md#015)) | a reverse proxy, or `net.ipv4.ip_unprivileged_port_start` |
-| networks between Installations | planned with deployment groups ([after 1.0](../../ROADMAP.md#after-10)) | publish a port on the host and connect to it |
+| opening only chosen ports on a shared network | planned ([roadmap](../../ROADMAP.md#smaller-features)) | services on one [network](configuration.md#shared-networks) reach every port of each other: use one network per pair that should talk |
+| renaming a shared network | planned ([roadmap](../../ROADMAP.md#smaller-features)) | create a second one and move the services over; a service can be on both |
+| joining a shared network without a restart | planned ([roadmap](../../ROADMAP.md#smaller-features)) | the deploy restarts the service that joins, and no other member |
 | backups of volumes | planned: backups of volumes ([0.14](../../ROADMAP.md#014)) | the application's own dump, for example `pg_dump` ([operations](operations.md#backups)) |
 | a secret vault | planned ([roadmap](../../ROADMAP.md#smaller-features)) | config files, private on both sides ([configuration](configuration.md#secrets)) |
 | shared blocks or variables in the manifest | planned: service defaults or `extends` ([roadmap](../../ROADMAP.md#smaller-features)) | write the fields per service |

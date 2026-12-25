@@ -114,16 +114,16 @@ independent of the strategy choice.
 
 ## Networks between Installations
 
-- **Hook.** Each Installation has one network that all its containers join with
-  their service names as aliases ([server](server.md#backend-port)); the
-  backend keeps the networks of a service as a list; services declare named
-  ports.
-- **Plan.** Which Installations talk to each other is deployment topology, not
-  part of a Release: it is set on the server for an Installation (like its
-  published ports) or by a deployment group, never in `project.toml`. A service
-  could later also declare what it consumes, next to the ports it offers.
-- **Start with.** A Store-level shared network an administrator attaches chosen
-  services of an Installation to, with an alias per Installation.
+- **Built.** Networks of the Store and the services attached to them in an
+  Installation's settings ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations)).
+- **Hook.** A Plan records its attachments by network ID, a network has a row of
+  its own for later options, and the backend gets the networks of a service as
+  a list.
+- **Plan.** Opening only declared ports to the other members; renaming a
+  network, which needs settings that follow the name; joining without a
+  restart, as a step of Promote for a service whose only change is a network.
+  A deployment group or an ingress can own the attachments of its members.
+- **Start with.** Only the declared ports: the manifest names them already.
 
 ## Recovery beyond "interrupted"
 

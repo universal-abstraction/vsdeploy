@@ -345,6 +345,9 @@ impl Resources for FakeDeploy {
     }
 }
 impl Lifecycle for FakeDeploy {
+    fn networks_usable(&self, _: &Plan, _: &mut dyn Work) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn publishable(
         &self,
         _: &[vsdeploy_domain::settings::HostBinding],
@@ -376,6 +379,13 @@ impl Lifecycle for FakeDeploy {
         Ok(())
     }
     fn remove(&self, _: InstallationId, _: &mut dyn Work) -> Result<(), BackendError> {
+        Ok(())
+    }
+    fn remove_network(
+        &self,
+        _: vsdeploy_domain::NetworkId,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
     fn retain_configs(

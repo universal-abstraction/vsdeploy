@@ -6,13 +6,13 @@ use super::{
     PromotePhase, PublishPhase, RemovalPhase, Subject,
 };
 use crate::{
-    id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
+    id::{InstallationId, NetworkId, OperationId, PlanId, ReleaseId, RevisionId},
     installation::Selection,
     payload::{Content, Payload},
     plan::Strategy,
     reference::Reference,
     settings::InstallationSettings,
-    value::{InstallationName, LogicalName, ProjectName, RevisionNumber},
+    value::{InstallationName, LogicalName, NetworkName, ProjectName, RevisionNumber},
 };
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +291,33 @@ impl Command for Cancel {
     }
 }
 
+/// Create a network of the Store, which services of any Installation may join.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkCreate {
+    pub name: NetworkName,
+}
+impl Command for NetworkCreate {
+    type Phase = NoPhase;
+    type Output = NetworkId;
+    fn subject(&self) -> Subject {
+        Subject::Store
+    }
+}
+
+/// Remove a network of the Store no Installation uses; repeatable while it is
+/// deleting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRemove {
+    pub network: NetworkId,
+}
+impl Command for NetworkRemove {
+    type Phase = RemovalPhase;
+    type Output = super::RemovedNetwork;
+    fn subject(&self) -> Subject {
+        Subject::Network(self.network)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +338,8 @@ mod tests {
     /// One command of each kind with a fresh ID in every ID field.
     fn sample(kind: OperationKind) -> OperationRequest {
         let installation = InstallationId::generate();
+        let operation = OperationId::generate();
+        let network = NetworkId::generate();
         match kind {
             OperationKind::ReleasePublish => ReleasePublish {
                 project_name: "app".parse().unwrap(),
@@ -360,10 +389,12 @@ mod tests {
             OperationKind::Start => Start { installation }.into(),
             OperationKind::Stop => Stop { installation }.into(),
             OperationKind::Restart => Restart { installation }.into(),
-            OperationKind::Cancel => Cancel {
-                operation: OperationId::generate(),
+            OperationKind::Cancel => Cancel { operation }.into(),
+            OperationKind::NetworkCreate => NetworkCreate {
+                name: "edge".parse().unwrap(),
             }
             .into(),
+            OperationKind::NetworkRemove => NetworkRemove { network }.into(),
         }
     }
 
@@ -396,6 +427,8 @@ mod tests {
             OperationKind::Stop,
             OperationKind::Restart,
             OperationKind::Cancel,
+            OperationKind::NetworkCreate,
+            OperationKind::NetworkRemove,
         ];
         for kind in kinds {
             let request = sample(kind);
@@ -405,7 +438,10 @@ mod tests {
             let mut declared: BTreeSet<uuid::Uuid> =
                 info.references().iter().map(Reference::uuid).collect();
             match info.subject() {
-                Subject::Project => {}
+                Subject::Store | Subject::Project => {}
+                Subject::Network(id) => {
+                    declared.insert(id.as_uuid());
+                }
                 Subject::Release(id) => {
                     declared.insert(id.as_uuid());
                 }

@@ -1,8 +1,9 @@
 use super::*;
 use serde_reflection::{Samples, Tracer, TracerConfig};
 use vsdeploy_domain::{
-    ConfigName, Digest, ImageReference, InstallationId, InstallationName, LogicalName, OperationId,
-    PlanId, ProjectId, ProjectName, Reason, ReleaseId, RevisionId, StoreId, Version,
+    ConfigName, Digest, ImageReference, InstallationId, InstallationName, LogicalName, NetworkId,
+    NetworkName, OperationId, PlanId, ProjectId, ProjectName, Reason, ReleaseId, RevisionId,
+    StoreId, Version,
     operation::{OperationRequest, command::*},
     payload::Payload,
     plan::Strategy,
@@ -11,7 +12,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "56fe55be6cb9b9f5d09c43fcb5386b8a3d7c579ea0105d24001fad103650d47f";
+const MESSAGES_SCHEMA: &str = "a5877aeda808bcf3bb4f94573e0bc49983a5fc4192ec5173c69a70acba3c01a7";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -37,6 +38,8 @@ fn tracer() -> (Tracer, Samples) {
         RevisionId::generate(),
         PlanId::generate(),
         OperationId::generate(),
+        NetworkId::generate(),
+        NetworkName::new("edge").unwrap(),
         Digest::of(b""),
         Version::new("1.0.0").unwrap(),
         ProjectName::new("app").unwrap(),
@@ -101,7 +104,8 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::effect::Action,
         vsdeploy_domain::effect::Cause,
         vsdeploy_domain::effect::Difference,
-        vsdeploy_domain::check::CheckRunOutcome
+        vsdeploy_domain::check::CheckRunOutcome,
+        vsdeploy_domain::attachment::NetworkChangeKind
     );
     trace!(
         tracer,
@@ -210,6 +214,14 @@ fn project_requests() -> Vec<OperationRequest> {
             operation: OperationId::generate(),
         }
         .into(),
+        NetworkCreate {
+            name: NetworkName::new("edge").unwrap(),
+        }
+        .into(),
+        NetworkRemove {
+            network: NetworkId::generate(),
+        }
+        .into(),
     ]
 }
 
@@ -224,6 +236,15 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
                 [(
                     vsdeploy_domain::LogicalName::new("http").unwrap(),
                     "0.0.0.0:8080".parse().unwrap(),
+                )]
+                .into(),
+            )]
+            .into(),
+            [(
+                vsdeploy_domain::LogicalName::new("web").unwrap(),
+                [(
+                    NetworkName::new("edge").unwrap(),
+                    [vsdeploy_domain::LogicalName::new("shop").unwrap()].into(),
                 )]
                 .into(),
             )]
@@ -294,14 +315,14 @@ fn every_request_survives_encoding_and_names_its_kind() {
             id: RequestId::new(u32::try_from(index).unwrap()),
             body: ClientRequest::Submit(Submission {
                 operation: OperationId::generate(),
-                expected_project: ProjectId::generate(),
+                expected_project: Some(ProjectId::generate()),
                 request,
             }),
         };
         assert_eq!(round_trip(&message), message);
     }
     kinds.dedup();
-    assert_eq!(kinds.len(), 14, "one sample per operation kind");
+    assert_eq!(kinds.len(), 16, "one sample per operation kind");
 }
 
 #[test]
@@ -317,7 +338,7 @@ fn content_is_declared_only_by_requests_that_consume_bytes() {
 fn the_request_digest_covers_the_request_and_the_expected_project() {
     let submission = Submission {
         operation: OperationId::generate(),
-        expected_project: ProjectId::generate(),
+        expected_project: Some(ProjectId::generate()),
         request: Start {
             installation: installation(),
         }
@@ -334,7 +355,7 @@ fn the_request_digest_covers_the_request_and_the_expected_project() {
         "the operation ID is not part of the request"
     );
     let other_project = Submission {
-        expected_project: ProjectId::generate(),
+        expected_project: Some(ProjectId::generate()),
         ..submission.clone()
     };
     assert_ne!(other_project.digest().unwrap(), digest);
@@ -479,7 +500,7 @@ fn queries_declare_their_subject_and_answer_with_their_own_type() {
     let message = ClientMessage::Request {
         id: RequestId::new(1),
         body: ClientRequest::Query {
-            project: ProjectId::generate(),
+            project: Some(ProjectId::generate()),
             query: show,
         },
     };
@@ -565,9 +586,11 @@ fn a_service_of_unknown_state_makes_nothing_running_unknown_not_stopped() {
         current: None,
         facts: vsdeploy_domain::status::ServiceFacts::default(),
         ports: Vec::new(),
+        networks: Vec::new(),
     };
     let view = |states: &[RunState]| RuntimeView::Observed {
         autostart: false,
+        isolated: Some(true),
         services: states
             .iter()
             .enumerate()

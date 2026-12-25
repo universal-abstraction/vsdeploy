@@ -1,12 +1,18 @@
-//! Settings of one Installation that are not files of the application: in the
-//! first release the host side of the ports its services declare
-//! (docs/domain.md, Revision). They are part of a Revision.
+//! Settings of one Installation that are not files of the application: the
+//! host side of the ports its services declare, and the networks of the Store
+//! its services join (docs/domain.md, Revision). They are part of a Revision.
 use crate::{
+    attachment::{self, Membership},
     manifest::ProjectDefinition,
     rule::RuleError,
-    value::{LogicalName, ValueError},
+    value::{LogicalName, NetworkName, ValueError},
 };
-use std::{collections::BTreeMap, fmt, net::IpAddr, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    net::IpAddr,
+    str::FromStr,
+};
 
 /// Where a port is published on the host: an IP address and a port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,14 +98,50 @@ impl<'de> serde::Deserialize<'de> for HostBinding {
     }
 }
 
-/// The published ports of an Installation: service → port name → binding.
+/// Service → port name → binding.
+pub type Ports = BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>>;
+
+/// Service → network of the Store → the names other members call it by.
+pub type Networks = BTreeMap<LogicalName, BTreeMap<NetworkName, BTreeSet<LogicalName>>>;
+
+/// The published ports of an Installation and the networks it joins.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InstallationSettings {
-    ports: BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>>,
+    ports: Ports,
+    /// Settings stored by 0.8.0 have none.
+    #[serde(default)]
+    networks: Networks,
 }
 impl InstallationSettings {
-    pub fn new(ports: BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>>) -> Self {
-        Self { ports }
+    pub fn new(ports: Ports, networks: Networks) -> Self {
+        Self { ports, networks }
+    }
+    pub fn networks(&self) -> &Networks {
+        &self.networks
+    }
+    /// The names of the networks any service joins.
+    pub fn network_names(&self) -> BTreeSet<&NetworkName> {
+        self.networks.values().flat_map(BTreeMap::keys).collect()
+    }
+    /// The services that expect a network (`expects_network`) and join none.
+    pub fn unattached(&self, definition: &ProjectDefinition) -> Vec<LogicalName> {
+        let attached = |name| {
+            self.networks
+                .get(name)
+                .is_some_and(|joined| !joined.is_empty())
+        };
+        let services = definition.sections().services().iter();
+        services
+            .filter(|(name, service)| service.expects_network() && !attached(*name))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+    /// The names a Plan of `services` with these settings brings.
+    pub fn membership(&self, services: BTreeSet<LogicalName>) -> Membership {
+        Membership {
+            services,
+            networks: self.networks.clone(),
+        }
     }
     pub fn ports(&self) -> &BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>> {
         &self.ports
@@ -109,7 +151,8 @@ impl InstallationSettings {
         self.ports.get(service)?.get(port).copied()
     }
     /// Every binding names a port its service declares, and no two of them
-    /// conflict.
+    /// conflict; only services of the Release join networks, and their names
+    /// there are unambiguous among themselves.
     pub fn check(&self, definition: &ProjectDefinition) -> Result<(), RuleError> {
         let services = definition.sections().services();
         let mut used: Vec<HostBinding> = Vec::new();
@@ -133,7 +176,10 @@ impl InstallationSettings {
                 used.push(*binding);
             }
         }
-        Ok(())
+        if let Some(unknown) = self.networks.keys().find(|s| !services.contains_key(*s)) {
+            return Err(RuleError::NetworkServiceNotDeclared(unknown.clone()));
+        }
+        attachment::check_names(&self.membership(services.keys().cloned().collect()), &[])
     }
 }
 
@@ -204,7 +250,7 @@ mod tests {
                     .or_default()
                     .insert(name(port), binding.parse().unwrap());
             }
-            InstallationSettings::new(ports)
+            InstallationSettings::new(ports, Networks::new())
         };
         let good = settings(&[("app", "http", "8080"), ("app", "admin", "0.0.0.0:9090")]);
         good.check(&definition).unwrap();
@@ -226,5 +272,33 @@ mod tests {
                 .check(&definition),
             Err(RuleError::PortTaken { by: None, .. })
         ));
+    }
+
+    #[test]
+    fn only_services_of_the_release_join_networks_under_clear_names() {
+        let definition = crate::testing::definition();
+        let name = |text: &str| LogicalName::new(text).unwrap();
+        let joined = |service: &str, aliases: &[&str]| {
+            let aliases = aliases.iter().map(|alias| name(alias)).collect();
+            let edge = [(NetworkName::new("edge").unwrap(), aliases)].into();
+            InstallationSettings::new(Ports::new(), [(name(service), edge)].into())
+        };
+        joined("app", &["shop", "app"]).check(&definition).unwrap();
+        joined("app", &[]).check(&definition).unwrap();
+        assert_eq!(
+            joined("web", &["shop"]).check(&definition),
+            Err(RuleError::NetworkServiceNotDeclared(name("web")))
+        );
+        assert!(matches!(
+            joined("app", &["db"]).check(&definition),
+            Err(RuleError::NameAmbiguous(_))
+        ));
+    }
+
+    /// 0.8.0 stored settings without networks.
+    #[test]
+    fn settings_without_networks_still_read() {
+        let old: InstallationSettings = serde_json::from_str("{\"ports\":{}}").unwrap();
+        assert_eq!(old, InstallationSettings::default());
     }
 }

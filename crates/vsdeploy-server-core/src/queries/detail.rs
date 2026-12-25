@@ -3,7 +3,7 @@
 use super::views;
 use crate::{
     pipeline::PipelineError,
-    store::{checks, installations, operations, plans, releases, revisions},
+    store::{checks, installations, networks, operations, plans, releases, revisions},
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
@@ -118,6 +118,12 @@ fn detail(
             ))),
             None => gone(),
         },
+        OperationResult::Network(id) => match networks::get(db, *id)? {
+            Some(network) => Ok(Some(OperationDetail::NetworkCreated(
+                views::network_summary(db, &network)?,
+            ))),
+            None => gone(),
+        },
         OperationResult::Revision(id) => {
             let Some(revision) = revisions::get(db, *id)? else {
                 return gone();
@@ -145,7 +151,8 @@ fn detail(
         OperationResult::Done => done(db, store, operation),
         OperationResult::ReleaseRemoved(_)
         | OperationResult::RevisionRemoved(_)
-        | OperationResult::InstallationRemoved(_) => Ok(None),
+        | OperationResult::InstallationRemoved(_)
+        | OperationResult::NetworkRemoved(_) => Ok(None),
     }
 }
 

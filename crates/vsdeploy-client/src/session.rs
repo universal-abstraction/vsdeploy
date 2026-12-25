@@ -22,7 +22,7 @@ use tokio::{
 };
 use vsdeploy_domain::{
     OperationId, ProjectId, StoreId, StoreName, Version,
-    operation::{OperationKind, Scope, Subject},
+    operation::{OperationKind, Subject},
     payload::{Content, Payload},
 };
 use vsdeploy_protocol::{
@@ -132,7 +132,7 @@ impl Session {
     /// with it (empty otherwise).
     pub async fn ask<Q: Query>(
         &mut self,
-        project: ProjectId,
+        project: Option<ProjectId>,
         query: Q,
     ) -> Result<(<Q as Answer>::Output, Vec<u8>)> {
         let (result, bytes) = self.query(project, query.into()).await?;
@@ -145,7 +145,7 @@ impl Session {
     /// each lookup found, in order, with the label a person knows it by.
     pub async fn resolve<const N: usize>(
         &mut self,
-        project: ProjectId,
+        project: Option<ProjectId>,
         lookups: [Lookup; N],
     ) -> Result<[Found; N]> {
         let query = Resolve {
@@ -169,10 +169,10 @@ impl Session {
             // outcome stays unknown.
             Reply::Accepted(view) if expected.matches(&view) => Ok(view),
             Reply::Accepted(view) => Err(ClientError::Transport(format!(
-                "submitted {:?} {} in {:?}, the server accepted {:?} {} in {:?}",
+                "submitted {:?} {} on {:?}, the server accepted {:?} {} in {:?}",
                 expected.kind,
                 expected.operation,
-                expected.scope,
+                expected.subject,
                 view.kind,
                 view.operation,
                 view.scope
@@ -242,7 +242,7 @@ impl Session {
     /// checked against the announced size and SHA-256 before they are returned.
     pub async fn query(
         &mut self,
-        project: ProjectId,
+        project: Option<ProjectId>,
         query: QueryRequest,
     ) -> Result<(QueryResult, Vec<u8>)> {
         let id = self
@@ -431,47 +431,32 @@ impl Drop for Session {
 
 /// What the acceptance of a submission must name: the server derives the
 /// scope from the command's subject (`server-core/src/pipeline/accept.rs`),
-/// so all of it but a cancel's is known before the answer.
+/// so all of it but a cancel's, which takes the scope of the operation it
+/// stops, is known before the answer.
 struct Expected {
     operation: OperationId,
     kind: OperationKind,
-    scope: ExpectedScope,
-}
-#[derive(Debug)]
-enum ExpectedScope {
-    /// Store, Project and Installation.
-    Exactly(Scope),
-    /// A cancel takes the scope of the operation it stops: of this Store and
-    /// Project, with any Installation.
-    InStoreAndProject(StoreId, ProjectId),
+    store: StoreId,
+    project: Option<ProjectId>,
+    subject: Subject,
 }
 impl Expected {
     fn of(submission: &Submission, store: StoreId) -> Self {
         let info = submission.request.info();
-        let project = submission.expected_project;
-        let scope = match info.subject() {
-            Subject::Project | Subject::Release(_) => {
-                ExpectedScope::Exactly(Scope::project(store, project))
-            }
-            Subject::Installation(installation) => {
-                ExpectedScope::Exactly(Scope::installation(store, project, installation))
-            }
-            Subject::Operation(_) => ExpectedScope::InStoreAndProject(store, project),
-        };
         Self {
             operation: submission.operation,
             kind: info.kind(),
-            scope,
+            store,
+            project: submission.expected_project,
+            subject: info.subject(),
         }
     }
     fn matches(&self, view: &OperationView) -> bool {
-        let scope = match self.scope {
-            ExpectedScope::Exactly(scope) => view.scope == scope,
-            ExpectedScope::InStoreAndProject(store, project) => {
-                view.scope.store_id() == store && view.scope.project_id() == project
-            }
-        };
-        view.operation == self.operation && view.kind == self.kind && scope
+        view.operation == self.operation
+            && view.kind == self.kind
+            && view.scope.store_id() == self.store
+            && view.scope.open_to(self.project)
+            && self.subject.lies_in(view.scope)
     }
 }
 
@@ -551,6 +536,7 @@ impl From<vsdeploy_protocol::CodecError> for ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::operation::Scope;
 
     /// A session left idle keeps pinging, so the server's idle limit never
     /// ends it while a person answers a question.
@@ -767,7 +753,7 @@ mod tests {
             let installation = InstallationId::generate();
             let submission = Submission {
                 operation: OperationId::generate(),
-                expected_project: project,
+                expected_project: Some(project),
                 request: Start { installation }.into(),
             };
             let view = OperationView {
@@ -840,14 +826,14 @@ mod tests {
     }
 
     /// A cancel takes the scope of what it stops: any Installation of this
-    /// Store and Project, no other Store or Project.
+    /// Store and Project or the Store itself, no other Store or Project.
     #[tokio::test]
     async fn a_cancel_is_accepted_in_its_store_and_project() {
         let a = Accepting::new();
         let (store, project, installation) = (a.store, a.project, a.installation);
         let cancel = Submission {
             operation: OperationId::generate(),
-            expected_project: project,
+            expected_project: Some(project),
             request: Cancel {
                 operation: OperationId::generate(),
             }
@@ -856,6 +842,8 @@ mod tests {
         for (scope, accepted) in [
             (Scope::installation(store, project, installation), true),
             (Scope::project(store, project), true),
+            (Scope::store(store), true),
+            (Scope::store(StoreId::generate()), false),
             (Scope::project(StoreId::generate(), project), false),
             (Scope::project(store, ProjectId::generate()), false),
         ] {
