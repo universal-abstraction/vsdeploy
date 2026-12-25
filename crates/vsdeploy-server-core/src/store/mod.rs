@@ -63,6 +63,9 @@ pub enum StoreError {
     Finished(OperationId),
     #[error("received payload does not match its announcement: {0}")]
     PayloadMismatch(&'static str),
+    /// A rule refuses what was to be stored; nothing changed.
+    #[error(transparent)]
+    Rule(vsdeploy_domain::RuleError),
     /// `COMMIT` failed: the transaction may or may not be durable (invariant 9).
     #[error("outcome of the Store commit is unknown: {0}")]
     OutcomeUnknown(rusqlite::Error),

@@ -529,6 +529,8 @@ fn put_failed(failed: StoreError) -> Reply {
             ErrorCode::InvalidRequest,
             format!("the content differs from its announcement: {reason}"),
         )
+    } else if let StoreError::Rule(rule) = failed {
+        failure(&PipelineError::Rule(rule))
     } else {
         failure(&PipelineError::Store(failed))
     }

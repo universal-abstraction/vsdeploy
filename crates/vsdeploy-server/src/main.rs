@@ -8,7 +8,7 @@ mod commands;
 
 use clap::{
     Parser, Subcommand,
-    builder::{PossibleValuesParser, TypedValueParser},
+    builder::{PathBufValueParser, PossibleValuesParser, TypedValueParser},
 };
 use std::{path::PathBuf, process::ExitCode};
 use vsdeploy_domain::{OperationId, StoreName, manifest::BackendKind};
@@ -84,9 +84,31 @@ enum StoreCommand {
     /// Print the names of this account's Stores as JSON.
     List,
     /// Write a backup of a Store to a new file.
-    Backup { name: StoreName, file: PathBuf },
+    Backup {
+        name: StoreName,
+        /// An absolute path.
+        #[arg(value_parser = absolute_path())]
+        file: PathBuf,
+    },
     /// Restore a backup as a new Store.
-    Restore { name: StoreName, file: PathBuf },
+    Restore {
+        name: StoreName,
+        /// An absolute path.
+        #[arg(value_parser = absolute_path())]
+        file: PathBuf,
+    },
+}
+
+/// Refuses a relative path: the server works in the home of the runtime
+/// account ([`account::RuntimeHost::resolve`]), not where its caller stands.
+fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(|path| {
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            Err("give an absolute path; a relative one would start at the home of the runtime account")
+        }
+    })
 }
 
 /// Reads a backend by its key; help and errors list the known ones.
@@ -159,6 +181,18 @@ mod tests {
                 backend, ..
             }))) => Ok(backend),
             _ => panic!("not store init"),
+        }
+    }
+
+    #[test]
+    fn a_backup_file_is_named_by_an_absolute_path() {
+        for command in ["backup", "restore"] {
+            let parse =
+                |file| Cli::try_parse_from(["vsd-server", "store", command, "main", file]).err();
+            assert!(parse("/srv/main.tar").is_none());
+            let error = parse("./main.tar").unwrap();
+            assert_eq!(error.kind(), ErrorKind::ValueValidation);
+            assert!(error.to_string().contains("give an absolute path"));
         }
     }
 

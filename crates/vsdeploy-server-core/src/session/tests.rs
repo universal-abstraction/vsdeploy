@@ -725,6 +725,26 @@ fn a_configuration_set_is_put_only_for_an_installation_of_the_project() {
     let root = host.fixture.store.root();
     assert!(root.content(&set(installation)).is_file());
     assert!(!root.content(&set(foreign)).exists());
+
+    // One that is being removed takes no more secrets.
+    let db = host.fixture.store.read().unwrap();
+    let mut removing = crate::store::installations::get(&db, installation)
+        .unwrap()
+        .unwrap();
+    drop(db);
+    removing.begin_removal(removing.created_by()).unwrap();
+    let mut tx = host.fixture.store.write().unwrap();
+    crate::store::installations::update(&mut tx, &removing).unwrap();
+    tx.commit().unwrap();
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .put(1, set(installation), b"set");
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    assert!(
+        matches!(body(&messages[0]), Reply::Error(error) if error.code == ErrorCode::Refused),
+        "{messages:?}"
+    );
 }
 
 /// D28: a session collects what nothing owns when it starts, such as the

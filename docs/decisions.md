@@ -601,8 +601,7 @@ key and its own owner:
   operation exists.
 - **Cleanup.** Each session, after recovery, removes incoming files older than
   a day, sources no Release and no unfinished publish refers to, and
-  configuration sets no unfinished push refers to, both when older than a
-  day; a failed cleanup leaves files for the next session and blocks
+  configuration sets no push took (D44), both when older than a day; a failed cleanup leaves files for the next session and blocks
   nothing. It deletes content
   while holding the Store's write lock, and a `Put` of content that is
   already stored renews its age under the same lock, so content is never
@@ -1318,3 +1317,27 @@ newer one migrated.
   given, named after the guard it lifts like the others.
 - **A client of 0.8.0 does not know this.** It prints `vsd server upgrade` under
   any refusal, so the server's refusal itself tells it not to.
+
+## D44. A configuration set goes with its push
+
+**Accepted**. Refines D28.
+
+A configuration set is plain text with secrets, and a push stores its files
+again, one by one, under `payloads/configs`. The set stayed in
+`payloads/sets` for a day after the push, and for good when no session came
+to collect it, even after its Installation was removed.
+
+- **Acceptance gives the set to the operation.** The transaction that accepts a
+  push renames the set into `tmp/OPERATION_ID`. The workspace goes at every
+  outcome, also by recovery, so no outcome needs a rule of its own. A source
+  archive stays where it is: a Release will refer to it.
+- **A set in `payloads/sets` belongs to no push.** Its session ended, or its
+  push was refused. A session collects it after a day (D28), and
+  `installation remove` deletes it at once.
+- **A removal cannot be overtaken.** A set is stored under the Store's write
+  lock, and only for an active Installation. `Deleting` is committed before the
+  removal deletes files, so no set appears after it.
+
+Cost: when two sessions put the same set for one Installation, the first push
+takes it. The second is refused before it is accepted, with nothing recorded,
+and can be repeated.
