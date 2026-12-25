@@ -140,8 +140,13 @@ pub trait Lifecycle {
         bindings: &[HostBinding],
         work: &mut dyn Work,
     ) -> Result<(), BackendError>;
+    /// Whether every network the Plan's services join is this Store's or does
+    /// not exist yet, so that `start` can make it. Asked before anything
+    /// stops.
+    fn networks_usable(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError>;
     /// Make the instance's installed services exactly the Plan's and start every
-    /// service of it; one that runs keeps running. Never stops anything:
+    /// service of it; one that runs keeps running. Its networks are made if
+    /// they are missing. Never stops anything:
     /// refuses if a service it would change or remove is running.
     fn start(
         &self,
@@ -200,6 +205,10 @@ pub struct Observed {
 pub struct InstanceStatus {
     pub services: BTreeMap<LogicalName, Observed>,
     pub autostart: bool,
+    /// Whether the network keeps other Installations out also by address: one
+    /// made before 0.9.0 does not, until the Installation starts with nothing
+    /// of it running. `None` when the backend did not say.
+    pub isolated: Option<bool>,
 }
 
 /// What runs, observed for many Plans at once: a Store is

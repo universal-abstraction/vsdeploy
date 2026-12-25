@@ -345,6 +345,9 @@ impl Resources for FakeDeploy {
     }
 }
 impl Lifecycle for FakeDeploy {
+    fn networks_usable(&self, _: &Plan, _: &mut dyn Work) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn publishable(
         &self,
         _: &[vsdeploy_domain::settings::HostBinding],

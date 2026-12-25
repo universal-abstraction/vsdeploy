@@ -50,8 +50,8 @@ struct Startable {
 }
 
 /// The active selection of an Installation that may start: not being
-/// removed, every recorded volume present (invariant 6), its configuration
-/// readable.
+/// removed, every recorded volume present (invariant 6), its networks usable,
+/// its configuration readable.
 fn startable<C: Command>(
     steps: &Steps<'_, '_, C>,
     id: InstallationId,
@@ -62,7 +62,9 @@ fn startable<C: Command>(
     };
     active.installation.ensure_active()?;
     let volumes = volumes(&active.installation, &active.revision);
-    deploy(ports)?.resources.verify(id, &volumes, ports.work)?;
+    let deploy = deploy(ports)?;
+    deploy.resources.verify(id, &volumes, ports.work)?;
+    deploy.lifecycle.networks_usable(&active.plan, ports.work)?;
     let files = Files::load(steps.root(), steps.key(), &active.revision)?;
     Ok(Startable { active, files })
 }

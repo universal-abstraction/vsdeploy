@@ -184,7 +184,8 @@ private read too, because build and check output can print anything.
 `InstallationShow` also
 carries `runtime`: the observed state of the active Plan (each service's state,
 whether its container runs the Plan's definition, health, restarts, when it
-started and its published ports, and autostart), or why it is unavailable,
+started and its published ports, autostart, and `isolated`: whether its network
+keeps other Installations out by address, `None` when the backend did not say), or why it is unavailable,
 read through the backend when the Installation is shown.
 
 ### Operation details ([decision 25](../decisions.md#d25-a-finished-operation-answers-with-what-it-did))

@@ -39,6 +39,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
 | `Podman … found; Podman 5.2 or later is needed` | upgrade Podman on the server |
 | `network-online.target is inactive, …` | the services wait up to 90 s for it at every start; run the two commands the message names |
+| `the network of these Installations is from before 0.9.0 …` | an application deployed by vsd 0.8.0 can still be reached from other Installations by address; `vsd restart` it once |
 | `podman version failed: …` | Podman is there and could not answer; the rest of the line is its own message |
 
 ## Writing the manifest

@@ -241,16 +241,33 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
         );
         rows.push(("attention", reason));
     }
-    if let Some(RuntimeView::Observed { autostart, .. }) = &detail.runtime {
-        rows.push((
-            "autostart",
-            if *autostart { "yes" } else { "no" }.to_owned(),
-        ));
-    }
+    rows.extend(detail.runtime.iter().flat_map(instance_rows));
     if let Some(at) = summary.created_at {
         rows.push(("created", made(detail.created_by, at, style)));
     }
     fields(header, &rows)
+}
+
+/// What was observed of the instance as a whole.
+fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
+    let RuntimeView::Observed {
+        autostart,
+        isolated,
+        ..
+    } = runtime
+    else {
+        return Vec::new();
+    };
+    let autostart = if *autostart { "yes" } else { "no" };
+    let open = (*isolated == Some(false)).then(|| {
+        let text =
+            "open to other Installations by address, as before 0.9.0; `vsd restart` closes it";
+        ("network", text.to_owned())
+    });
+    [("autostart", autostart.to_owned())]
+        .into_iter()
+        .chain(open)
+        .collect()
 }
 
 /// The observed state, with the services that do not run, or why it could

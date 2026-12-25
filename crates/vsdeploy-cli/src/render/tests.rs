@@ -367,6 +367,7 @@ fn an_installation_shows_what_runs_and_its_services() {
         latest_revision: None,
         runtime: Some(RuntimeView::Observed {
             autostart: true,
+            isolated: Some(false),
             services: [(LogicalName::new("api").unwrap(), api)].into(),
         }),
         created_by: fixed_id::<OperationId>(17),
@@ -377,6 +378,10 @@ fn an_installation_shows_what_runs_and_its_services() {
     assert!(lines[0].starts_with("Installation staging  "), "{text}");
     assert_eq!(lines[1..4], INSTALLATION_HEAD);
     assert!(lines.contains(&"  autostart  yes"), "{text}");
+    assert!(
+        text.contains("\n  network    open to other Installations by address"),
+        "{text}"
+    );
     assert!(
         lines.contains(&"SERVICE  STATE    HEALTH   RESTARTS  STARTED  PORTS"),
         "{text}"
@@ -579,6 +584,7 @@ fn the_observed_state_is_told_from_what_was_wanted() {
     let observed = |services: Vec<(&str, ServiceView)>| {
         super::lists::observed(&RuntimeView::Observed {
             autostart: true,
+            isolated: Some(true),
             services: services
                 .into_iter()
                 .map(|(name, view)| (LogicalName::new(name).unwrap(), view))
@@ -852,6 +858,7 @@ fn a_failing_service_is_explained_under_the_table() {
     };
     let runtime = RuntimeView::Observed {
         autostart: true,
+        isolated: Some(true),
         services: [(LogicalName::new("api").unwrap(), api)].into(),
     };
     let text = super::details::runtime_text(&runtime, &Style::new(false)).unwrap();

@@ -80,6 +80,9 @@ pub(in crate::operations) fn promote(
     deploy
         .lifecycle
         .publishable(&promoting.new_bindings(), ports.work)?;
+    deploy
+        .lifecycle
+        .networks_usable(&promoting.plan, ports.work)?;
     let by = steps.operation();
     steps.enter_with(PromotePhase::StoppingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;

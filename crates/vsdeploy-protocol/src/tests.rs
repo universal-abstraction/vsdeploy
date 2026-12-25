@@ -12,7 +12,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "0d9bff1b82a18c10dd6f231951ab634ea9c6b82757fbeb12808c490637822407";
+const MESSAGES_SCHEMA: &str = "b2c9b4b7042e3d2da88eebdd21078f1166a91f4482646f58d42b68787876b3b2";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -579,6 +579,7 @@ fn a_service_of_unknown_state_makes_nothing_running_unknown_not_stopped() {
     };
     let view = |states: &[RunState]| RuntimeView::Observed {
         autostart: false,
+        isolated: Some(true),
         services: states
             .iter()
             .enumerate()

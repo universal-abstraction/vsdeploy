@@ -540,6 +540,13 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         }
         Ok(())
     }
+    fn networks_usable(
+        &self,
+        plan: &vsdeploy_domain::plan::Plan,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        self.act(format!("networks of {}", plan.id()))
+    }
     fn start(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
@@ -631,6 +638,7 @@ impl vsdeploy_backend::Observation for FakeDeploy {
                 let status = vsdeploy_backend::InstanceStatus {
                     services,
                     autostart: true,
+                    isolated: Some(true),
                 };
                 (plan.id(), status)
             })

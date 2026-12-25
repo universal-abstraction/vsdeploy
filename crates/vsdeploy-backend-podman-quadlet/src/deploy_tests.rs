@@ -12,7 +12,7 @@ use vsdeploy_domain::{
     ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
     check::{CheckResult, CheckRunOutcome},
     manifest::ProjectManifest,
-    plan::{DigestParts, PublishedPort, ServicePlan, Strategy},
+    plan::{BackendPlan, DigestParts, PublishedPort, ServicePlan, Strategy},
     release::ArtifactIdentity,
 };
 
@@ -125,8 +125,11 @@ fn exit(code: i32) -> Result<Completed, RunError> {
 }
 
 /// The answer of `systemctl show` for the units `line` asks about, each in
-/// `state`.
+/// `state`; the host has no network yet.
 fn all(line: &str, state: &str) -> Result<Completed, RunError> {
+    if line.contains("network ls") {
+        return ok("[]");
+    }
     let units = line
         .split(' ')
         .filter(|word| word.ends_with(".service") || word.ends_with(".target"))
@@ -439,11 +442,152 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
         .configs
         .insert(ConfigName::new("web.env").unwrap(), Digest::of(b"new"));
     let next = changed.plan(changed.render());
-    let mut running = Script::new(|_: &str| ok("ActiveState=active\n"));
+    let mut running = Script::new(|line: &str| all(line, "active"));
     let error = changed.runtime.start(&next, &[], &mut running).unwrap_err();
     assert!(error.to_string().contains("stop it first"), "{error}");
     assert!(!running.commands.iter().any(|c| c.contains(" start ")));
     drop(fixture.home);
+}
+
+/// Networks on the host as `podman network ls` prints them: `isolated` ones
+/// carry vsd's labels and option, `open` ones only the labels, as before
+/// 0.9.0.
+fn network_ls(fixture: &Fixture, isolated: bool) -> String {
+    let store = fixture.runtime.native.store;
+    let installation = fixture.installation;
+    let options = if isolated {
+        r#","options":{"isolate":"strict"}"#
+    } else {
+        ""
+    };
+    format!(
+        r#"[{{"name":"vsdeploy-{store}-{installation}","labels":{{"io.vsdeploy.store":"{store}","io.vsdeploy.installation":"{installation}"}}{options}}}]"#
+    )
+}
+
+/// Start `plan` with these networks on the host while its services are in
+/// `state`: the commands about networks, without their ID.
+fn network_commands(
+    fixture: &Fixture,
+    plan: &Plan,
+    networks: &str,
+    state: &str,
+) -> (Vec<String>, Vec<String>) {
+    let mut work = Script::new(|line: &str| {
+        if line.contains("network ls") {
+            ok(networks)
+        } else {
+            all(line, state)
+        }
+    });
+    fixture.runtime.start(plan, &[], &mut work).unwrap();
+    let name = fixture.runtime.native.installation(fixture.installation);
+    let commands = work.commands.iter().filter(|line| {
+        line.starts_with("podman network") && !line.contains(" ls ")
+            || line.contains("-network.service")
+    });
+    (
+        commands.map(|line| line.replace(&name, "NAME")).collect(),
+        work.notes,
+    )
+}
+
+/// The network's unit stays active when the network is gone, so the start
+/// makes it; one from before 0.9.0 is made again, closed, once nothing runs
+/// in it.
+#[test]
+fn a_start_makes_a_missing_network_and_closes_an_old_one() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let (missing, _) = network_commands(&fixture, &plan, "[]", "inactive");
+    let [create] = missing.as_slice() else {
+        panic!("one command: {missing:?}");
+    };
+    assert!(
+        create.starts_with("podman network create --ignore --opt=isolate=strict --label=")
+            && create.ends_with(" NAME"),
+        "{create}"
+    );
+    let native = &fixture.runtime.native;
+    let file = native.unit_dir(fixture.installation).join(format!(
+        "{}.network",
+        native.installation(fixture.installation)
+    ));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nOptions=isolate=strict\n"), "{text}");
+
+    let current = network_ls(&fixture, true);
+    let (kept, _) = network_commands(&fixture, &plan, &current, "active");
+    assert_eq!(kept.len(), 0, "{kept:?}");
+
+    // What 0.8.0 installed: the same services, the network without the option.
+    std::fs::write(&file, text.replace("Options=isolate=strict\n", "")).unwrap();
+    let old = network_ls(&fixture, false);
+    let (busy, notes) = network_commands(&fixture, &plan, &old, "active");
+    assert_eq!(busy.len(), 0, "{busy:?}");
+    assert!(
+        notes.iter().any(|note| note.contains("by address")),
+        "{notes:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let (idle, _) = network_commands(&fixture, &plan, &old, "inactive");
+    assert_eq!(
+        idle[..2],
+        [
+            "systemctl --user stop NAME-network.service",
+            "podman network rm NAME"
+        ]
+    );
+    assert_eq!(idle[2..], missing);
+}
+
+/// A network of the same name that vsd did not make is refused before
+/// anything stops.
+#[test]
+fn a_foreign_network_is_refused() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let name = fixture.runtime.native.installation(fixture.installation);
+    let mut foreign = Script::new(|_: &str| ok(&format!(r#"[{{"name":"{name}"}}]"#)));
+    let error = fixture
+        .runtime
+        .networks_usable(&plan, &mut foreign)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("without vsd's labels"),
+        "{error}"
+    );
+    let mut fresh = Script::new(|_: &str| ok("[]"));
+    fixture.runtime.networks_usable(&plan, &mut fresh).unwrap();
+}
+
+/// A Plan prepared by 0.8.0 holds its network's file; the network is made as
+/// this version makes it, and the files of its services stay as they are.
+#[test]
+fn a_plan_of_080_starts_with_the_network_of_this_version() {
+    let fixture = Fixture::new();
+    let rendered = fixture.render();
+    let mut text: crate::render::NativePlan =
+        serde_json::from_str(rendered.backend.as_str()).unwrap();
+    let services = text.units.clone();
+    let name = fixture.runtime.native.installation(fixture.installation);
+    text.units.insert(
+        format!("{name}.network"),
+        format!("[Network]\nNetworkName={name}\n"),
+    );
+    let backend = BackendPlan::new(serde_json::to_string(&text).unwrap()).unwrap();
+    let plan = fixture.plan(Rendered {
+        backend,
+        services: rendered.services,
+    });
+    let mut work = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    let directory = fixture.runtime.native.unit_dir(fixture.installation);
+    let read = |file: &str| std::fs::read_to_string(directory.join(file)).unwrap();
+    for (file, text) in &services {
+        assert_eq!(&read(file), text);
+    }
+    assert!(read(&format!("{name}.network")).contains("Options=isolate=strict"));
 }
 
 /// What another program or the host's settings take from a new version is
@@ -634,7 +778,7 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
             .render(&fixture.input(), &mut render)
             .unwrap(),
     );
-    let mut running = Script::new(|_: &str| ok("ActiveState=active\n"));
+    let mut running = Script::new(|line: &str| all(line, "active"));
     let error = fixture
         .runtime
         .start(&changed, &[], &mut running)
@@ -713,8 +857,11 @@ fn observing_host(fixture: &Fixture) -> impl FnMut(&str) -> Result<Completed, Ru
         target.to_owned(),
     ]
     .join("\n");
+    let networks = network_ls(fixture, false);
     move |line: &str| {
-        if line.starts_with("podman ps") {
+        if line.starts_with("podman network ls") {
+            ok(&networks)
+        } else if line.starts_with("podman ps") {
             assert!(
                 line.contains("--all") && line.contains("--format={{.Names}}"),
                 "{line}"
@@ -731,16 +878,17 @@ fn observing_host(fixture: &Fixture) -> impl FnMut(&str) -> Result<Completed, Ru
     }
 }
 
-/// D26: one `systemctl show`, one `podman ps` and one `podman container
-/// inspect` for every Plan, and only structured fields read.
+/// D26: one `systemctl show`, one `podman ps`, one `podman container
+/// inspect` and one `podman network ls` for every Plan, and only structured fields read.
 #[test]
-fn observation_reads_every_plan_in_three_commands_from_structured_sources() {
+fn observation_reads_every_plan_in_four_commands_from_structured_sources() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
     let mut work = Script::new(observing_host(&fixture));
     let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
-    assert_eq!(work.commands.len(), 3, "{:?}", work.commands);
+    assert_eq!(work.commands.len(), 4, "{:?}", work.commands);
     let status = &observed[&plan.id()];
+    assert_eq!(status.isolated, Some(false));
     let digest = |name| status.services[&LogicalName::new(name).unwrap()].digest;
     assert_eq!(digest("db"), Some(Digest::of(b"definition")));
     assert_eq!(digest("web"), None);
@@ -775,7 +923,7 @@ fn observation_reads_every_plan_in_three_commands_from_structured_sources() {
     assert!(status.autostart);
     let none = fixture.runtime.observe(&[], &mut work).unwrap();
     assert!(none.is_empty());
-    assert_eq!(work.commands.len(), 3, "nothing to observe runs nothing");
+    assert_eq!(work.commands.len(), 4, "nothing to observe runs nothing");
     drop(fixture.home);
 }
 
@@ -817,7 +965,7 @@ fn removal_reads_network_labels_as_podman_prints_them() {
         }
     });
     let error = Lifecycle::remove(&fixture.runtime, installation, &mut foreign).unwrap_err();
-    assert!(error.to_string().contains("not removed"), "{error}");
+    assert!(error.to_string().contains("nor removed"), "{error}");
     assert!(!foreign.commands.iter().any(|c| c.contains("network rm")));
     // Podman that cannot answer is not a network that is not there.
     let mut broken = Script::new(|line: &str| {
@@ -853,7 +1001,7 @@ fn a_failed_start_names_the_services_that_did_not_start() {
             exit(1)
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
-        } else if line.contains(" show ") {
+        } else if line.contains(" show ") || line.contains("network ls") {
             all(line, "inactive")
         } else {
             ok("")
@@ -904,7 +1052,7 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
             exit(1)
         } else if started && line.contains(" show ") {
             ok("ActiveState=active\n\nActiveState=failed\n")
-        } else if line.contains(" show ") {
+        } else if line.contains(" show ") || line.contains("network ls") {
             all(line, "inactive")
         } else if line.starts_with("journalctl") {
             assert!(
@@ -1763,6 +1911,9 @@ fn a_start_has_time_for_every_service_and_names_those_that_did_not_make_it() {
                     "inactive"
                 };
                 return ok(&format!("ActiveState={state}\n\n").repeat(units));
+            }
+            if words.starts_with("network ls") {
+                return ok("[]");
             }
             ok("")
         }

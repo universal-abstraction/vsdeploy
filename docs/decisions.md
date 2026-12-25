@@ -1506,3 +1506,26 @@ with no files, a memory limit below 6 MiB) had no place.
   directory at once.
 
 The checks a backend adds stay behind the port's `Definitions` (D41).
+
+## D55. An Installation's network keeps the others out
+
+**Accepted**. Refines D14.
+
+Installations do not find each other by name, but Podman forwards packets
+between its networks: every container of the account could reach every other one
+by address, while the guide told people to run Redis without a password because
+only its own Installation reaches it.
+
+- **Every network of an Installation has `isolate=strict`.** Podman then drops
+  what comes from any other of its networks, also from one without the option,
+  so closing one Installation does not wait for the others.
+- **An existing network is replaced when nothing runs in it.** Podman cannot
+  change the option, and replacing the network stops its containers. A deploy
+  that keeps services running leaves it and says so in its log; `vsd restart`
+  stops them all and closes it. `vsd doctor` and `installation show` name what is
+  still open.
+- **The network is not part of a Plan.** An older Plan keeps its text and its
+  services their unit files; how a network is made is this server's.
+
+Cost: a published port of one Installation is no longer reachable from another
+one by the host's own address, only by `host.containers.internal`.

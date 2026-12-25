@@ -5,6 +5,7 @@ use crate::{
     testing::{FakeArtifacts, FakeDeploy, run_command_with, source_archive_with},
 };
 use std::collections::BTreeSet;
+use vsdeploy_backend::BackendError;
 use vsdeploy_domain::operation::{
     Prepared, Promoted, RemovedInstallation, RemovedRelease, RemovedRevision,
 };
@@ -294,6 +295,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
         [
             "verify 1".to_owned(),
             "listen 127.0.0.1:8080".to_owned(),
+            format!("networks of {plan}"),
             "autostart false".to_owned(),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -494,6 +496,25 @@ fn a_promote_whose_stop_fails_leaves_the_earlier_version_to_start() {
     assert!(deploying.get(id).attention().is_none());
 }
 
+/// A network of vsd's name that vsd did not make is found while the running
+/// version still runs.
+#[test]
+fn a_foreign_network_is_found_before_anything_stops() {
+    let mut deploying = Deploying::new();
+    let (id, running, next) = deploying.next_version();
+    let foreign = || Err(BackendError::refused("network edge exists without labels"));
+    deploying.backend.during("networks of", foreign);
+    let promote = deploying.promote(id, next, none());
+    deploying.backend.during("networks of", foreign);
+    let restart = deploying.run(Restart { installation: id }, None);
+    for state in [promote, restart] {
+        assert!(refusal(&state).contains("without labels"), "{state:?}");
+    }
+    let stopped = |call: &String| call.starts_with("stop") || call.starts_with("autostart");
+    assert!(!deploying.calls().iter().any(stopped));
+    assert_eq!(deploying.get(id).active().unwrap().plan(), running);
+}
+
 /// What a start needs is read before the running version stops.
 #[test]
 fn unreadable_configuration_is_found_before_anything_stops() {
@@ -513,7 +534,7 @@ fn unreadable_configuration_is_found_before_anything_stops() {
             deploying
                 .calls()
                 .iter()
-                .find(|call| !call.starts_with("verify")),
+                .find(|call| !call.starts_with("verify") && !call.starts_with("networks")),
             None
         );
     }
@@ -665,6 +686,7 @@ fn start_and_stop_follow_the_active_plan_and_the_run_intent() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            format!("networks of {plan}"),
             format!("start {plan}"),
             format!("ready {plan}"),
             "autostart true".to_owned()
@@ -688,6 +710,7 @@ fn restart_stops_then_starts_the_active_plan_and_waits_for_readiness() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            format!("networks of {plan}"),
             format!("stop {plan} [app db]"),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -848,6 +871,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     };
     let Some(RuntimeView::Observed {
         autostart,
+        isolated: Some(true),
         services,
     }) = &detail.runtime
     else {

@@ -163,6 +163,8 @@ const QUADLET_FACT: HostFact = HostFact::Backend(FactName::declared("quadlet"));
 const NETWORK_FACT: HostFact = HostFact::Backend(FactName::declared("network"));
 /// Persistent journal storage, which `vsd logs` reads.
 const JOURNAL_FACT: HostFact = HostFact::Backend(FactName::declared("journal"));
+/// Every Installation's network keeps the others out.
+const ISOLATION_FACT: HostFact = HostFact::Backend(FactName::declared("isolation"));
 
 /// What this backend needs of the host.
 pub struct PodmanHost {
@@ -252,6 +254,20 @@ fn network_online(work: &mut dyn Work) -> Result<String, BackendError> {
     )))
 }
 
+/// Whether an Installation of the account still has a network others reach.
+fn isolated(podman: NativeCommand, work: &mut dyn Work) -> Result<String, BackendError> {
+    let open = crate::networks::open(podman.timeout(SYSTEMD_TIMEOUT), work)?;
+    if open.is_empty() {
+        return Ok("no Installation reaches another's services by address".to_owned());
+    }
+    let open: Vec<String> = open.iter().map(ToString::to_string).collect();
+    Err(BackendError::refused(format!(
+        "the network of these Installations is from before 0.9.0 and lets others reach their \
+         services by address; `vsd restart -i ID` closes it: {}",
+        open.join(", ")
+    )))
+}
+
 fn host_findings_at(
     account: &RuntimeAccount,
     host: &HostPaths<'_>,
@@ -273,6 +289,8 @@ fn host_findings_at(
         .fold(NativeCommand::new("podman"), |command, (key, value)| {
             command.env(key, value)
         });
+    let version = crate::inspect::podman_version(podman.clone(), work);
+    let isolation = version.is_ok().then(|| isolated(podman, work));
     let journal_found = if journal.is_dir() {
         Ok(format!("{} keeps the journal", journal.display()))
     } else {
@@ -282,7 +300,7 @@ fn host_findings_at(
             journal.display()
         )))
     };
-    vec![
+    let mut findings = vec![
         found(
             LINGER_FACT,
             linger_at(account, linger).map(|()| format!("enabled for {name}")),
@@ -293,12 +311,14 @@ fn host_findings_at(
         ),
         found(
             PODMAN_FACT,
-            crate::inspect::podman_version(podman, work).map(|version| format!("Podman {version}")),
+            version.map(|version| format!("Podman {version}")),
         ),
         found(QUADLET_FACT, quadlet_at(quadlet)),
         found(NETWORK_FACT, network_online(work)),
         found(JOURNAL_FACT, journal_found),
-    ]
+    ];
+    findings.extend(isolation.map(|isolation| found(ISOLATION_FACT, isolation)));
+    findings
 }
 
 #[cfg(test)]
@@ -309,6 +329,8 @@ mod tests {
     struct Recorder {
         commands: Vec<NativeCommand>,
         answer: Vec<u8>,
+        /// What `podman network ls` answers.
+        networks: Vec<u8>,
         code: i32,
     }
     impl Recorder {
@@ -316,6 +338,7 @@ mod tests {
             Self {
                 commands: Vec::new(),
                 answer: answer.into(),
+                networks: b"[]".into(),
                 code,
             }
         }
@@ -323,7 +346,15 @@ mod tests {
     impl Work for Recorder {
         fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError> {
             self.commands.push(command.clone());
-            let mut completed = Completed::new(Some(self.code), self.answer.clone());
+            let answer = if command
+                .arguments()
+                .starts_with(&["network".to_owned(), "ls".to_owned()])
+            {
+                self.networks.clone()
+            } else {
+                self.answer.clone()
+            };
+            let mut completed = Completed::new(Some(self.code), answer);
             if self.code != 0 {
                 completed.log_tail = "lstat /run/user/1001: no such file or directory\n".into();
             }
@@ -466,6 +497,7 @@ mod tests {
             (QUADLET_FACT, "quadlet", "quadlet"),
             (NETWORK_FACT, "network", "network"),
             (JOURNAL_FACT, "journal", "journal"),
+            (ISOLATION_FACT, "isolation", "isolation"),
         ] {
             assert_eq!(fact.name(), shown);
             let finding = Finding::ok(fact, "runs for vsd");
@@ -534,6 +566,22 @@ mod tests {
         let found = host_findings_at(&account(), &host, &mut current);
         assert!(found.iter().all(|finding| finding.ok), "{found:?}");
         assert_eq!(found[2].detail.as_str(), "Podman 5.4.2");
+    }
+
+    /// An Installation whose network is from before 0.9.0 is named with what
+    /// closes it.
+    #[test]
+    fn doctor_names_the_installations_others_reach() {
+        let mut work = Recorder::answering("", 0);
+        assert!(isolated(NativeCommand::new("podman"), &mut work).is_ok());
+        let (old, new) = (StoreId::generate(), StoreId::generate());
+        work.networks = format!(
+            r#"[{{"name":"a","labels":{{"io.vsdeploy.installation":"{old}"}}}},{{"name":"b","labels":{{"io.vsdeploy.installation":"{new}"}},"options":{{"isolate":"strict"}}}}]"#
+        )
+        .into();
+        let error = isolated(NativeCommand::new("podman"), &mut work).unwrap_err();
+        let error = error.to_string();
+        assert!(error.ends_with(&format!("closes it: {old}")), "{error}");
     }
 
     /// Podman cannot answer without the account's runtime directory: that is

@@ -10,6 +10,7 @@ mod journal;
 mod launcher;
 mod leftovers;
 mod native;
+mod networks;
 mod probe;
 mod publish;
 mod render;
@@ -159,6 +160,9 @@ impl Lifecycle for PodmanRuntime {
         work: &mut dyn Work,
     ) -> Result<(), BackendError> {
         publish::publishable(bindings, work)
+    }
+    fn networks_usable(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError> {
+        networks::usable(&self.native, plan, work)
     }
     fn start(
         &self,

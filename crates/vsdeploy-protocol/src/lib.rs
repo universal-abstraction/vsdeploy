@@ -41,7 +41,7 @@ pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationV
 
 /// The protocol number both sides must share. Raise it with every change of a
 /// message after the handshake; the schema test enforces it.
-pub const PROTOCOL: u32 = 32;
+pub const PROTOCOL: u32 = 33;
 
 #[cfg(test)]
 mod tests;

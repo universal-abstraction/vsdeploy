@@ -530,6 +530,9 @@ pub enum RuntimeView {
     Observed {
         /// Whether the instance comes back after a host reboot.
         autostart: bool,
+        /// Whether other Installations are kept out of its network also by
+        /// address; `None` when the backend did not say.
+        isolated: Option<bool>,
         services: BTreeMap<LogicalName, ServiceView>,
     },
 }

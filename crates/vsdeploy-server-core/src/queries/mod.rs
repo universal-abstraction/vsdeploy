@@ -372,6 +372,7 @@ fn view_of(
 ) -> RuntimeView {
     RuntimeView::Observed {
         autostart: status.autostart,
+        isolated: status.isolated,
         services: plan
             .services()
             .iter()
