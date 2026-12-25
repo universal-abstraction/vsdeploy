@@ -1,7 +1,7 @@
 //! Local presentation while the client's existing status poll is running,
 //! and the record of the command's operations in the context journal: both
 //! follow the same observations of the mutation path (D31, D33).
-use crate::{cli::Cli, commands, error::Result};
+use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
     io::{self, IsTerminal, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -38,6 +38,7 @@ pub(crate) struct Progress {
     screen: Mutex<Screen>,
     changed: Notify,
     recorder: Mutex<Option<Recorder>>,
+    pub(crate) interrupts: Interrupts,
 }
 
 /// The journal entry the command's operations are recorded with (D31).
@@ -86,6 +87,7 @@ impl Progress {
             screen: Mutex::new(screen),
             changed: Notify::new(),
             recorder: Mutex::new(None),
+            interrupts: Interrupts::default(),
         }
     }
 
@@ -209,7 +211,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         result = &mut command => return result,
         () = progress.changed.notified() => {}
     }
-    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut signal = progress.interrupts.take_over()?;
     let result = loop {
         let tick = progress.screen().needs_tick();
         tokio::select! {

@@ -20,9 +20,9 @@ discovery, initialization and source capture; the copies under `.vsd/` are
 
 | Command | Effect |
 | --- | --- |
-| `vsd -C DIR project init --name NAME` | Adds identity and a minimal, incomplete manifest to an existing directory. The identity file is written first; an identity-only result can be completed later with the same UUID. Existing files are never replaced. |
+| `vsd -C DIR project init --name NAME` | Adds identity and a minimal, incomplete manifest to the current directory (or `DIR`), also inside another Project, which it names on stderr. The identity file is written first; an identity-only result can be completed later with the same UUID. Existing files are never replaced. |
 | `vsd project scaffold DEST --template NAME --backend podman-quadlet` | Copies a repository example (`examples/NAME`, with its README) into an absent destination with a fresh identity. The templates and what each shows are listed by `vsd help project scaffold` and in the [guide](../guide/examples.md). |
-| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port)) and prints the manifest's warnings as `diagnostics` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. |
+| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port)) and prints the manifest's warnings as `diagnostics` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. It lists every problem it finds in one run, up to 30, and applies the limits of the archive. |
 | `vsd project bundle --file FILE` | Builds the source archive locally. |
 | `vsd release publish` | Builds the source archive, uploads it and waits while the server builds the images and records the Release. |
 
@@ -40,7 +40,11 @@ for every Installation (values that differ per Installation are the settings of
 a Revision, [domain](../domain.md#revision-immutable)). `deploy/project.d/` is
 reserved: a Project that has it is refused by `project check` and a publish,
 from the directory and from Git. A manifest error names the file, line, column
-and field, also in the backend section. Every duration is a
+and field, also in the backend section, and one run lists all of them. Rules
+that an earlier vsd did not have are checked by `project check`, a publish and
+the server's intake, never when a stored Release is read
+([decision 52](../decisions.md#d52-rules-of-a-publish-are-apart-from-the-reader-of-manifests),
+`crates/vsdeploy-domain/src/manifest/admission.rs`). Every duration is a
 string of whole hours, minutes and seconds, largest first (`"30s"`, `"2m"`,
 `"1h"`, `"1m30s"`). Its sections come in groups:
 
@@ -113,7 +117,7 @@ the meaning matches):
 | `depends_on` | list of services; a start waits until each is healthy, or started if it has no `healthcheck`, at every start (a reboot included) |
 | `healthcheck` | `test` (exec form), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |
 | `stop_grace_period` | default 10 s, at most 300 s |
-| `limits` | `memory` required; `cpus` optional; `pids` default 512 |
+| `limits` | `memory` required, at least `6m`; `cpus` optional, at least 0.01; `pids` default 512 |
 
 Rules: `depends_on` names declared services and has no cycles; paths are absolute and do not overlap; `env_file`
 and `configs` name declared configs and `volumes` declared resources. A service
@@ -135,15 +139,21 @@ digests, the autostart target, the volume guard.
   commit is the tree captured.
 - Patterns are Project-relative: a literal selects one file; `*` and `?` match
   within one path component; a standalone `**` spans zero or more directories.
-  Exclusion wins. Dotfiles are ordinary members; `.gitignore` does not select
+  Exclusion wins. A directory that a literal names is refused with the pattern
+  to write (`web/**`). Dotfiles are ordinary members; `.gitignore` does not select
   sources. Other glob syntax is rejected.
-- Capture refuses symlinks and special files, bounds individual and total sizes,
+- Capture refuses a selected symlink, special file, submodule, Git LFS pointer,
+  file with more than one hard link (another path could change it) and name that
+  is not UTF-8 or has a `\` or a control character. What no pattern selects is
+  passed: links are never followed, and `project check` warns about a link to a
+  directory in which a pattern could select files. Capture bounds the total size
   and fails (without retry) if selected files change during capture. This detects
   observed changes; it is not an atomic filesystem snapshot.
 - Private files are refused, not skipped: a selected file that matches a rule
   below fails capture (`project check`, `files`, `bundle`, `release publish`)
-  with its path and the rule; exclude it, rename it, or, for a rule of its
-  name, list it in `[sources] allow`. The rules
+  with its path and the rule, all of them at once; exclude it, or, for a rule
+  of its name, list it in `[sources] allow`. The outputs of `[prepare]` follow
+  the same rules, except that a generated database is allowed. The rules
   (`crates/vsdeploy-project/src/policy.rs`):
   - a path component `.git` or `.vsd`, never allowed;
   - a path component `.venv`, `.uv-cache`, `.cargo-home`, `target`, `.out`,
@@ -152,20 +162,30 @@ digests, the autostart target, the volume guard.
     `deploy.local.toml`, or ending in `.env`, `.key`, `.pem`, `.p12`, `.db`,
     `.sqlite`, `.sqlite3` (and their `-wal`, `-shm`, `-journal` files);
   - whatever `allow` says, content with a private key, a SQLite header, a Remote profile under any
-    name, or `password`, `token`, `api_key` or `secret` (any case) assigned
-    with `=` or `:` a value of 16 or more letters, digits, `_`, `/` or `-`.
-    A placeholder value passes when it starts with `CHANGEME` or `EXAMPLE`
-    (upper case), for example `api_key = "CHANGEME_stripe_key"`.
+    name, or a credential: `password`, `token`, `api_key`, `secret`,
+    `secret_key` or `secret_access_key` (any case, also as a quoted JSON key)
+    given with `=` or `:` a value of 16 or more characters without a space. A
+    quoted value counts when it has a digit, or when its key is not quoted and
+    its first 16 characters are letters, digits, `_`, `/` or `-`. A bare value
+    is of letters, digits, `_`, `/`, `+` or `-`; one that is called or indexed
+    (`token = new_token(user)`), or that has no digit and reads as an identifier
+    (`token: sessionToken`, unless the key is in capitals), is code. The error
+    gives the line and the key, never the value. A value passes when it starts
+    with `CHANGEME` or `EXAMPLE` (upper case), for example `api_key =
+    "CHANGEME_stripe_key"`, or with `$`, `{`, `<` or `%`, or when it contains
+    `${`, `{{` or `://`.
 - The archive carries the inventory `vsdeploy-manifest.json` (schema 3): the
   Project ID, the source (`{"kind": "directory"}` or `{"kind": "git", "revision":
   COMMIT}`), the generated paths and, per member, mode (644 or 755), size and
-  SHA-256. Format and limits (128 MiB, 9999 members, 1 MiB inventory) are defined
+  SHA-256. Format and limits (128 MiB, 9999 members, 1 MiB inventory, which about 6800
+  files with paths of 50 characters fill) are defined
   once in `crates/vsdeploy-domain/src/source.rs`; the client builds the inventory
   and the server re-validates membership, digests and limits on intake.
 - Server intake (`crates/vsdeploy-server-core/src/intake`) accepts only regular
   members under canonical Project-relative paths, each once, and extracts them as
   new files into the operation's workspace with their mode. The members must be
-  exactly the inventory's files with its modes, sizes and digests; the identity
+  exactly the inventory's files with its modes, sizes and digests, and no path is
+  a file and a directory at once; the identity
   file must name the inventory's Project; the manifest must be complete with its
   required inputs present; then the backend checks its section (`Definitions`).
   Any failure refuses the publish before anything is built.

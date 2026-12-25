@@ -1,6 +1,6 @@
 //! The Project manifest as the client reads it: the shared domain parser plus
 //! the backend checks its front end gives ([`Checks`]).
-use crate::{ProjectId, Result};
+use crate::{Problems, ProjectError, ProjectId, Result};
 use serde::Serialize;
 use vsdeploy_domain::{
     RelativePath,
@@ -28,11 +28,22 @@ impl std::fmt::Display for ConfigurationStatus {
     }
 }
 
+/// What is wrong with a manifest or, when nothing is, advice about it: the
+/// status says which of the two `diagnostics` holds.
 #[derive(Clone, Debug, Serialize)]
 pub struct ConfigurationReport {
     pub status: ConfigurationStatus,
     pub missing: Vec<String>,
     pub diagnostics: Vec<String>,
+}
+
+impl ConfigurationReport {
+    /// Name `problems` instead of the advice, which waits until they are
+    /// solved.
+    pub(crate) fn refuse(&mut self, problems: Vec<String>) {
+        self.status = ConfigurationStatus::Invalid;
+        self.diagnostics = problems;
+    }
 }
 
 /// One sentence for a configuration that is not complete: what is missing
@@ -54,24 +65,30 @@ pub struct Authoring {
 }
 impl Authoring {
     pub fn parse(data: &[u8], checks: Checks) -> Result<Self> {
-        let manifest = ProjectManifest::parse(data)?;
+        let manifest = ProjectManifest::read(data).map_err(|problems| {
+            let problems = problems.iter().map(ToString::to_string).collect();
+            ProjectError::Manifest(Problems::new(problems))
+        })?;
         checks.check_section(manifest.deployment(), manifest.sections())?;
         Ok(Self { manifest })
     }
     pub fn manifest(&self) -> &ProjectManifest {
         &self.manifest
     }
-    /// Missing fields of the manifest, and advice that refuses nothing.
+    /// Missing fields of the manifest; once none is missing, the
+    /// diagnostics are advice that refuses nothing.
     pub fn report(&self) -> ConfigurationReport {
         let missing = self.manifest.missing();
+        let (status, diagnostics) = if missing.is_empty() {
+            let advice = self.manifest.sections().warnings();
+            (ConfigurationStatus::Configured, advice)
+        } else {
+            (ConfigurationStatus::Incomplete, Vec::new())
+        };
         ConfigurationReport {
-            status: if missing.is_empty() {
-                ConfigurationStatus::Configured
-            } else {
-                ConfigurationStatus::Incomplete
-            },
+            status,
             missing,
-            diagnostics: self.manifest.sections().warnings(),
+            diagnostics,
         }
     }
     /// Files every source snapshot must contain.
@@ -82,11 +99,14 @@ impl Authoring {
     pub fn publication(self, project_id: ProjectId) -> Result<Publication> {
         let report = self.report();
         if report.status != ConfigurationStatus::Configured {
-            return Err(crate::ProjectError::Configuration(Box::new(report)));
+            return Err(ProjectError::Configuration(Box::new(report)));
         }
         Ok(Publication {
             project_id,
-            definition: self.manifest.into_definition()?,
+            definition: self
+                .manifest
+                .into_definition()
+                .map_err(|error| ProjectError::Manifest(Problems::new(vec![error.to_string()])))?,
         })
     }
 }

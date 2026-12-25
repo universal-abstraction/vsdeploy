@@ -3,13 +3,13 @@ use super::relative;
 use crate::{ProjectError, Result};
 use rustix::{
     fs::{
-        AtFlags, FileType, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, statat,
-        unlinkat,
+        AtFlags, FileType, Mode, OFlags, RenameFlags, linkat, mkdirat, openat, renameat_with,
+        statat, unlinkat,
     },
     io::Errno,
 };
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
@@ -47,7 +47,7 @@ impl Directory {
         })
     }
     /// The error of a file system call on `name` in this directory.
-    fn failed(&self, name: &str, error: impl Into<std::io::Error>) -> ProjectError {
+    fn failed(&self, name: impl AsRef<Path>, error: impl Into<std::io::Error>) -> ProjectError {
         unreadable(&self.path.join(name), error)
     }
     pub(super) fn metadata(&self, name: &str) -> Result<std::fs::Metadata> {
@@ -137,7 +137,8 @@ impl Directory {
         Ok(result)
     }
     /// What `name` is, without following a link; `None` when it is absent.
-    pub(super) fn entry(&self, name: &str) -> Result<Option<Entry>> {
+    pub(super) fn entry(&self, name: impl AsRef<OsStr>) -> Result<Option<Entry>> {
+        let name = name.as_ref();
         match statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(Entry {
                 kind: FileType::from_raw_mode(stat.st_mode),
@@ -146,6 +147,11 @@ impl Directory {
             Err(error) if error == Errno::NOENT => Ok(None),
             Err(error) => Err(self.failed(name, error)),
         }
+    }
+    /// Whether the link `name` ends at a directory.
+    pub(super) fn leads_to_directory(&self, name: &OsStr) -> bool {
+        statat(&self.file, name, AtFlags::empty())
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
     }
     pub(super) fn present(&self, name: &str) -> Result<bool> {
         Ok(self.entry(name)?.is_some())
@@ -206,6 +212,27 @@ impl Directory {
         }
         Ok((bytes, before))
     }
+    /// Whether the file `name` is still the one of `identity` with `bytes`.
+    pub(super) fn holds(&self, name: &str, bytes: &[u8], identity: &Identity) -> Result<bool> {
+        let mut file = self.file(name)?;
+        if Identity::of(&file)? != *identity {
+            return Ok(false);
+        }
+        let mut rest = bytes;
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| self.failed(name, error))?;
+            if read == 0 {
+                return Ok(rest.is_empty() && Identity::of(&file)? == *identity);
+            }
+            match rest.strip_prefix(&buffer[..read]) {
+                Some(left) => rest = left,
+                None => return Ok(false),
+            }
+        }
+    }
     /// Make the directory's entries durable, on a file system that can.
     pub(super) fn sync(&self) -> Result<()> {
         match self.file.sync_all() {
@@ -220,6 +247,8 @@ impl Directory {
             result => result.map_err(|error| unreadable(&self.path, error)),
         }
     }
+    /// Write the new file `name`, readable as the umask says; `false` when
+    /// there already is one.
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<bool> {
         relative(name)?;
         if name.contains('/') {
@@ -234,18 +263,28 @@ impl Directory {
                 &self.file,
                 temporary.as_str(),
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_bits_truncate(0o600),
+                Mode::from_bits_truncate(0o666),
             )?);
             created = true;
             file.write_all(bytes)?;
             file.sync_all()?;
-            let published = match renameat_with(
+            let temporary = temporary.as_str();
+            let renamed = renameat_with(
                 &self.file,
-                temporary.as_str(),
+                temporary,
                 &self.file,
                 name,
                 RenameFlags::NOREPLACE,
-            ) {
+            );
+            let published = match renamed {
+                // NFS and some FUSE file systems cannot rename this way; a
+                // link does not replace a file either.
+                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                    linkat(&self.file, temporary, &self.file, name, AtFlags::empty())
+                }
+                renamed => renamed,
+            };
+            let published = match published {
                 Ok(()) => true,
                 Err(error) if error == Errno::EXIST => false,
                 Err(error) => return Err(self.failed(name, error)),

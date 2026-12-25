@@ -42,11 +42,13 @@ about each problem ([install](install.md#5-create-a-store)).
 | `artifacts.A.image: expected REGISTRY/PATH[:TAG]@sha256:DIGEST, pinned by digest` (or another rule of the reference) | write the full reference with its digest, `docker.io/library/NAME:TAG@sha256:…` |
 | `unknown field role, …` | `role` is gone: a deploy replaces only what changed; for a database write `on_change = "confirm"` ([projects](projects.md#processes-services)) |
 | `unknown field X, expected one of …` | a field vsd does not have (`restart`, `replicas`, `networks`, …); see [limitations](limitations.md) |
-| `the Project's manifest is invalid` with `problem … use fully qualified literal base images` | write `FROM docker.io/library/NAME:TAG`; no `ARG` in `FROM` |
-| `the pinned pull policy needs every external FROM by @sha256: digest` | add the digest, or use `pull = "refresh"` |
+| `… line N: node:22 names no registry` or `… is not a literal image` | write `FROM docker.io/library/node:22`; no `ARG` in `FROM` |
+| `… is not pinned by digest, which pull = "pinned" needs` | add the digest (`skopeo inspect --format '{{.Digest}}' docker://IMAGE` prints it), or use `pull = "refresh"` |
 | `Selected inputs are missing: …` | a file the manifest needs (an example, a Containerfile) is not selected by `[sources].include` |
-| `Use /** to select a directory subtree` | write `web/**`, not `web` |
-| `FILE cannot be published: RULE; exclude it in [sources] … or rename it` | a selected file matches a private-file rule ([projects](projects.md#what-gets-published-sources)), named in the message; exclude or rename it, or start example values with `CHANGEME` |
+| `web is a directory; to publish its files, write "web/**"` | as it says |
+| `the list of N source files takes … bytes` | too many files are selected: exclude what the build does not need, such as `node_modules` |
+| `[prepare] sh failed (exit status: 1); the end of its output: …` | the command failed on your machine; run it by hand to see all of its output |
+| `FILE cannot be published: RULE; exclude it in [sources] …` | a selected file matches a rule for private files, links or names ([projects](projects.md#what-gets-published-sources)), named in the message; exclude it, or start example values with `CHANGEME` |
 | `services.X has ports but no healthcheck: …` (a warning) | add a health check, or Promote only learns that the service did not stop within 10 s |
 | `expected a duration such as 30s, 2m, 1h or 1m30s` | every duration is a string of hours, minutes and seconds, largest first: `"90s"`, `"1m30s"`, `"1h"` |
 

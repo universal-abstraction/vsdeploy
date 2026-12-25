@@ -174,11 +174,12 @@ the context holds for staging.
   the current phase. A pipe or `NO_COLOR` gives one line per phase. Ctrl-C
   ends the local wait with exit 130. Use the printed `vsd operation show ID
   --wait` from any directory to continue following the ticket (in the
-  working copy, `vsd operation show --wait` is enough). Two cases are
+  working copy, `vsd operation show --wait` is enough). Three cases are
   different:
 
   | Ctrl-C while… | Error | What happened | What to run |
   | --- | --- | --- | --- |
+  | the sources are captured or `[prepare]` runs | `interrupted` | nothing was published | the same command again |
   | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
   | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID` |
 

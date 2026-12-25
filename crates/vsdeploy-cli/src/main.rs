@@ -3,6 +3,7 @@ mod commands;
 mod confirm;
 mod error;
 mod help;
+mod interrupt;
 mod options;
 mod output;
 mod progress;

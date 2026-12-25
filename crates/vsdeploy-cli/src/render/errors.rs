@@ -40,6 +40,9 @@ pub(crate) fn human(error: &CliError) -> String {
         (CliError::Project(ProjectError::Configuration(report)), _) => {
             format!("the Project's manifest is {}", report.status)
         }
+        (CliError::Project(project), _) if !project.problems().is_empty() => {
+            "the Project cannot be published as it is".to_owned()
+        }
         (_, Some((cause, _))) => format!("{stopped}{cause}"),
         (_, None) => error.to_string(),
     };
@@ -118,6 +121,10 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
                 .iter()
                 .map(|problem| ("problem", problem.clone())),
         );
+    }
+    if let CliError::Project(project) = error {
+        let problems = project.problems().iter();
+        details.extend(problems.map(|problem| ("problem", problem.clone())));
     }
     // A value of the context may be stale: say which values came from
     // where, next to the server's own error (D31).

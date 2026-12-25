@@ -125,7 +125,7 @@ everywhere, `--version` on `vsd` itself.
 | 1 | it did not: an error, a refusal, a failed operation, an unreachable server |
 | 2 | the command line is invalid (clap's usage errors) |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
-| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`) |
+| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`) |
 
 `json` documents carry the same outcome; the exit code never contradicts them.
 
@@ -152,11 +152,19 @@ Error [operation_failed]: prepare of staging on box/main failed while rendering 
 Error [project_configuration]: the Project's manifest is incomplete
   missing    project.version
   try        complete deploy/project.toml, then vsd project check
+Error [project_source]: the Project cannot be published as it is
+  problem    config/.env cannot be published: an .env file is private unless it ends with .example; list it in [sources] allow if it is meant to be published; exclude it in [sources] of deploy/project.toml
+  problem    web is a directory; to publish its files, write "web/**" in [sources].include
 Error [busy]: another operation runs on staging
   try        vsd operation list, then wait or cancel it
 Error [not_found]: no Revision 3f9c2a1b in this Installation
   taken      the Installation from the context (@7)
 ```
+
+Problems of the manifest or of the sources that are found together get a
+`problem` line each; the JSON `message` joins them with `; `. A result that
+shows a complete manifest names its advice `warning`; in JSON both are
+`diagnostics`, and the `status` tells them apart.
 
 An operation is named by its command, Installation and Target, and by the
 phase it failed in when one had started (a refusal before any phase, such as
