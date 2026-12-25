@@ -341,7 +341,8 @@ Check
 Operation
   id: OperationId (client-generated), request_digest: Digest
   request: OperationRequest            one command, as the client submitted it
-  scope: Scope { store, project, installation: Option<InstallationId> }
+  scope: Scope::{Store, Project, Installation}   the Store itself, one Project of it,
+                                       or one Installation of a Project
   access: AccessClass                  scope and access: derived at acceptance
   state: OperationState::{Accepted, Running { phase }, Succeeded { result },
                           Failed { phase?, error }, Interrupted { phase? },
@@ -352,7 +353,7 @@ Operation
 ```
 
 - Each mutation is a command type (`operation::command`) that declares, next to
-  its parameters, its subject (`Subject`: Project, Release, Installation or another
+  its parameters, its subject (`Subject`: the Store, a network, Project, Release, Installation or another
   operation), the other objects it refers to (`references`, [decision 27b](decisions.md#d27b-admission-every-reference-checked-refusal-certified-by-types)), its access
   class, its phases and its output. `commands!` is the
   only list of commands; it builds `OperationKind` and the `OperationRequest`
@@ -398,6 +399,9 @@ submitting the operation again after an interruption is safe.
 | `installation create` | M | Project | InstallationId | yes |
 | `installation list`, `show` | R | Project / Installation | views, observed status | — |
 | `installation remove` | D | Installation | — | yes, while Deleting |
+| `network create` | M | Store | NetworkId | refused: the name is taken |
+| `network list`, `show` | R | Store | views | — |
+| `network remove` | M | Store | — | yes, while Deleting |
 | `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
 | `revision copy` (`RevisionCopy`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
 | `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade ([decision 11](decisions.md#d11-only-the-client-chains-operations), [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | | | |

@@ -131,7 +131,8 @@ pub(crate) fn page(
     rows.map(|row| row?.restore(db)).collect()
 }
 
-fn state(lifecycle: &Lifecycle) -> &'static str {
+/// The column that the unique names of what is not removed are kept by.
+pub(super) fn state(lifecycle: &Lifecycle) -> &'static str {
     match lifecycle {
         Lifecycle::Active => "Active",
         Lifecycle::Deleting { .. } => "Deleting",

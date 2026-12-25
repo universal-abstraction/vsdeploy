@@ -2,6 +2,7 @@
 //! (docs/contracts/cli-output.md, "Details", "Prune", "Local commands").
 use super::{
     Style,
+    lists::lifecycle,
     operations::{count, release_name, revision_name},
     table::{Column, NONE, table, text, time, wide},
 };
@@ -16,8 +17,8 @@ use vsdeploy_project::{
     ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
 };
 use vsdeploy_protocol::{
-    InstallationDetail, ReleaseDetail, ReleaseUseKind, ResourceView, RevisionEntry, RuntimeView,
-    ServerBuild, ServiceView,
+    InstallationDetail, NetworkSummary, ReleaseDetail, ReleaseUseKind, ResourceView, RevisionEntry,
+    RuntimeView, ServerBuild, ServiceView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -58,6 +59,17 @@ fn or_none<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
 /// "by 3f9c2a1b, 2 hours ago".
 fn made(by: impl std::fmt::Display, at: vsdeploy_domain::Timestamp, style: &Style<'_>) -> String {
     format!("{} by {}", time(at, style), style.id(by))
+}
+
+pub(super) fn network(network: &NetworkSummary, style: &Style<'_>) -> String {
+    let header = format!("Network {}{}", network.name, style.header_target());
+    fields(
+        header,
+        &[
+            ("state", lifecycle(&network.lifecycle).to_owned()),
+            ("created", or_none(network.created_at, |at| time(at, style))),
+        ],
+    )
 }
 
 pub(super) fn release(release: &ReleaseDetail, style: &Style<'_>) -> Result<String> {

@@ -3,10 +3,10 @@
 //! expected Project, as for commands. A download answer comes with its bytes,
 //! which the session sends after the answer.
 use crate::{
-    pipeline::{Missing, PipelineError},
+    pipeline::{Missing, PipelineError, check_project, named},
     store::{
-        Store, StoreRoot, installations, logs, operations, payloads, plans, releases, revisions,
-        scoped,
+        Store, StoreRoot, installations, logs, networks, operations, payloads, plans, releases,
+        revisions, scoped,
     },
 };
 use rusqlite::Connection;
@@ -18,8 +18,9 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ConfigDownload, ExamplesDownload, InstallationDetail, InstallationList, InstallationPage,
-    InstallationSelector, InstallationShow, QueryRequest, QueryResult, ReleaseDetail,
-    ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ResourceView, RevisionConfigGet,
+    InstallationSelector, InstallationShow, NetworkList, NetworkPage, NetworkShow, NetworkSummary,
+    QueryRequest, QueryResult, ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage,
+    ReleaseShow, ResourceView, RevisionConfigGet,
 };
 use vsdeploy_protocol::{
     InstallationEntry, InstallationLogs, LogsDownload, RuntimeView, ServiceView,
@@ -52,11 +53,12 @@ impl From<QueryResult> for Answered {
     }
 }
 
-/// Answer `query` for the expected `project`. Without a `probe` the runtime
-/// is reported unavailable and logs are refused.
+/// Answer `query` for a client that expects `project`; a query of the Store's
+/// own objects needs none. Without a `probe` the runtime is reported
+/// unavailable and logs are refused.
 pub fn answer(
     store: &Store,
-    project: ProjectId,
+    project: Option<ProjectId>,
     query: &QueryRequest,
     probe: Option<&mut Probe<'_>>,
 ) -> Result<Answered, PipelineError> {
@@ -64,29 +66,41 @@ pub fn answer(
     let root = store.root();
     match query {
         QueryRequest::ReleaseList(query) => {
-            release_list(&db, project, query).map(|page| QueryResult::from(page).into())
+            release_list(&db, named(project)?, query).map(|page| QueryResult::from(page).into())
         }
-        QueryRequest::ReleaseShow(query) => release_show(&db, project, query)
+        QueryRequest::ReleaseShow(query) => release_show(&db, named(project)?, query)
             .map(|detail| QueryResult::from(Box::new(detail)).into()),
-        QueryRequest::ReleaseExamples(query) => release_examples(&db, root, project, query),
+        QueryRequest::ReleaseExamples(query) => release_examples(&db, root, named(project)?, query),
         QueryRequest::InstallationList(query) => {
-            installation_list(&db, project, query, probe).map(|page| QueryResult::from(page).into())
+            installation_list(&db, named(project)?, query, probe)
+                .map(|page| QueryResult::from(page).into())
         }
-        QueryRequest::InstallationShow(query) => installation_show(&db, project, query, probe)
-            .map(|detail| QueryResult::from(Box::new(detail)).into()),
-        QueryRequest::RevisionConfigGet(query) => revision_config(&db, root, project, query),
-        QueryRequest::InstallationLogs(query) => installation_logs(&db, project, query, probe),
+        QueryRequest::InstallationShow(query) => {
+            installation_show(&db, named(project)?, query, probe)
+                .map(|detail| QueryResult::from(Box::new(detail)).into())
+        }
+        QueryRequest::RevisionConfigGet(query) => {
+            revision_config(&db, root, named(project)?, query)
+        }
+        QueryRequest::InstallationLogs(query) => {
+            installation_logs(&db, named(project)?, query, probe)
+        }
         QueryRequest::RevisionList(query) => {
-            revision_list(&db, project, query).map(|page| QueryResult::from(page).into())
+            revision_list(&db, named(project)?, query).map(|page| QueryResult::from(page).into())
         }
-        QueryRequest::RevisionShow(query) => revision_show(&db, project, query)
+        QueryRequest::RevisionShow(query) => revision_show(&db, named(project)?, query)
             .map(|entry| QueryResult::from(Box::new(entry)).into()),
-        QueryRequest::OperationList(query) => {
-            operation_list(&db, store, project, query).map(|page| QueryResult::from(page).into())
-        }
+        QueryRequest::OperationList(query) => operation_list(&db, store, named(project)?, query)
+            .map(|page| QueryResult::from(page).into()),
         QueryRequest::OperationLog(query) => operation_log(&db, store, project, query),
         QueryRequest::Resolve(query) => {
             resolve::resolve(&db, project, query).map(|resolved| QueryResult::from(resolved).into())
+        }
+        QueryRequest::NetworkList(query) => {
+            network_list(&db, query).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::NetworkShow(query) => {
+            network_show(&db, query).map(|network| QueryResult::from(network).into())
         }
     }
 }
@@ -152,16 +166,8 @@ fn load_release(
     id: ReleaseId,
 ) -> Result<Release, PipelineError> {
     let release = views::release(db, id)?;
-    same_project(project, release.project_id())?;
+    check_project(Some(project), Some(release.project_id()))?;
     Ok(release)
-}
-
-fn same_project(expected: ProjectId, actual: ProjectId) -> Result<(), PipelineError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(PipelineError::ProjectMismatch { expected, actual })
-    }
 }
 
 fn release_show(
@@ -521,6 +527,29 @@ fn revision_show(
     views::revision_entry(db, &installation, &ran, query.revision)
 }
 
+/// The networks of the Store that are not removed, by name.
+fn network_list(db: &Connection, query: &NetworkList) -> Result<NetworkPage, PipelineError> {
+    let limit = usize::from(query.limit.get());
+    let found = networks::page(
+        db,
+        query.after.as_ref(),
+        query.limit.get().saturating_add(1),
+    )?;
+    let (networks, next) = bounded_page(
+        &found,
+        limit,
+        |network| network.name().clone(),
+        |network| views::network_summary(db, network),
+    )?;
+    Ok(NetworkPage { networks, next })
+}
+
+fn network_show(db: &Connection, query: &NetworkShow) -> Result<NetworkSummary, PipelineError> {
+    let network = networks::by_name(db, &query.name)?
+        .ok_or_else(|| PipelineError::NotFound(Missing::NetworkName(query.name.clone())))?;
+    views::network_summary(db, &network)
+}
+
 fn operation_list(
     db: &Connection,
     store: &Store,
@@ -553,12 +582,12 @@ fn operation_list(
 fn operation_log(
     db: &Connection,
     store: &Store,
-    project: ProjectId,
+    project: Option<ProjectId>,
     query: &OperationLog,
 ) -> Result<Answered, PipelineError> {
     let operation = operations::get(db, store.info().id, query.operation)?
         .ok_or(PipelineError::NotFound(Missing::Operation(query.operation)))?;
-    same_project(project, operation.scope().project_id())?;
+    check_project(project, operation.scope().project_id())?;
     let (bytes, length) = logs::read_part(
         store.root(),
         operation.id(),

@@ -154,7 +154,7 @@ fn archive(archive: &[u8]) -> Content {
 fn publish(archive: &[u8]) -> Submission {
     Submission {
         operation: OperationId::generate(),
-        expected_project: PROJECT,
+        expected_project: Some(PROJECT),
         request: ReleasePublish {
             project_name: "fixture".parse().unwrap(),
             package: Payload::of(archive).unwrap(),
@@ -244,7 +244,7 @@ fn only_an_accepted_session_migrates_the_store() {
     )
     .unwrap();
     assert_eq!(replies(&output).0.refused, None);
-    assert_eq!(schema(), 12);
+    assert_eq!(schema(), 13);
 }
 
 /// The client hears why there is no session, and never a path of the host.
@@ -272,10 +272,10 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let fixture = Fixture::new();
     let root = fixture.store.root().path().to_path_buf();
     let database = rusqlite::Connection::open(root.join("store.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 13).unwrap();
+    database.pragma_update(None, "user_version", 14).unwrap();
     let newer = refused(&fixture.stores());
     assert!(
-        newer.starts_with("Store schema 13, this server needs 12"),
+        newer.starts_with("Store schema 14, this server needs 13"),
         "{newer}"
     );
     let open = std::os::unix::fs::PermissionsExt::from_mode(0o750);
@@ -311,7 +311,7 @@ fn a_publish_is_put_then_accepted_and_launched() {
         .request(
             5,
             ClientRequest::Query {
-                project: PROJECT,
+                project: Some(PROJECT),
                 query: ReleaseList {
                     limit: PageLimit::new(10).unwrap(),
                     before: None,
@@ -385,7 +385,7 @@ fn an_unprepared_host_answers_a_replay_with_its_stored_state() {
     assert!(matches!(body(&messages[1]), Reply::Accepted(view) if view.operation == id));
     host.mutations = Err("example is not ready for vsd".to_owned());
     let mut changed = submission.clone();
-    changed.expected_project = vsdeploy_domain::ProjectId::generate();
+    changed.expected_project = Some(vsdeploy_domain::ProjectId::generate());
     let again = Script::default()
         .hello(PROTOCOL, None)
         .request(1, ClientRequest::Submit(submission))
@@ -540,7 +540,7 @@ fn a_download_follows_its_answer_in_chunks() {
         panic!("expected a Release, got {state:?}");
     };
     let query = ClientRequest::Query {
-        project: PROJECT,
+        project: Some(PROJECT),
         query: vsdeploy_protocol::ReleaseExamples { release }.into(),
     };
     let script = Script::default()
@@ -627,7 +627,7 @@ fn a_refused_submission_is_not_accepted_and_leaves_no_trace() {
     let before = change_count(&host);
     let unknown_revision = Submission {
         operation: OperationId::generate(),
-        expected_project: PROJECT,
+        expected_project: Some(PROJECT),
         request: Prepare {
             installation,
             revision: vsdeploy_domain::RevisionId::generate(),
@@ -664,7 +664,7 @@ fn a_busy_installation_refuses_without_recording() {
     let (mut host, installation) = host_with_installation();
     let start = || Submission {
         operation: OperationId::generate(),
-        expected_project: PROJECT,
+        expected_project: Some(PROJECT),
         request: Start { installation }.into(),
     };
     let second = start();
@@ -694,7 +694,7 @@ fn a_busy_installation_refuses_without_recording() {
 fn start(installation: InstallationId) -> Submission {
     Submission {
         operation: OperationId::generate(),
-        expected_project: PROJECT,
+        expected_project: Some(PROJECT),
         request: vsdeploy_domain::operation::command::Start { installation }.into(),
     }
 }

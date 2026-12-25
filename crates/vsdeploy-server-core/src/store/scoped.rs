@@ -34,17 +34,20 @@ pub(crate) fn plan(
 
 /// Whether a reference a command declares names an object in its scope. An
 /// Installation must belong to the Project; an operation is checked as a
-/// subject, where its Project is compared (Cancel).
+/// subject, where its Project is compared (Cancel). `project` is the one the
+/// request expects; without one it can only name objects of the Store.
 pub(crate) fn exists(
     db: &Connection,
     store: StoreId,
-    project: ProjectId,
+    project: Option<ProjectId>,
     reference: Reference,
 ) -> Result<bool, StoreError> {
     Ok(match reference {
-        Reference::Release(id) => release(db, project, id)?.is_some(),
+        Reference::Release(id) => {
+            releases::get(db, id)?.is_some_and(|release| project == Some(release.project_id()))
+        }
         Reference::Installation(id) => super::installations::get(db, id)?
-            .is_some_and(|installation| installation.project_id() == project),
+            .is_some_and(|installation| project == Some(installation.project_id())),
         Reference::Revision {
             installation,
             revision: id,
@@ -54,6 +57,6 @@ pub(crate) fn exists(
             plan: id,
         } => plan(db, installation, id)?.is_some(),
         Reference::Operation(id) => super::operations::get(db, store, id)?
-            .is_some_and(|operation| operation.scope().project_id() == project),
+            .is_some_and(|operation| operation.scope().open_to(project)),
     })
 }

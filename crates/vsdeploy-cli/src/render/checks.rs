@@ -66,6 +66,7 @@ impl<'a> Checks<'a> {
             | OperationDetail::Started { .. }
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
+            | OperationDetail::NetworkCreated(_)
             | OperationDetail::Gone => None,
         }
     }

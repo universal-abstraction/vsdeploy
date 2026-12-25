@@ -1,8 +1,8 @@
 //! Read views a server sends: operation state and change records.
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, OperationId, PlanId, ReleaseId, RevisionId, Timestamp,
-    ValueError, Version,
+    InstallationId, InstallationName, NetworkId, OperationId, PlanId, ReleaseId, RevisionId,
+    Timestamp, ValueError, Version,
     operation::{AccessClass, CancelRequest, Operation, OperationKind, OperationState, Scope},
 };
 
@@ -71,6 +71,7 @@ pub enum ChangedObject {
         plan: PlanId,
     },
     Operation(OperationId),
+    Network(NetworkId),
 }
 
 /// One change: the object, and the operation that made it.

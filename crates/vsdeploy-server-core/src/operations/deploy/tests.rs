@@ -426,7 +426,7 @@ impl Deploying {
             };
             let cancel = vsdeploy_protocol::Submission {
                 operation: vsdeploy_domain::OperationId::generate(),
-                expected_project: PROJECT,
+                expected_project: Some(PROJECT),
                 request: vsdeploy_domain::operation::command::Cancel {
                     operation: running.id(),
                 }
@@ -824,7 +824,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
         installation: InstallationSelector::Id(id),
         observe: true,
     };
-    let store = |d: &Deploying| answer(&d.fixture.store, PROJECT, &show.clone().into(), None);
+    let store = |d: &Deploying| answer(&d.fixture.store, Some(PROJECT), &show.clone().into(), None);
     let QueryResult::Installation(detail) = store(&deploying).unwrap().result else {
         panic!("expected a detail");
     };
@@ -839,7 +839,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     };
     let shown = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &show.clone().into(),
         Some(&mut probe),
     );
@@ -874,7 +874,7 @@ fn logs_need_the_backend(
     };
     let answered = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &logs.clone().into(),
         Some(probe),
     )
@@ -891,12 +891,18 @@ fn logs_need_the_backend(
         after: Some(cursor),
         ..logs.clone()
     };
-    let answered = answer(&deploying.fixture.store, PROJECT, &next.into(), Some(probe)).unwrap();
+    let answered = answer(
+        &deploying.fixture.store,
+        Some(PROJECT),
+        &next.into(),
+        Some(probe),
+    )
+    .unwrap();
     assert_eq!(
         answered.download,
         b"2026-11-16T12:00:01.000Z app after c1\n"
     );
-    let without = answer(&deploying.fixture.store, PROJECT, &logs.into(), None);
+    let without = answer(&deploying.fixture.store, Some(PROJECT), &logs.into(), None);
     assert!(without.is_err(), "logs need the backend");
 }
 
@@ -911,7 +917,7 @@ fn revisions_come_newest_first_with_their_place_in_the_installation() {
     deploying.deploy(id, first);
     let second = deploying.push(id, release, None);
     let ask = |query: QueryRequest| {
-        answer(&deploying.fixture.store, PROJECT, &query, None)
+        answer(&deploying.fixture.store, Some(PROJECT), &query, None)
             .unwrap()
             .result
     };
@@ -968,7 +974,7 @@ fn operations_come_newest_first_and_logs_after_an_offset() {
     deploying.deploy(id, first);
     deploying.push(id, release, None);
     let ask = |query: QueryRequest| {
-        answer(&deploying.fixture.store, PROJECT, &query, None)
+        answer(&deploying.fixture.store, Some(PROJECT), &query, None)
             .unwrap()
             .result
     };
@@ -1021,7 +1027,7 @@ fn log_parts_follow_the_offset(deploying: &Deploying, prepare: vsdeploy_domain::
     let read = |offset| {
         answer(
             &deploying.fixture.store,
-            PROJECT,
+            Some(PROJECT),
             &OperationLog {
                 operation: prepare,
                 offset,
@@ -1255,7 +1261,7 @@ fn a_list_observes_its_installations_together_and_records_alone_observe_nothing(
     };
     let listed = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &list.into(),
         Some(&mut probe),
     );
@@ -1275,7 +1281,7 @@ fn a_list_observes_its_installations_together_and_records_alone_observe_nothing(
     };
     let shown = answer(
         &deploying.fixture.store,
-        PROJECT,
+        Some(PROJECT),
         &records.into(),
         Some(&mut probe),
     );
@@ -1317,6 +1323,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
+            | OperationDetail::NetworkCreated(_)
             | OperationDetail::Gone) => panic!("neither a Plan nor what runs: {other:?}"),
         }
     };
@@ -1350,8 +1357,12 @@ fn previous_revision(deploying: &Deploying, id: InstallationId) -> RevisionId {
             revision: RevisionLookup::Previous,
         }],
     };
-    let answered =
-        crate::queries::answer(&deploying.fixture.store, PROJECT, &previous.into(), None);
+    let answered = crate::queries::answer(
+        &deploying.fixture.store,
+        Some(PROJECT),
+        &previous.into(),
+        None,
+    );
     let QueryResult::Resolved(resolved) = answered.unwrap().result else {
         panic!("a resolution answers with what it found");
     };

@@ -6,6 +6,7 @@ pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod deploy;
 pub(crate) mod installation;
+pub(crate) mod network;
 pub(crate) mod operation;
 pub(crate) mod project;
 pub(crate) mod release;
@@ -37,6 +38,7 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Logs(args) => deploy::logs(args, ui).await,
         Command::Release { command } => release::run(command, ui).await,
         Command::Installation { command } => Box::pin(installation::run(command, ui)).await,
+        Command::Network { command } => Box::pin(network::run(command, ui)).await,
         Command::Config { command } => config::run(command, ui).await,
         Command::Revision { command } => revision::run(command, ui).await,
         Command::Operation { command } => operation::run(command, ui).await,

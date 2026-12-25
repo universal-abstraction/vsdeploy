@@ -53,6 +53,8 @@ pub enum ControlPhase {
 pub enum RemovalPhase {
     RemovingRuntime,
     RemovingData,
+    /// The host's network of a removed Store network.
+    RemovingNetwork,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -94,6 +96,7 @@ impl std::fmt::Display for Phase {
             | Self::Control(ControlPhase::WaitingForReadiness) => "waiting for readiness",
             Self::Removal(RemovalPhase::RemovingRuntime) => "removing the runtime",
             Self::Removal(RemovalPhase::RemovingData) => "removing data",
+            Self::Removal(RemovalPhase::RemovingNetwork) => "removing the network",
         })
     }
 }

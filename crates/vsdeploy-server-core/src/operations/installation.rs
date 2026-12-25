@@ -13,11 +13,12 @@ use rusqlite::Connection;
 use std::collections::BTreeSet;
 use vsdeploy_backend::VolumeRef;
 use vsdeploy_domain::{
-    ConfigName, InstallationId, OperationId, ReleaseId, ResourceId, RevisionId, RuleError,
+    ConfigName, InstallationId, OperationId, ProjectId, ReleaseId, ResourceId, RevisionId,
+    RuleError,
     config_set::ConfigSet,
     installation::Installation,
     operation::{
-        RemovalPhase, RemovedInstallation, RemovedRevision, Scope,
+        RemovalPhase, RemovedInstallation, RemovedRevision,
         command::{
             InstallationCreate, InstallationRemove, RevisionCopy, RevisionCreate, RevisionRemove,
         },
@@ -31,10 +32,9 @@ use vsdeploy_domain::{
 /// Installation of the Project uses (the unique index backs the check).
 pub(super) fn create(
     command: &InstallationCreate,
-    scope: Scope,
+    project: ProjectId,
     steps: Steps<'_, '_, InstallationCreate>,
 ) -> Result<(), StepError> {
-    let project = scope.project_id();
     let id = InstallationId::generate();
     let by = steps.operation();
     steps.record(|tx| {
@@ -132,7 +132,7 @@ fn native_volumes(installation: &Installation) -> Vec<VolumeRef<'_>> {
 /// refuses the removal instead of failing it halfway.
 pub(super) fn remove_revision(
     command: &RevisionRemove,
-    scope: Scope,
+    project: ProjectId,
     mut steps: Steps<'_, '_, RevisionRemove>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
@@ -158,7 +158,7 @@ pub(super) fn remove_revision(
             .ok_or_else(|| StepError::Failed("the Revision's Release is missing".to_owned()))?;
         current.remove_revision(revision.id(), newest, by)?;
         installations::update(tx, &current)?;
-        revisions::delete(tx, scope.project_id(), id, revision.id(), by)?;
+        revisions::delete(tx, project, id, revision.id(), by)?;
         removed = Some(RemovedRevision {
             revision: revision.id(),
             release: release.id(),
@@ -203,7 +203,7 @@ fn has_native_objects(installation: &Installation) -> bool {
 /// new resources and newest Revision in one transaction.
 pub(super) fn push(
     command: &RevisionCreate,
-    scope: Scope,
+    project: ProjectId,
     steps: Steps<'_, '_, RevisionCreate>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
@@ -227,17 +227,15 @@ pub(super) fn push(
     // nothing on the server; the transaction below checks them again.
     steps.read(|db| {
         let mut installation = load(db, id)?;
-        Ok(
-            release(db, scope.project_id(), command.release)?.and_then(|release| {
-                Revision::create(
-                    pending.with(&release, &installation),
-                    &mut installation,
-                    ResourceId::generate,
-                )
-                .map(drop)
-                .map_err(StepError::from)
-            }),
-        )
+        Ok(release(db, project, command.release)?.and_then(|release| {
+            Revision::create(
+                pending.with(&release, &installation),
+                &mut installation,
+                ResourceId::generate,
+            )
+            .map(drop)
+            .map_err(StepError::from)
+        }))
     })??;
     payloads::store_configs(steps.root(), steps.operation(), id, &set)?;
     let names: Vec<&str> = set.files().keys().map(ConfigName::as_str).collect();
@@ -247,13 +245,13 @@ pub(super) fn push(
     ));
     steps.record(|tx| {
         let mut installation = load(tx, id)?;
-        let release = release(tx, scope.project_id(), command.release)??;
+        let release = release(tx, project, command.release)??;
         let created = Revision::create(
             pending.with(&release, &installation),
             &mut installation,
             ResourceId::generate,
         )?;
-        store(tx, scope.project_id(), &installation, &created)?;
+        store(tx, project, &installation, &created)?;
         Ok(revision)
     })
 }
@@ -264,7 +262,7 @@ pub(super) fn push(
 /// source uses the same payloads.
 pub(super) fn copy(
     command: &RevisionCopy,
-    scope: Scope,
+    project: ProjectId,
     steps: Steps<'_, '_, RevisionCopy>,
 ) -> Result<(), StepError> {
     let id = command.installation;
@@ -278,7 +276,7 @@ pub(super) fn copy(
                 command.from
             ))
         })?;
-        let release = release(tx, scope.project_id(), source.release_id())??;
+        let release = release(tx, project, source.release_id())??;
         let own = NewCopy {
             id: revision,
             newest: command.newest,
@@ -291,7 +289,7 @@ pub(super) fn copy(
             &mut installation,
             ResourceId::generate,
         )?;
-        store(tx, scope.project_id(), &installation, &created)?;
+        store(tx, project, &installation, &created)?;
         Ok(revision)
     })
 }
@@ -301,7 +299,7 @@ pub(super) fn copy(
 /// first, the Installation's row last.
 fn store(
     tx: &mut Tx<'_>,
-    project: vsdeploy_domain::ProjectId,
+    project: ProjectId,
     installation: &Installation,
     created: &Revision,
 ) -> Result<(), StoreError> {
@@ -348,7 +346,7 @@ impl Pending {
 /// refuses a missing one.
 fn release(
     db: &Connection,
-    project: vsdeploy_domain::ProjectId,
+    project: ProjectId,
     id: ReleaseId,
 ) -> Result<Result<Release, StepError>, StoreError> {
     Ok(scoped::release(db, project, id)?

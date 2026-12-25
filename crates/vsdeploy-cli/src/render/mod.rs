@@ -22,8 +22,8 @@ use serde::Serialize;
 use vsdeploy_domain::Timestamp;
 use vsdeploy_project::{Initialization, Inspection};
 use vsdeploy_protocol::{
-    InstallationDetail, InstallationPage, OperationDetail, OperationView, ReleaseDetail,
-    ReleasePage, RevisionEntry, RevisionPage,
+    InstallationDetail, InstallationPage, NetworkPage, NetworkSummary, OperationDetail,
+    OperationView, ReleaseDetail, ReleasePage, RevisionEntry, RevisionPage,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -222,6 +222,7 @@ fn subject(view: &OperationView) -> String {
             | OperationDetail::Started { .. }
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
+            | OperationDetail::NetworkCreated(_)
             | OperationDetail::Gone,
         )
         | None => view.operation.to_string(),
@@ -332,6 +333,21 @@ impl Render for InstallationDetail {
     }
     fn text(&self, style: &Style<'_>) -> Result<String> {
         details::installation(self, style)
+    }
+}
+/// A network is named, never picked by its ID, so its answers have no
+/// `-o id`.
+impl Render for NetworkPage {
+    fn text(&self, style: &Style<'_>) -> Result<String> {
+        lists::networks(self, style)
+    }
+    fn hint(&self) -> Option<String> {
+        self.next.as_ref().map(more)
+    }
+}
+impl Render for NetworkSummary {
+    fn text(&self, style: &Style<'_>) -> Result<String> {
+        Ok(details::network(self, style))
     }
 }
 impl Render for RevisionPage {

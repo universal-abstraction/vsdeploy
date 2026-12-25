@@ -125,7 +125,7 @@ impl Family {
             .unwrap()
     }
     fn query(&self, query: impl Into<vsdeploy_protocol::QueryRequest>) -> crate::queries::Answered {
-        answer(self.store(), PROJECT, &query.into(), None).unwrap()
+        answer(self.store(), Some(PROJECT), &query.into(), None).unwrap()
     }
 }
 
@@ -219,7 +219,7 @@ fn installations_need_a_registered_project_and_a_free_name() {
         installation: InstallationSelector::Name("other".parse().unwrap()),
         observe: true,
     };
-    let error = answer(family.store(), PROJECT, &unknown.into(), None).unwrap_err();
+    let error = answer(family.store(), Some(PROJECT), &unknown.into(), None).unwrap_err();
     assert_eq!(error.code(), ErrorCode::NotFound);
 }
 
@@ -321,7 +321,7 @@ fn a_pull_downloads_the_files_of_a_revision() {
         installation: id,
         revision: None,
     };
-    let error = answer(family.store(), PROJECT, &pull.into(), None).unwrap_err();
+    let error = answer(family.store(), Some(PROJECT), &pull.into(), None).unwrap_err();
     assert_eq!(error.code(), ErrorCode::Refused, "{error}");
     let push = Push {
         installation: id,
@@ -421,7 +421,7 @@ fn removal_frees_releases_and_leaves_no_configuration_behind() {
         installation: id,
         revision: None,
     };
-    assert!(answer(family.store(), PROJECT, &pull.into(), None).is_err());
+    assert!(answer(family.store(), Some(PROJECT), &pull.into(), None).is_err());
     let again = family.run(InstallationRemove { installation: id }, None);
     assert!(failure(&again).contains("removed"), "{again:?}");
     let put = family.put(abandoned).unwrap_err();
@@ -502,7 +502,7 @@ fn an_interrupted_removal_is_finished_by_a_repeat() {
         installation: id,
         revision: None,
     };
-    let error = answer(family.store(), PROJECT, &pull.into(), None).unwrap_err();
+    let error = answer(family.store(), Some(PROJECT), &pull.into(), None).unwrap_err();
     assert_eq!(error.code(), ErrorCode::Refused, "{error}");
     let state = family.run(InstallationRemove { installation: id }, None);
     assert!(
@@ -539,7 +539,7 @@ fn a_backup_keeps_the_configuration_of_every_revision() {
     assert_eq!(mode(&file), 0o600);
     let pulled = answer(
         &restored,
-        PROJECT,
+        Some(PROJECT),
         &RevisionConfigGet {
             installation: id,
             revision: Some(revision),
@@ -629,7 +629,12 @@ fn resolve(
     lookups: Vec<vsdeploy_protocol::selector::Lookup>,
 ) -> Result<crate::queries::Answered, crate::pipeline::PipelineError> {
     use vsdeploy_protocol::selector::Resolve;
-    answer(family.store(), project, &Resolve { lookups }.into(), None)
+    answer(
+        family.store(),
+        Some(project),
+        &Resolve { lookups }.into(),
+        None,
+    )
 }
 
 /// What the lookups resolve to in the fixture's Project.

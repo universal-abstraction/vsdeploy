@@ -10,8 +10,8 @@ use std::{
 };
 use vsdeploy_domain::{
     ConfigName, Digest, IdPrefix, ImageReference, InstallationId, InstallationName, LogicalName,
-    OperationId, PlanId, Reason, ReleaseId, ReleaseSequence, ResourceId, RevisionId,
-    RevisionNumber, Timestamp, ValueError, Version,
+    NetworkId, NetworkName, OperationId, PlanId, Reason, ReleaseId, ReleaseSequence, ResourceId,
+    RevisionId, RevisionNumber, Timestamp, ValueError, Version,
     installation::{Attention, Lifecycle, RunIntent, Selection},
     manifest::{OnChange, Storage},
     operation::{AccessClass, Subject},
@@ -131,6 +131,8 @@ queries!(
     OperationList => Operations(OperationPage),
     OperationLog => OperationLogPart(Box<OperationLogDownload>),
     Resolve => Resolved(crate::selector::Resolved),
+    NetworkList => Networks(NetworkPage),
+    NetworkShow => Network(NetworkSummary),
 );
 
 /// Answers that are messages only.
@@ -152,6 +154,8 @@ no_download!(
     Box<RevisionEntry>,
     OperationPage,
     crate::selector::Resolved,
+    NetworkPage,
+    NetworkSummary,
 );
 
 /// The Releases of the expected Project, newest first.
@@ -764,6 +768,47 @@ impl Query for OperationList {
 pub struct OperationPage {
     pub operations: Vec<crate::OperationView>,
     pub next: Option<OperationId>,
+}
+
+/// The networks of the Store that are not removed, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkList {
+    pub limit: PageLimit,
+    /// Only networks whose name sorts after this one.
+    pub after: Option<NetworkName>,
+}
+impl Query for NetworkList {
+    fn subject(&self) -> Subject {
+        Subject::Store
+    }
+}
+
+/// One network of the Store that is not removed, by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkShow {
+    pub name: NetworkName,
+}
+impl Query for NetworkShow {
+    fn subject(&self) -> Subject {
+        Subject::Store
+    }
+}
+
+/// A network of the Store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSummary {
+    pub id: NetworkId,
+    pub name: NetworkName,
+    pub lifecycle: Lifecycle,
+    /// When the operation that created it finished.
+    pub created_at: Option<Timestamp>,
+}
+
+/// One page of networks; `next` is the `after` of the following page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkPage {
+    pub networks: Vec<NetworkSummary>,
+    pub next: Option<NetworkName>,
 }
 
 /// Largest part of an operation log one answer carries.

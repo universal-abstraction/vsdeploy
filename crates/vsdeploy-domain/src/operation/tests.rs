@@ -2,7 +2,7 @@ use super::command::*;
 use super::*;
 use crate::payload::Payload;
 use crate::{
-    id::{PlanId, ReleaseId, RevisionId},
+    id::{NetworkId, PlanId, ReleaseId, RevisionId},
     rule::RuleError,
     testing::{PROJECT, at},
     value::{Digest, InstallationName, ProjectName, Timestamp, Version},
@@ -36,6 +36,14 @@ fn project_commands() -> Vec<OperationRequest> {
         InstallationCreate { name }.into(),
         Cancel {
             operation: OperationId::generate(),
+        }
+        .into(),
+        NetworkCreate {
+            name: "edge".parse().unwrap(),
+        }
+        .into(),
+        NetworkRemove {
+            network: NetworkId::generate(),
         }
         .into(),
     ]
@@ -92,6 +100,7 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
 fn scope_for(request: &OperationRequest) -> Scope {
     let store = StoreId::generate();
     match request.info().subject() {
+        Subject::Store | Subject::Network(_) => Scope::store(store),
         Subject::Installation(id) => Scope::installation(store, PROJECT, id),
         Subject::Project | Subject::Release(_) | Subject::Operation(_) => {
             Scope::project(store, PROJECT)
@@ -126,7 +135,7 @@ fn every_command_declares_its_kind_target_and_access() {
     let requests = commands(target);
     let mut kinds: Vec<_> = requests.iter().map(|r| r.info().kind()).collect();
     kinds.dedup();
-    assert_eq!(kinds.len(), 14, "one sample per kind");
+    assert_eq!(kinds.len(), 16, "one sample per kind");
     for request in &requests {
         let info = request.info();
         match info.kind() {
@@ -134,6 +143,8 @@ fn every_command_declares_its_kind_target_and_access() {
                 assert_eq!(info.subject(), Subject::Project);
             }
             OperationKind::ReleaseRemove => assert!(matches!(info.subject(), Subject::Release(_))),
+            OperationKind::NetworkCreate => assert_eq!(info.subject(), Subject::Store),
+            OperationKind::NetworkRemove => assert!(matches!(info.subject(), Subject::Network(_))),
             OperationKind::Cancel => {
                 assert!(matches!(info.subject(), Subject::Operation(_)));
                 assert_eq!(info.access(), Access::OfSubject);
@@ -460,4 +471,43 @@ fn stored_operations_must_be_consistent_with_their_command() {
         "a finished operation has a finish time"
     );
     assert_eq!(invalid(OperationState::Accepted, Some(at(2))), expected);
+}
+
+#[test]
+fn an_operation_on_the_store_has_no_project_and_is_open_to_every_one() {
+    let store = StoreId::generate();
+    let of_store = Scope::store(store);
+    let of_project = Scope::project(store, PROJECT);
+    assert_eq!(of_store.project_id(), None);
+    for expected in [None, Some(PROJECT), Some(ProjectId::generate())] {
+        assert!(of_store.open_to(expected));
+        assert_eq!(of_project.open_to(expected), expected == Some(PROJECT));
+    }
+    let create = NetworkCreate {
+        name: "edge".parse().unwrap(),
+    };
+    let mut misplaced = new(create.into(), AccessClass::Mutation);
+    misplaced.scope = of_project;
+    assert_eq!(Operation::accept(misplaced).unwrap_err(), RuleError::Scope);
+}
+
+#[test]
+fn a_scope_is_written_flat_and_an_installation_needs_its_project() {
+    let (store, target) = (StoreId::generate(), installation());
+    for scope in [
+        Scope::store(store),
+        Scope::project(store, PROJECT),
+        Scope::installation(store, PROJECT, target),
+    ] {
+        let json = serde_json::to_value(scope).unwrap();
+        assert_eq!(json["store"], serde_json::json!(store));
+        assert_eq!(json["project"], serde_json::json!(scope.project_id()));
+        assert_eq!(
+            json["installation"],
+            serde_json::json!(scope.installation_id())
+        );
+        assert_eq!(serde_json::from_value::<Scope>(json).unwrap(), scope);
+    }
+    let homeless = serde_json::json!({"store": store, "project": null, "installation": target});
+    assert!(serde_json::from_value::<Scope>(homeless).is_err());
 }

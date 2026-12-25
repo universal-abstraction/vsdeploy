@@ -1,7 +1,6 @@
 //! The operation journal record and its state transitions.
 use super::{
     Access, AccessClass, CancelRequest, Command, OperationRequest, OperationState, Phase, Scope,
-    Subject,
 };
 use crate::{
     id::OperationId,
@@ -64,12 +63,7 @@ impl Operation {
     /// command, and a finish time that does not match the state.
     pub fn restore(record: OperationRecord) -> Result<Self, RuleError> {
         let info = record.request.info();
-        let scope_fits = match info.subject() {
-            Subject::Installation(id) => record.scope.installation_id() == Some(id),
-            Subject::Project | Subject::Release(_) => record.scope.installation_id().is_none(),
-            Subject::Operation(_) => true,
-        };
-        if !scope_fits {
+        if !info.subject().lies_in(record.scope) {
             return Err(RuleError::Scope);
         }
         let access_fits = match info.access() {

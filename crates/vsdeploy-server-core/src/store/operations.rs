@@ -23,7 +23,7 @@ pub(crate) fn insert(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), Store
         &format!("INSERT INTO operations ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
         rusqlite::params![
             operation.id().to_string(),
-            scope.project_id().to_string(),
+            scope.project_id().map(|id| id.to_string()),
             scope.installation_id().map(|id| id.to_string()),
             encoding::variant(RECORD, &operation.request().info().kind())?,
             encoding::variant(RECORD, &operation.access())?,
@@ -274,7 +274,7 @@ fn constraint(error: rusqlite::Error, operation: &Operation) -> StoreError {
 /// One row as read, before it is checked.
 struct StoredOperation {
     id: String,
-    project: String,
+    project: Option<String>,
     installation: Option<String>,
     kind: String,
     access: String,
@@ -305,10 +305,22 @@ impl StoredOperation {
     }
 
     fn restore(self, store: StoreId) -> Result<Operation, StoreError> {
-        let project: ProjectId = encoding::parse(RECORD, &self.project)?;
-        let scope = match encoding::parse_optional(RECORD, self.installation.as_deref())? {
-            Some(installation) => Scope::installation(store, project, installation),
-            None => Scope::project(store, project),
+        let project: Option<ProjectId> = encoding::parse_optional(RECORD, self.project.as_deref())?;
+        let scope = match (
+            project,
+            encoding::parse_optional(RECORD, self.installation.as_deref())?,
+        ) {
+            (None, None) => Scope::store(store),
+            (Some(project), None) => Scope::project(store, project),
+            (Some(project), Some(installation)) => {
+                Scope::installation(store, project, installation)
+            }
+            (None, Some(_)) => {
+                return Err(encoding::invalid(
+                    RECORD,
+                    "an Installation without a Project",
+                ));
+            }
         };
         let record = OperationRecord {
             id: encoding::parse(RECORD, &self.id)?,

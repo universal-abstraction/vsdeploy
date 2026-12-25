@@ -205,7 +205,8 @@ written or anything is submitted.
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
 `rollback`, `start`, `stop`, `restart`, `installation create|remove`, `config
-push`, `release remove`, `revision copy|remove`, `operation cancel`): one line
+push`, `release remove`, `revision copy|remove`, `network create|remove`,
+`operation cancel`): one line
 per finished
 operation of a chain, then the command result. The client's existing wait
 loop publishes typed state changes to an optional observer. The CLI starts a
@@ -370,6 +371,7 @@ A standalone operation prints a single result on stdout, for example
 | --- | --- |
 | publish | `Release 5 (1.0.1) published on box/main · 9f3e1a2b · built api · reused db` |
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
+| `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |

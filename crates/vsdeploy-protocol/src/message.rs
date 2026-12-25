@@ -50,9 +50,9 @@ pub enum ClientRequest {
         limit: PageLimit,
     },
     /// A read; the server refuses with `project_mismatch` if its subject belongs
-    /// to another Project.
+    /// to another Project. A query of the Store's own objects needs none.
     Query {
-        project: ProjectId,
+        project: Option<ProjectId>,
         query: crate::QueryRequest,
     },
 }

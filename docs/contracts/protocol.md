@@ -93,6 +93,9 @@ overlap.
   aggregates are never decoded from the wire. The server loads the command's
   subject, refuses with `project_mismatch` before any effect if it belongs to
   another Project than `expected_project`, and derives scope and access class;
+  an object of the Store (a network) belongs to no Project, so any
+  `expected_project` or none fits, while an object of a Project is refused
+  without one;
   a Cancel takes them from the operation it cancels. Every object the command
   declares (`Command::references`: the Revision of a Prepare, the Plan of a
   Check or Promote, the Release of a push, the Revision of a removal or of a
@@ -108,7 +111,8 @@ overlap.
   names the submitted operation and kind and the scope the server derives
   from the command's subject: the session's Store, `expected_project`, and
   the Installation of an Installation command (none for a Project or Release
-  command; a Cancel may name any Installation of that Store and Project).
+  command; no Project either for a command on a network; a Cancel may name any
+  Installation of that Store and Project, or the Store itself).
   A `Status` counts only for the asked operation in the session's Store.
   Anything else leaves the outcome unknown, as an `Error` does.
 - The request digest is SHA-256 of the encoded expected Project and request.
@@ -138,7 +142,7 @@ overlap.
   the target, which stops at its next step; a finished target is `Refused`
   ([architecture](../architecture.md#operation-model)).
 - A change record names the changed object (Release, Installation,
-  Revision, Plan or operation) and the operation that changed it; which rows a
+  Revision, Plan, network or operation) and the operation that changed it; which rows a
   mutation writes is rule S4 of [store](store.md#changes).
 
 ## Queries
@@ -160,6 +164,8 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first (in the order they were stored); each `RevisionEntry` is the `RevisionSummary` (with its `number`, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, settings or Release changed; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); `next` is the following page's `before` |
 | `RevisionShow { installation, revision }` | Installation | R | `RevisionEntry` of one Revision of the Installation |
 | `OperationList { installation, limit, before }` | Project, or the Installation when given | R | `OperationPage { operations, next }`: `OperationView`s of the Project (or of one Installation) with the Installation's name and without `detail`, newest first in the order they were accepted, whoever submitted them |
+| `NetworkList { limit, after }` | Store | R | `NetworkPage { networks, next }` by name, without removed ones; each `NetworkSummary` has ID, name, lifecycle and `created_at` |
+| `NetworkShow { name }` | Store | R | `NetworkSummary` of the network with this name that is not removed |
 | `Resolve { lookups }` | Project | R | `Resolved { found }`: one `Found { reference, label }` per `Lookup`, in order (below) |
 | `OperationLog { operation, offset }` | Operation | P | download: `OperationLogDownload { operation, offset, next, complete, payload }`, at most 1 MiB of the operation's log from `offset` (clamped to its length) with the operation's state, read before the log; `complete` when that state is final and `next` is the end of the log. The cursor is a byte offset ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); a part may end inside a line or a UTF-8 sequence, and the next part continues it |
 
@@ -191,13 +197,14 @@ objects use:
 | --- | --- |
 | `Release` | `Published(ReleaseDetail)`; an artifact whose `made_by` is this operation was built or pulled by it |
 | `Installation` | `InstallationCreated(InstallationSummary)` |
+| `Network` | `NetworkCreated(NetworkSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
 | `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created |
 | `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
 | `Done` of `cancel` | `Cancelled(OperationView)` of the target |
-| `ReleaseRemoved`, `RevisionRemoved`, `InstallationRemoved` | none: the result itself records what went |
+| `ReleaseRemoved`, `RevisionRemoved`, `InstallationRemoved`, `NetworkRemoved` | none: the result itself records what went |
 
 `Gone` says that the object the result names was removed since. Removals
 record a snapshot in their result because their object is gone afterwards:

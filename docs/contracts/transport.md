@@ -38,8 +38,8 @@ user, which only the SSH transport offers.
 | **Store** | Where that account keeps Releases, Installations and operations ([store](store.md)) | `stores/NAME/` under the runtime account |
 | **Target** | One Store on one Remote, written `REMOTE/STORE` (`box/main`); every server command addresses exactly one | `-t`, `VSD_TARGET`, or the working copy's context |
 
-The domain's `Subject` (what a command acts on: a Project, Release, Installation
-or operation) is a different thing ([domain](../domain.md)).
+The domain's `Subject` (what a command acts on: the Store, a Project,
+Release, Installation, network or operation) is a different thing ([domain](../domain.md)).
 
 ## Remote profile
 

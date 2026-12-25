@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 12;
+pub(crate) const SCHEMA: i64 = 13;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -13,6 +13,8 @@ pub(super) const OLDEST: i64 = 11;
 /// How long a writer waits for another process's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The tables of schema [`OLDEST`]; [`MIGRATIONS`] makes them those of
+/// [`SCHEMA`], in a new Store too, so a new and a migrated Store are the same.
 const TABLES: &str = "
 CREATE TABLE store (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -203,7 +205,7 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
 
 /// The runs of a Check operation while it runs (D40): one row per check
 /// that ended, written when it ends; the Check's record replaces them.
-/// Schema 12; also the migration from 11.
+/// Schema 12.
 const CHECK_RUNS: &str = "
 CREATE TABLE check_runs (
   operation_id TEXT NOT NULL REFERENCES operations(id),
@@ -213,8 +215,24 @@ CREATE TABLE check_runs (
 ) STRICT;
 ";
 
+/// The networks of the Store, and operations and changes without a Project:
+/// those of the Store's own objects. Schema 13.
+const NETWORKS: &str = "
+ALTER TABLE operations ALTER COLUMN project_id DROP NOT NULL;
+ALTER TABLE changes ALTER COLUMN project_id DROP NOT NULL;
+CREATE TABLE networks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('Active', 'Deleting', 'Removed')),
+  lifecycle TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES operations(id),
+  updated_by TEXT NOT NULL REFERENCES operations(id)
+) STRICT;
+CREATE UNIQUE INDEX networks_name ON networks(name) WHERE state <> 'Removed';
+";
+
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
-const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS)];
+const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS), (12, NETWORKS)];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.
 pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {
@@ -241,8 +259,7 @@ pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
     }
     let tx = db.transaction()?;
     tx.execute_batch(TABLES)?;
-    tx.execute_batch(CHECK_RUNS)?;
-    tx.pragma_update(None, "user_version", SCHEMA)?;
+    advance(&tx, OLDEST)?;
     tx.commit()?;
     Ok(())
 }
@@ -253,15 +270,21 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), StoreError> {
     if (OLDEST..SCHEMA).contains(&version(db)?) {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Another process may have migrated it meanwhile.
-        let mut found = version(&tx)?;
-        while let Some((_, step)) = MIGRATIONS.iter().find(|(from, _)| *from == found) {
-            tx.execute_batch(step)?;
-            found += 1;
-            tx.pragma_update(None, "user_version", found)?;
-        }
+        let found = version(&tx)?;
+        advance(&tx, found)?;
         tx.commit()?;
     }
     current(db)
+}
+
+/// Take every step of [`MIGRATIONS`] from schema `found` on.
+fn advance(tx: &Connection, mut found: i64) -> Result<(), StoreError> {
+    while let Some((_, step)) = MIGRATIONS.iter().find(|(from, _)| *from == found) {
+        tx.execute_batch(step)?;
+        found += 1;
+        tx.pragma_update(None, "user_version", found)?;
+    }
+    Ok(())
 }
 
 /// Refuse a database of any other schema than [`SCHEMA`].

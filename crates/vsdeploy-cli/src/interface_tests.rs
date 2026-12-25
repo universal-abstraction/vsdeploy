@@ -170,6 +170,7 @@ fn the_scope_is_named_by_the_same_options_everywhere() {
     let of_target = [
         "release",
         "installation",
+        "network",
         "operation",
         "store show",
         "doctor",
@@ -220,6 +221,8 @@ fn mutations_take_yes_and_lists_take_after() {
         "release prune",
         "installation create",
         "installation remove",
+        "network create",
+        "network remove",
         "config edit",
         "config push",
         "revision copy",

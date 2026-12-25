@@ -10,7 +10,8 @@ use vsdeploy_protocol::ChangedObject;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Change {
-    project: ProjectId,
+    /// `None` for an object of the Store itself.
+    project: Option<ProjectId>,
     object: ChangedObject,
     operation: OperationId,
 }
@@ -51,12 +52,12 @@ impl<'a> Tx<'a> {
     /// The same object is recorded once per transaction.
     pub(crate) fn changed(
         &mut self,
-        project: ProjectId,
+        project: impl Into<Option<ProjectId>>,
         object: ChangedObject,
         operation: OperationId,
     ) {
         let change = Change {
-            project,
+            project: project.into(),
             object,
             operation,
         };
@@ -79,7 +80,7 @@ impl<'a> Tx<'a> {
         )?;
         for change in objects.iter().chain(&operations) {
             insert.execute((
-                change.project.to_string(),
+                change.project.map(|id| id.to_string()),
                 encoding::to_json("change", &change.object)?,
                 change.operation.to_string(),
             ))?;

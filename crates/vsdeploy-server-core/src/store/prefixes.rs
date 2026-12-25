@@ -61,7 +61,7 @@ pub(crate) fn releases(
     find(
         db,
         &RELEASES,
-        &[("project_id", project.to_string())],
+        &[equals("project_id", &project)],
         prefix,
         limit,
     )
@@ -77,7 +77,7 @@ pub(crate) fn installations(
     find(
         db,
         &INSTALLATIONS,
-        &[("project_id", project.to_string())],
+        &[equals("project_id", &project)],
         prefix,
         limit,
     )
@@ -89,7 +89,7 @@ pub(crate) fn revisions(
     prefix: &IdPrefix,
     limit: usize,
 ) -> Result<Vec<Match<RevisionId>>, StoreError> {
-    let scope = [("installation_id", installation.to_string())];
+    let scope = [equals("installation_id", &installation)];
     find(db, &REVISIONS, &scope, prefix, limit)
 }
 
@@ -99,31 +99,48 @@ pub(crate) fn plans(
     prefix: &IdPrefix,
     limit: usize,
 ) -> Result<Vec<Match<PlanId>>, StoreError> {
-    let scope = [("installation_id", installation.to_string())];
+    let scope = [equals("installation_id", &installation)];
     find(db, &PLANS, &scope, prefix, limit)
 }
 
-/// The Project's operations, or only one Installation's.
+/// The operations a client that expects `project` may see, those of the
+/// Store's own objects among them, or only one Installation's.
 pub(crate) fn operations(
     db: &Connection,
-    project: ProjectId,
+    project: Option<ProjectId>,
     installation: Option<InstallationId>,
     prefix: &IdPrefix,
     limit: usize,
 ) -> Result<Vec<Match<OperationId>>, StoreError> {
-    let mut scope = vec![("project_id", project.to_string())];
+    let mut scope = Vec::new();
+    if let Some(project) = project {
+        scope.push(Condition::EqualsOrNull("project_id", project.to_string()));
+    } else {
+        scope.push(Condition::Null("project_id"));
+    }
     if let Some(installation) = installation {
-        scope.push(("installation_id", installation.to_string()));
+        scope.push(equals("installation_id", &installation));
     }
     find(db, &OPERATIONS, &scope, prefix, limit)
 }
 
-/// At most `limit` matches in ID order. `scope` names fixed columns of this
-/// module's tables only, never text from a request.
+/// A condition on a fixed column of this module's tables, never on text from a
+/// request.
+enum Condition {
+    Equals(&'static str, String),
+    Null(&'static str),
+    EqualsOrNull(&'static str, String),
+}
+
+fn equals(column: &'static str, value: &impl ToString) -> Condition {
+    Condition::Equals(column, value.to_string())
+}
+
+/// At most `limit` matches in ID order.
 fn find<T>(
     db: &Connection,
     table: &Table,
-    scope: &[(&'static str, String)],
+    scope: &[Condition],
     prefix: &IdPrefix,
     limit: usize,
 ) -> Result<Vec<Match<T>>, StoreError>
@@ -134,9 +151,18 @@ where
     let (low, high) = prefix.bounds();
     let mut values: Vec<Value> = Vec::new();
     let mut conditions = Vec::new();
-    for (column, value) in scope {
+    let mut bind = |value: &String| {
         values.push(Value::Text(value.clone()));
-        conditions.push(format!("{column} = ?{}", values.len()));
+        values.len()
+    };
+    for condition in scope {
+        conditions.push(match condition {
+            Condition::Equals(column, value) => format!("{column} = ?{}", bind(value)),
+            Condition::Null(column) => format!("{column} IS NULL"),
+            Condition::EqualsOrNull(column, value) => {
+                format!("({column} = ?{} OR {column} IS NULL)", bind(value))
+            }
+        });
     }
     values.push(Value::Text(low));
     values.push(Value::Text(high));

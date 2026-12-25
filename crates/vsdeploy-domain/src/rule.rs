@@ -23,6 +23,12 @@ pub enum RuleError {
     ReleaseInUse(ReleaseId),
     #[error("an Installation named {0:?} exists already")]
     InstallationNameTaken(crate::value::InstallationName),
+    #[error("a network named {0} exists already")]
+    NetworkNameTaken(crate::value::NetworkName),
+    #[error("network {0} was removed")]
+    NetworkRemoved(crate::value::NetworkName),
+    #[error("network {0} is not being removed by this operation")]
+    NetworkNotDeleting(crate::value::NetworkName),
     #[error("the object refers to another Release than {0}")]
     WrongRelease(ReleaseId),
     #[error("the Draft is not open")]

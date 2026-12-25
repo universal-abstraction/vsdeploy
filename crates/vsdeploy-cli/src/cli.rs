@@ -16,6 +16,7 @@ use crate::{
             ControlArgs, DeployArgs, LogsArgs, PlanArgs, PrepareArgs, PromoteArgs, RollbackArgs,
         },
         installation::InstallationCommand,
+        network::NetworkCommand,
         operation::OperationCommand,
         project::ProjectCommand,
         release::ReleaseCommand,
@@ -159,6 +160,20 @@ Then, once per server and Store:
         command: InstallationCommand,
     },
 
+    /// Create, list, show and remove networks between Installations
+    ///
+    /// The services of an Installation reach each other by name in a network
+    /// of their own, which no other Installation can reach. A network of the
+    /// Store connects chosen services of several Installations: such as a
+    /// tunnel or a proxy that forwards to applications installed apart. It
+    /// belongs to no Project, so these commands run in any directory.
+    #[command(after_help = "Examples:\n  vsd network create edge -t box/main\n  \
+                            vsd network list")]
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommand,
+    },
+
     /// Edit an Installation's configuration locally and push it as a Revision
     ///
     /// The local copy is .vsd/config/REMOTE/STORE/INSTALLATION/ in the
@@ -295,6 +310,7 @@ impl Command {
             | Self::Logs(_)
             | Self::Release { .. }
             | Self::Installation { .. }
+            | Self::Network { .. }
             | Self::Config { .. }
             | Self::Revision { .. }
             | Self::Operation { .. }
@@ -328,6 +344,7 @@ impl Command {
             | Self::Logs(_)
             | Self::Release { .. }
             | Self::Installation { .. }
+            | Self::Network { .. }
             | Self::Config { .. }
             | Self::Revision { .. }
             | Self::Operation { .. }
@@ -360,6 +377,7 @@ impl Command {
             Self::Config { command } => command.prints_id(),
             Self::Operation { command } => command.prints_id(),
             Self::Logs(_)
+            | Self::Network { .. }
             | Self::Context { .. }
             | Self::Server { .. }
             | Self::Version(_)

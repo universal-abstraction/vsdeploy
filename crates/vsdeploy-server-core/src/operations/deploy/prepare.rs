@@ -5,12 +5,12 @@ use crate::{
 };
 use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
-    InstallationId, PlanId, RuleError,
+    InstallationId, PlanId, ProjectId, RuleError,
     check::{Check, CheckName, CheckRun},
     id::CheckId,
     installation::{Installation, Preparation},
     operation::{
-        CheckOutcome, CheckPhase, PreparePhase, Prepared, Scope,
+        CheckOutcome, CheckPhase, PreparePhase, Prepared,
         command::{Check as CheckCommand, Prepare},
     },
     plan::{NewPlan, Plan, PublishedPort, ServicePlan, published_ports},
@@ -23,7 +23,7 @@ use crate::operations::configs::Files;
 
 pub(in crate::operations) fn prepare(
     command: &Prepare,
-    scope: Scope,
+    project: ProjectId,
     mut steps: Steps<'_, '_, Prepare>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
@@ -78,7 +78,7 @@ pub(in crate::operations) fn prepare(
         for (name, native) in created {
             current.record_resource_created(&name, native, by)?;
         }
-        plans::insert(tx, scope.project_id(), &plan)?;
+        plans::insert(tx, project, &plan)?;
         let preparation = Preparation {
             plan: &plan,
             revision: &revision,

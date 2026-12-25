@@ -253,7 +253,7 @@ fn submit_command(
     }
     let submission = vsdeploy_protocol::Submission {
         operation,
-        expected_project: crate::store::testing::PROJECT,
+        expected_project: Some(crate::store::testing::PROJECT),
         request,
     };
     let mut pipeline = Pipeline::new(

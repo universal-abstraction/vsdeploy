@@ -90,7 +90,7 @@ class Commands:
     def data(self, *args, **kwargs):
         out, _ = self.cli(*args, "--json", **kwargs)
         document = json.loads(out)
-        require(document["schema"] == 13, "expected schema 13")
+        require(document["schema"] == 14, "expected schema 14")
         return document["result"]
 
     def guest(self, command, expected=0, runtime=True):
@@ -151,7 +151,7 @@ def f1(c):
     matches(wide, "PACKAGE", "CREATED BY", "ARTIFACTS", c.first)
     require(c.first not in text, "text should use an abbreviated ID")
     forms = [json.loads(c.cli("release", "ls", *flags)[0]) for flags in (("-o", "json"), ("--json",))]
-    require(forms[0] == forms[1] and forms[0]["schema"] == 13, "JSON forms should agree on schema 13")
+    require(forms[0] == forms[1] and forms[0]["schema"] == 14, "JSON forms should agree on schema 14")
     for flags in (("-o", "id"), ("-q",)):
         require(c.cli("release", "ls", *flags)[0].splitlines() == [c.first], "one whole ID per row")
     _, err = c.cli("logs", "-i", NAME, "-t", "unconfigured/main", "-q", expected=2)

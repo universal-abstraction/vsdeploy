@@ -225,7 +225,7 @@ fn formats(ids: bool) -> Vec<Arg> {
                 PossibleValuesParser::new(formats)
                     .try_map(|value| <Format as clap::ValueEnum>::from_str(&value, false)),
             )
-            .help("The answer's format: text by default; json is CLI JSON schema 13")
+            .help("The answer's format: text by default; json is CLI JSON schema 14")
             .display_order(1100),
         Arg::new("json")
             .long("json")
@@ -258,7 +258,12 @@ pub(crate) fn answers(path: &str) -> bool {
 fn is_list(path: &str) -> bool {
     matches!(
         path,
-        "release list" | "installation list" | "revision list" | "operation list" | "context list"
+        "release list"
+            | "installation list"
+            | "network list"
+            | "revision list"
+            | "operation list"
+            | "context list"
     )
 }
 
@@ -281,7 +286,14 @@ fn shows_ids(path: &str) -> bool {
     prints_ids(path)
         || matches!(
             path,
-            "config init" | "config pull" | "context show" | "context list"
+            "network create"
+                | "network list"
+                | "network show"
+                | "network remove"
+                | "config init"
+                | "config pull"
+                | "context show"
+                | "context list"
         )
 }
 

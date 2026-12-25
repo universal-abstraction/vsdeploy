@@ -235,6 +235,9 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             style.on_target(),
             style.id(installation.id)
         ),
+        OperationDetail::NetworkCreated(network) => {
+            format!("Network {} created{}", network.name, style.on_target())
+        }
         OperationDetail::RevisionCreated(entry) => revision_created(view, entry, style),
         OperationDetail::Prepared(plan) => prepared(view, plan, style),
         OperationDetail::Checked(check) => {
@@ -452,7 +455,11 @@ fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) ->
             count(removed.revisions, "Revision"),
             count(removed.resources, "volume")
         ),
+        OperationResult::NetworkRemoved(removed) => {
+            format!("Network {} removed{}", removed.name, style.on_target())
+        }
         OperationResult::Release(_)
+        | OperationResult::Network(_)
         | OperationResult::Installation(_)
         | OperationResult::Revision(_)
         | OperationResult::Prepared(_)

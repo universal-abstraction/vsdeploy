@@ -605,6 +605,7 @@ fn summary(view: &OperationView) -> String {
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
+            | OperationDetail::NetworkCreated(_)
             | OperationDetail::Gone,
         )
         | None => outcome_text(&view.state),

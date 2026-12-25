@@ -30,7 +30,9 @@ fn list(store: &Store, before: Option<u64>, limit: u16) -> ReleasePage {
         limit: PageLimit::new(limit).unwrap(),
         before: before.map(ReleaseSequence::new),
     };
-    let QueryResult::Releases(page) = answer(store, PROJECT, &query.into(), None).unwrap().result
+    let QueryResult::Releases(page) = answer(store, Some(PROJECT), &query.into(), None)
+        .unwrap()
+        .result
     else {
         panic!("a Release list answers with a page");
     };
@@ -54,7 +56,7 @@ fn releases_are_listed_newest_first_in_pages() {
     assert_eq!(first.releases[0].last_started_at, None);
     let other = answer(
         &fixture.store,
-        ProjectId::generate(),
+        Some(ProjectId::generate()),
         &ReleaseList {
             limit: PageLimit::new(10).unwrap(),
             before: None,
@@ -71,7 +73,7 @@ fn releases_are_listed_newest_first_in_pages() {
 fn a_release_is_shown_with_what_it_declares() {
     let (fixture, ids) = seeded(1);
     let query = ReleaseShow { release: ids[0] };
-    let QueryResult::Release(detail) = answer(&fixture.store, PROJECT, &query.into(), None)
+    let QueryResult::Release(detail) = answer(&fixture.store, Some(PROJECT), &query.into(), None)
         .unwrap()
         .result
     else {
@@ -84,12 +86,18 @@ fn a_release_is_shown_with_what_it_declares() {
     let left = &detail.summary.used_by;
     assert!(left.is_empty(), "{left:?}");
 
-    let error = answer(&fixture.store, ProjectId::generate(), &query.into(), None).unwrap_err();
+    let error = answer(
+        &fixture.store,
+        Some(ProjectId::generate()),
+        &query.into(),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(error.code(), ErrorCode::ProjectMismatch);
     let unknown = ReleaseShow {
         release: ReleaseId::generate(),
     };
-    let error = answer(&fixture.store, PROJECT, &unknown.into(), None).unwrap_err();
+    let error = answer(&fixture.store, Some(PROJECT), &unknown.into(), None).unwrap_err();
     assert_eq!(error.code(), ErrorCode::NotFound);
 }
 
@@ -128,7 +136,7 @@ fn an_ambiguous_prefix_lists_its_candidates() {
         let prefix: IdPrefix = text.parse().unwrap();
         answer(
             &fixture.store,
-            PROJECT,
+            Some(PROJECT),
             &Resolve {
                 lookups: vec![Lookup::Release(ReleaseLookup::Named(prefix.into()))],
             }

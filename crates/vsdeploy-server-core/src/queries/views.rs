@@ -13,13 +13,15 @@ use vsdeploy_domain::{
     check::Check,
     installation::{Installation, Selection},
     manifest::{Artifact, ArtifactSource},
+    network::Network,
     plan::Plan,
     release::Release,
     revision::Revision,
 };
 use vsdeploy_protocol::{
-    ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary, PlanView,
-    ReleaseDetail, ReleaseSummary, ReleaseUse, ReleaseUseKind, RevisionEntry, RevisionSummary,
+    ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
+    NetworkSummary, PlanView, ReleaseDetail, ReleaseSummary, ReleaseUse, ReleaseUseKind,
+    RevisionEntry, RevisionSummary,
 };
 
 pub(super) fn release_summary(
@@ -142,6 +144,18 @@ pub(super) fn installation_summary(
         since: operations::last_run_change(db, installation.id())?.map(|(at, _)| at),
         created_at: operations::finished_at(db, installation.created_by())?,
         baseline: installation.baseline(),
+    })
+}
+
+pub(super) fn network_summary(
+    db: &Connection,
+    network: &Network,
+) -> Result<NetworkSummary, PipelineError> {
+    Ok(NetworkSummary {
+        id: network.id(),
+        name: network.name().clone(),
+        lifecycle: network.lifecycle().clone(),
+        created_at: operations::finished_at(db, network.created_by())?,
     })
 }
 

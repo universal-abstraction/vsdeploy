@@ -77,6 +77,8 @@ the Target's profile names now is not used.
 | `installation create NAME`, `installation list` | context | | `NAME`: required |
 | `installation show [INSTALLATION]` | context | | context |
 | `installation remove INSTALLATION` | context | | required |
+| `network create NAME`, `network show NAME`, `network remove NAME` | context | | required |
+| `network list` | context | | |
 | `operation list` | context | never (a filter) | |
 | `operation show [OPERATION]`, `operation log [OPERATION]` | the ticket's for a whole ID this machine sent, else context | | context (its last operation) |
 | `operation cancel OPERATION` | the same | | required |
@@ -95,7 +97,8 @@ used, in any directory, so the command a stopped wait prints works as it
 stands. Outside a Project there is no context:
 `operation show|log|cancel OPERATION` find the operation among this
 machine's tickets and act on the ticket's Target, which a written `-t` must
-equal; `store show` and `version` take `-t` or `VSD_TARGET`.
+equal; `store show`, `version` and `network …`, whose objects belong to no
+Project, take `-t` or `VSD_TARGET`.
 
 ## Overrides, pages, sources
 

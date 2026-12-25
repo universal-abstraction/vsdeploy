@@ -164,7 +164,10 @@ impl Link {
                 if let Some(observer) = self.observer() {
                     observer.uploading(submission.operation);
                 }
-                let put = self.session.put(self.project, content, file);
+                let project = self.project.ok_or_else(|| {
+                    WorkspaceError::Input("content is sent for a Project, and there is none".into())
+                })?;
+                let put = self.session.put(project, content, file);
                 match self.interrupt.or(put).await {
                     Some(put) => put?,
                     None => return Err(WorkspaceError::UploadInterrupted),
@@ -293,8 +296,8 @@ impl Link {
         Ok(OperationAnswer { operation: view })
     }
 
-    /// The state of an operation of this link's Project as the server
-    /// records it now; its local effect is applied if it has finished.
+    /// The state of an operation of this link's Project, or of the Store
+    /// itself, as the server records it now; its local effect is applied if it has finished.
     pub async fn status(&mut self, operation: OperationId) -> Result<OperationView> {
         let view = self.session.status(operation).await?;
         self.checked(operation, view)
@@ -318,7 +321,7 @@ impl Link {
     fn checked(&mut self, operation: OperationId, view: OperationView) -> Result<OperationView> {
         // A whole ID is not resolved in the Project (D27a), so check it
         // here: another Project's operation is not this one's to show (D30).
-        if view.scope.project_id() != self.project {
+        if !view.scope.open_to(self.project) {
             return Err(WorkspaceError::Server {
                 code: ErrorCode::NotFound,
                 message: format!("operation {operation} is not an operation of this Project"),
@@ -405,10 +408,11 @@ impl Link {
         let Some(mut ticket) = self.tickets.of(view.operation) else {
             return;
         };
-        // The view must be of the ticket's Store and Project; the effect is
+        // The view must be of the ticket's Store and, if of any, its Project;
+        // the effect is
         // the ticket's, so it changes the copy under the Target it was sent
         // through, also when this link reached the Store by another name.
-        if (view.scope.store_id(), view.scope.project_id()) != (ticket.store, ticket.project) {
+        if view.scope.store_id() != ticket.store || !view.scope.open_to(ticket.project) {
             return;
         }
         let mut notes = Vec::new();
@@ -581,6 +585,8 @@ pub fn command_name(kind: OperationKind) -> &'static str {
         OperationKind::Stop => "stop",
         OperationKind::Restart => "restart",
         OperationKind::Cancel => "operation cancel",
+        OperationKind::NetworkCreate => "network create",
+        OperationKind::NetworkRemove => "network remove",
     }
 }
 
@@ -626,6 +632,7 @@ pub fn failed_run(view: &OperationView) -> Option<&vsdeploy_domain::check::Check
         | OperationDetail::Started { .. }
         | OperationDetail::Stopped(_)
         | OperationDetail::Cancelled(_)
+        | OperationDetail::NetworkCreated(_)
         | OperationDetail::Gone => return None,
     };
     runs.iter().find(|run| !run.passed())

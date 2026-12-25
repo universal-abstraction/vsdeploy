@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{Digest, OperationId, ProjectId, operation::OperationRequest};
 
 /// The operation ID the client chose and saved in its ticket (D7), the Project
-/// it expects the subject to belong to, and the command.
+/// it expects the subject to belong to, and the command. A command on an
+/// object of the Store needs no Project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
     pub operation: OperationId,
-    pub expected_project: ProjectId,
+    pub expected_project: Option<ProjectId>,
     pub request: OperationRequest,
 }
 impl Submission {

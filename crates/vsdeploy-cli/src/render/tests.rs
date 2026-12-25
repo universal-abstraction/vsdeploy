@@ -477,7 +477,7 @@ fn the_history_marks_what_this_machine_sent_and_lists_unconfirmed_tickets_apart(
     let elsewhere = succeeded(OperationKind::Stop, OperationResult::Done);
     let submission = vsdeploy_protocol::Submission {
         operation: fixed_id::<OperationId>(22),
-        expected_project: fixed_id::<ProjectId>(23),
+        expected_project: Some(fixed_id::<ProjectId>(23)),
         request: vsdeploy_domain::operation::command::Start {
             installation: fixed_id::<InstallationId>(24),
         }
