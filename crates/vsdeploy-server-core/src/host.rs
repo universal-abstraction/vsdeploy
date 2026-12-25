@@ -3,7 +3,7 @@
 //! from its `Host` capability.
 use crate::{
     operations::PUBLISH_MIN_FREE_BYTES,
-    store::{Store, StoreError, StoresDir},
+    store::{FoundStore, SCHEMA, StoreError, StoresDir},
 };
 use std::path::Path;
 use vsdeploy_domain::{
@@ -16,15 +16,20 @@ const MIB: u64 = 1024 * 1024;
 /// Whether the Store opens, and the free space of its file system (of the
 /// nearest directory that exists, when there is no Store yet).
 pub fn store_findings(stores: &StoresDir, name: &StoreName) -> Vec<Finding> {
-    let store = match Store::open(stores, name) {
-        Ok(store) => Finding::ok(
-            HostFact::Store,
-            format!(
-                "Store {name} {}, schema {}",
-                store.info().id,
-                Store::schema()
-            ),
-        ),
+    let found = FoundStore::open(stores, name).and_then(|store| {
+        let schema = store.schema()?;
+        let update = if i64::from(schema) < SCHEMA {
+            format!("; the next session updates it to {SCHEMA}")
+        } else {
+            String::new()
+        };
+        Ok(format!(
+            "Store {name} {}, schema {schema}{update}",
+            store.info().id
+        ))
+    });
+    let store = match found {
+        Ok(detail) => Finding::ok(HostFact::Store, detail),
         Err(StoreError::NotFound(_)) => Finding::problem(
             HostFact::Store,
             format!("Store {name} does not exist; `vsd store init REMOTE/{name}` creates it"),

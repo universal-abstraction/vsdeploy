@@ -1,6 +1,9 @@
 use crate::{self as project, ConfigurationStatus, InitializationStatus, SourceOptions, Template};
 use std::path::Path;
 use vsdeploy_domain::manifest::BackendKind;
+
+mod publication;
+
 /// The checks `vsd` passes.
 pub(crate) fn checks() -> project::Checks {
     vsdeploy_backends::manifest_definitions()
@@ -758,4 +761,52 @@ async fn an_incomplete_manifest_with_a_broken_backend_section_is_not_discovered(
         panic!("unexpected {error:?}");
     };
     assert_eq!(message, refused.to_string());
+}
+/// A file called `deploy` holds no Project, and neither does a directory of
+/// that name another user keeps private; a parent that may only be passed
+/// through does not stop the search.
+#[tokio::test]
+async fn discovery_passes_what_cannot_be_a_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = tempfile::tempdir().unwrap();
+    let closed = parent.path().join("home");
+    let start = closed.join("user/work");
+    std::fs::create_dir_all(&start).unwrap();
+    std::fs::write(start.join("deploy"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o311)).unwrap();
+    assert!(matches!(
+        project::discover(&start, false, checks()),
+        Err(crate::ProjectError::Discovery(
+            project::DiscoveryError::NotFound(_)
+        ))
+    ));
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+/// `locate` needs the identity only.
+#[tokio::test]
+async fn a_project_is_located_by_its_identity_whatever_its_manifest_says() {
+    let root = tempfile::tempdir().unwrap();
+    let id = application_at(root.path()).await;
+    let below = root.path().join("src");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(root.path().join("deploy/project.toml"), "not a manifest").unwrap();
+    assert!(project::discover(&below, false, checks()).is_err());
+    let found = project::locate(&below).unwrap();
+    assert_eq!(found.project_id, id);
+    assert_eq!(found.root, root.path().canonicalize().unwrap());
+    std::fs::remove_file(root.path().join("deploy/project.toml")).unwrap();
+    assert_eq!(project::locate(&below).unwrap().project_id, id);
+    std::fs::remove_file(root.path().join("deploy/.project-id")).unwrap();
+    assert!(matches!(
+        project::locate(&below),
+        Err(crate::ProjectError::Discovery(
+            project::DiscoveryError::NotFound(_)
+        ))
+    ));
+}
+async fn application_at(root: &Path) -> crate::ProjectId {
+    project::init(root.into(), Some("located".into()), checks())
+        .await
+        .unwrap()
+        .project_id
 }

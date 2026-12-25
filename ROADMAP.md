@@ -49,11 +49,23 @@ release may change a published format; the
 - **An upgrade that sees a new server.** `vsd server upgrade` compares the
   protocol as well as the version, and install and upgrade print only the
   steps still needed (done).
+- **Failures that say why.** A failed deploy ends with the last words of the
+  application or of Podman, says what is installed now and names the next
+  command (done).
+- **A check of the whole Project:** `vsd project check` lists every problem at
+  once and refuses what a publish would refuse (done).
+- **Upgrades and backups without surprises.** A Store changes its format only
+  for a client the server accepts, and a backup taken during an operation can
+  be restored (done).
 - **`vsd status`:** what runs, what is prepared, and what the local
   configuration copy is based on, side by side.
 - **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store
   ID in the profile, and a failed connection says whether SSH refused the
-  login, the server binary is missing or sudo does not work.
+  login, the server binary is missing or sudo does not work. A session that
+  ends early says why, and `vsd version` answers without the server.
+- **A lost connection is noticed.** vsd stops waiting for a server that is gone
+  instead of hanging, and an operation whose outcome is unknown always comes
+  with its ID and the command that finds out.
 - **`vsd remote list/show/example`:** the local profiles, shown without SSH.
 - **Honest availability.** The Plan preview says when a deploy interrupts a
   service, and `vsd installation show` shows a failed readiness as such.
@@ -70,7 +82,10 @@ release may change a published format; the
   new services start.
 - **A diff of two Revisions:** configuration, settings and Release side by
   side, with secret values hidden.
-- **A local transport:** reach a server on the same machine without SSH.
+- **A wait that survives the connection:** `vsd deploy` connects again after a
+  lost link and goes on with the remaining steps.
+- **A local transport:** reach a server on the same machine without SSH. The
+  setup of a server moves into a crate of its own first.
 - **Sudo with a password prompt.**
 
 ## 0.11
@@ -79,7 +94,8 @@ release may change a published format; the
 
 - **Blue/green** for services that can run twice: the new version starts and
   passes its readiness before the old one stops.
-- **Automatic rollback** after a failed readiness.
+- **Automatic rollback** after a failed readiness, and the earlier version
+  starting again after a reboot in the middle of a Promote.
 - **A check with network:** an opt-in `network = true` for one check, such
   as one that tries a token against its API, shown in the Plan
   ([design](docs/extensions.md#a-check-that-needs-the-network)).
@@ -90,7 +106,11 @@ release may change a published format; the
 
 - **Backend-neutral client and server:** `vsd project check` and
   `vsd-server` choose the backend by the Store's kind and name no backend
-  in their own code.
+  in their own code. Their code names none since 0.9; the choice by the Store
+  is still to come.
+- **A complete backend contract:** what each call has to guarantee, how long a
+  stored plan stays readable, which features a backend may leave out, and a
+  core that checks a backend's answers against the Release.
 - **A test backend** that runs no containers, so the real `vsd` and
   `vsd-server` can be tested end to end anywhere, and the backend port is
   proven by a second implementation.
@@ -102,6 +122,7 @@ release may change a published format; the
 
 - **Builds outside the server:** on the client or in CI.
 - **Registry images by tag** with authentication, pinned at publish.
+- **Every image of a build pinned,** also one named in `RUN --mount=…,from=`.
 - **Moving a built Release between Stores,** so staging and production run
   the same image.
 
@@ -112,6 +133,8 @@ release may change a published format; the
 - **Backups and restore of volumes,** guided by an application state
   driver, and backups of volumes no driver manages.
 - **A cold copy of the volumes during Promote.**
+- **Volumes on a new host:** a restored Store takes over volumes that were
+  copied there by hand.
 - **The data before the switch:** the Check asks the state driver whether
   the data needs a migration and shows it before anything stops
   ([design](docs/extensions.md#the-data-before-the-switch)).
@@ -129,7 +152,8 @@ release may change a published format; the
 **Stable formats.**
 
 - **A JSON format documented on its own,** so it does not follow changes in
-  vsd's internal types.
+  vsd's internal types. Before that, a test pins the JSON and the stored
+  records, so that no format changes by accident.
 - **Compatibility promises** for the manifest, the wire protocol and the
   Store: what a 1.x release may change, and how an upgrade carries the old
   formats forward.
@@ -183,6 +207,7 @@ Planned, not yet given a release; each can land in any minor release:
 - **Cleanup policies:** batch cleanup, retention of old Releases and
   Revisions, and per-resource deletion.
 - **Configuration checks** against a schema the Project declares.
+- **Proxy settings for builds,** given to vsd instead of to Podman.
 - **Provenance:** the Git commit of a publish from a plain directory.
 - **Shell completion of object names,** and installing completion scripts
   for you.

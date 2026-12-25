@@ -6,7 +6,7 @@ use crate::{
     home::HomeError,
     operations::{OperationAnswer, negative_check, outcome_text},
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
-    target::{InvalidTarget, Target},
+    target::{InstallationOn, InvalidTarget, Target},
     user::UserConfigError,
     workdir::{
         PrivateError,
@@ -14,7 +14,7 @@ use crate::{
         copy::{CopyError, LocalChanges},
     },
 };
-use vsdeploy_domain::{IdPrefix, InstallationName, OperationId};
+use vsdeploy_domain::{IdPrefix, OperationId};
 use vsdeploy_protocol::{ErrorCode, OperationView, selector::Candidate};
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +42,15 @@ pub enum WorkspaceError {
     Ticket {
         path: std::path::PathBuf,
         message: String,
+    },
+    /// The profile of a ticket's Target names another Store than the one the
+    /// operation was sent to.
+    #[error(
+        "operation {operation} was sent to another Store than the profile of {target} names now"
+    )]
+    TicketElsewhere {
+        operation: OperationId,
+        target: Target,
     },
     /// Several local tickets start with the prefix (D27a).
     #[error("{} tickets match '{prefix}'. Use a longer ID", .candidates.len())]
@@ -92,15 +101,13 @@ pub enum WorkspaceError {
         target: Target,
         operation: Box<OperationView>,
     },
-    #[error("could not read the next status: {source}. Last observed: operation {} {}. Run `vsd operation show {} --wait`", .operation.operation, outcome_text(&.operation.state), .operation.operation)]
+    #[error("could not read the next status: {source}. Last observed: operation {} {}", .operation.operation, outcome_text(&.operation.state))]
     WaitLost {
         operation: Box<OperationView>,
         #[source]
         source: Box<Self>,
     },
-    #[error(
-        "submission of {id} has an unknown outcome: {source}. Run `vsd operation show {id} --wait`"
-    )]
+    #[error("submission of {id} has an unknown outcome: {source}")]
     SubmissionUnknown {
         id: OperationId,
         #[source]
@@ -114,11 +121,13 @@ pub enum WorkspaceError {
     UploadInterrupted,
     /// Interrupted while the submission was being sent: the server may or
     /// may not have accepted it.
-    #[error(
-        "interrupted while submitting {id}; the server may not have received it. Run `vsd operation show {id} --wait` to find out"
-    )]
+    #[error("interrupted while submitting {id}; the server may not have received it")]
     SubmissionInterrupted { id: OperationId },
-    #[error("local wait interrupted. Run `vsd operation show {id} --wait`")]
+    /// Interrupted where nothing was being sent or followed: before the
+    /// next operation of a command, or at its question.
+    #[error("interrupted; nothing else was submitted")]
+    Interrupted { target: Target },
+    #[error("the local wait for operation {id} was interrupted")]
     Detached {
         id: OperationId,
         last: Option<Box<OperationView>>,
@@ -133,11 +142,29 @@ pub enum WorkspaceError {
     /// The local copy differs from the Revision it is based on, and a deploy
     /// of the newest Revision would not carry the difference (D30).
     #[error(
-        "the local copy of {installation} has changes that were not pushed ({changed}); push them with `vsd config push`, or pass --allow-unpushed to deploy the newest Revision without them"
+        "the local copy of {copy} has changes that were not pushed ({changed}); the newest Revision does not have them"
     )]
     UnpushedChanges {
-        installation: InstallationName,
+        copy: Box<InstallationOn>,
         changed: LocalChanges,
+    },
+    /// An operation this machine sent will change the configuration copy
+    /// once it ends, so what the copy says now is not what it will say.
+    #[error(
+        "`{}` {} still runs and changes the local copy of {copy} when it ends",
+        crate::operations::command_name(.operation.kind),
+        .operation.operation
+    )]
+    CopyAwaits {
+        copy: InstallationOn,
+        operation: Box<OperationView>,
+    },
+    /// The outcome of an operation is known and could not be recorded in
+    /// the configuration copy.
+    #[error("the local copy of {copy} does not have what operation {operation} changed in it")]
+    CopyBehind {
+        copy: InstallationOn,
+        operation: OperationId,
     },
     /// A submission prepared through one link was handed to another: it is
     /// sent only to the Store its ticket names and its content was put in.
@@ -254,14 +281,18 @@ impl WorkspaceError {
                 | RemoteError::InvalidField { .. },
             )
             | Self::InvalidValue(_)
-            | Self::Input(_) => "invalid_input",
+            | Self::Input(_)
+            | Self::TicketElsewhere { .. } => "invalid_input",
             Self::UserConfig(_) => "user_config",
             Self::Private(_)
             | Self::Context(ContextError::Private(_))
             | Self::Copy(CopyError::Private(_)) => "private_directory",
             Self::Context(_) => "context",
-            Self::Copy(CopyError::Unpushed(_)) | Self::UnpushedChanges { .. } => "unpushed_changes",
-            Self::Copy(_) => "configuration_copy",
+            Self::Copy(CopyError::Unpushed { .. }) | Self::UnpushedChanges { .. } => {
+                "unpushed_changes"
+            }
+            Self::Copy(_) | Self::CopyBehind { .. } => "configuration_copy",
+            Self::CopyAwaits { .. } => "busy",
             Self::InvalidId(_) => "invalid_id",
             Self::ServerBinary(_) => "server_binary",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
@@ -274,7 +305,7 @@ impl WorkspaceError {
             Self::SubmissionUnknown { .. } => "submission_unknown",
             Self::UploadInterrupted => "upload_interrupted",
             Self::SubmissionInterrupted { .. } => "submission_interrupted",
-            Self::Detached { .. } => "wait_interrupted",
+            Self::Detached { .. } | Self::Interrupted { .. } => "wait_interrupted",
             Self::OperationFailed { operation, .. } if negative_check(&operation.state) => {
                 "check_failed"
             }

@@ -4,7 +4,9 @@
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, path::Path};
-    use vsdeploy_backend::{BackendError, Completed, Launcher, NativeCommand, RunError, Work};
+    use vsdeploy_backend::{
+        BackendError, Completed, Launcher, NativeCommand, Quiescence, RunError, Work,
+    };
     use vsdeploy_client::{ClientError, session::Session, transport::Connection};
     use vsdeploy_domain::{
         OperationId, ProjectId, StoreId, StoreName, Timestamp, Version,
@@ -40,6 +42,12 @@ mod tests {
         }
     }
 
+    impl Quiescence for Launches {
+        fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
+
     struct Notes;
     impl Work for Notes {
         fn run(&mut self, _: &NativeCommand) -> Result<Completed, RunError> {
@@ -49,23 +57,31 @@ mod tests {
         fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
             Ok(())
         }
+        fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn serve(stores: &StoresDir, name: &StoreName, stream: std::os::unix::net::UnixStream) {
-        let mut store = Store::open(stores, name).unwrap();
+        let version = Version::new(env!("CARGO_PKG_VERSION")).unwrap();
+        let output = stream.try_clone().unwrap();
+        let opened = session::open(stores, name, &version, stream, output).unwrap();
+        let Some((mut store, connection)) = opened else {
+            return;
+        };
         let launcher = Launches::default();
         let mut work_for = |_| Ok::<Box<dyn Work>, PipelineError>(Box::new(Notes));
         let session = ServerSession {
             store: &mut store,
             clock: &Clock100,
-            version: Version::new(env!("CARGO_PKG_VERSION")).unwrap(),
+            version,
             launcher: &launcher,
+            quiescence: &launcher,
             work_for: &mut work_for,
             mutations: Ok(()),
             probe: None,
         };
-        let output = stream.try_clone().unwrap();
-        session::serve(session, stream, output).unwrap();
+        session::serve(session, connection).unwrap();
     }
 
     /// Serve one session of a new Store in a thread; returns the client side.

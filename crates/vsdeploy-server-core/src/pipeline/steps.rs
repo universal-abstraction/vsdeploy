@@ -14,8 +14,9 @@ use vsdeploy_domain::{
 /// Why a handler stopped before its outcome.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StepError {
-    #[error("cancelled by operation {0}")]
-    Cancelled(OperationId),
+    /// A cancel request stopped it; the outcome names who asked.
+    #[error("cancelled")]
+    Cancelled,
     /// A rule refuses the operation; nothing changed.
     #[error("{0}")]
     Refused(String),
@@ -30,18 +31,13 @@ impl From<RuleError> for StepError {
         Self::Refused(error.to_string())
     }
 }
-impl StepError {
-    /// A backend error during operation `of`: a cancellation names the
-    /// Cancel that asked for it when the Store has one.
-    pub(crate) fn backend(error: BackendError, cancel: Option<OperationId>) -> Self {
+impl From<BackendError> for StepError {
+    fn from(error: BackendError) -> Self {
         match error {
             BackendError::Refused { reason } => Self::Refused(reason),
-            BackendError::Failed { .. } | BackendError::NotReady { .. } => {
-                Self::Failed(error.to_string())
-            }
-            BackendError::Cancelled => {
-                cancel.map_or_else(|| Self::Failed("cancelled".to_owned()), Self::Cancelled)
-            }
+            BackendError::Failed { .. } => Self::Failed(format!("{error}; see the operation log")),
+            BackendError::NotReady { reason } => Self::Failed(reason),
+            BackendError::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -94,23 +90,14 @@ impl<'p, 'a, C: Command> Steps<'p, 'a, C> {
         Ok(read(&snapshot)?)
     }
 
-    /// The phase the operation is in now, if it entered one.
-    pub(crate) fn phase(&self) -> Result<Option<vsdeploy_domain::operation::Phase>, StepError> {
+    /// Stop here if a cancel was requested, for a command that repeats a step
+    /// within one phase.
+    pub(crate) fn stop_if_cancelled(&self) -> Result<(), StepError> {
         let operation = self.read(|db| load(db, self.pipeline.store.info().id, self.operation))?;
-        Ok(match operation.state() {
-            vsdeploy_domain::operation::OperationState::Running { phase } => Some(*phase),
-            vsdeploy_domain::operation::OperationState::Accepted
-            | vsdeploy_domain::operation::OperationState::Succeeded { .. }
-            | vsdeploy_domain::operation::OperationState::Failed { .. }
-            | vsdeploy_domain::operation::OperationState::Interrupted { .. }
-            | vsdeploy_domain::operation::OperationState::Unknown { .. } => None,
-        })
-    }
-
-    /// The Cancel that asked to stop this operation, if any.
-    pub(crate) fn cancel_requested(&self) -> Result<Option<OperationId>, StepError> {
-        let operation = self.read(|db| load(db, self.pipeline.store.info().id, self.operation))?;
-        Ok(operation.cancel_request().map(|cancel| cancel.by))
+        if operation.cancel_request().is_some() {
+            return Err(StepError::Cancelled);
+        }
+        Ok(())
     }
 
     /// Enter a phase: a commit point, and the place a cancel request stops
@@ -168,8 +155,8 @@ impl<'p, 'a, C: Command> Steps<'p, 'a, C> {
         let store = self.pipeline.store.info().id;
         let mut tx = self.pipeline.store.write()?;
         let mut operation = load(&tx, store, self.operation)?;
-        if let Some(cancel) = operation.cancel_request() {
-            return Err(StepError::Cancelled(cancel.by));
+        if operation.cancel_request().is_some() {
+            return Err(StepError::Cancelled);
         }
         if let Some(phase) = phase {
             operation.running::<C>()?.enter(phase)?;
@@ -207,8 +194,8 @@ impl<'p, 'a, C: Command> Steps<'p, 'a, C> {
         let store = self.pipeline.store.info().id;
         let mut tx = self.pipeline.store.write()?;
         let mut operation = load(&tx, store, self.operation)?;
-        if let Some(cancel) = operation.cancel_request().filter(|_| stop_on_cancel) {
-            return Err(StepError::Cancelled(cancel.by));
+        if stop_on_cancel && operation.cancel_request().is_some() {
+            return Err(StepError::Cancelled);
         }
         change(&mut operation)?;
         operations::save_state(&mut tx, &operation)?;

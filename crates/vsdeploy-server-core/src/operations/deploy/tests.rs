@@ -293,6 +293,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            "listen 127.0.0.1:8080".to_owned(),
             "autostart false".to_owned(),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -391,6 +392,134 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
         "{started:?}"
     );
     assert!(deploying.get(id).attention().is_none());
+}
+
+impl Deploying {
+    /// An Installation that runs one version, with a second one prepared and
+    /// checked; returns the Plans of both.
+    fn next_version(&mut self) -> (InstallationId, PlanId, PlanId) {
+        let release = self.publish();
+        let id = self.installation("main");
+        let first = self.push(id, release, None);
+        let running = self.deploy(id, first);
+        let second = self.push(id, release, Some("8081"));
+        let next = prepared(&self.prepare(id, second, none()));
+        let _: CheckOutcome = output(&self.check(id, next));
+        self.calls();
+        (id, running, next)
+    }
+    /// Cancel the running operation from another process during the next call
+    /// that starts with `call`, which then stops as cancelled.
+    fn cancel_during(&self, call: &'static str) {
+        use crate::{
+            pipeline::Pipeline,
+            store::{Store, operations, testing},
+            testing::FixedClock,
+        };
+        let stores = self.fixture.stores();
+        self.backend.during(call, move || {
+            let mut store = Store::open(&stores, &testing::name()).unwrap();
+            let id = store.info().id;
+            let unfinished = operations::unfinished(&store.read().unwrap(), id).unwrap();
+            let [running] = unfinished.as_slice() else {
+                panic!("expected one running operation");
+            };
+            let cancel = vsdeploy_protocol::Submission {
+                operation: vsdeploy_domain::OperationId::generate(),
+                expected_project: PROJECT,
+                request: vsdeploy_domain::operation::command::Cancel {
+                    operation: running.id(),
+                }
+                .into(),
+            };
+            Pipeline::new(
+                &mut store,
+                &FixedClock,
+                vsdeploy_domain::Version::new("0.8.0").unwrap(),
+            )
+            .accept(&cancel)
+            .unwrap();
+            Err(vsdeploy_backend::BackendError::Cancelled)
+        });
+    }
+}
+
+/// The attention of an Installation is written with the outcome of its
+/// Promote: the same phase and reason, whatever ended it.
+#[test]
+fn a_cancelled_promote_says_in_which_phase_it_stopped_and_who_cancelled_it() {
+    for (call, stopped_in) in [
+        ("stop", PromotePhase::StoppingApplication),
+        ("start", PromotePhase::StartingApplication),
+    ] {
+        let mut deploying = Deploying::new();
+        let (id, running, next) = deploying.next_version();
+        deploying.cancel_during(call);
+        let state = deploying.promote(id, next, none());
+        let OperationState::Failed { phase, error } = &state else {
+            panic!("expected a failure, got {state:?}");
+        };
+        assert_eq!(*phase, Some(Phase::Promote(stopped_in)));
+        assert!(
+            error.as_str().starts_with("cancelled by operation "),
+            "{error}"
+        );
+        let installation = deploying.get(id);
+        let attention = installation.attention().unwrap();
+        assert_eq!(attention.phase(), Phase::Promote(stopped_in));
+        assert_eq!(attention.reason(), error);
+        let active = if call == "stop" { running } else { next };
+        assert_eq!(installation.active().unwrap().plan(), active);
+    }
+}
+
+/// A stop that fails leaves the earlier version selected; a start runs it
+/// again and clears the attention.
+#[test]
+fn a_promote_whose_stop_fails_leaves_the_earlier_version_to_start() {
+    let mut deploying = Deploying::new();
+    let (id, running, next) = deploying.next_version();
+    deploying.backend.during("stop", || {
+        Err(vsdeploy_backend::BackendError::failed("no bus"))
+    });
+    assert!(refusal(&deploying.promote(id, next, none())).contains("no bus"));
+    let installation = deploying.get(id);
+    assert_eq!(installation.active().unwrap().plan(), running);
+    assert_eq!(
+        installation.attention().unwrap().phase(),
+        Phase::Promote(PromotePhase::StoppingApplication)
+    );
+    let started: Selection = output(&deploying.run(Start { installation: id }, None));
+    assert_eq!(started.plan(), running);
+    assert!(deploying.get(id).attention().is_none());
+}
+
+/// What a start needs is read before the running version stops.
+#[test]
+fn unreadable_configuration_is_found_before_anything_stops() {
+    let mut deploying = Deploying::new();
+    let (id, _, next) = deploying.next_version();
+    let configs = deploying.fixture.store.root().installation_configs(id);
+    std::fs::rename(&configs, configs.with_extension("away")).unwrap();
+    for state in [
+        deploying.promote(id, next, none()),
+        deploying.run(Restart { installation: id }, None),
+    ] {
+        assert!(
+            matches!(state, OperationState::Failed { phase: None, .. }),
+            "{state:?}"
+        );
+        assert_eq!(
+            deploying
+                .calls()
+                .iter()
+                .find(|call| !call.starts_with("verify")),
+            None
+        );
+    }
+    let installation = deploying.get(id);
+    assert!(installation.attention().is_none());
+    assert_eq!(installation.run_intent(), RunIntent::Started);
 }
 
 #[test]
@@ -606,8 +735,74 @@ fn a_host_binding_of_another_installation_is_refused_at_prepare() {
         refused.contains("127.0.0.1:8080 is already published by Installation"),
         "{refused}"
     );
+    let every = deploying.push(production, release, Some("0.0.0.0:8080"));
+    let refused = refusal(&deploying.prepare(production, every, none()));
+    assert!(refused.contains("127.0.0.1:8080 is already"), "{refused}");
     let other = deploying.push(production, release, Some("8081"));
     let _ = prepared(&deploying.prepare(production, other, none()));
+    // One whose removal did not finish still holds its ports.
+    deploying.backend.during("remove", || {
+        Err(vsdeploy_backend::BackendError::failed("rm"))
+    });
+    let removal = InstallationRemove {
+        installation: staging,
+    };
+    assert!(refusal(&deploying.run(removal, None)).contains("rm"));
+    let refused = refusal(&deploying.prepare(production, second, none()));
+    assert!(refused.contains("already published"), "{refused}");
+}
+
+/// Two Prepares that look at the same time: the second one to record its Plan
+/// finds the port taken.
+#[test]
+fn a_port_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let staging = deploying.installation("staging");
+    let production = deploying.installation("production");
+    let first = deploying.push(staging, release, Some("8080"));
+    let second = deploying.push(production, release, Some("8080"));
+    let before = deploying.get(staging);
+    prepared(&deploying.prepare(staging, first, none()));
+    let after = deploying.get(staging);
+    let stores = deploying.fixture.stores();
+    let record = move |staging: &Installation| {
+        use crate::store::{Store, testing::name};
+        let mut store = Store::open(&stores, &name()).unwrap();
+        let mut tx = store.write().unwrap();
+        installations::update(&mut tx, staging).unwrap();
+        tx.commit().unwrap();
+    };
+    record(&before);
+    deploying.backend.during("render", move || {
+        record(&after);
+        Ok(())
+    });
+    let refused = refusal(&deploying.prepare(production, second, none()));
+    assert!(refused.contains("already published"), "{refused}");
+    assert!(deploying.get(production).prepared().is_none());
+}
+
+/// Only what a Promote publishes in addition is tried, and before the old
+/// version stops.
+#[test]
+fn a_port_another_program_holds_is_found_before_anything_stops() {
+    let mut deploying = Deploying::new();
+    let (id, running, next) = deploying.next_version();
+    deploying.backend.during("listen", || {
+        Err(vsdeploy_backend::BackendError::refused("in use"))
+    });
+    assert_eq!(refusal(&deploying.promote(id, next, none())), "in use");
+    assert_eq!(deploying.calls(), ["verify 1", "listen 127.0.0.1:8081"]);
+    let installation = deploying.get(id);
+    assert_eq!(installation.active().unwrap().plan(), running);
+    assert!(installation.attention().is_none());
+    let _: Promoted = output(&deploying.promote(id, next, none()));
+    deploying.calls();
+    let same = installation.latest_revision().unwrap();
+    let _ = deploying.deploy(id, same);
+    let calls = deploying.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("listen")), "{calls:?}");
 }
 
 /// A Release removal, to show the removed Installation no longer holds it.
@@ -1164,6 +1359,29 @@ fn previous_revision(deploying: &Deploying, id: InstallationId) -> RevisionId {
         panic!("a Revision lookup finds a Revision");
     };
     revision
+}
+
+/// The host's clock may be set back between two runs: what ran before what is
+/// active is told by the order of the operations, not by their times.
+#[test]
+fn the_previous_revision_does_not_depend_on_the_clock() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revisions = [None, Some("8081"), Some("8082")].map(|port| {
+        let revision = deploying.push(id, release, port);
+        deploying.deploy(id, revision);
+        revision
+    });
+    let last = deploying.last.unwrap().to_string();
+    let tx = deploying.fixture.store.write().unwrap();
+    tx.execute(
+        "UPDATE operations SET finished_at = 1 WHERE id = ?1",
+        [last],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(previous_revision(&deploying, id), revisions[1]);
 }
 
 /// D36: going back deploys a copy of the earlier Revision as the newest. Its

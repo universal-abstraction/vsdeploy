@@ -18,6 +18,17 @@ then either:
 
 With `--revision` the choice is explicit and the copy is not looked at.
 
+`vsd deploy` also says when the code in the directory is not the code of the
+Release it deploys, for example after an edit that was not published:
+
+```text
+vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd config push --release N` takes a Release that has it
+```
+
+This is only a warning: the deploy goes on. It is not given with
+`--revision`, for a Release published with `--git-ref`, or for a Project with
+a `[prepare]` step, which a deploy does not run.
+
 ```sh
 vsd prepare [--revision REVISION] [--restart SERVICE]...
 vsd check [--plan PLAN]
@@ -33,7 +44,7 @@ between Check and Promote.
 
 Takes a Revision (the newest unless `--revision`) and:
 
-- checks Podman is 5.0 or later;
+- checks Podman is 5.2 or later;
 - renders the native unit files for every service and a fingerprint (digest)
   of each, from its image, configuration content, environment, volumes and
   dependencies;
@@ -90,7 +101,9 @@ services: Promote's readiness is the first time it meets them.
 
 Requires that the Plan is still the prepared one, that its latest Check
 passed, and that the running version is still the one that was running when
-it was checked. Then, in this order:
+it was checked, and that everything the new version needs from the server is
+there: its volumes, its configuration files, and the host ports it publishes
+in addition to the running version. Nothing has stopped until then. Then, in this order:
 
 1. records that a promotion is in progress (the Installation's **attention**);
 2. stops the services of the running version that this deploy replaces or
@@ -121,8 +134,10 @@ service worker is not ready (activating); see vsd logs
 
 The first means the service crashed or its health check never passed. The
 second means a service without a health check restarted in its first 10 s.
-Both end with the service's last log lines when the journal has them
-(`; last log lines: … | …`), which usually say why.
+Both end with the last lines that say why, when the journal has them
+(`; last log lines: … | …`): what the application printed since this start,
+what Podman said when it could not start the container (a port that is taken,
+a program the image does not have) and a failing health check.
 
 The new version stays active, because it may already have migrated data.
 Attention stays set, and `vsd installation show` names the phase it stopped
@@ -132,8 +147,13 @@ on. You choose:
 - fix forward: a corrected Revision or Release, then `vsd deploy`;
 - go back: [roll back](update-and-rollback.md#roll-back) to the earlier
   Revision;
-- if the cause was outside the application (a port taken, the host short of
-  memory) and is fixed: `vsd start`.
+- if the cause was outside the application (the host short of memory) and is
+  fixed: `vsd start`.
+
+A Promote that fails, is cancelled or is cut off in step 2 leaves the earlier
+version active, with its services stopped or stopping: `vsd start` runs it
+again. Until then a reboot starts nothing. A `vsd restart` that ends after it
+stopped the application goes on the same way.
 
 A later successful promote, start, restart or stop clears the attention.
 

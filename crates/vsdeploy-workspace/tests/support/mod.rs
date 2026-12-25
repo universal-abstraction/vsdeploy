@@ -13,9 +13,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use vsdeploy_backend::{
-    Artifacts, BackendError, BuildRequest, Built, CheckProgress, Completed, ConfigFile,
-    Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Rendered, Resources,
-    RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
+    Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, Completed,
+    ConfigFile, Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Quiescence,
+    Rendered, Resources, RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
@@ -77,9 +77,17 @@ impl Work for Notes {
     fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
         Ok(())
     }
+    fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 struct Backend;
+impl Quiescence for Backend {
+    fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
 impl Artifacts for Backend {
     fn build(&self, request: &BuildRequest<'_>, _: &mut dyn Work) -> Result<Built, BackendError> {
         let content = Digest::of(request.artifact.as_str().as_bytes());
@@ -208,13 +216,12 @@ impl Plans for FakeDeploy {
     }
     fn check(
         &self,
-        plan: &Plan,
-        _: &[ConfigFile<'_>],
+        request: &CheckRequest<'_>,
         work: &mut dyn Work,
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
         if self.0 == CheckMode::Run {
-            return run_declared(plan, work, progress);
+            return run_declared(request.plan, work, progress);
         }
         let name = |text: &str| CheckName::new(text).unwrap();
         let run = |check: &str, command: &str, outcome| CheckRun {
@@ -338,6 +345,13 @@ impl Resources for FakeDeploy {
     }
 }
 impl Lifecycle for FakeDeploy {
+    fn publishable(
+        &self,
+        _: &[vsdeploy_domain::settings::HostBinding],
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())
     }
@@ -374,8 +388,28 @@ impl Lifecycle for FakeDeploy {
     }
 }
 
+/// The file in a server's home that keeps its workers from starting.
+const HOLD_FILE: &str = "hold-workers";
+
+/// Keep every operation accepted from here on unfinished until the answer
+/// is dropped.
+pub(crate) fn hold_workers(home: &Path) -> impl Drop + use<> {
+    struct Held(PathBuf);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = home.join(HOLD_FILE);
+    std::fs::write(&file, b"").unwrap();
+    Held(file)
+}
+
 /// Run an accepted operation as its worker process would.
 fn work(home: &Path, operation: OperationId) {
+    while home.join(HOLD_FILE).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let mut store = Store::open(&StoresDir::of_home(home), &store_name()).unwrap();
     let mode = deploy_mode(home);
     let root = store.root().clone();
@@ -411,6 +445,7 @@ fn work(home: &Path, operation: OperationId) {
     let mut ports = Ports {
         artifacts: &Backend,
         definitions: &Backend,
+        quiescence: &Backend,
         deploy,
         work,
     };
@@ -426,20 +461,26 @@ fn clock(mode: Option<CheckMode>) -> &'static dyn Clock {
     }
 }
 
+/// The worker threads a server started, each with its operation.
+pub(crate) type Started = Arc<Mutex<Vec<(OperationId, std::thread::JoinHandle<()>)>>>;
+
 /// Starts each accepted operation's worker as a thread.
 struct Workers {
     home: PathBuf,
-    started: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    started: Started,
 }
 impl Launcher for Workers {
     fn launch(&self, operation: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
         let home = self.home.clone();
         let worker = std::thread::spawn(move || work(&home, operation));
-        self.started.lock().unwrap().push(worker);
+        self.started.lock().unwrap().push((operation, worker));
         Ok(())
     }
-    fn running(&self, _: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
-        Ok(false)
+    fn running(&self, operation: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
+        let started = self.started.lock().unwrap();
+        Ok(started
+            .iter()
+            .any(|(id, worker)| *id == operation && !worker.is_finished()))
     }
 }
 
@@ -498,11 +539,15 @@ pub(crate) fn create_store(home: &Path) -> StoreId {
 /// recorded in `started`.
 pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
     home: &Path,
-    started: &Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    started: &Started,
     input: R,
     output: W,
 ) {
-    let mut store = Store::open(&StoresDir::of_home(home), &store_name()).unwrap();
+    let stores = StoresDir::of_home(home);
+    let opened = session::open(&stores, &store_name(), &version(), input, output).unwrap();
+    let Some((mut store, connection)) = opened else {
+        return;
+    };
     let launcher = Workers {
         home: home.to_path_buf(),
         started: started.clone(),
@@ -513,9 +558,10 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
         clock: clock(deploy_mode(home)),
         version: version(),
         launcher: &launcher,
+        quiescence: &Backend,
         work_for: &mut work_for,
         mutations: Ok(()),
         probe: None,
     };
-    session::serve(serving, input, output).unwrap();
+    session::serve(serving, connection).unwrap();
 }

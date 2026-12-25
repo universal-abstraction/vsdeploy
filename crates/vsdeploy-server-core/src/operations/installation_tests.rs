@@ -77,6 +77,33 @@ impl Family {
     fn pushed(&mut self, push: Push<'_>) -> RevisionId {
         output(&self.push(push))
     }
+    /// Put the configuration set of a push, as its session would.
+    fn put(&mut self, push: Push<'_>) -> Result<(), StoreError> {
+        let (request, bytes) = push.request();
+        let content = OperationRequest::from(request).info().content().unwrap();
+        let root = self.store().root().clone();
+        let mut writer = content::IncomingWriter::create(&root, content)?;
+        writer.write(&bytes)?;
+        writer.store(&mut self.fixture.store)
+    }
+    /// Every file of the Store that holds `secret`.
+    fn holding(&self, secret: &[u8]) -> Vec<std::path::PathBuf> {
+        let mut pending = vec![self.store().root().path().to_path_buf()];
+        let mut found = Vec::new();
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                let entries = std::fs::read_dir(&path).unwrap();
+                pending.extend(entries.map(|entry| entry.unwrap().path()));
+            } else if std::fs::read(&path)
+                .unwrap()
+                .windows(secret.len())
+                .any(|window| window == secret)
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
     /// A push acceptance refuses: its message.
     fn refused(&mut self, push: Push<'_>) -> String {
         let (request, bytes) = push.request();
@@ -360,6 +387,22 @@ fn removal_frees_releases_and_leaves_no_configuration_behind() {
         panic!("a show answers with a detail");
     };
     assert_eq!(detail.summary.used_by[0].how, ReleaseUseKind::Revision);
+    let stored = family.store().root().installation_configs(id);
+    let holding = family.holding(SETTINGS[0].1);
+    assert!(
+        matches!(&holding[..], [file] if file.starts_with(&stored)),
+        "the set of a push goes with it: {holding:?}"
+    );
+    // A set whose session ended before its push.
+    let abandoned = Push {
+        installation: id,
+        release,
+        files: SETTINGS,
+        base: None,
+        allow_stale: true,
+    };
+    family.put(abandoned).unwrap();
+    assert_eq!(family.holding(SETTINGS[0].1).len(), 2);
     let in_use = family.run(ReleaseRemove { release }, None);
     assert!(failure(&in_use).contains("is used by"), "{in_use:?}");
     assert!(family.artifacts.removed.borrow().is_empty(), "images kept");
@@ -372,7 +415,8 @@ fn removal_frees_releases_and_leaves_no_configuration_behind() {
     let removed = family.installation(id);
     assert!(matches!(removed.lifecycle(), Lifecycle::Removed { .. }));
     assert!(removed.resources().is_empty());
-    assert!(!family.store().root().installation_configs(id).exists());
+    let holding = family.holding(SETTINGS[0].1);
+    assert!(holding.is_empty(), "{holding:?}");
     let pull = RevisionConfigGet {
         installation: id,
         revision: None,
@@ -380,14 +424,10 @@ fn removal_frees_releases_and_leaves_no_configuration_behind() {
     assert!(answer(family.store(), PROJECT, &pull.into(), None).is_err());
     let again = family.run(InstallationRemove { installation: id }, None);
     assert!(failure(&again).contains("removed"), "{again:?}");
-    let push = family.push(Push {
-        installation: id,
-        release,
-        files: SETTINGS,
-        base: None,
-        allow_stale: true,
-    });
-    assert!(failure(&push).contains("removed"), "{push:?}");
+    let put = family.put(abandoned).unwrap_err();
+    assert!(put.to_string().contains("removed"), "{put}");
+    let holding = family.holding(SETTINGS[0].1);
+    assert!(holding.is_empty(), "{holding:?}");
     // The name is free again, and the Release can go.
     family.created("main");
     let state = family.run(ReleaseRemove { release }, None);
@@ -448,14 +488,16 @@ fn an_interrupted_removal_is_finished_by_a_repeat() {
     let mut tx = family.fixture.store.write().unwrap();
     installations::update(&mut tx, &installation).unwrap();
     tx.commit().unwrap();
-    let push = family.push(Push {
-        installation: id,
-        release,
-        files: SETTINGS,
-        base: None,
-        allow_stale: true,
-    });
-    assert!(failure(&push).contains("being removed"), "{push:?}");
+    let put = family
+        .put(Push {
+            installation: id,
+            release,
+            files: SETTINGS,
+            base: None,
+            allow_stale: true,
+        })
+        .unwrap_err();
+    assert!(put.to_string().contains("being removed"), "{put}");
     let pull = RevisionConfigGet {
         installation: id,
         revision: None,
@@ -528,6 +570,8 @@ fn a_refused_push_stores_no_file() {
         !directory.exists() || std::fs::read_dir(&directory).unwrap().next().is_none(),
         "nothing of a refused push stays on the server"
     );
+    let holding = family.holding(b"PASSWORD=1");
+    assert!(holding.is_empty(), "{holding:?}");
 }
 
 #[test]
@@ -963,4 +1007,38 @@ fn a_copy_outlives_its_source() {
     assert_eq!((source.revision, source.number.get()), (first, 1));
     let gone = crate::testing::refused(&mut family.fixture.store, copy(3).into(), None);
     assert_eq!(gone.error().code(), ErrorCode::NotFound);
+}
+
+/// A file of another Revision that cannot be read refuses the removal before
+/// anything is removed; without that Revision the removal works.
+#[test]
+fn a_damaged_file_of_another_revision_refuses_a_removal_before_it_starts() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    let (mut family, [first, second], copy) = two_revisions();
+    let installation = copy(2).installation;
+    let settings = vsdeploy_domain::Digest::of(b"{}");
+    let damaged = family.store().root().config(installation, settings);
+    std::fs::write(&damaged, b"damaged").unwrap();
+    let deploy = crate::testing::FakeDeploy::default();
+    let mut remove = |revision| {
+        let request = RevisionRemove {
+            installation,
+            revision,
+        };
+        let store = &mut family.fixture.store;
+        let artifacts = &family.artifacts;
+        crate::testing::run_command_with(store, request.into(), None, artifacts, Some(&deploy)).1
+    };
+    let refused = remove(first);
+    assert!(
+        failure(&refused)
+            .contains("nothing was removed: the configuration of Revision #2 cannot be read"),
+        "{refused:?}"
+    );
+    let removed = remove(second);
+    assert!(
+        matches!(removed, OperationState::Succeeded { .. }),
+        "{removed:?}"
+    );
+    assert_eq!(stored(&family, first).number().get(), 1);
 }

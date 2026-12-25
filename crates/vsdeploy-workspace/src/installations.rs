@@ -7,8 +7,9 @@ use crate::{
     operations::OperationAnswer,
 };
 use vsdeploy_domain::{
-    InstallationId, InstallationName,
+    InstallationId, InstallationName, LogicalName,
     operation::command::{InstallationCreate, InstallationRemove},
+    resource::ResourceState,
 };
 use vsdeploy_protocol::{
     InstallationDetail, InstallationEntry, InstallationList, InstallationPage,
@@ -21,6 +22,18 @@ pub async fn create(
     wait: bool,
 ) -> Result<OperationAnswer> {
     link.run(InstallationCreate { name }, wait).await
+}
+
+/// The volumes with data that the removal of an Installation deletes for
+/// good; one that was only reserved was never created.
+pub async fn lost_with(link: &mut Link, installation: InstallationId) -> Result<Vec<LogicalName>> {
+    let detail = show(link, installation).await?;
+    Ok(detail
+        .resources
+        .into_iter()
+        .filter(|(_, resource)| !matches!(resource.state, ResourceState::Reserved))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The Installations of the Project that are not removed, newest first (by

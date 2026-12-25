@@ -10,9 +10,10 @@ use crate::{
     },
 };
 use rusqlite::Connection;
+use std::collections::BTreeSet;
 use vsdeploy_backend::VolumeRef;
 use vsdeploy_domain::{
-    ConfigName, InstallationId, ReleaseId, ResourceId, RevisionId, RuleError,
+    ConfigName, InstallationId, OperationId, ReleaseId, ResourceId, RevisionId, RuleError,
     config_set::ConfigSet,
     installation::Installation,
     operation::{
@@ -78,18 +79,12 @@ pub(super) fn remove(
         Ok(())
     })?;
     if let Some(deploy) = deploy {
-        deploy
-            .lifecycle
-            .remove(id, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.lifecycle.remove(id, ports.work)?;
     }
     steps.enter(RemovalPhase::RemovingData)?;
     if let Some(deploy) = deploy {
         let volumes = native_volumes(&installation);
-        deploy
-            .resources
-            .remove(id, &volumes, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
+        deploy.resources.remove(id, &volumes, ports.work)?;
     }
     payloads::remove_configs(steps.root(), id)?;
     ports.work.note(&format!(
@@ -133,7 +128,8 @@ fn native_volumes(installation: &Installation) -> Vec<VolumeRef<'_>> {
 /// rows change in one transaction; then the configuration files that no
 /// remaining Revision uses go, from the Store and from the backend. What to
 /// keep is computed from the records, so any later removal finishes the files
-/// of an interrupted one.
+/// of an interrupted one. It is read first: a damaged file of another Revision
+/// refuses the removal instead of failing it halfway.
 pub(super) fn remove_revision(
     command: &RevisionRemove,
     scope: Scope,
@@ -142,6 +138,12 @@ pub(super) fn remove_revision(
 ) -> Result<(), StepError> {
     let id = command.installation;
     let by = steps.operation();
+    let mut remaining = steps.read(|db| revisions::of_installation(db, id))?;
+    remaining.retain(|revision| revision.id() != command.revision);
+    let mounted = match ports.deploy {
+        Some(_) => super::configs::keyed_names(steps.root(), steps.key(), &remaining)?,
+        None => BTreeSet::new(),
+    };
     let mut removed = None;
     steps.intend(|tx| {
         let mut current = load(tx, id)?;
@@ -166,7 +168,17 @@ pub(super) fn remove_revision(
         });
         Ok(())
     })?;
-    let configs = retain_configs(&steps, id, ports)?;
+    let stored = remaining
+        .iter()
+        .flat_map(|revision| revision.config().values().copied())
+        .collect();
+    let configs = payloads::retain_configs(steps.root(), id, &stored)?;
+    ports.work.note(&format!(
+        "removed {configs} configuration payloads no Revision uses"
+    ));
+    if let Some(deploy) = ports.deploy {
+        deploy.lifecycle.retain_configs(id, &mounted, ports.work)?;
+    }
     let removed = removed.ok_or_else(|| StepError::Failed("no Revision removed".to_owned()))?;
     steps.record(|_| {
         Ok(RemovedRevision {
@@ -174,31 +186,6 @@ pub(super) fn remove_revision(
             ..removed
         })
     })
-}
-
-/// Keep only the configuration files of the Installation's Revisions.
-fn retain_configs(
-    steps: &Steps<'_, '_, RevisionRemove>,
-    id: InstallationId,
-    ports: &mut Ports<'_>,
-) -> Result<usize, StepError> {
-    let remaining = steps.read(|db| revisions::of_installation(db, id))?;
-    let digests = remaining
-        .iter()
-        .flat_map(|revision| revision.config().values().copied())
-        .collect();
-    let removed = payloads::retain_configs(steps.root(), id, &digests)?;
-    ports.work.note(&format!(
-        "removed {removed} configuration payloads no Revision uses"
-    ));
-    if let Some(deploy) = ports.deploy {
-        let keep = super::configs::keyed_names(steps.root(), steps.key(), &remaining)?;
-        deploy
-            .lifecycle
-            .retain_configs(id, &keep, ports.work)
-            .map_err(|error| StepError::backend(error, None))?;
-    }
-    Ok(removed)
 }
 
 /// Native objects exist only once Prepare created them.
@@ -220,7 +207,7 @@ pub(super) fn push(
     steps: Steps<'_, '_, RevisionCreate>,
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
-    let set = receive(command, steps.root())?;
+    let set = receive(steps.root(), steps.operation())?;
     let id = command.installation;
     let revision = RevisionId::generate();
     let base = if command.allow_stale {
@@ -325,9 +312,8 @@ fn store(
 
 /// Decode the configuration set put for the push; its bytes were checked
 /// against the announced size and SHA-256 when they were put (D28).
-fn receive(command: &RevisionCreate, root: &StoreRoot) -> Result<ConfigSet, StepError> {
-    let bytes = content::read_set(root, command.installation, command.configs.digest())
-        .map_err(|_| StepError::Refused("the configuration set is not stored".to_owned()))?;
+fn receive(root: &StoreRoot, operation: OperationId) -> Result<ConfigSet, StepError> {
+    let bytes = content::read_set(root, operation)?;
     ConfigSet::decode(&bytes).map_err(|error| StepError::Refused(error.to_string()))
 }
 
@@ -338,7 +324,7 @@ struct Pending {
     settings: vsdeploy_domain::settings::InstallationSettings,
     base: Base,
     at: vsdeploy_domain::Timestamp,
-    operation: vsdeploy_domain::OperationId,
+    operation: OperationId,
 }
 impl Pending {
     /// The new Revision for `release`; its provenance is the Installation's

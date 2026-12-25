@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(super) const SCHEMA: i64 = 12;
+pub(crate) const SCHEMA: i64 = 12;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -225,6 +225,11 @@ pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The schema the database has now.
+pub(super) fn version(db: &Connection) -> Result<i64, StoreError> {
+    Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
 /// Turn a new, empty database into a Store database of [`SCHEMA`].
 pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
     let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
@@ -243,35 +248,36 @@ pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
 }
 
 /// Move a Store of an older schema forward to [`SCHEMA`] (D1), in one write
-/// transaction; a Store of this schema is left alone, one of another is
-/// refused by [`check`].
+/// transaction; a Store of this schema is left alone, any other is refused.
 pub(super) fn migrate(db: &mut Connection) -> Result<(), StoreError> {
-    let version = |db: &Connection| -> Result<i64, StoreError> {
-        Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
-    };
-    if !(OLDEST..SCHEMA).contains(&version(db)?) {
-        return Ok(());
+    if (OLDEST..SCHEMA).contains(&version(db)?) {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Another process may have migrated it meanwhile.
+        let mut found = version(&tx)?;
+        while let Some((_, step)) = MIGRATIONS.iter().find(|(from, _)| *from == found) {
+            tx.execute_batch(step)?;
+            found += 1;
+            tx.pragma_update(None, "user_version", found)?;
+        }
+        tx.commit()?;
     }
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // Another process may have migrated it meanwhile.
-    let mut found = version(&tx)?;
-    while let Some((_, step)) = MIGRATIONS.iter().find(|(from, _)| *from == found) {
-        tx.execute_batch(step)?;
-        found += 1;
-        tx.pragma_update(None, "user_version", found)?;
-    }
-    tx.commit()?;
-    Ok(())
+    current(db)
 }
 
-/// Refuse a database of another schema before reading anything else.
+/// Refuse a database of any other schema than [`SCHEMA`].
+pub(super) fn current(db: &Connection) -> Result<(), StoreError> {
+    match version(db)? {
+        SCHEMA => Ok(()),
+        found => Err(other(found)),
+    }
+}
+
+/// Refuse a database this server neither reads nor migrates, before reading
+/// anything else of it.
 pub(super) fn check(db: &Connection) -> Result<(), StoreError> {
-    let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found != SCHEMA {
-        return Err(StoreError::Schema {
-            found,
-            needed: SCHEMA,
-        });
+    let found = version(db)?;
+    if !(OLDEST..=SCHEMA).contains(&found) {
+        return Err(other(found));
     }
     let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
@@ -281,4 +287,11 @@ pub(super) fn check(db: &Connection) -> Result<(), StoreError> {
         });
     }
     Ok(())
+}
+
+fn other(found: i64) -> StoreError {
+    StoreError::Schema {
+        found,
+        needed: SCHEMA,
+    }
 }

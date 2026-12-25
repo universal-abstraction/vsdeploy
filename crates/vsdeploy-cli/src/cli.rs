@@ -313,6 +313,12 @@ impl Command {
         match self {
             Self::Deploy(_) => Some(Chain::Deploy),
             Self::Rollback(_) => Some(Chain::Rollback),
+            Self::Release {
+                command: ReleaseCommand::Prune { .. },
+            }
+            | Self::Revision {
+                command: RevisionCommand::Prune { .. },
+            } => Some(Chain::Prune),
             Self::Prepare(_)
             | Self::Check(_)
             | Self::Promote(_)

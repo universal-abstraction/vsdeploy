@@ -47,6 +47,15 @@ fn replaced(old: &str, new: &str) -> Result<ProjectManifest, ManifestError> {
     parse(&BASE.replace(old, new))
 }
 
+/// Every problem of a manifest, as a person reads them.
+fn problems(text: &str) -> Vec<String> {
+    ProjectManifest::read(text.as_bytes())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 fn field_of(result: Result<ProjectManifest, ManifestError>) -> String {
     match result {
         Err(ManifestError::Invalid { field, .. } | ManifestError::ManagedResources { field }) => {
@@ -215,7 +224,7 @@ fn a_type_error_names_its_table_and_field() {
         (
             "limits = { memory = \"256m\" }",
             "limits = { }",
-            "services.app.limits: missing field `memory`",
+            "services.app.limits: missing field `memory`; add memory = \"256m\"",
         ),
         (
             "include = [\"app.py\", \"deploy/**\"]",
@@ -223,12 +232,78 @@ fn a_type_error_names_its_table_and_field() {
             "sources.include: invalid type: string \"app.py\", expected an array",
         ),
     ] {
-        let Err(ManifestError::Syntax(located)) = replaced(old, new) else {
-            panic!("{new} is a type error");
-        };
+        let located = problems(&BASE.replace(old, new)).join("\n");
         assert!(located.contains(expected), "{located}");
         assert!(located.starts_with("deploy/project.toml:"), "{located}");
     }
+}
+
+/// `vsd project check` is run once, not once per mistake: every missing
+/// field, wrong value and unknown name is named with its place, in the order
+/// of the file.
+#[test]
+fn every_problem_of_a_manifest_is_named_at_once() {
+    let text = r#"schema = 4
+
+[project]
+name = "shop"
+
+[sources]
+include = ["app/[ab]", "deploy/**"]
+
+[artifacts.web]
+kind = "oci-image"
+build = { context = "." }
+
+[artifacts.job]
+kind = "oci-image"
+build = { pull = "always", memory = 512, cpus = 1 }
+
+[services.web]
+artifact = "web"
+user = "app"
+configs = { "app.env" = "/config/app.env" }
+depends_on = ["job"]
+limits = { cpus = 1 }
+
+[services.job]
+artifact = "worker"
+limits = { memory = "64" }
+
+[configs."app.env"]
+required = true
+
+[surprise]
+"#;
+    assert_eq!(
+        problems(text),
+        [
+            "deploy/project.toml:7:12: sources.include[0]: \"app/[ab]\": only literals, '*', '?' and a standalone '**' are supported",
+            "deploy/project.toml:11:1: artifacts.web.build: missing field `pull`; add pull = \"refresh\" (new base images at every publish) or pull = \"pinned\"",
+            "deploy/project.toml:11:1: artifacts.web.build: missing field `memory`; add memory = \"1g\"",
+            "deploy/project.toml:11:1: artifacts.web.build: missing field `cpus`; add cpus = 2",
+            "deploy/project.toml:15:37: artifacts.job.build.memory: invalid type: integer `512`, expected a string",
+            "deploy/project.toml:19:1: services.web.user: invalid container user: expected a numeric UID[:GID], such as \"1000:1000\"",
+            "deploy/project.toml:22:1: services.web.limits: missing field `memory`; add memory = \"256m\"",
+            "deploy/project.toml:25:1: services.job.artifact: worker is not a declared artifact; add [artifacts.worker]",
+            "deploy/project.toml:26:12: services.job.limits.memory: invalid memory limit: expected digits followed by m or g, such as \"512m\" or \"2g\"",
+            "deploy/project.toml:28:10: configs.app.env: missing field `example`; add example = \"config/NAME.example\", a file of the Project",
+            "deploy/project.toml:31:2: surprise: unknown section",
+        ]
+    );
+}
+
+/// A mistake in one entry is not repeated as one of those that name it.
+#[test]
+fn a_broken_entry_still_counts_as_declared() {
+    let broken = BASE.replace("kind = \"oci-image\"", "kind = 1");
+    let found = problems(&format!("{broken}\n[[checks]]\nservice = \"app\"\n"));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].contains("artifacts.app.kind"), "{found:?}");
+    assert!(
+        found[1].contains("checks[0]: missing field `command`"),
+        "{found:?}"
+    );
 }
 
 /// (text in BASE, replacement, field named by the error)
@@ -244,11 +319,11 @@ const FIELD_CASES: &[(&str, &str, &str)] = &[
         "include = []",
         "sources.include",
     ),
-    ("\"deploy/**\"]", "\"deploy/[ab]*\"]", "sources.include"),
+    ("\"deploy/**\"]", "\"deploy/[ab]*\"]", "sources.include[1]"),
     (
         "exclude = [\"**/*.tmp\"]",
         "exclude = [\"a**\"]",
-        "sources.exclude",
+        "sources.exclude[0]",
     ),
     (
         "[artifacts.app]\nkind = \"oci-image\"\n\n[artifacts.app.build]",
@@ -340,12 +415,12 @@ const FIELD_CASES: &[(&str, &str, &str)] = &[
     (
         "volumes = { data = \"/data\" }",
         "volumes = { other = \"/data\" }",
-        "services.app",
+        "services.app.volumes.other",
     ),
     (
         "configs = { \"settings.json\" = \"/config/settings.json\" }",
         "configs = { \"other.json\" = \"/config/settings.json\" }",
-        "services.app",
+        "services.app.configs.other.json",
     ),
     (
         "artifact = \"app\"",
@@ -375,7 +450,7 @@ const FIELD_CASES: &[(&str, &str, &str)] = &[
     (
         "artifact = \"app\"",
         "artifact = \"app\"\ndepends_on = [\"db\"]",
-        "services.app.depends_on",
+        "services.app.depends_on[0]",
     ),
     (
         "artifact = \"app\"",
@@ -427,7 +502,10 @@ const FIELD_CASES: &[(&str, &str, &str)] = &[
 #[test]
 fn every_field_rule_names_its_field() {
     for (old, new, field) in FIELD_CASES {
-        assert_eq!(field_of(replaced(old, new)), *field, "{new}");
+        assert!(BASE.contains(old), "{old}");
+        let found = problems(&BASE.replace(old, new));
+        let named = |problem: &String| problem.contains(&format!(": {field}: "));
+        assert!(found.iter().any(named), "{new}: {found:?}");
     }
 }
 
@@ -452,7 +530,10 @@ fn types_are_checked_by_the_document_shape() {
         ("ports = { http = 8080 }", "ports = { http = 70000 }"),
     ] {
         assert!(
-            matches!(replaced(old, new), Err(ManifestError::Syntax(_))),
+            matches!(
+                replaced(old, new),
+                Err(ManifestError::Syntax(_) | ManifestError::Missing { .. })
+            ),
             "{new}"
         );
     }
@@ -500,7 +581,7 @@ fn dependencies_are_declared_and_acyclic() {
     assert_eq!(field_of(cycle), "services.app.depends_on");
     assert_eq!(
         field_of(services("", "depends_on = [\"cache\"]\n")),
-        "services.db.depends_on"
+        "services.db.depends_on[0]"
     );
     let waits = services("", "").unwrap();
     assert!(
@@ -512,6 +593,31 @@ fn dependencies_are_declared_and_acyclic() {
         "{BASE}\n[services.worker]\nartifact = \"app\"\ndepends_on = [\"web\"]\nlimits = {{ memory = \"64m\" }}\n\n[services.web]\nartifact = \"app\"\ndepends_on = [\"worker\"]\nlimits = {{ memory = \"64m\" }}\n"
     );
     assert!(field_of(parse(&cycle)).ends_with(".depends_on"));
+    assert!(
+        problems(&cycle)[0].ends_with("the dependencies form a cycle: web -> worker -> web"),
+        "{:?}",
+        problems(&cycle)
+    );
+}
+
+/// Each service is looked at once, so a long chain is read as fast as many
+/// services alone.
+#[test]
+fn a_long_chain_of_dependencies_is_no_cycle() {
+    use std::fmt::Write as _;
+    let mut text = BASE.to_owned();
+    for index in 0..3000 {
+        writeln!(
+            text,
+            "[services.s{index}]\nartifact = \"app\"\nlimits = {{ memory = \"64m\" }}\ndepends_on = [\"s{}\"]",
+            index + 1
+        )
+        .unwrap();
+    }
+    text.push_str("[services.s3000]\nartifact = \"app\"\nlimits = { memory = \"64m\" }\n");
+    let start = std::time::Instant::now();
+    assert!(parse(&text).is_ok());
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -683,8 +789,9 @@ fn preparation_outputs_cannot_replace_deployment_inputs() {
     assert_eq!(prepare.timeout(), Some(Duration::from_mins(1)));
     assert!(prepare.promises("build") && prepare.promises("build/a.js"));
     assert!(!prepare.promises("builder"));
-    for outputs in ["[]", "[\"deploy/x\"]", "[\".hidden\"]", "[\"../x\"]"] {
-        assert_eq!(field_of(step(outputs)), "prepare.outputs", "{outputs}");
+    assert_eq!(field_of(step("[]")), "prepare.outputs");
+    for outputs in ["[\"deploy/x\"]", "[\".hidden\"]", "[\"../x\"]"] {
+        assert_eq!(field_of(step(outputs)), "prepare.outputs[0]", "{outputs}");
     }
     assert!(parse(&format!("{BASE}\n[prepare]\n")).is_err());
     let empty_command = format!("{BASE}\n[prepare]\ncommand = []\noutputs = [\"build\"]\n");
@@ -788,4 +895,83 @@ fn durations_have_one_form_with_hours_minutes_and_seconds() {
         assert!(parse(text).is_err(), "{text}");
     }
     assert_eq!(optional_duration("x", None, range).unwrap(), None);
+}
+
+fn refusals(text: &str) -> Vec<String> {
+    parse(text)
+        .unwrap()
+        .refusals(&|directory| directory == "app")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// What an earlier vsd published still parses, or its Releases could not be
+/// read; publishing it again is refused before anything is built.
+#[test]
+fn rules_of_a_publish_do_not_close_stored_manifests() {
+    let context = |path: &str| BASE.replace("context = \".\"", &format!("context = \"{path}\""));
+    assert_eq!(refusals(BASE), Vec::<String>::new());
+    assert_eq!(refusals(&context("app")), Vec::<String>::new());
+    let digest = "a".repeat(64);
+    let image = |name: &str| {
+        let build = BASE.find("[artifacts.app.build]").unwrap();
+        let service = BASE.find("[services.app]").unwrap();
+        format!(
+            "{}image = \"{name}@sha256:{digest}\"\n\n{}",
+            &BASE[..build],
+            &BASE[service..]
+        )
+    };
+    for good in [
+        "docker.io/library/postgres:17.9-alpine",
+        "localhost:5000/team/app_x/a.b",
+        "quay.io/a/b:V1_x",
+    ] {
+        assert_eq!(refusals(&image(good)), Vec::<String>::new(), "{good}");
+    }
+    let prepare = "\n[prepare]\ncommand = [\"make\"]\noutputs = [\"public\", \"deploy\"]\n";
+    for (text, field) in [
+        (
+            context("nosuch"),
+            "deploy/project.toml:15:1: artifacts.app.build.context: ",
+        ),
+        (
+            BASE.replace("\"512m\"", "\"1m\""),
+            "artifacts.app.build.memory: ",
+        ),
+        (
+            BASE.replace("\"256m\"", "\"99999999999999999999999g\""),
+            "services.app.limits.memory: ",
+        ),
+        (
+            BASE.replace("cpus = 1", "cpus = 0.001"),
+            "artifacts.app.build.cpus: ",
+        ),
+        (format!("{BASE}{prepare}"), "prepare.outputs[1]: "),
+        (image("--tls-verify=false.x/a"), "artifacts.app.image: "),
+        (image("DOCKER.io/a"), "artifacts.app.image: "),
+        (image(":/a"), "artifacts.app.image: "),
+        (image("a.b/-c"), "artifacts.app.image: "),
+        (image("a.b/c:$(x);"), "artifacts.app.image: "),
+    ] {
+        let found = refusals(&text);
+        assert_eq!(found.len(), 1, "{field}: {found:?}");
+        assert!(found[0].contains(field), "{found:?}");
+    }
+}
+
+#[test]
+fn an_artifact_no_service_uses_is_a_warning() {
+    let spare = "\n[artifacts.spare]\nkind = \"oci-image\"\n[artifacts.spare.build]\npull = \"refresh\"\nmemory = \"1g\"\ncpus = 1\n";
+    let warnings = parse(&format!("{BASE}{spare}"))
+        .unwrap()
+        .sections()
+        .warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.starts_with("artifacts.spare is used by no service")),
+        "{warnings:?}"
+    );
 }

@@ -38,10 +38,12 @@ PREFIX` installs into `PREFIX/bin` and `PREFIX/libexec/vsdeploy` instead.
 ([development](../development.md)).
 
 The `.sha256` next to the archive only shows that the download is whole:
-whoever uploads one can upload the other. To check that an archive was
-built from the tagged code, build it again: the build is reproducible, so
-the same commit gives the same bytes. The SHA-256 of a released archive is
-also in the message of its annotated tag (`git show vVERSION`).
+whoever uploads one can upload the other. To check that an archive was built
+from the tagged code, build it again: with the same version of the system's
+C compiler the same commit gives the same bytes. Another version of it
+leaves its name in `vsd-server`, which then differs in those few bytes. The
+SHA-256 of a released archive is also in the message of its annotated tag
+(`git show vVERSION`).
 
 ```sh
 git clone --branch vVERSION https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
@@ -92,7 +94,7 @@ reading your profiles or asking a server.
 
 ## 2. The server
 
-Tested: Debian 13 with Podman 5.4 and systemd. Podman 5.0 or later is
+Tested: Debian 13 with Podman 5.4 and systemd. Podman 5.2 or later is
 required. All of this is done once, by someone with root.
 
 **A runtime account** owns everything vsd runs; it is never root. One
@@ -112,8 +114,21 @@ sudo usermod --add-subgids 200000-265535 vsd    # if /etc/subgid has no vsd line
 does not exist, `sudo mkdir -p /var/log/journal && sudo systemctl restart
 systemd-journald`.
 
-**Podman**: `podman --version` prints 5.0 or later (`sudo apt install podman`
+**Podman**: `podman --version` prints 5.2 or later (`sudo apt install podman`
 on Debian 13).
+
+### A server behind a proxy
+
+vsd starts Podman with a small environment of its own, so proxy variables set
+for the login or for systemd do not reach a build. Give them to Podman in
+`.config/containers/containers.conf` in the runtime account's home directory:
+
+```toml
+[engine]
+env = ["HTTPS_PROXY=http://proxy.example.org:3128", "NO_PROXY=localhost,127.0.0.1"]
+```
+
+A setting of vsd's own is planned ([roadmap](../../ROADMAP.md#smaller-features)).
 
 ## 3. How you reach the server: a Remote profile
 
@@ -160,15 +175,15 @@ once, for example (sudo mode):
 
 ```sh
 sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.9.0-3f9c2a1b4c71' '/usr/local/bin/vsd-server'
-echo 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-vsd' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-vsd' && sudo visudo -c
+printf '%s\n' 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo visudo -cf '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo mv '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c'
 sudo loginctl enable-linger 'vsd'
 ```
 
-Run them on the server. vsd never changes the host itself. It prints only
-the steps the server still needs: this binary already installed and owned
-by root, a sudo rule that already lets you run the server as the runtime
-account, or linger already enabled is listed
-under `Already in place` instead, so running `vsd server install` again
+Run them on the server. sudo ignores a rule file with a dot in its name, so
+the rule takes effect only after `visudo` accepted it. vsd never changes the
+host itself. It prints only the steps the server still needs: this binary
+already installed and owned by root, a sudo rule that already lets you run the
+server as the runtime account, or linger already enabled is listed under `Already in place` instead, so running `vsd server install` again
 prints nothing new to run. Linger keeps the
 runtime account's systemd user manager running without a login; without it
 the server refuses every operation and says so.
@@ -202,6 +217,8 @@ Doctor of box/main · vsd 0.8.0 · vsd-server 0.8.0
   ok       linger        enabled for vsd
   ok       user manager  runs for vsd
   ok       podman        Podman 5.4.2
+  ok       quadlet       /usr/libexec/podman/quadlet makes the services
+  ok       network       network-online.target is active
   ok       journal       /var/log/journal keeps the journal
   ok       store         Store main 4b1e3c1a-…, schema 12
   ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
@@ -237,23 +254,38 @@ Or pass `-t box/main` to a command, or set `VSD_TARGET=box/main`
 
 Client and server must be the same build: version and protocol. Between
 releases the protocol can change while the version stays, so a `vsd` built
-from newer sources needs its own `vsd-server` too. After installing a new
-`vsd`:
+from newer sources needs its own `vsd-server` too. One person upgrades the
+server, in this order:
 
-```sh
-vsd server upgrade box              # uploads the new vsd-server, prints the install command
-```
+1. Wait until no operation runs: `vsd operation list` shows none that is
+   accepted or running. The new server refuses to finish an operation the old one
+   accepted.
+2. Back up each Store with the server that is still installed:
 
-and run the printed `sudo install` line on the server. The sudo rule and
-linger stay as they were, so `upgrade` does not print them again. A
-`vsd-server` of another build than the client (one left from an earlier
+   ```sh
+   ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vsd/before-upgrade.tar
+   ```
+
+   A newer server may update the Store in its first session, and an older one
+   cannot open it after that. This backup is the only way back to 0.8.0.
+3. Install the new `vsd` on your machine ([the client](#1-the-client)).
+4. `vsd server upgrade box`, and run the printed `sudo install` line on the
+   server. The sudo rule and linger stay as they were, so `upgrade` does not
+   print them again.
+5. `vsd doctor -t box/main`.
+
+Everyone else then installs only the new `vsd`. An older `vsd` is refused with
+`version_mismatch` until then: do not answer it with `vsd server upgrade`,
+which would put the older server back. From 0.9.0 on that command refuses to
+replace a server of a newer protocol; `--allow-downgrade` lifts the guard, for a
+server whose Stores you then restore from the backup.
+
+A `vsd-server` of another build than the client (one left from an earlier
 `install.sh`) is refused once it is uploaded and asked for its build, before
 anything is installed. If you use [shell
 completion](#shell-completion), write its script again: it lists the
-commands of the vsd that printed it. An old client talking
-to a new server, or the other way round, is refused with `version_mismatch`;
-`vsd version` shows both builds also then. Everyone in a team uses the
-same version.
+commands of the vsd that printed it. `vsd version` shows both builds, and
+which side to upgrade, also when they differ.
 
 ## Next
 

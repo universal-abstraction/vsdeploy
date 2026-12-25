@@ -16,7 +16,6 @@ mod tests {
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
         process::{Command, Output, Stdio},
-        sync::{Arc, Mutex},
     };
 
     /// The stand-in for `ssh` runs this: one server session on standard
@@ -28,14 +27,14 @@ mod tests {
         let Some(home) = std::env::var_os("VSD_TEST_SERVER_HOME") else {
             return;
         };
-        let started: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::default();
+        let started = support::Started::default();
         let output = std::fs::OpenOptions::new()
             .write(true)
             .open("/proc/self/fd/3")
             .unwrap();
         support::serve(Path::new(&home), &started, std::io::stdin(), output);
         let workers: Vec<_> = started.lock().unwrap().drain(..).collect();
-        for worker in workers {
+        for (_, worker) in workers {
             worker.join().unwrap();
         }
     }
@@ -161,6 +160,37 @@ mod tests {
         bench
     }
 
+    /// A server of a later build is asked for its version only, and the
+    /// person is sent to the older side: putting this client's server over it
+    /// would leave Stores nothing here can open.
+    #[test]
+    fn a_newer_server_is_left_alone_and_the_client_is_the_side_to_upgrade() {
+        let bench = Bench::new();
+        let asked = bench.root().join("asked");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *--version*) echo '9.0.0 protocol 9999';; \
+             *) touch '{}'; exit 1;; esac\n",
+            asked.display()
+        );
+        std::fs::write(bench.root().join("bin/ssh"), script).unwrap();
+        let remedy = "upgrade vsd on this machine to 9.0.0";
+        for args in [
+            ["store", "init", "box/main"],
+            ["store", "show", "-tbox/main"],
+        ] {
+            let output = bench.run(&args, &[]);
+            let (_, stderr) = texts(&output);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.starts_with("Error [version_mismatch]"), "{stderr}");
+            assert!(stderr.contains(remedy), "{stderr}");
+        }
+        for command in ["version", "doctor"] {
+            let (stdout, _) = texts(&bench.run(&[command, "-tbox/main"], &[]));
+            assert!(stdout.contains(remedy), "{stdout}");
+        }
+        assert!(!asked.exists());
+    }
+
     /// Publish, create `web`, start its copy and push it through the
     /// editor: each step takes its scope from the one before.
     fn first_revision(bench: &Bench) {
@@ -252,6 +282,34 @@ mod tests {
         );
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
         a_rollback_starts_with_a_copy(&bench);
+        code_that_is_not_published_is_named(&bench);
+        // The context's Installation is a new one: no copy follows.
+        bench.ok(&["installation", "create", "api"]);
+        let (_, stderr) = bench.ok(&["release", "publish"]);
+        assert!(
+            stderr.contains("`vsd config push -t box/main -i web --release 3`"),
+            "{stderr}"
+        );
+    }
+
+    /// D30: a deploy says when the directory has other code than the
+    /// Release it deploys, and goes on; what a publish leaves out does not
+    /// count.
+    fn code_that_is_not_published_is_named(bench: &Bench) {
+        let warning = "is not the code of Release 1 (1.0.0), which this deploys";
+        let deploy = ["deploy", "--yes", "--allow-unpushed"];
+        std::fs::write(bench.app().join(".vsd/note"), "private").unwrap();
+        let stderr = bench.refused(&deploy);
+        assert!(!stderr.contains(warning), "{stderr}");
+        let manifest = bench.app().join("deploy/project.toml");
+        let before = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("{before}\n# changed\n")).unwrap();
+        let stderr = bench.refused(&deploy);
+        assert!(stderr.contains(warning), "{stderr}");
+        assert!(stderr.contains("deploy stopped: prepare"), "{stderr}");
+        let stderr = bench.refused(&[&deploy[..2], &["--revision", "1"]].concat());
+        assert!(!stderr.contains(warning), "{stderr}");
+        std::fs::write(&manifest, before).unwrap();
     }
 
     /// D36: a rollback copies the Revision it goes back to as the newest and
@@ -412,6 +470,46 @@ mod tests {
 
         lists_continue(&bench);
         entries_are_returned_to(&bench);
+    }
+
+    /// The command an interrupted or lost wait prints works as it stands:
+    /// a whole ID is followed through its ticket, whatever the scope is.
+    #[test]
+    fn a_whole_operation_id_is_found_wherever_it_was_sent() {
+        let bench = scaffolded();
+        bench.ok(&["release", "publish"]);
+        let (stdout, _) = bench.ok(&["installation", "create", "web", "--no-wait", "-o", "id"]);
+        let operation = stdout.trim();
+        let elsewhere = [("VSD_TARGET", "elsewhere/main")];
+        let wait = ["operation", "show", operation, "--wait"];
+        let (stdout, _) = bench.ok_with(&wait, &elsewhere);
+        assert!(stdout.contains("Installation web created"), "{stdout}");
+        // What was learned is recorded in this working copy.
+        let (stdout, _) = bench.ok(&["context"]);
+        assert!(stdout.contains("installation  web\n"), "{stdout}");
+        // A prefix, and a Target that is written, are looked up there.
+        for args in [
+            &["operation", "show", &operation[..8]][..],
+            &["operation", "show", operation, "-t", "elsewhere/main"],
+        ] {
+            let output = bench.run(&[&["-C", "app"], args].concat(), &elsewhere);
+            let (_, stderr) = texts(&output);
+            assert!(stderr.contains("Error [remote_missing]"), "{stderr}");
+        }
+    }
+
+    /// A command that reads nothing of the manifest works while it is being
+    /// edited; the one that sends it says what is wrong.
+    #[test]
+    fn a_broken_manifest_stops_only_what_reads_it() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        std::fs::write(bench.app().join("deploy/project.toml"), "not a manifest").unwrap();
+        bench.ok(&["installation", "list"]);
+        bench.ok(&["config", "push"]);
+        bench.ok(&["revision", "list"]);
+        let stderr = bench.refused(&["release", "publish"]);
+        assert!(stderr.contains("project.toml"), "{stderr}");
     }
 
     /// Every list names the row the next page continues after.
@@ -765,7 +863,7 @@ mod tests {
         assert_eq!(code, Some(1), "{shown}");
         assert!(shown.contains("Continue? [y/N]"), "{shown}");
         assert!(
-            shown.contains("then `vsd revision rm 3`"),
+            shown.contains("then `vsd revision rm 3 -t box/main -i web`"),
             "the error names the copy: {shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);

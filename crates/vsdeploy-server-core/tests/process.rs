@@ -69,6 +69,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_listen_tells_whether_an_address_is_free() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = holder.local_addr().unwrap();
+        let every = std::net::SocketAddr::new([0, 0, 0, 0].into(), address.port());
+        for held in [address, every] {
+            let error = work.try_listen(held).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        }
+        let other = std::net::SocketAddr::new([127, 0, 0, 2].into(), address.port());
+        work.try_listen(other).unwrap();
+    }
+
     fn shell(script: &str) -> NativeCommand {
         NativeCommand::new("/bin/sh").arg("-c").arg(script)
     }
@@ -105,6 +120,49 @@ mod tests {
         let too_much = shell("head -c 1100000 /dev/zero; sleep 30").capture_output();
         let started = Instant::now();
         assert_eq!(work.run(&too_much).unwrap_err(), RunError::OutputTooLarge);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A command that is done before anyone looks at it is held to the same
+    /// limit: a list cut short must not read as a whole one.
+    #[test]
+    fn a_quick_command_that_prints_too_much_fails_as_well() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let quick = shell("head -c 3000000 /dev/zero").capture_output();
+        assert_eq!(work.run(&quick).unwrap_err(), RunError::OutputTooLarge);
+        let within = shell("head -c 3000000 /dev/zero")
+            .capture_output()
+            .capture_limit(3_000_000);
+        assert_eq!(work.run(&within).unwrap().output.len(), 3_000_000);
+    }
+
+    /// What was read is not known to be everything while a process that left
+    /// the group holds the pipe; an empty answer would read as "nothing".
+    #[test]
+    fn captured_output_held_open_from_outside_the_group_is_an_error() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let held = shell("setsid sleep 8 & sleep 0.3; echo hello");
+        let started = Instant::now();
+        let error = work.run(&held.clone().capture_output()).unwrap_err();
+        assert_eq!(error, RunError::OutputIncomplete);
+        assert!(started.elapsed() < Duration::from_secs(8));
+        // Logged output answers nothing, so the command still completes.
+        assert!(work.run(&held).unwrap().success());
+    }
+
+    #[test]
+    fn a_command_that_never_stops_printing_meets_its_limit_and_a_cancel() {
+        let setup = Setup::new();
+        let endless = NativeCommand::new("yes").timeout(Duration::from_millis(500));
+        let started = Instant::now();
+        let mut work = setup.work(&NeverCancelled);
+        assert_eq!(work.run(&endless).unwrap_err(), RunError::TimedOut);
+        let cancel = Flag(Cell::new(true));
+        let mut work = setup.work(&cancel);
+        let endless = endless.timeout(Duration::from_mins(1));
+        assert_eq!(work.run(&endless).unwrap_err(), RunError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -164,6 +222,20 @@ mod tests {
         let error = work.run(&shell("trap '' TERM; sleep 30")).unwrap_err();
         assert_eq!(error, RunError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// The cleanup after a cancel runs while the request still stands; its
+    /// time limit holds.
+    #[test]
+    fn a_cancel_request_does_not_stop_a_command_that_runs_despite_it() {
+        let setup = Setup::new();
+        let flag = Flag(Cell::new(true));
+        let mut work = setup.work(&flag);
+        let cleanup = shell("sleep 1; exit 3").despite_cancel();
+        assert_eq!(work.run(&cleanup).unwrap().code, Some(3));
+        let endless = shell("sleep 30").despite_cancel();
+        let error = work.run(&endless.timeout(Duration::from_millis(100)));
+        assert_eq!(error.unwrap_err(), RunError::TimedOut);
     }
 
     #[test]

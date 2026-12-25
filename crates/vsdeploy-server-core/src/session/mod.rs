@@ -1,5 +1,7 @@
 //! One client session over the byte stream SSH gives the server
-//! (docs/contracts/protocol.md): the handshake, then requests answered in the
+//! (docs/contracts/protocol.md): the handshake ([`open`]), which opens the
+//! Store and migrates it only for a client it accepts (D42), then requests
+//! answered ([`serve`]) in the
 //! order they arrive. Content a command consumes is put and stored by its
 //! digest first (D28); a submission is then accepted through the pipeline and
 //! its worker started through the launcher. Operations never belong to the
@@ -12,19 +14,23 @@
 mod connection;
 
 use crate::{
-    pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, WorkFor},
+    pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
-        Store, StoreError, changes, content, content::IncomingWriter, operations as journal, scoped,
+        FoundStore, Store, StoreError, StoresDir, changes, content, content::IncomingWriter,
+        operations as journal, scoped,
     },
 };
-use connection::Connection;
+pub use connection::Connection;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
+    time::{Duration, Instant},
 };
-use vsdeploy_backend::Launcher;
-use vsdeploy_domain::{OperationId, ProjectId, Reference, Version, payload::Content};
+use vsdeploy_backend::{Launcher, Quiescence};
+use vsdeploy_domain::{
+    InstallationId, OperationId, ProjectId, Reference, StoreName, Version, payload::Content,
+};
 use vsdeploy_protocol::{
     ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
     MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, Submission, decode,
@@ -45,6 +51,10 @@ pub enum SessionError {
     Store(#[from] StoreError),
 }
 
+/// How often a client that waits for an operation makes the session look
+/// whether its worker is gone.
+const RECOVER_EVERY: Duration = Duration::from_secs(10);
+
 /// What one session serves with.
 pub struct Session<'a> {
     pub store: &'a mut Store,
@@ -52,6 +62,7 @@ pub struct Session<'a> {
     /// This server's version, recorded with every accepted operation.
     pub version: Version,
     pub launcher: &'a dyn Launcher,
+    pub quiescence: &'a dyn Quiescence,
     pub work_for: WorkFor<'a>,
     /// Why this host cannot run operations (something its backend needs is
     /// missing), if it cannot: submissions are then refused with the remedy;
@@ -74,17 +85,113 @@ enum Upload {
     },
 }
 
-/// Serve one session until the client closes its side.
-pub fn serve(
-    session: Session<'_>,
+/// Why the server does not go on after `Hello`.
+enum Refusal {
+    /// The client learns the reason; it is no failure of the server.
+    Client(String),
+    Store(StoreError),
+}
+impl From<StoreError> for Refusal {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl Refusal {
+    /// What the client is told. An error that may name files of the host
+    /// stays in this process's own report.
+    fn told(&self, name: &StoreName) -> String {
+        match self {
+            Self::Client(reason) => reason.clone(),
+            Self::Store(error) => {
+                if let StoreError::NotFound(_) | StoreError::Schema { .. } = error {
+                    error.to_string()
+                } else {
+                    format!("Store {name} cannot be opened; `vsd doctor` says why")
+                }
+            }
+        }
+    }
+}
+
+/// Answer the client's `Hello`: the Store `name`, opened for this session, or
+/// `None` if the client was refused. The Store is migrated only when the
+/// session goes on, so a refused client leaves it to the server that wrote it
+/// (D42).
+pub fn open<W: Write>(
+    stores: &StoresDir,
+    name: &StoreName,
+    version: &Version,
     input: impl Read + Send + 'static,
-    output: impl Write,
+    output: W,
+) -> Result<Option<(Store, Connection<W>)>, SessionError> {
+    let mut connection = Connection::new(input, output);
+    let Some(Frame::Message(body)) = connection.next_frame()? else {
+        return Err(SessionError::Protocol(
+            "the session must start with Hello".to_owned(),
+        ));
+    };
+    let hello: Hello = decode(&body)?;
+    let found = FoundStore::open(stores, name);
+    let store = found.as_ref().ok().map(|store| store.info().id);
+    let admitted = admit(&hello, version, found);
+    connection.send(&HelloReply {
+        protocol: PROTOCOL,
+        server_version: version.clone(),
+        store,
+        refused: admitted.as_ref().err().map(|refusal| refusal.told(name)),
+    })?;
+    match admitted {
+        Ok(store) => Ok(Some((store, connection))),
+        Err(Refusal::Client(_)) => Ok(None),
+        Err(Refusal::Store(error)) => Err(error.into()),
+    }
+}
+
+/// The Store ready to serve the client that sent `hello`. The protocol is
+/// compared first: the peers may not even agree on what a Store is.
+fn admit(
+    hello: &Hello,
+    version: &Version,
+    found: Result<FoundStore, StoreError>,
+) -> Result<Store, Refusal> {
+    let client = hello.protocol;
+    if client != PROTOCOL {
+        let remedy = if client < PROTOCOL {
+            // Clients up to 0.8.0 print `vsd server upgrade` under any such
+            // refusal, which would put their older server over this one.
+            format!(
+                "upgrade vsd on the client to {version}. Do not run `vsd server upgrade` with \
+                 the older vsd: its vsd-server may not open this server's Stores"
+            )
+        } else {
+            "install the client's version on the server".to_owned()
+        };
+        return Err(Refusal::Client(format!(
+            "this server speaks protocol {PROTOCOL}, the client {client}; {remedy}"
+        )));
+    }
+    let found = found?;
+    let store = found.info().id;
+    if let Some(expected) = hello.expected_store.filter(|expected| *expected != store) {
+        return Err(Refusal::Client(format!(
+            "this is Store {store}, not the expected {expected}"
+        )));
+    }
+    Ok(found.migrate()?)
+}
+
+/// Serve an opened session until the client closes its side.
+pub fn serve<W: Write>(
+    session: Session<'_>,
+    connection: Connection<W>,
 ) -> Result<(), SessionError> {
     let mut server = Server {
         session,
-        connection: Connection::new(input, output),
+        connection,
         uploads: HashMap::new(),
         stored: HashSet::new(),
+        left: BTreeMap::new(),
+        looked: None,
     };
     // Uploads still open when the session ends go with their files.
     server.run()
@@ -97,13 +204,14 @@ struct Server<'a, W> {
     /// The content this session put: a submission may refer only to it, so
     /// acceptance never tells whether the Store had some content (D28).
     stored: HashSet<Content>,
+    /// The operations the last recovery could not end, and why.
+    left: BTreeMap<OperationId, String>,
+    /// When a waiting client last made the session recover.
+    looked: Option<Instant>,
 }
 
 impl<W: Write> Server<'_, W> {
     fn run(&mut self) -> Result<(), SessionError> {
-        if !self.handshake()? {
-            return Ok(());
-        }
         self.recover();
         while let Some(frame) = self.connection.next_frame()? {
             match frame {
@@ -119,51 +227,72 @@ impl<W: Write> Server<'_, W> {
         Ok(())
     }
 
-    /// Answer `Hello`; `false` if the session is refused.
-    fn handshake(&mut self) -> Result<bool, SessionError> {
-        let Some(Frame::Message(body)) = self.connection.next_frame()? else {
-            return Err(SessionError::Protocol(
-                "the session must start with Hello".to_owned(),
-            ));
-        };
-        let hello: Hello = decode(&body)?;
-        let store = self.session.store.info().id;
-        let refused = if hello.protocol == PROTOCOL {
-            hello
-                .expected_store
-                .filter(|expected| *expected != store)
-                .map(|expected| format!("this is Store {store}, not the expected {expected}"))
-        } else {
-            Some(format!(
-                "this server speaks protocol {PROTOCOL}, the client {}; install the client's version on the server",
-                hello.protocol
-            ))
-        };
-        let accepted = refused.is_none();
-        self.connection.send(&HelloReply {
-            protocol: PROTOCOL,
-            server_version: self.session.version.clone(),
-            store: Some(store),
-            refused,
-        })?;
-        Ok(accepted)
+    /// Recover before serving, then collect the content nothing refers to
+    /// (D28); a failed collection leaves files for the next session and blocks
+    /// nothing.
+    fn recover(&mut self) {
+        self.interrupt_abandoned();
+        if self.session.mutations.is_ok() {
+            let _ = content::collect(self.session.store, std::time::SystemTime::now());
+        }
     }
 
-    /// Interrupt abandoned operations before serving; a failure keeps reads
-    /// available and refuses submissions with the reason. Then collect the
-    /// content nothing refers to (D28); a failed collection leaves files for
-    /// the next session and blocks nothing.
-    fn recover(&mut self) {
-        if self.session.mutations.is_err() {
-            return;
-        }
+    /// Interrupt abandoned operations. One that cannot be ended keeps its own
+    /// Installation busy; if the Store does not even list them, reads stay
+    /// available and submissions are refused with the reason.
+    fn interrupt_abandoned(&mut self) {
         let session = &mut self.session;
-        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
-        if let Err(error) = pipeline.recover(session.launcher, &mut *session.work_for) {
-            session.mutations = Err(format!("recovery of abandoned operations failed: {error}"));
+        if session.mutations.is_err() {
             return;
         }
-        let _ = content::collect(session.store, std::time::SystemTime::now());
+        let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
+        let recovered = pipeline.recover(&mut Recovery {
+            launcher: session.launcher,
+            quiescence: session.quiescence,
+            work_for: &mut *session.work_for,
+        });
+        match recovered {
+            Ok(recovered) => self.left = recovered.left,
+            Err(error) => {
+                session.mutations =
+                    Err(format!("recovery of abandoned operations failed: {error}"));
+            }
+        }
+    }
+
+    /// The state of an operation. A client that waits asks again and again: an
+    /// operation whose worker died gets its outcome then, not only when the
+    /// next session starts.
+    fn status(&mut self, id: OperationId) -> Result<OperationView, PipelineError> {
+        let view = self.operation_view(id)?;
+        let due = self.looked.is_none_or(|at| at.elapsed() >= RECOVER_EVERY);
+        if view.finished_at.is_some() || !due {
+            return Ok(view);
+        }
+        self.looked = Some(Instant::now());
+        self.interrupt_abandoned();
+        self.operation_view(id)
+    }
+
+    /// The refusal of a submission; one for an Installation that an operation
+    /// keeps busy says so when recovery could not end that operation.
+    fn refusal(&self, error: &PipelineError) -> Reply {
+        let mut reply = error.reply();
+        if let PipelineError::Store(StoreError::Busy(installation)) = error
+            && let Some((operation, reason)) = self.stuck(*installation)
+        {
+            reply.message = format!(
+                "Installation {installation} waits for operation {operation}, whose worker is gone and which could not be ended: {reason}"
+            );
+        }
+        Reply::NotAccepted(reply)
+    }
+
+    /// The operation of `installation` that the last recovery left, and why.
+    fn stuck(&self, installation: InstallationId) -> Option<(OperationId, &String)> {
+        let db = self.session.store.read().ok()?;
+        let operation = journal::unfinished_of(&db, installation).ok()??;
+        Some((operation, self.left.get(&operation)?))
     }
 
     fn request(&mut self, id: RequestId, body: ClientRequest) -> Result<(), SessionError> {
@@ -174,7 +303,7 @@ impl<W: Write> Server<'_, W> {
             },
             ClientRequest::Submit(submission) => self.submit(&submission),
             ClientRequest::Status { operation } => self
-                .operation_view(operation)
+                .status(operation)
                 .map_or_else(|error| failure(&error), Reply::Status),
             ClientRequest::Changes {
                 project,
@@ -385,7 +514,7 @@ impl<W: Write> Server<'_, W> {
         let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
         match pipeline.accept(submission) {
             Err(crate::pipeline::NotAccepted::Refused(refusal)) => {
-                return Reply::NotAccepted(refusal.error().reply());
+                return self.refusal(refusal.error());
             }
             Err(crate::pipeline::NotAccepted::Failed(error)) => return failure(&error),
             Ok(Accepted::Existing(_) | Accepted::Done(_)) => {}
@@ -429,10 +558,12 @@ fn launch(
     work_for: WorkFor<'_>,
     id: OperationId,
 ) -> Result<(), PipelineError> {
-    let mut work = work_for(id)?;
-    if let Err(error) = launcher.launch(id, work.as_mut()) {
-        let reason = format!("cannot start the worker: {error}");
-        pipeline.fail_unlaunched(id, &reason, work.as_mut())?;
+    let started = work_for(id).and_then(|mut work| {
+        let started = launcher.launch(id, work.as_mut());
+        started.map_err(PipelineError::Launcher)
+    });
+    if let Err(error) = started {
+        pipeline.fail_unlaunched(id, &format!("cannot start the worker: {error}"))?;
     }
     Ok(())
 }
@@ -465,6 +596,8 @@ fn put_failed(failed: StoreError) -> Reply {
             ErrorCode::InvalidRequest,
             format!("the content differs from its announcement: {reason}"),
         )
+    } else if let StoreError::Rule(rule) = failed {
+        failure(&PipelineError::Rule(rule))
     } else {
         failure(&PipelineError::Store(failed))
     }

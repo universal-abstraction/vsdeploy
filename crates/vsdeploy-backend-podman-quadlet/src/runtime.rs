@@ -1,6 +1,7 @@
 //! Lifecycle and volumes of an Installation (B8). Every call makes the native
 //! state what was asked and is safe to repeat; `start` never stops anything.
 use crate::{
+    journal,
     native::{INSTALLATION_LABEL, Native, RESOURCE_LABEL, STORE_LABEL},
     render::NativePlan,
 };
@@ -19,34 +20,57 @@ use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, plan::Plan, resource::NativeIdentity,
 };
 
+/// How long the units Quadlet generates wait for `network-online.target`
+/// (`podman-user-wait-network-online.service`) before the first one starts.
+const NETWORK_WAIT: Duration = Duration::from_secs(90);
+
 /// How long a service without a health check must keep running.
 const SETTLE: Duration = Duration::from_secs(10);
 
-/// Run `command`; a cancellation stays a cancellation, a start failure fails `action`.
+/// Run `command`; a cancellation stays a cancellation, a command that did not
+/// run to its end fails `action`.
 pub(crate) fn run(
     work: &mut dyn Work,
     command: &NativeCommand,
     action: &str,
 ) -> Result<Completed, BackendError> {
-    work.run(command).map_err(|error| match error {
-        RunError::Cancelled => BackendError::Cancelled,
-        other @ (RunError::TimedOut | RunError::Start(_) | RunError::OutputTooLarge) => {
-            BackendError::failed(format!("{action}: {other}"))
-        }
-    })
+    work.run(command)
+        .map_err(|error| BackendError::unfinished(action, &error))
 }
 
-/// Run `command` and require exit 0.
+/// The newest bytes of a command's messages kept to say why it failed.
+pub(crate) const MESSAGE_BYTES: usize = 1024;
+
+/// Run `command` and require exit 0; a failure ends with the last line the
+/// command printed, for a read has no operation log to look it up in.
 pub(crate) fn succeed(
     work: &mut dyn Work,
     command: &NativeCommand,
     action: &str,
 ) -> Result<Completed, BackendError> {
-    let completed = run(work, command, action)?;
+    let command = command.clone().keep_log_tail(MESSAGE_BYTES);
+    let completed = run(work, &command, action)?;
     if !completed.success() {
-        return Err(BackendError::failed(action));
+        return Err(unsuccessful(action, &completed));
     }
     Ok(completed)
+}
+
+/// The failure of `action` whose command ended without success.
+pub(crate) fn unsuccessful(action: &str, completed: &Completed) -> BackendError {
+    if completed.code.is_none() {
+        // Its last line is whatever it was printing, not a reason.
+        return BackendError::failed_with(action, "ended by a signal");
+    }
+    completed
+        .log_tail
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map_or_else(
+            || BackendError::failed(action),
+            |line| BackendError::failed_with(action, line),
+        )
 }
 
 fn io(action: &str) -> impl Fn(std::io::Error) -> BackendError + '_ {
@@ -61,20 +85,28 @@ fn private_dir(path: &Path) -> Result<(), BackendError> {
         .map_err(io("cannot create a native directory"))
 }
 
-/// Write `bytes` to `path` as a new private file, through a temporary name.
+/// The extension of a private file while it is written.
+const UNFINISHED: &str = "vsdeploy-new";
+
+/// Write `bytes` to `path` as a new private file, through a temporary name
+/// that does not outlive a failure.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), BackendError> {
-    let temporary = path.with_extension("vsdeploy-new");
-    let mut file = std::fs::OpenOptions::new()
+    let temporary = path.with_extension(UNFINISHED);
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&temporary)
-        .map_err(io("cannot write a native file"))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(io("cannot write a native file"))?;
-    std::fs::rename(&temporary, path).map_err(io("cannot write a native file"))
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, path));
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        io("cannot write a native file")(error)
+    })
 }
 
 /// Make the configuration files a Plan mounts exist; present ones stay.
@@ -101,7 +133,8 @@ pub(crate) fn write_configs(
 }
 
 /// Remove the configuration files of an Installation whose keyed names are
-/// not in `keep`; files that are not keyed names are not vsd's and stay.
+/// not in `keep`, and those a killed worker left unfinished; files that are
+/// not keyed names are not vsd's and stay.
 pub(crate) fn retain_configs(
     native: &Native,
     installation: InstallationId,
@@ -110,8 +143,13 @@ pub(crate) fn retain_configs(
 ) -> Result<(), BackendError> {
     let directory = native.config_dir(installation);
     let stale = names_in(&directory, |name| {
-        name.parse::<Digest>()
-            .is_ok_and(|keyed| !keep.contains(&keyed))
+        let (keyed, unfinished) = match name.split_once('.') {
+            Some((keyed, UNFINISHED)) => (keyed, true),
+            Some(_) | None => (name, false),
+        };
+        keyed
+            .parse::<Digest>()
+            .is_ok_and(|keyed| unfinished || !keep.contains(&keyed))
     })?;
     for name in stale {
         remove_path(&directory.join(name), work)?;
@@ -189,7 +227,7 @@ fn parse_show(text: &str, units: usize) -> Option<Vec<Shown>> {
     (shown.len() == units).then_some(shown)
 }
 
-fn running(state: &str) -> bool {
+pub(crate) fn running(state: &str) -> bool {
     matches!(
         state,
         "active" | "activating" | "deactivating" | "reloading"
@@ -206,21 +244,40 @@ pub(crate) fn start(
     write_configs(native, plan.installation_id(), configs, work)?;
     install(native, plan, &units, work)?;
     let names = units.units();
-    let timeout = units
-        .services
-        .values()
-        .map(|service| service.start_timeout)
-        .max()
-        .unwrap_or(120)
-        + 60;
+    forget_failures(native, &names, work)?;
+    // `After=` starts the services one after another, so their times add up.
+    let services: u64 = units.services.values().map(|s| s.start_timeout).sum();
     let command = native
         .systemctl()
         .arg("start")
         .args(names)
-        .timeout(Duration::from_secs(timeout));
-    if !run(work, &command, "systemctl start")?.success() {
-        return Err(not_started(native, &units, work));
+        .timeout(NETWORK_WAIT + Duration::from_secs(services + 60));
+    match work.run(&command) {
+        Ok(completed) if completed.success() => Ok(()),
+        Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, work)),
+        Err(error) => Err(BackendError::unfinished("systemctl start", &error)),
     }
+}
+
+/// Let `start` try again units that failed or that systemd is restarting: it
+/// counts their earlier starts and refuses one more soon after them.
+fn forget_failures(
+    native: &Native,
+    names: &[String],
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
+    let shown = show(native, names, &["ActiveState"], work)?;
+    let failing: Vec<String> = names
+        .iter()
+        .zip(&shown)
+        .filter(|(_, unit)| matches!(unit.get("ActiveState"), "failed" | "activating"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if failing.is_empty() {
+        return Ok(());
+    }
+    let command = native.systemctl().arg("reset-failed").args(failing);
+    succeed(work, &command, "systemctl reset-failed")?;
     Ok(())
 }
 
@@ -254,71 +311,79 @@ fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> Back
     ))
 }
 
-/// How many of the last log lines a readiness error carries.
-const TAIL_LINES: usize = 3;
+/// How many of its last log lines a readiness error tells of a service.
+const TAIL_LINES: usize = 6;
 /// The most characters one of those lines keeps.
 const TAIL_LINE_CHARS: usize = 160;
+/// The most characters all of them take, so the error keeps its end within
+/// the limit of a recorded reason.
+const TAIL_CHARS: usize = 780;
+/// How many of a service's newest journal entries are read to find them.
+const TAIL_ENTRIES: usize = 200;
 
-/// `; last log lines: …` with the newest messages of `failed` (their
-/// output and what went wrong), on one line, for a readiness error; empty
-/// when there is nothing to read or the journal cannot be read: the error
-/// itself must never be lost to it.
+/// `; last log lines: …` with what the services of `failed` said about their
+/// failure ([`journal::explanation`]), on one line, for a readiness error;
+/// empty when there is nothing to read or the journal cannot be read: the
+/// error itself must never be lost to it.
 fn log_tail(
     native: &Native,
     units: &NativePlan,
     failed: &[&LogicalName],
     work: &mut dyn Work,
 ) -> String {
-    let services: BTreeMap<&LogicalName, &crate::render::NativeService> = units
+    let told: Vec<(&LogicalName, Vec<String>)> = units
         .services
         .iter()
         .filter(|(name, _)| failed.is_empty() || failed.contains(name))
-        .collect();
-    let filter = vsdeploy_domain::logs::LogFilter {
-        sources: vsdeploy_domain::logs::LogSources::default(),
-        since: None,
-        until: None,
-        grep: None,
-    };
-    let command = crate::journal::selection(&services, &filter)
-        .into_iter()
-        .fold(native.journalctl(), NativeCommand::arg)
-        .args(["--output=json", "--all", &format!("--lines={TAIL_LINES}")])
-        .timeout(Duration::from_secs(10))
-        .capture_tail();
-    let Ok(completed) = work.run(&command) else {
-        return String::new();
-    };
-    if !completed.success() {
-        return String::new();
-    }
-    let text = crate::journal::lines(&completed.output, &services, false);
-    let messages: Vec<String> = String::from_utf8_lossy(&text)
-        .lines()
-        // `TIME SERVICE MESSAGE`: the message, with the service when several
-        // failed.
-        .filter_map(|line| line.split_once(' ').map(|(_, rest)| rest))
-        .map(|rest| {
-            let shown = if services.len() > 1 {
-                rest
-            } else {
-                rest.split_once(' ').map_or(rest, |(_, message)| message)
-            };
-            shortened(shown.trim())
+        .filter_map(|(name, service)| {
+            let command = journal::explanation_selection(name, service)
+                .into_iter()
+                .fold(native.journalctl(), NativeCommand::arg)
+                .arg(format!("--lines={TAIL_ENTRIES}"))
+                .timeout(Duration::from_secs(10))
+                .capture_tail();
+            let completed = work.run(&command).ok().filter(Completed::success)?;
+            let lines = journal::explanation(&completed.output, name, service);
+            (!lines.is_empty()).then_some((name, lines))
         })
-        .filter(|message| !message.is_empty())
         .collect();
-    if messages.is_empty() {
-        return String::new();
-    }
-    format!("; last log lines: {}", messages.join(" | "))
+    let room = TAIL_CHARS / told.len().max(1);
+    let shown: Vec<String> = told
+        .iter()
+        .map(|(name, lines)| {
+            let lines = newest(lines, room);
+            if failed.len() == 1 {
+                format!("; last log lines: {lines}")
+            } else {
+                format!("; last log lines of {name}: {lines}")
+            }
+        })
+        .collect();
+    shown.concat()
 }
 
-fn shortened(line: &str) -> String {
-    if line.chars().count() <= TAIL_LINE_CHARS {
+/// The newest of `lines` that fit into `room` characters, oldest first; the
+/// newest one always, for it most often is the reason.
+fn newest(lines: &[String], room: usize) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    for line in lines.iter().rev().take(TAIL_LINES) {
+        let line = shortened(line, TAIL_LINE_CHARS.min(room));
+        used += line.chars().count() + 3;
+        if used > room && !kept.is_empty() {
+            break;
+        }
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join(" | ")
+}
+
+fn shortened(line: &str, most: usize) -> String {
+    if line.chars().count() <= most {
         return line.to_owned();
     }
-    let kept: String = line.chars().take(TAIL_LINE_CHARS).collect();
+    let kept: String = line.chars().take(most).collect();
     format!("{kept}…")
 }
 
@@ -416,13 +481,42 @@ pub(crate) fn stop(
         .max()
         .unwrap_or(40)
         + 30;
+    stop_units(native, &names, Duration::from_secs(timeout), work)?;
+    clear_failed(native, &names, work)
+}
+
+/// Stop `names`. systemd answers with an error for a unit it does not know,
+/// such as one whose file it never read or Quadlet now refuses, also when it
+/// stopped the others; a unit it does not run is stopped as asked.
+fn stop_units(
+    native: &Native,
+    names: &[String],
+    timeout: Duration,
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
     let command = native
         .systemctl()
         .arg("stop")
         .args(names.iter().cloned())
-        .timeout(Duration::from_secs(timeout));
-    succeed(work, &command, "systemctl stop")?;
-    clear_failed(native, &names, work)
+        .timeout(timeout);
+    if run(work, &command, "systemctl stop")?.success() {
+        return Ok(());
+    }
+    let shown = show(native, names, &["ActiveState"], work)?;
+    let left: Vec<&str> = names
+        .iter()
+        .zip(&shown)
+        .filter(|(_, unit)| running(unit.get("ActiveState")))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if left.is_empty() {
+        work.note("systemctl stop failed, and nothing it was asked to stop runs");
+        return Ok(());
+    }
+    Err(BackendError::failed(format!(
+        "systemctl stop: {} still runs",
+        left.join(", ")
+    )))
 }
 
 /// A service that did not end on its stop signal within its grace period
@@ -534,12 +628,7 @@ pub(crate) fn remove(
     let mut stop = targets.clone();
     stop.extend(units);
     if !stop.is_empty() {
-        let command = native
-            .systemctl()
-            .arg("stop")
-            .args(stop)
-            .timeout(Duration::from_mins(6));
-        succeed(work, &command, "systemctl stop")?;
+        stop_units(native, &stop, Duration::from_mins(6), work)?;
     }
     remove_containers(native, installation, work)?;
     for target in &targets {
@@ -630,60 +719,43 @@ enum Labelled {
     Volume,
 }
 
-/// `podman volume inspect` names the field `Labels`.
+/// One entry of `podman volume ls` or `podman network ls`, which spell the
+/// same fields differently.
 #[derive(Deserialize)]
-struct VolumeInspect {
-    #[serde(rename = "Labels", default)]
+struct Listed {
+    #[serde(rename = "Name", alias = "name")]
+    name: String,
+    #[serde(rename = "Labels", alias = "labels", default)]
     labels: Option<Labels>,
 }
 
-/// `podman network inspect` prints the network type of containers/common,
-/// which names the field `labels` and leaves it out when there are none.
-#[derive(Deserialize)]
-struct NetworkInspect {
-    #[serde(rename = "labels", default)]
-    labels: Option<Labels>,
-}
-
-/// The labels of the one object an inspect printed; none when it printed none.
-fn inspected<T: serde::de::DeserializeOwned>(
-    output: &[u8],
-    labels: fn(T) -> Option<Labels>,
-) -> Result<Labels, BackendError> {
-    let found: Vec<T> = serde_json::from_slice(output)
-        .map_err(|error| BackendError::failed(format!("podman inspect: {error}")))?;
-    Ok(found
-        .into_iter()
-        .next_back()
-        .and_then(labels)
-        .unwrap_or_default())
-}
-
-/// The labels of a named network or volume, `None` when it does not exist.
-fn labels(
+/// The labels of the Installation's networks or volumes that exist, by name.
+/// Asked as a list, because only a list that succeeded says that something is
+/// missing: `podman volume exists` also exits 1 when Podman itself is broken.
+fn existing(
     native: &Native,
     kind: Labelled,
-    name: &str,
+    installation: InstallationId,
     work: &mut dyn Work,
-) -> Result<Option<Labels>, BackendError> {
-    let command = match kind {
-        Labelled::Network => "network",
-        Labelled::Volume => "volume",
+) -> Result<BTreeMap<String, Labels>, BackendError> {
+    let (object, action) = match kind {
+        Labelled::Network => ("network", "podman network ls"),
+        Labelled::Volume => ("volume", "podman volume ls"),
     };
-    let exists = native.podman().args([command, "exists", name]);
-    if !run(work, &exists, "podman exists")?.success() {
-        return Ok(None);
-    }
-    let inspect = native
+    let name = native.installation(installation);
+    let list = native
         .podman()
-        .args([command, "inspect", "--format", "json", name])
+        .args([object, "ls", "--format", "json"])
+        .arg(format!("--filter=name={name}"))
         .capture_output();
-    let completed = succeed(work, &inspect, "podman inspect")?;
-    let found = match kind {
-        Labelled::Network => inspected(&completed.output, |item: NetworkInspect| item.labels),
-        Labelled::Volume => inspected(&completed.output, |item: VolumeInspect| item.labels),
-    }?;
-    Ok(Some(found))
+    let completed = succeed(work, &list, action)?;
+    let found: Option<Vec<Listed>> = serde_json::from_slice(&completed.output)
+        .map_err(|error| BackendError::failed_with(action, error))?;
+    Ok(found
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| (item.name, item.labels.unwrap_or_default()))
+        .collect())
 }
 
 fn owned(labels: &BTreeMap<String, String>, expected: &[(&str, String)]) -> bool {
@@ -698,14 +770,15 @@ fn remove_network(
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
     let name = native.installation(installation);
-    let Some(found) = labels(native, Labelled::Network, &name, work)? else {
+    let networks = existing(native, Labelled::Network, installation, work)?;
+    let Some(found) = networks.get(&name) else {
         return Ok(());
     };
     let expected = [
         (STORE_LABEL, native.store.to_string()),
         (INSTALLATION_LABEL, installation.to_string()),
     ];
-    if !owned(&found, &expected) {
+    if !owned(found, &expected) {
         return Err(BackendError::refused(format!(
             "network {name} does not carry this Installation's labels; not removed"
         )));
@@ -738,8 +811,8 @@ pub(crate) fn create_volume(
 ) -> Result<NativeIdentity, BackendError> {
     let name = native.volume(installation, volume.resource);
     let expected = volume_labels(native, installation, &volume);
-    match labels(native, Labelled::Volume, &name, work)? {
-        Some(found) if owned(&found, &expected) => {
+    match existing(native, Labelled::Volume, installation, work)?.get(&name) {
+        Some(found) if owned(found, &expected) => {
             work.note(&format!(
                 "volume {name} exists with this resource's labels; adopted"
             ));
@@ -773,11 +846,15 @@ pub(crate) fn verify_volumes(
     volumes: &[VolumeRef<'_>],
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    let existing = existing(native, Labelled::Volume, installation, work)?;
     for volume in volumes {
         let name = native.volume(installation, volume.resource);
         let expected = volume_labels(native, installation, volume);
-        match labels(native, Labelled::Volume, &name, work)? {
-            Some(found) if owned(&found, &expected) => {}
+        match existing.get(&name) {
+            Some(found) if owned(found, &expected) => {}
             Some(_) => {
                 return Err(BackendError::refused(format!(
                     "volume {name} of resource {} lost this resource's labels",
@@ -801,12 +878,16 @@ pub(crate) fn remove_volumes(
     volumes: &[VolumeRef<'_>],
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    let existing = existing(native, Labelled::Volume, installation, work)?;
     for volume in volumes {
         let name = native.volume(installation, volume.resource);
         let expected = volume_labels(native, installation, volume);
-        match labels(native, Labelled::Volume, &name, work)? {
+        match existing.get(&name) {
             None => {}
-            Some(found) if owned(&found, &expected) => {
+            Some(found) if owned(found, &expected) => {
                 succeed(
                     work,
                     &native.podman().args(["volume", "rm", &name]),

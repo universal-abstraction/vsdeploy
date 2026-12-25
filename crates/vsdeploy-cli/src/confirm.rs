@@ -78,13 +78,21 @@ fn refused(what: &str) -> WorkspaceError {
     WorkspaceError::NotConfirmed(format!("not confirmed; {what}"))
 }
 
-/// Read a person's answer without holding a runtime thread: the session
-/// open meanwhile keeps pinging the server on another one.
-fn read_answer() -> std::io::Result<String> {
-    use std::io::BufRead;
-    let mut answer = String::new();
-    tokio::task::block_in_place(|| std::io::stdin().lock().read_line(&mut answer))?;
-    Ok(answer.trim().to_owned())
+/// Read a person's answer on a thread of its own: the command goes on
+/// pinging the server and can be interrupted meanwhile, and a read that is
+/// given up does not hold the process.
+async fn read_answer() -> std::io::Result<String> {
+    use std::io::BufRead as _;
+    let (answered, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        let _ = answered.send(read.map(|_| line));
+    });
+    let line = answer
+        .await
+        .map_err(|_| std::io::Error::other("the answer could not be read"))??;
+    Ok(line.trim().to_owned())
 }
 
 /// Whether a person can be asked.
@@ -93,11 +101,11 @@ pub(crate) fn terminal() -> bool {
 }
 
 /// Ask `prompt` and take `y` or `yes` for agreement.
-pub(crate) fn agree(prompt: &str, unchanged: &str) -> Result<()> {
+pub(crate) async fn agree(prompt: &str, unchanged: &str) -> Result<()> {
     let mut stderr = std::io::stderr();
     write!(stderr, "{prompt} [y/N] ")?;
     stderr.flush()?;
-    if matches!(read_answer()?.as_str(), "y" | "Y" | "yes") {
+    if matches!(read_answer().await?.as_str(), "y" | "Y" | "yes") {
         Ok(())
     } else {
         Err(refused(unchanged))
@@ -106,14 +114,18 @@ pub(crate) fn agree(prompt: &str, unchanged: &str) -> Result<()> {
 
 /// Ask for the Installation's name: the answer to a question that must not
 /// be answered by habit.
-pub(crate) fn type_name(prompt: &str, name: &InstallationName, unchanged: &str) -> Result<()> {
+pub(crate) async fn type_name(
+    prompt: &str,
+    name: &InstallationName,
+    unchanged: &str,
+) -> Result<()> {
     let mut stderr = std::io::stderr();
     write!(
         stderr,
         "{prompt} Type the Installation's name to continue: "
     )?;
     stderr.flush()?;
-    if read_answer()? == name.as_str() {
+    if read_answer().await? == name.as_str() {
         Ok(())
     } else {
         Err(refused(unchanged))
@@ -150,15 +162,15 @@ impl Asking {
     }
 
     /// Ask before anything is done.
-    pub(crate) fn ask(&self) -> Result<()> {
-        self.ask_after(None, UNCHANGED)
+    pub(crate) async fn ask(&self) -> Result<()> {
+        self.ask_after(None, UNCHANGED).await
     }
 
     /// Ask, after `shown` (what is about to happen, when the command line
     /// printed above does not say it all). `declined` says what a refusal
     /// leaves behind: a question that comes after a command's first steps
     /// must not claim that nothing was changed.
-    pub(crate) fn ask_after(&self, shown: Option<&str>, declined: &str) -> Result<()> {
+    pub(crate) async fn ask_after(&self, shown: Option<&str>, declined: &str) -> Result<()> {
         if self.question == Question::None {
             return Ok(());
         }
@@ -168,9 +180,9 @@ impl Asking {
         }
         match (self.question, &self.name) {
             (Question::Name, Some(name)) => {
-                type_name(&format!("{} is protected.", self.target), name, declined)
+                type_name(&format!("{} is protected.", self.target), name, declined).await
             }
-            (Question::Name | Question::Agree, _) => agree("Continue?", declined),
+            (Question::Name | Question::Agree, _) => agree("Continue?", declined).await,
             (Question::None, _) => Ok(()),
         }
     }

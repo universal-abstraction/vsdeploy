@@ -1,5 +1,8 @@
 //! `vsd revision`: the Revisions of one Installation.
-use super::{PruneArgs, PruneQuestion, at, deploy::revision_to_copy};
+use super::{
+    PruneArgs, PruneQuestion, at,
+    deploy::{keeps_files_hint, revision_to_copy},
+};
 use crate::{
     confirm::Weight,
     error::Result,
@@ -11,7 +14,7 @@ use crate::{
 use clap::Subcommand;
 use vsdeploy_domain::{RevisionId, RevisionRef};
 use vsdeploy_protocol::{PageLimit, selector::RevisionLookup};
-use vsdeploy_workspace::{deploy, history, pruning};
+use vsdeploy_workspace::{deploy, history, operations, pruning};
 
 #[derive(Subcommand)]
 pub(crate) enum RevisionCommand {
@@ -157,9 +160,13 @@ async fn copy(
         yes,
     };
     // The Revision named is the source: the copy becomes the context's.
-    stage.begin(&action, stage.context(Some(&installation)))?;
+    let context = stage.context(Some(&installation));
+    stage.begin(&action, context).await?;
     let link = &mut stage.link;
     let answer = deploy::revision_copy(link, installation.id, source.0, wait).await?;
+    if operations::succeeded(&answer.operation) {
+        keeps_files_hint(&stage, &installation);
+    }
     stage.sent(answer, wait).await
 }
 
@@ -188,7 +195,8 @@ async fn remove(
         yes,
     };
     // A removal never makes its object current: the context stays as it is.
-    stage.begin(&action, stage.context(Some(&installation)))?;
+    let context = stage.context(Some(&installation));
+    stage.begin(&action, context).await?;
     let link = &mut stage.link;
     let answer = pruning::revision_remove(link, installation.id, revision.id, wait).await?;
     stage.sent(answer, wait).await
@@ -207,14 +215,15 @@ async fn prune(keep: usize, decision: PruneArgs, on: &OnInstallation, ui: &Ui) -
     };
     eprintln!("{}", stage.acting(&action));
     let asking = stage.asking(&action);
-    stage.record(stage.context(Some(&installation)));
+    let context = stage.context(Some(&installation));
+    stage.link.record(context);
     let question = PruneQuestion {
         args: decision,
         what: "Revision",
         asking: &asking,
     };
-    let mut confirm = |decided: &pruning::Decision<RevisionId>| question.confirm(decided);
+    let confirm = async |decided: &pruning::Decision<RevisionId>| question.confirm(decided).await;
     let link = &mut stage.link;
-    let pruned = pruning::revision_prune(link, installation.id, keep, &mut confirm).await?;
+    let pruned = pruning::revision_prune(link, installation.id, keep, confirm).await?;
     stage.finish(pruned).await
 }

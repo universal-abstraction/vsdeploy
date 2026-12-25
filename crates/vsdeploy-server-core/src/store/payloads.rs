@@ -33,14 +33,24 @@ pub(crate) fn create_workspace(
     Ok(path)
 }
 
+/// The operations that have a workspace.
+pub(crate) fn workspaces(root: &StoreRoot) -> Result<Vec<OperationId>, StoreError> {
+    let tmp = root.tmp();
+    let entries = std::fs::read_dir(&tmp).map_err(files::io("cannot read", &tmp))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(files::io("cannot read", &tmp))?.file_name();
+        found.extend(
+            name.to_str()
+                .and_then(|name| name.parse::<OperationId>().ok()),
+        );
+    }
+    Ok(found)
+}
+
 /// Remove the workspace of an operation and everything in it.
 pub(crate) fn remove_workspace(root: &StoreRoot, operation: OperationId) -> Result<(), StoreError> {
-    let path = root.workspace(operation);
-    match std::fs::remove_dir_all(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(files::io("cannot remove", &path)(error)),
-    }
+    files::remove_dir(&root.workspace(operation))
 }
 
 impl StoreRoot {
@@ -96,20 +106,29 @@ pub(crate) fn load_configs(
 ) -> Result<ConfigSet, StoreError> {
     let mut files = BTreeMap::new();
     for (name, digest) in config {
-        let path = root.config(installation, *digest);
-        let bytes = std::fs::read(&path).map_err(files::io("cannot read", &path))?;
-        if Digest::of(&bytes) != *digest {
-            return Err(StoreError::Record {
-                record: "configuration payload",
-                reason: format!("{} does not match its digest", path.display()),
-            });
-        }
-        files.insert(name.clone(), bytes);
+        files.insert(name.clone(), read_config(root, installation, *digest)?);
     }
     ConfigSet::new(files).map_err(|error| StoreError::Record {
         record: "configuration payload",
         reason: error.to_string(),
     })
+}
+
+/// Read one configuration payload, which must still carry its digest.
+pub(crate) fn read_config(
+    root: &StoreRoot,
+    installation: InstallationId,
+    digest: Digest,
+) -> Result<Vec<u8>, StoreError> {
+    let path = root.config(installation, digest);
+    let bytes = std::fs::read(&path).map_err(files::io("cannot read", &path))?;
+    if Digest::of(&bytes) != digest {
+        return Err(StoreError::Record {
+            record: "configuration payload",
+            reason: format!("{} does not match its digest", path.display()),
+        });
+    }
+    Ok(bytes)
 }
 
 /// Remove the configuration payloads of an Installation that no digest in
@@ -146,18 +165,22 @@ pub(crate) fn retain_configs(
     Ok(removed)
 }
 
-/// Remove every configuration payload of an Installation; already absent
-/// counts as done (the Installation is being removed, invariant 7).
+/// Remove every configuration payload of an Installation and the sets put for
+/// it that no push took; already absent counts as done (invariant 7). The
+/// Installation is `Deleting`, so no further set is stored
+/// ([`super::content::IncomingWriter::store`]).
 pub(crate) fn remove_configs(
     root: &StoreRoot,
     installation: InstallationId,
 ) -> Result<(), StoreError> {
-    let directory = root.installation_configs(installation);
-    match std::fs::remove_dir_all(&directory) {
-        Ok(()) => files::sync_dir(&root.configs()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(files::io("cannot remove", &directory)(error)),
+    for (directory, parent) in [
+        (root.installation_configs(installation), root.configs()),
+        (root.installation_sets(installation), root.sets()),
+    ] {
+        files::remove_dir(&directory)?;
+        files::sync_dir(&parent)?;
     }
+    Ok(())
 }
 
 /// Open a stored source archive for reading.

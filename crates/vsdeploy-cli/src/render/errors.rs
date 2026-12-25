@@ -3,13 +3,12 @@
 //! "Errors"). Plain on purpose: whole IDs, every fact, no abbreviation.
 use super::{checks::Checks, operations::check_findings};
 use crate::error::CliError;
-use vsdeploy_domain::operation::{OperationState, Phase, PromotePhase};
+use vsdeploy_domain::operation::{OperationState, Phase};
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::{
     WorkspaceError,
     operations::{description, failed_run, failure, negative_check, outcome_text},
-    target::Target,
 };
 
 /// The whole human form of an error, ending with a newline.
@@ -39,6 +38,9 @@ pub(crate) fn human(error: &CliError) -> String {
         ),
         (CliError::Project(ProjectError::Configuration(report)), _) => {
             format!("the Project's manifest is {}", report.status)
+        }
+        (CliError::Project(project), _) if !project.problems().is_empty() => {
+            "the Project cannot be published as it is".to_owned()
         }
         (_, Some((cause, _))) => format!("{stopped}{cause}"),
         (_, None) => error.to_string(),
@@ -102,8 +104,8 @@ fn headline(state: &OperationState) -> String {
 /// The facts below the first line, in the order a person acts on them.
 fn details(error: &CliError) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
-    if let Some((WorkspaceError::OperationFailed { operation, target }, _)) = error.cause() {
-        details.extend(operation_facts(operation, target));
+    if let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause() {
+        details.extend(operation_facts(operation));
     }
     if let CliError::Project(ProjectError::Configuration(report)) = error {
         details.extend(
@@ -119,23 +121,18 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
                 .map(|problem| ("problem", problem.clone())),
         );
     }
+    if let CliError::Project(project) = error {
+        let problems = project.problems().iter();
+        details.extend(problems.map(|problem| ("problem", problem.clone())));
+    }
     // A value of the context may be stale: say which values came from
     // where, next to the server's own error (D31).
     details.extend(error.taken().iter().map(|taken| ("taken", taken.clone())));
-    let remedy = match error.code() {
-        "version_mismatch" => Some("vsd server upgrade REMOTE"),
-        "busy" => Some("vsd operation list, then wait or cancel it"),
-        "store_unknown" => Some(
-            "vsd store show -t REMOTE/STORE for a Store that exists, vsd store init REMOTE/STORE for a new one",
-        ),
-        "project_configuration" => Some("complete deploy/project.toml, then vsd project check"),
-        _ => None,
-    };
-    details.extend(remedy.map(|remedy| ("try", remedy.to_owned())));
+    details.extend(super::advice::of(error));
     details
 }
 
-fn operation_facts(view: &OperationView, target: &Target) -> Vec<(&'static str, String)> {
+fn operation_facts(view: &OperationView) -> Vec<(&'static str, String)> {
     let reason = match &view.state {
         OperationState::Failed { error, .. } => Some(error.to_string()),
         // The first line names the check that failed and how.
@@ -170,40 +167,5 @@ fn operation_facts(view: &OperationView, target: &Target) -> Vec<(&'static str, 
         format!("{id} (accepted {}{took})", view.accepted_at.rfc3339()),
     ));
     facts.push(("log", format!("vsd operation log {id}")));
-    facts.extend(after_failed_promote(view, target));
     facts
-}
-
-/// A Promote that failed once the old version stopped leaves the new one
-/// installed (domain, "Promote records its intent"): say what that means
-/// and the two ways on, on the operation's Target: a bare `-i` would take
-/// the Target from the context or `VSD_TARGET`, which may be another one.
-fn after_failed_promote(view: &OperationView, target: &Target) -> Vec<(&'static str, String)> {
-    let OperationState::Failed {
-        phase:
-            Some(Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness)),
-        ..
-    } = view.state
-    else {
-        return Vec::new();
-    };
-    let name = view
-        .installation_name
-        .as_ref()
-        .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
-    vec![
-        (
-            "installed",
-            "the new version, which is not ready; the old one is stopped, `vsd start` runs the new one again and a reboot starts nothing"
-                .to_owned(),
-        ),
-        (
-            "try",
-            format!("vsd logs -t {target} -i {name}, then fix forward"),
-        ),
-        (
-            "or",
-            format!("go back to what ran before: vsd rollback -t {target} -i {name}"),
-        ),
-    ]
 }

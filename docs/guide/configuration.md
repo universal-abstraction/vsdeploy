@@ -28,7 +28,7 @@ copy.
 | Command | What it does |
 | --- | --- |
 | `vsd config init` | writes the Release's example for every config that is missing; never replaces a file. A new copy is for the context's Release, else the Project's newest; an existing copy keeps its own, and `--release N` moves it to another Release. Examples go only into a copy of their own Release, also when a pull moves the copy meanwhile. |
-| `vsd config edit [NAME]` | opens one config in `$VISUAL`, else `$EDITOR`, else `vi` (`code --wait` works). NAME may be left out when the Release declares one config. Afterwards it says whether the file differs from the last pushed Revision. `--push` pushes right after. |
+| `vsd config edit [NAME]` | opens one config in `$VISUAL`, else `$EDITOR`, else `vi` (`code --wait` works). NAME may be left out when the Release declares one config. Afterwards it says whether the file differs from the last pushed Revision. `--push` pushes right after, unless a `config pull` or another choice of Release changed the copy while the editor was open. |
 | `vsd config edit --settings` | opens the settings file instead. |
 | `vsd config push` | sends every file and the settings as a new Revision for the copy's Release and records it as the copy's base. `--release N` sends them for another Release; the copy then follows it. `--no-wait` returns once the server accepted the push; the copy stands on the new Revision when a later command learns the outcome. |
 | `vsd config pull` | replaces the copy with the newest Revision's files (`--revision N` for another). Refuses while you have unpushed changes, unless `--discard-local`. |
@@ -58,8 +58,12 @@ http = 8080                    # 127.0.0.1:8080
 - The default address is `127.0.0.1`: put a reverse proxy in front for the
   outside world ([recipes](recipes.md#a-domain-with-tls)).
 - Prepare refuses a host port that another Installation of the Store already
-  uses (`127.0.0.1:8080 is already published by Installation …`). A port taken
-  by something else on the host fails when the service starts.
+  uses (`127.0.0.1:8080 is already published by Installation …`); `0.0.0.0`
+  takes the port of every IPv4 address, `[::]` of every address. A new port
+  that something else on the host uses is refused by Promote before the running
+  version stops.
+- Prepare and the question before a Promote show the published addresses, and
+  which of them are open to other hosts.
 - Ports below 1024 need a host setting (`net.ipv4.ip_unprivileged_port_start`)
   because Podman runs rootless; a reverse proxy on 80/443 is the usual way.
 

@@ -5,8 +5,8 @@ mod deploy;
 mod work;
 
 pub use deploy::{
-    CheckProgress, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation,
-    Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
+    CheckProgress, CheckRequest, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs,
+    Observation, Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
 };
 pub use work::{
     CAPTURE_MAX_BYTES, Capture, Completed, DEFAULT_TIMEOUT, NativeCommand, RunError, Work,
@@ -31,9 +31,12 @@ pub enum BackendError {
     /// The input is invalid for this backend; nothing changed.
     #[error("{reason}")]
     Refused { reason: String },
-    /// A native step failed; its details are in the operation log.
-    #[error("{action} failed; see the operation log")]
-    Failed { action: String },
+    /// A native step failed; `detail` is why, when the step told.
+    #[error("{action} failed{}", detail.as_ref().map_or_default(|detail| format!(": {detail}")))]
+    Failed {
+        action: String,
+        detail: Option<String>,
+    },
     /// The application did not start or become ready: the native steps ran,
     /// and the reason, with the services it names, is the application's.
     #[error("{reason}")]
@@ -51,6 +54,25 @@ impl BackendError {
     pub fn failed(action: impl Into<String>) -> Self {
         Self::Failed {
             action: action.into(),
+            detail: None,
+        }
+    }
+    /// A native step that failed for the reason `detail`.
+    pub fn failed_with(action: impl Into<String>, detail: impl std::fmt::Display) -> Self {
+        Self::Failed {
+            action: action.into(),
+            detail: Some(detail.to_string()),
+        }
+    }
+    /// The command of `action` did not run to its end: a cancellation stays
+    /// a cancellation, anything else fails the step.
+    pub fn unfinished(action: impl Into<String>, error: &RunError) -> Self {
+        match error {
+            RunError::Cancelled => Self::Cancelled,
+            RunError::TimedOut
+            | RunError::Start(_)
+            | RunError::OutputTooLarge
+            | RunError::OutputIncomplete => Self::failed_with(action, error),
         }
     }
     pub fn not_ready(reason: impl Into<String>) -> Self {
@@ -176,6 +198,17 @@ pub trait Launcher {
     /// Start `vsd-server worker` for `operation`; returns once it was started.
     fn launch(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError>;
     /// Whether the worker of `operation`, or any process it started, still
-    /// runs: `false` means its native work is quiescent (invariant 10).
+    /// runs. What the worker had others start for it, [`Quiescence`] ends.
     fn running(&self, operation: OperationId, work: &mut dyn Work) -> Result<bool, BackendError>;
+}
+
+/// Ends what an operation started and what outlives the commands that started
+/// it, such as the container of a check: a command that is stopped at its time
+/// limit, on a cancel or with its worker leaves it behind (invariant 10).
+pub trait Quiescence {
+    /// End and remove what `operation` left at work on the host. The
+    /// services of an Installation, its volumes and finished images are not
+    /// leftovers. Nothing left is a success, a cancel request does not stop
+    /// it, and it is safe to repeat.
+    fn settle(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError>;
 }

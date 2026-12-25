@@ -37,8 +37,9 @@ stores/NAME/
   store.sqlite3              metadata, WAL mode
   payloads/sources/SHA256    verified source archives, read-only after writing
   payloads/sets/INSTALLATION_ID/SHA256
-                             configuration sets put for a push of that Installation
-                             mode 0600, never shared between Installations
+                             configuration sets put for that Installation and not yet
+                             taken by a push, mode 0600, never shared between
+                             Installations
   payloads/configs/INSTALLATION_ID/SHA256
                              configuration files of that Installation's Revisions,
                              mode 0600; never shared between Installations, so removing
@@ -53,14 +54,16 @@ stores/NAME/
                              to the content's address when its bytes are checked;
                              one left by a killed session is collected after a day
   tmp/OPERATION_ID/…         private workspace of one operation from its acceptance
-                             (a build's tmp/OPERATION_ID/ARTIFACT/, configuration files
-                             being stored), mode 0700; removed when the operation ends
+                             (a build's tmp/OPERATION_ID/ARTIFACT/, the configuration
+                             set of a push, configuration files being stored), mode
+                             0700; removed when the operation ends
+  tmp/backup-UUID/           the copy of the database a running `store backup` reads
 ```
 
 Several processes use a Store at once (sessions and one worker per operation,
 [decision 5](../decisions.md#d5-server-process-model)), so `tmp/` is never emptied as a whole: whoever handles an operation holds an
 exclusive `flock` on its workspace, and a workspace left by a crash is removed by
-the recovery of a later session or worker
+the recovery of a later session, after what the operation left running has ended
 ([architecture](../architecture.md#operation-model)).
 
 ## Durability
@@ -81,15 +84,26 @@ the recovery of a later session or worker
   that the content is stored ([decision 28](../decisions.md#d28-content-before-intent)). A crash can
   leave an unreferenced payload, never a reference without a payload. Each session
   collects, under the write lock, sources no Release and no unfinished publish
-  refers to and configuration sets no unfinished push refers to, once they are a
-  day old ([decision 28](../decisions.md#d28-content-before-intent)).
+  refers to and configuration sets no push took, once they are a day old
+  ([decision 28](../decisions.md#d28-content-before-intent)). It also removes
+  what a killed `store init`, `store backup` or `store restore` left a day ago:
+  `stores/.init-NAME-UUID`, `tmp/backup-UUID` and `stores/.restore-NAME-UUID`.
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
   another number ("Store schema N, this server needs M"), except an older
-  schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)): opening a Store of schema 11
-  (0.8.0) adds the `check_runs` table in one write transaction and sets
-  schema 12, and `store restore` of a backup of schema 11 does the same to
+  schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
+  (0.8.0) gets the `check_runs` table and schema 12 in one write transaction,
+  and `store restore` of a backup of schema 11 does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
+- Only a session whose client the server accepted, or a worker, migrates a
+  Store ([decision 42](../decisions.md#d42-looking-at-a-store-changes-nothing)). A refused client, `store show`, `doctor` and
+  `store backup` leave it as it is.
+- Every write transaction checks the schema number again after it has the
+  lock, so a process of an earlier server that is still running fails instead
+  of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
+  0.8.0 does not check, and the change to schema 12 only adds a table).
+- A migration that changes existing rows, and does not only add tables or
+  columns, must refuse a Store with unfinished operations.
 
 ## Private data
 
@@ -104,16 +118,26 @@ deferred). Invariants, each covered by a test:
 - Configuration contents never enter an operation log, an error message or a
   change record; command output that may echo them (checks) is logged only as the
   application writes it, and the person is told so.
+- A configuration set lives no longer than its push: acceptance moves it into
+  the operation's workspace, which goes at every outcome. A set of an
+  Installation that is being removed or was removed is refused
+  ([decision 44](../decisions.md#d44-a-configuration-set-goes-with-its-push)).
 - `private get` is the only way to read a configuration back.
 
 ## Backup
 
 `vsd-server store backup NAME FILE` writes one tar archive (mode 0600, created
 as `FILE.partial` and renamed without replacing): `manifest.json` (backup format
-1, Store schema, Store ID, SHA-256 of every other member), `store.sqlite3` (an
+1, schema of the copied database, Store ID, SHA-256 of every other member), `store.sqlite3` (an
 online copy through SQLite's backup API, consistent under WAL), the source
 payloads its Releases reference, the configuration payloads its Revisions
-reference and the operation logs. `store restore NAME FILE`
+reference and the operation logs. Operations may run meanwhile: a log is taken
+up to the length it had when the backup listed it. A payload that no longer
+matches its digest refuses the backup, and the archive is read back and checked
+against its manifest before it gets its name. A backup that fails removes
+`FILE.partial`; one that is killed leaves it, and the next backup to the same
+FILE is refused until it is deleted. FILE is an absolute path, because the
+server works in the home of its account. `store restore NAME FILE`
 refuses an existing name, unpacks into a hidden `stores/.restore-NAME-UUID`,
 checks every member against the manifest, the format and schema, the database and
 every referenced payload, and only then renames the Store into place; the Store
@@ -428,12 +452,15 @@ Lifecycles kept by these tables:
   were made, the Plans with their ports, the configs and bindings, and the
   Revision. Afterwards the configuration payloads no remaining Revision uses
   are deleted, and the backend keeps only the mounted copies of the remaining
-  Revisions' configs. Both are computed from what the records still hold, so
-  any later removal finishes an interrupted one; no intermediate state is
-  stored. Resources stay: their data belongs to the Installation.
+  Revisions' configs. The names of those copies come from the files' content,
+  which is read before the transaction: a file that cannot be read refuses the
+  removal and nothing changes. What to keep is computed from what the records
+  still hold, so any later removal finishes an interrupted one; no intermediate
+  state is stored. Resources stay: their data belongs to the Installation.
 - **Installation removal.** `Deleting` is recorded first and blocks every other
-  operation. Then the Installation's native objects and its configuration
-  directory are removed (already absent counts as done), and the last
+  operation and every `Put` of a configuration set. Then the Installation's
+  native objects, its configuration directory and the sets no push took are
+  removed (already absent counts as done), and the last
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.
   Native objects are units, containers, the network and volumes
@@ -462,8 +489,8 @@ handlers:
 `vsd-server store init NAME --backend KIND` creates the directory and the
 database with a new Store ID and the backend kind, and refuses an existing name.
 It is a bootstrap command, not an operation, and prints the Store ID for the
-Remote profile. `vsd-server store show NAME` prints ID, backend and schema without
-changing anything; `vsd-server store list` prints the names. These print one JSON
+Remote profile. `vsd-server store show NAME` prints ID, backend and the schema the
+Store has now, without changing anything; `vsd-server store list` prints the names. These print one JSON
 document, `StoreFacts` or `StoreNames` of `crates/vsdeploy-protocol/src/bootstrap.rs`.
 Every command of `vsd-server` takes the runtime account from the account database,
 refuses to run as root and changes into the account's home first ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)). `vsd-server session

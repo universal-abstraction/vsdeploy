@@ -31,7 +31,7 @@ CARGO_HOME="$PWD/.cargo-home" cargo install --locked cargo-deny
 | --- | --- |
 | `make check` | full offline gate: `make lint`, `make deny` and `make test` |
 | `make lint` | `cargo fmt --check`, clippy with `-D warnings`, Ruff check and format check |
-| `make test` | Rust workspace tests and a debug CLI build |
+| `make test` | Rust workspace tests, a debug CLI build, the tests of the scripts (`install.sh` among them) and the checksums of the fixtures |
 | `make deny` | the dependencies' licenses, sources and duplicates against `deny.toml`, offline |
 | `make advisories` | the dependencies against the RustSec advisories (fetches the database); before a release and when `Cargo.lock` changes |
 | `make build` | the release binaries `target/release/vsd` and `vsd-server` (`scripts/build_release.sh`); `./install.sh [PREFIX]` installs `vsd` into `PREFIX/bin` and `vsd-server`, with its SHA-256, into `PREFIX/libexec/vsdeploy` |
@@ -136,7 +136,7 @@ clone of the frozen base (new keys and machine ID, hostname checked before
 anything runs). Releases (suite `step3`): `vsd server install` with the printed administrator
 commands, `store init`, publish, list and show through both access modes, a
 publish interrupted while it builds by a cancel, by stopping its worker unit
-and by a reboot (the report records what each leaves behind), prune and remove, `store backup` and `restore`, and the refusal without
+and by a reboot (none leaves a build container, the report records the images), prune and remove, `store backup` and `restore`, and the refusal without
 linger. Installations and configuration (`step4`): a web-sqlite Project, Installation create (a taken name refused),
 list and show through both access modes, `config init`, `config edit --push`
 with a scripted editor, the files on the server (mode 0600, the same bytes), a

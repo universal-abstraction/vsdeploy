@@ -4,8 +4,17 @@ use super::{
     filesystem::Directory,
 };
 use crate::{ProjectError, ProjectId, Result};
+use rustix::fs::FileType;
 use std::path::{Path, PathBuf};
-use vsdeploy_domain::manifest::{IDENTITY_FILE_LEN, MANIFEST_MAX_BYTES, parse_identity_file};
+use vsdeploy_domain::manifest::{
+    IDENTITY_FILE_LEN, IDENTITY_PATH, MANIFEST_MAX_BYTES, MANIFEST_PATH, parse_identity_file,
+};
+
+/// The directory of the identity and the manifest, and their names in it.
+const DEPLOY: &str = "deploy";
+const IDENTITY: &str = ".project-id";
+const MANIFEST: &str = "project.toml";
+
 #[derive(Debug, thiserror::Error)]
 pub enum DiscoveryError {
     #[error("no Project candidate at {0}")]
@@ -27,18 +36,45 @@ pub struct DiscoveredProject {
     pub project_id: ProjectId,
     pub name: String,
 }
+/// A Project's root and identity, whatever its manifest says.
+#[derive(Clone, Debug)]
+pub struct LocatedProject {
+    pub root: PathBuf,
+    pub project_id: ProjectId,
+}
+/// Whether `root` holds an identity or a manifest. Only the right to pass
+/// through the directories is needed, so a parent nobody may list, such as
+/// `/home`, does not end the search.
 fn candidate(root: &Path) -> Result<bool> {
-    let directory = Directory::open(root)?;
-    if !directory.present("deploy")? {
+    let directory = Directory::pass_through(root)?;
+    let Some(deploy) = directory.entry(DEPLOY)? else {
+        return Ok(false);
+    };
+    if deploy.kind == FileType::Symlink {
+        return Err(DiscoveryError::Unsafe(root.to_path_buf()).into());
+    }
+    // A program or a file may be called `deploy`, too.
+    if deploy.kind != FileType::Directory {
         return Ok(false);
     }
-    let deploy = directory
-        .directory("deploy")
-        .map_err(|_| ProjectError::from(DiscoveryError::Unsafe(root.to_path_buf())))?;
-    Ok(deploy.present(".project-id")? || deploy.present("project.toml")?)
+    let present = |path| directory.present(path);
+    match present(IDENTITY_PATH).and_then(|found| Ok(found || present(MANIFEST_PATH)?)) {
+        // Another user's private directory, such as the home of an account
+        // called `deploy`, is no Project of this one.
+        Err(ProjectError::File { error, .. })
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && deploy.owner != rustix::process::geteuid().as_raw() =>
+        {
+            Ok(false)
+        }
+        found => found,
+    }
 }
 pub fn selected_root(start: &Path, explicit: bool) -> Result<PathBuf> {
-    let start = start.canonicalize()?;
+    let start = start.canonicalize().map_err(|error| ProjectError::File {
+        path: start.to_path_buf(),
+        error,
+    })?;
     if explicit {
         return Ok(start);
     }
@@ -52,28 +88,41 @@ pub fn selected_root(start: &Path, explicit: bool) -> Result<PathBuf> {
         }
     }
 }
-pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
+/// The root of the Project at or above `start`, and its open `deploy/`.
+fn find(start: &Path, explicit: bool) -> Result<(PathBuf, Directory)> {
     let root = selected_root(start, explicit)?;
     if !candidate(&root)? {
         return Err(DiscoveryError::NotFound(root).into());
     }
-    let directory = Directory::open(&root)?;
-    let deploy = directory
-        .directory("deploy")
-        .map_err(|_| DiscoveryError::Unsafe(root.clone()))?;
-    if !deploy.present(".project-id")? || !deploy.present("project.toml")? {
+    let deploy = Directory::open(&root)?.directory(DEPLOY)?;
+    if !deploy.present(IDENTITY)? {
         return Err(DiscoveryError::Partial(root).into());
     }
-    let identity = deploy
-        .read(".project-id", IDENTITY_FILE_LEN as u64)
-        .map_err(|_| DiscoveryError::InvalidIdentity(root.clone()))?
-        .0;
-    let project_id = parse_identity_file(&identity)
-        .map_err(|_| DiscoveryError::InvalidIdentity(root.clone()))?;
-    let document = deploy
-        .read("project.toml", MANIFEST_MAX_BYTES as u64)
-        .map_err(|_| DiscoveryError::Unsafe(root.clone()))?
-        .0;
+    Ok((root, deploy))
+}
+fn identity(root: &Path, deploy: &Directory) -> Result<ProjectId> {
+    let invalid = || DiscoveryError::InvalidIdentity(root.to_path_buf());
+    let bytes = match deploy.read(IDENTITY, IDENTITY_FILE_LEN as u64) {
+        Ok((bytes, _)) => bytes,
+        Err(ProjectError::Directory(_)) => return Err(invalid().into()),
+        Err(error) => return Err(error),
+    };
+    parse_identity_file(&bytes).map_err(|_| invalid().into())
+}
+/// The Project at or above `start` by its identity alone, for a command that
+/// needs nothing of the manifest: a missing or broken one does not matter.
+pub fn locate(start: &Path) -> Result<LocatedProject> {
+    let (root, deploy) = find(start, false)?;
+    let project_id = identity(&root, &deploy)?;
+    Ok(LocatedProject { root, project_id })
+}
+pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
+    let (root, deploy) = find(start, explicit)?;
+    if !deploy.present(MANIFEST)? {
+        return Err(DiscoveryError::Partial(root).into());
+    }
+    let project_id = identity(&root, &deploy)?;
+    let (document, _) = deploy.read(MANIFEST, MANIFEST_MAX_BYTES as u64)?;
     let project =
         Authoring::parse(&document, checks).map_err(|error| DiscoveryError::InvalidManifest {
             path: root.clone(),
@@ -84,18 +133,4 @@ pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<Discover
         project_id,
         name: project.manifest().sections().name().to_string(),
     })
-}
-
-/// Explicit recovery scope reads only the authoritative identity, independently
-/// of a missing or invalid authoring manifest. It never invents a Project UUID.
-pub fn identity_at(root: &Path) -> Result<ProjectId> {
-    let root = root.canonicalize()?;
-    let deploy = Directory::open(&root)?
-        .directory("deploy")
-        .map_err(|_| DiscoveryError::Unsafe(root.clone()))?;
-    let bytes = deploy
-        .read(".project-id", IDENTITY_FILE_LEN as u64)
-        .map_err(|_| DiscoveryError::InvalidIdentity(root.clone()))?
-        .0;
-    parse_identity_file(&bytes).map_err(|_| DiscoveryError::InvalidIdentity(root).into())
 }

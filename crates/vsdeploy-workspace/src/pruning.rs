@@ -5,9 +5,10 @@
 //! entry it drops, oldest first, stopping at the first that does not
 //! succeed (D11).
 use crate::{
-    error::{Result, WorkspaceError},
+    deploy::Chain,
+    error::Result,
     link::Link,
-    operations::{OperationAnswer, succeeded},
+    operations::{OperationAnswer, into_outcome},
 };
 use serde::Serialize;
 use vsdeploy_domain::{
@@ -96,7 +97,8 @@ impl<Id: PartialEq> Pruned<Id> {
 /// Whether to go ahead with a decided prune; `false` stops it unchanged and
 /// is what a preview answers. It is asked whether or not anything would be
 /// removed; one that asks a person need not when nothing would be.
-pub type Confirm<'a, Id> = &'a mut dyn FnMut(&Decision<Id>) -> Result<bool>;
+pub trait Confirm<Id>: AsyncFnMut(&Decision<Id>) -> Result<bool> {}
+impl<Id, F: AsyncFnMut(&Decision<Id>) -> Result<bool>> Confirm<Id> for F {}
 
 /// Remove a Release that nothing uses, and the images only it used.
 pub async fn release_remove(
@@ -125,7 +127,7 @@ pub async fn revision_remove(
 pub async fn release_prune(
     link: &mut Link,
     keep: usize,
-    confirm: Confirm<'_, ReleaseId>,
+    confirm: impl Confirm<ReleaseId>,
 ) -> Result<Pruned<ReleaseId>> {
     let limit = PageLimit::new(PageLimit::MAX)?;
     let mut entries = Vec::new();
@@ -170,7 +172,7 @@ pub async fn revision_prune(
     link: &mut Link,
     installation: InstallationId,
     keep: usize,
-    confirm: Confirm<'_, RevisionId>,
+    confirm: impl Confirm<RevisionId>,
 ) -> Result<Pruned<RevisionId>> {
     let limit = PageLimit::new(PageLimit::MAX)?;
     let mut entries = Vec::new();
@@ -243,29 +245,35 @@ async fn prune<Id: Copy>(
     link: &mut Link,
     decision: Decision<Id>,
     request: impl Fn(Id) -> OperationRequest,
-    confirm: Confirm<'_, Id>,
+    mut confirm: impl Confirm<Id>,
 ) -> Result<Pruned<Id>> {
     // Asked also when nothing would be removed: a preview is the caller's
     // to say, and `applied` reports it either way.
-    let go = confirm(&decision)?;
+    let go = link
+        .interrupt
+        .or(confirm(&decision))
+        .await
+        .unwrap_or_else(|| Err(link.interrupted()))?;
     let Decision {
         retention,
         described,
     } = decision;
-    let mut operations = Vec::new();
+    let mut steps = Vec::new();
     if go {
         for id in &retention.removed {
-            let view = link.run(request(*id), true).await?.operation;
-            if !succeeded(&view) {
-                // Stop at the first removal that did not succeed; it says why.
-                return Err(WorkspaceError::OperationFailed {
-                    target: link.target().clone(),
-                    operation: Box::new(view),
-                });
+            // Stop at the first removal that did not succeed; it says why,
+            // and the steps say what was removed before it.
+            let answer = match link.run(request(*id), true).await {
+                Ok(answer) => into_outcome(link.target(), answer),
+                Err(error) => Err(error),
+            };
+            match answer {
+                Ok(answer) => steps.push(answer),
+                Err(error) => return Err(Chain::Prune.stopped(steps, error)),
             }
-            operations.push(view);
         }
     }
+    let operations = steps.into_iter().map(|step| step.operation).collect();
     Ok(Pruned {
         retention,
         applied: go,

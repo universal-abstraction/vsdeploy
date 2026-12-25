@@ -52,3 +52,15 @@ For a release, run the suite on a clean clone at the release commit and copy
 the directory to `fixtures/compatibility/VERSION/`; `make test` checks its
 `SHA256SUMS`. A released fixture is never rewritten: a later version adds its
 own directory. Run logs, VM disks and SSH credentials stay outside the fixture.
+
+## Records the Store does not hold
+
+`records-0.8.0.json` holds samples of what a rehearsal does not write: every
+command, state, phase and result, by the Store column (`table.column`) that
+keeps it as JSON, and the manifests of the scaffold templates. The types of
+0.8.0 (commit `a1554d4`) wrote them; `plans.services` and `plans.backend` are
+the rows of `0.8.0/guest/compatibility-store.tar`. The tests
+`compatibility_tests` of `vsdeploy-server-core` and
+`vsdeploy-backend-podman-quadlet` read each one, write it again and compare.
+A failure means that a Store of 0.8.0 would no longer be read as it was
+written: change the code, not the sample.

@@ -5,7 +5,7 @@ use crate::pipeline::Clock;
 use std::cell::{Cell, RefCell};
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, Completed, Definitions, Launcher, NativeCommand,
-    RunError, SnapshotFiles, StoredImage, Work,
+    Quiescence, RunError, SnapshotFiles, StoredImage, Work,
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId, Timestamp, manifest::ProjectDefinition,
@@ -124,19 +124,44 @@ impl Work for FakeWork {
     fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
         Ok(())
     }
+    fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct FakeLauncher {
     pub(crate) running: RefCell<Vec<OperationId>>,
+    /// Its workers die as soon as they start.
+    pub(crate) dies: Cell<bool>,
 }
 impl Launcher for FakeLauncher {
     fn launch(&self, operation: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
-        self.running.borrow_mut().push(operation);
+        if !self.dies.get() {
+            self.running.borrow_mut().push(operation);
+        }
         Ok(())
     }
     fn running(&self, operation: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
         Ok(self.running.borrow().contains(&operation))
+    }
+}
+
+/// Remembers what it was asked to end; fails for the operations in `stuck`,
+/// and for all while `broken`.
+#[derive(Default)]
+pub(crate) struct FakeQuiescence {
+    pub(crate) settled: RefCell<Vec<OperationId>>,
+    pub(crate) stuck: RefCell<Vec<OperationId>>,
+    pub(crate) broken: Cell<bool>,
+}
+impl Quiescence for FakeQuiescence {
+    fn settle(&self, operation: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+        if self.broken.get() || self.stuck.borrow().contains(&operation) {
+            return Err(BackendError::failed("ending the build"));
+        }
+        self.settled.borrow_mut().push(operation);
+        Ok(())
     }
 }
 
@@ -284,6 +309,7 @@ pub(crate) fn run_command_with(
     let mut ports = Ports {
         artifacts,
         definitions: &FakeDefinitions::default(),
+        quiescence: &FakeQuiescence::default(),
         deploy: deploy.map(|fake| crate::pipeline::Deploy {
             plans: fake,
             resources: fake,
@@ -347,6 +373,9 @@ pub(crate) fn configured_archive() -> Vec<u8> {
     )
 }
 
+/// What happens during a call of the fake backend, and how the call ends.
+pub(crate) type Event = Box<dyn FnOnce() -> Result<(), BackendError>>;
+
 /// A deploy backend that records each call as one line and answers from its
 /// settings.
 #[derive(Default)]
@@ -360,10 +389,29 @@ pub(crate) struct FakeDeploy {
     pub(crate) check_fails: Cell<bool>,
     pub(crate) check_breaks: Cell<bool>,
     pub(crate) not_ready: Cell<bool>,
+    /// Happens during the next call that can fail this way and whose line
+    /// starts with this.
+    during: RefCell<Option<(&'static str, Event)>>,
 }
 impl FakeDeploy {
     fn call(&self, line: String) {
         self.calls.borrow_mut().push(line);
+    }
+    pub(crate) fn during(
+        &self,
+        call: &'static str,
+        event: impl FnOnce() -> Result<(), BackendError> + 'static,
+    ) {
+        *self.during.borrow_mut() = Some((call, Box::new(event)));
+    }
+    /// Record a call, and let what the test planned for it happen.
+    fn act(&self, line: String) -> Result<(), BackendError> {
+        let planned = self
+            .during
+            .borrow_mut()
+            .take_if(|(call, _)| line.starts_with(*call));
+        self.call(line);
+        planned.map_or(Ok(()), |(_, event)| event())
     }
 }
 impl vsdeploy_backend::Plans for FakeDeploy {
@@ -372,7 +420,7 @@ impl vsdeploy_backend::Plans for FakeDeploy {
         input: &vsdeploy_backend::PlanInput<'_>,
         _: &mut dyn Work,
     ) -> Result<vsdeploy_backend::Rendered, BackendError> {
-        self.call("render".to_owned());
+        self.act("render".to_owned())?;
         let services = input
             .definition
             .sections()
@@ -407,13 +455,12 @@ impl vsdeploy_backend::Plans for FakeDeploy {
     /// backend fails after the first. Each is told to `progress`.
     fn check(
         &self,
-        _: &vsdeploy_domain::plan::Plan,
-        configs: &[vsdeploy_backend::ConfigFile<'_>],
+        request: &vsdeploy_backend::CheckRequest<'_>,
         _: &mut dyn Work,
         progress: &mut dyn vsdeploy_backend::CheckProgress,
     ) -> Result<vsdeploy_domain::check::CheckResult, BackendError> {
         use vsdeploy_domain::check::{CheckName, CheckResult, CheckRun, CheckRunOutcome};
-        self.call(format!("check with {} configs", configs.len()));
+        self.call(format!("check with {} configs", request.configs.len()));
         let names: Vec<CheckName> = ["config", "files", "token"]
             .into_iter()
             .map(|name| CheckName::new(name).unwrap())
@@ -483,14 +530,23 @@ impl vsdeploy_backend::Resources for FakeDeploy {
     }
 }
 impl vsdeploy_backend::Lifecycle for FakeDeploy {
+    fn publishable(
+        &self,
+        bindings: &[vsdeploy_domain::settings::HostBinding],
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        for binding in bindings {
+            self.act(format!("listen {binding}"))?;
+        }
+        Ok(())
+    }
     fn start(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
         _: &[vsdeploy_backend::ConfigFile<'_>],
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
-        self.call(format!("start {}", plan.id()));
-        Ok(())
+        self.act(format!("start {}", plan.id()))
     }
     fn stop(
         &self,
@@ -502,8 +558,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
             .iter()
             .map(vsdeploy_domain::LogicalName::as_str)
             .collect();
-        self.call(format!("stop {} [{}]", plan.id(), names.join(" ")));
-        Ok(())
+        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))
     }
     fn ready(
         &self,
@@ -531,8 +586,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         _: vsdeploy_domain::InstallationId,
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
-        self.call("remove runtime".to_owned());
-        Ok(())
+        self.act("remove runtime".to_owned())
     }
     fn retain_configs(
         &self,

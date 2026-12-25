@@ -82,11 +82,20 @@ fn prepare(
     installation.prepare(Preparation { plan, revision }, op())
 }
 
+/// The same Installation with the attention an earlier operation left.
+fn with_attention(installation: &Installation) -> Installation {
+    let phase = Phase::Promote(PromotePhase::StartingApplication);
+    let reason = Reason::new("interrupted").unwrap();
+    let mut record = installation.to_record();
+    record.attention = Some(Attention::new(op(), phase, reason));
+    Installation::restore(record).unwrap()
+}
+
 /// Every step of a Promote with one operation, as the handler runs it.
 fn promote(installation: &mut Installation, promotion: Promotion<'_>) -> Result<(), RuleError> {
     let operation = op();
     installation.begin_promotion(promotion, operation)?;
-    installation.switch_promotion(promotion.release, promotion.allow_downgrade, operation)?;
+    installation.switch_promotion(promotion.release, operation)?;
     installation.complete_promotion(promotion.release, promotion.allow_downgrade, operation)
 }
 
@@ -288,9 +297,7 @@ fn promote_activates_the_prepared_plan_and_clears_prepared_and_attention() {
     assert_eq!(check.data_transition(), DataTransition::ApplicationManaged);
     assert_eq!(check.active_at_check(), None);
     let prepared = installation.prepared();
-    let phase = Phase::Promote(PromotePhase::StartingApplication);
-    let attention = Attention::new(op(), phase, Reason::new("interrupted").unwrap());
-    installation.require_attention(attention).unwrap();
+    installation = with_attention(&installation);
     promote(&mut installation, promotion(&deploy, &release)).unwrap();
     assert_eq!(installation.active(), prepared);
     assert_eq!(installation.prepared(), None);
@@ -320,12 +327,13 @@ fn the_latest_check_of_the_plan_decides() {
     deploy
         .checks
         .push(check(&installation, &deploy.plan, passed(), 13));
+    // The host's clock was set back before the next one.
     deploy
         .checks
-        .push(check(&installation, &deploy.plan, failed(), 13));
+        .push(check(&installation, &deploy.plan, failed(), 5));
     assert!(
         Check::deciding(plan, &deploy.checks).is_err(),
-        "a tie needs every Check to pass"
+        "the last one recorded decides, whatever its time"
     );
     deploy.checks.pop();
     assert_eq!(
@@ -429,6 +437,31 @@ fn a_release_older_than_the_baseline_needs_the_override_which_moves_the_baseline
     assert_eq!(installation.baseline(), Some(third.sequence()));
 }
 
+/// D36: code of a newer Release that was started may have changed the data,
+/// so the baseline rises to it even when the Promote allowed a downgrade and
+/// it never became ready.
+#[test]
+fn a_newer_release_raises_the_baseline_even_when_a_downgrade_was_allowed() {
+    let mut installation = installation();
+    let [first, second, third] = [1, 2, 3].map(|sequence| release(sequence, MANIFEST));
+    let deploy = prepared(&mut installation, &first);
+    promote(&mut installation, promotion(&deploy, &first)).unwrap();
+    let deploy = prepared(&mut installation, &third);
+    let allowed = Promotion {
+        allow_downgrade: true,
+        ..promotion(&deploy, &third)
+    };
+    let operation = op();
+    installation.begin_promotion(allowed, operation).unwrap();
+    installation.switch_promotion(&third, operation).unwrap();
+    assert_eq!(installation.baseline(), Some(third.sequence()));
+    let deploy = prepared(&mut installation, &second);
+    assert!(matches!(
+        promote(&mut installation, promotion(&deploy, &second)),
+        Err(RuleError::Downgrade { .. })
+    ));
+}
+
 #[test]
 fn promote_checks_that_revision_and_release_belong_to_the_prepared_selection() {
     let mut installation = installation();
@@ -448,8 +481,7 @@ fn start_needs_an_active_selection_and_start_or_stop_clears_attention() {
         installation.record_started(op()).unwrap_err(),
         RuleError::NothingActive
     );
-    let attention = Attention::new(op(), Phase::Recording, Reason::new("look").unwrap());
-    installation.require_attention(attention).unwrap();
+    installation = with_attention(&installation);
     installation.record_stopped(op()).unwrap();
     assert!(installation.attention().is_none());
     let release = release(1, MANIFEST);
@@ -580,20 +612,20 @@ fn a_promote_records_attention_before_it_stops_and_switches_before_new_code_star
     let stranger = op();
     assert_eq!(
         installation
-            .switch_promotion(&release, false, stranger)
+            .switch_promotion(&release, stranger)
             .unwrap_err(),
         RuleError::Transition(stranger)
     );
-    installation
-        .switch_promotion(&release, false, operation)
-        .unwrap();
+    installation.switch_promotion(&release, operation).unwrap();
     assert_eq!(installation.active().unwrap().plan(), deploy.plan.id());
     assert_eq!(installation.prepared(), None);
     assert_eq!(installation.run_intent(), RunIntent::Started);
     assert_eq!(installation.baseline(), Some(release.sequence()));
     // Readiness failed: the attention stays and names the reason.
     let phase = Phase::Promote(PromotePhase::WaitingForReadiness);
-    installation.explain_attention(operation, phase, Reason::new("readiness failed").unwrap());
+    let reason = || Reason::new("readiness failed").unwrap();
+    assert!(!installation.explain_attention(op(), phase, reason()));
+    assert!(installation.explain_attention(operation, phase, reason()));
     let attention = installation.attention().unwrap();
     assert_eq!(
         (attention.phase(), attention.reason().as_str()),

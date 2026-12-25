@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    store::testing::{Fixture, MANIFEST, PROJECT},
-    testing::{FakeLauncher, FakeWork, FixedClock, source_archive},
+    store::testing::{Fixture, MANIFEST, PROJECT, name, store_of_080},
+    testing::{FakeLauncher, FakeQuiescence, FakeWork, FixedClock, source_archive},
 };
 use vsdeploy_backend::{BackendError, Work};
 use vsdeploy_domain::{
@@ -85,6 +85,7 @@ fn replies(bytes: &[u8]) -> (HelloReply, Vec<ServerMessage>, Vec<Chunk>) {
 struct Host {
     fixture: Fixture,
     launcher: FakeLauncher,
+    quiescence: FakeQuiescence,
     mutations: Result<(), String>,
     /// The chunks of the last session.
     chunks: Vec<Chunk>,
@@ -94,6 +95,7 @@ impl Host {
         Self {
             fixture: Fixture::new(),
             launcher: FakeLauncher::default(),
+            quiescence: FakeQuiescence::default(),
             mutations: Ok(()),
             chunks: Vec::new(),
         }
@@ -102,22 +104,47 @@ impl Host {
         &mut self,
         script: Script,
     ) -> (HelloReply, Vec<ServerMessage>, Result<(), SessionError>) {
-        let mut work_for = |_| Ok(Box::new(FakeWork::default()) as Box<dyn Work>);
-        let session = Session {
-            store: &mut self.fixture.store,
-            clock: &FixedClock,
-            version: Version::new("0.8.0").unwrap(),
-            launcher: &self.launcher,
-            work_for: &mut work_for,
-            mutations: self.mutations.clone(),
-            probe: None,
-        };
         let mut output = Vec::new();
-        let result = serve(session, std::io::Cursor::new(script.0), &mut output);
+        let stores = self.fixture.stores();
+        let mutations = self.mutations.clone();
+        let result = session(
+            &stores,
+            (&self.launcher, &self.quiescence),
+            mutations,
+            script,
+            &mut output,
+        );
         let (hello, messages, chunks) = replies(&output);
         self.chunks = chunks;
         (hello, messages, result)
     }
+}
+
+/// What one `vsd-server session` of the Store `main` does.
+fn session(
+    stores: &StoresDir,
+    (launcher, quiescence): (&dyn Launcher, &dyn Quiescence),
+    mutations: Result<(), String>,
+    script: Script,
+    output: &mut Vec<u8>,
+) -> Result<(), SessionError> {
+    let version = Version::new("0.9.0").unwrap();
+    let input = std::io::Cursor::new(script.0);
+    let Some((mut store, connection)) = open(stores, &name(), &version, input, output)? else {
+        return Ok(());
+    };
+    let mut work_for = |_| Ok(Box::new(FakeWork::default()) as Box<dyn Work>);
+    let session = Session {
+        store: &mut store,
+        clock: &FixedClock,
+        version,
+        launcher,
+        quiescence,
+        work_for: &mut work_for,
+        mutations,
+        probe: None,
+    };
+    serve(session, connection)
 }
 
 fn archive(archive: &[u8]) -> Content {
@@ -157,6 +184,107 @@ fn a_session_with_another_protocol_or_store_is_refused_after_the_reply() {
     let store = host.fixture.info().id;
     let (hello, _, _) = host.serve(Script::default().hello(PROTOCOL, Some(store)));
     assert_eq!((hello.refused, hello.store), (None, Some(store)));
+}
+
+/// Each side is told which one to upgrade: an older vsd must not be sent to
+/// put its server over a newer one.
+#[test]
+fn a_refused_protocol_names_the_side_to_upgrade() {
+    let mut host = Host::new();
+    let mut refused = |protocol| {
+        let (hello, _, _) = host.serve(Script::default().hello(protocol, None));
+        hello.refused.unwrap()
+    };
+    let older = refused(PROTOCOL - 1);
+    assert!(
+        older.contains("upgrade vsd on the client to 0.9.0"),
+        "{older}"
+    );
+    let newer = refused(PROTOCOL + 1);
+    assert!(
+        newer.ends_with("install the client's version on the server"),
+        "{newer}"
+    );
+}
+
+/// D42: the session that a Store of 0.8.0 is migrated for is one that goes on.
+#[test]
+fn only_an_accepted_session_migrates_the_store() {
+    let (_home, stores) = store_of_080();
+    let schema = || {
+        let store = FoundStore::open(&stores, &name()).unwrap();
+        store.schema().unwrap()
+    };
+    let launcher = FakeLauncher::default();
+    for hello in [
+        Script::default().hello(PROTOCOL - 1, None),
+        Script::default().hello(PROTOCOL, Some(StoreId::generate())),
+    ] {
+        let mut output = Vec::new();
+        session(
+            &stores,
+            (&launcher, &FakeQuiescence::default()),
+            Ok(()),
+            hello,
+            &mut output,
+        )
+        .unwrap();
+        let (hello, _, _) = replies(&output);
+        assert!(hello.refused.is_some() && hello.store.is_some());
+        assert_eq!(schema(), 11);
+    }
+    let mut output = Vec::new();
+    let hello = Script::default().hello(PROTOCOL, None);
+    session(
+        &stores,
+        (&launcher, &FakeQuiescence::default()),
+        Ok(()),
+        hello,
+        &mut output,
+    )
+    .unwrap();
+    assert_eq!(replies(&output).0.refused, None);
+    assert_eq!(schema(), 12);
+}
+
+/// The client hears why there is no session, and never a path of the host.
+#[test]
+fn a_store_that_does_not_open_is_named_in_the_handshake() {
+    let refused = |stores: &StoresDir| {
+        let mut output = Vec::new();
+        let hello = Script::default().hello(PROTOCOL, None);
+        let launcher = FakeLauncher::default();
+        let result = session(
+            stores,
+            (&launcher, &FakeQuiescence::default()),
+            Ok(()),
+            hello,
+            &mut output,
+        );
+        assert!(matches!(result, Err(SessionError::Store(_))), "{result:?}");
+        let (hello, _, _) = replies(&output);
+        assert_eq!(hello.store, None);
+        hello.refused.unwrap()
+    };
+    let empty = tempfile::tempdir().unwrap();
+    let missing = refused(&StoresDir::of_home(empty.path()));
+    assert_eq!(missing, "Store main does not exist");
+    let fixture = Fixture::new();
+    let root = fixture.store.root().path().to_path_buf();
+    let database = rusqlite::Connection::open(root.join("store.sqlite3")).unwrap();
+    database.pragma_update(None, "user_version", 13).unwrap();
+    let newer = refused(&fixture.stores());
+    assert!(
+        newer.starts_with("Store schema 13, this server needs 12"),
+        "{newer}"
+    );
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o750);
+    std::fs::set_permissions(&root, open).unwrap();
+    let unsafe_directory = refused(&fixture.stores());
+    assert_eq!(
+        unsafe_directory,
+        "Store main cannot be opened; `vsd doctor` says why"
+    );
 }
 
 #[test]
@@ -328,25 +456,23 @@ impl Launcher for BrokenLauncher {
 
 #[test]
 fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let bytes = source_archive(PROJECT, MANIFEST);
     let submission = publish(&bytes);
     let script = Script::default()
         .hello(PROTOCOL, None)
         .put(9, archive(&bytes), &bytes)
         .request(1, ClientRequest::Submit(submission));
-    let mut work_for = |_| Ok(Box::new(FakeWork::default()) as Box<dyn Work>);
-    let session = Session {
-        store: &mut fixture.store,
-        clock: &FixedClock,
-        version: Version::new("0.8.0").unwrap(),
-        launcher: &BrokenLauncher,
-        work_for: &mut work_for,
-        mutations: Ok(()),
-        probe: None,
-    };
     let mut output = Vec::new();
-    serve(session, std::io::Cursor::new(script.0), &mut output).unwrap();
+    let stores = fixture.stores();
+    session(
+        &stores,
+        (&BrokenLauncher, &FakeQuiescence::default()),
+        Ok(()),
+        script,
+        &mut output,
+    )
+    .unwrap();
     let (_, messages, _) = replies(&output);
     let Reply::Accepted(view) = body(&messages[1]) else {
         panic!("{:?}", messages[1]);
@@ -565,6 +691,68 @@ fn a_busy_installation_refuses_without_recording() {
     );
 }
 
+fn start(installation: InstallationId) -> Submission {
+    Submission {
+        operation: OperationId::generate(),
+        expected_project: PROJECT,
+        request: vsdeploy_domain::operation::command::Start { installation }.into(),
+    }
+}
+
+/// An Installation kept busy by an operation whose worker died and that
+/// recovery cannot end: the refusal names the operation and the reason.
+#[test]
+fn a_busy_refusal_says_why_the_running_operation_does_not_end() {
+    let (mut host, installation) = host_with_installation();
+    let first = start(installation);
+    let submit = |submission| {
+        Script::default()
+            .hello(PROTOCOL, None)
+            .request(1, ClientRequest::Submit(submission))
+    };
+    host.serve(submit(first.clone())).2.unwrap();
+    host.launcher.running.borrow_mut().clear();
+    host.quiescence.stuck.borrow_mut().push(first.operation);
+    let (_, messages, result) = host.serve(submit(start(installation)));
+    result.unwrap();
+    let Reply::NotAccepted(refused) = body(&messages[0]) else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::Busy);
+    let named = refused.message.contains(&first.operation.to_string());
+    assert!(
+        named && refused.message.contains("ending the build"),
+        "{}",
+        refused.message
+    );
+}
+
+/// A client waits with `Status` in one session: when the worker dies, the
+/// answer is the outcome, without a new session.
+#[test]
+fn a_status_ends_an_operation_whose_worker_died() {
+    let (mut host, installation) = host_with_installation();
+    let submission = start(installation);
+    let status = ClientRequest::Status {
+        operation: submission.operation,
+    };
+    // The launcher of this session starts a worker that dies at once.
+    host.launcher.dies.set(true);
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .request(1, ClientRequest::Submit(submission))
+        .request(2, status);
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    let (Reply::Accepted(accepted), Reply::Status(status)) =
+        (body(&messages[0]), body(&messages[1]))
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(accepted.state, OperationState::Accepted);
+    assert_eq!(status.state, OperationState::Interrupted { phase: None });
+}
+
 /// D28: a `Put` that ends with its session takes its file with it, and a
 /// submission refers only to content put in its own session, so its answer
 /// never tells whether the Store had the content.
@@ -635,6 +823,26 @@ fn a_configuration_set_is_put_only_for_an_installation_of_the_project() {
     let root = host.fixture.store.root();
     assert!(root.content(&set(installation)).is_file());
     assert!(!root.content(&set(foreign)).exists());
+
+    // One that is being removed takes no more secrets.
+    let db = host.fixture.store.read().unwrap();
+    let mut removing = crate::store::installations::get(&db, installation)
+        .unwrap()
+        .unwrap();
+    drop(db);
+    removing.begin_removal(removing.created_by()).unwrap();
+    let mut tx = host.fixture.store.write().unwrap();
+    crate::store::installations::update(&mut tx, &removing).unwrap();
+    tx.commit().unwrap();
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .put(1, set(installation), b"set");
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    assert!(
+        matches!(body(&messages[0]), Reply::Error(error) if error.code == ErrorCode::Refused),
+        "{messages:?}"
+    );
 }
 
 /// D28: a session collects what nothing owns when it starts, such as the

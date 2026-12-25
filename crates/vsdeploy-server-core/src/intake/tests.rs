@@ -279,3 +279,82 @@ fn an_archive_without_inventory_is_refused() {
     );
     assert!(matches!(result, Err(IntakeError::Archive(_))), "{result:?}");
 }
+
+/// The directories get the same mode whatever the server's umask is: `COPY`
+/// takes it into the image. The umask belongs to the whole process, so the
+/// test runs itself again in one that has a strict one.
+#[test]
+fn source_directories_are_open_whatever_the_umask() {
+    const STRICT: &str = "VSDEPLOY_TEST_STRICT_UMASK";
+    if std::env::var_os(STRICT).is_none() {
+        let again = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$0\" --exact \"$1\""])
+            .arg(std::env::current_exe().unwrap())
+            .arg("intake::tests::source_directories_are_open_whatever_the_umask")
+            .env(STRICT, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&again.stdout);
+        assert!(output.contains("1 passed"), "{output}");
+        return;
+    }
+    let project = ProjectId::generate();
+    let mut members = project_files(project);
+    members.push(member("app/static/css/site.css", b"body {}\n"));
+    let inventory = inventory_of(project, &members);
+    let (workspace, result) = receive_members(&members, &inventory, &FakeDefinitions::default());
+    result.unwrap();
+    for directory in ["deploy", "app", "app/static", "app/static/css"] {
+        let path = workspace.path().join("sources").join(directory);
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{directory}");
+    }
+}
+
+/// What `vsd project check` refuses, the server refuses from any client.
+#[test]
+fn the_rules_of_a_publish_hold_on_the_server() {
+    let project = ProjectId::generate();
+    let definitions = FakeDefinitions::default();
+
+    let mut reserved = project_files(project);
+    let inventory = inventory_of(project, &reserved);
+    let text = String::from_utf8(inventory).unwrap();
+    let listed = text.replace("deploy/run.sh", "deploy/project.d/run.sh");
+    reserved[3].path = "deploy/project.d/run.sh".to_owned();
+    let (_, result) = receive_members(&reserved, listed.as_bytes(), &definitions);
+    assert!(
+        matches!(
+            result,
+            Err(IntakeError::Inventory(InventoryError::ReservedDirectory(_)))
+        ),
+        "{result:?}"
+    );
+
+    for [first, second] in [["a", "a/b"], ["a/b", "a"]] {
+        let mut members = project_files(project);
+        let inventory = inventory_of(project, &members);
+        members.push(member(first, b"x"));
+        members.push(member(second, b"x"));
+        let (_, result) = receive_members(&members, &inventory, &definitions);
+        assert!(
+            matches!(
+                result,
+                Err(IntakeError::Inventory(InventoryError::FileAndDirectory(..)))
+            ),
+            "{result:?}"
+        );
+    }
+
+    let mut members = project_files(project);
+    members[1].bytes = MANIFEST
+        .replace("pull = ", "context = \"nosuch\"\npull = ")
+        .into_bytes();
+    let (_, result) = receive_members(&members, &inventory_of(project, &members), &definitions);
+    let error = result.unwrap_err();
+    assert!(matches!(error, IntakeError::Manifest(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("artifacts.app.build.context"),
+        "{error}"
+    );
+}

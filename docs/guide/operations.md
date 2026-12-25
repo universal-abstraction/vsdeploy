@@ -39,7 +39,7 @@ data      volume   created (vsd-…-data)
 | wanted | what the last start, stop or promote asked for, and when |
 | prepared | a Plan prepared and not yet promoted (only when there is one) |
 | latest | the newest Revision (what `deploy` would prepare) |
-| attention | set after a Promote that did not finish: reason and operation |
+| attention | set after a Promote that did not finish: why, in which phase and which operation |
 | autostart | whether it comes back after a reboot |
 | services | observed now; a line under them for each service whose health check fails (with what the check printed) or whose last run ended badly (an exit code, out of memory, killed, timed out); `-o wide` adds whether each runs the active definition, its `on_change`, its memory, its tasks and its last exit |
 
@@ -75,6 +75,7 @@ What a line can be:
 | `api GET /health 200` | the application's stdout or stderr | always (`--stdout` or `--stderr` keeps one) |
 | `worker systemd: Main process exited, code=exited, status=1/FAILURE` | systemd, about a failure: a failed exit, a kill, out of memory, a timeout | always, so a crash is never filtered out; `--failures` shows only these and failing health checks |
 | `api podman: health unhealthy, failing streak 2` | a failing health check | always |
+| `api podman: Error: … address already in use` | Podman, about a container it could not start | always |
 | `api systemd: stopped`, `api podman: health starting` | a start, stop or restart, a health check starting | `-v` |
 | `api podman: … container died …`, `api systemd: Consumed …` | everything else Podman and systemd write about the service, healthy checks included | `-vv` |
 
@@ -158,7 +159,8 @@ Every change is an operation with an ID, recorded on the server with its
 outcome and a log of what it did (build output, check output, native
 commands). A waiting command displays the current work phase on
 stderr once it takes two seconds. Ctrl-C prints the ticket to follow and ends
-the shortcut at its current step. The [exit codes](recipes.md#scripts-and-ci)
+a `deploy`, a `rollback` or a prune at its current step; the operation itself
+goes on. The [exit codes](recipes.md#scripts-and-ci)
 apply to both the original wait and `operation show ID --wait`.
 
 ```sh
@@ -216,9 +218,10 @@ the server has no record of is listed apart, for one of two reasons:
 - with `--all`: it was refused before anything was recorded (a mistyped
   Revision, a busy Installation).
 
-Inside a Project, `operation show` and
-`cancel` ask the server of its Target first and fall back to a ticket of
-that Project and Target; outside a Project they find any ticket of this
+With the whole ID of an operation this machine sent, `operation show`, `log`
+and `cancel` work in any directory: the ticket says where the operation is.
+With a prefix, inside a Project they ask the server of its Target first and fall back to a ticket of
+that Project and Store; outside a Project they find any ticket of this
 machine. If you pass `-t` outside a Project, it must match the selected
 ticket's Target. A ticket file that cannot be read (written by another version)
 is named on standard error and skipped. `vsd operation list --local [--all]`
@@ -280,6 +283,9 @@ ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vs
 ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main-copy /srv/vsd/store-main.tar
 ```
 
+A backup may run at any time, also during a deploy. The command reads the
+finished archive back before it reports success. FILE must be an absolute path.
+
 The archive holds the configuration, so keep it private. It does not hold
 images (a new publish rebuilds them) or volumes. Restore refuses an existing
 name and keeps the Store's ID, so Remote profiles stay valid.
@@ -289,6 +295,29 @@ is gone. **A restore next to the original, under the same runtime account, is
 not an independent copy.** Both Stores keep the same IDs and see and control
 the same running services, so a `stop` through one stops the services of the
 other. To rehearse a restore, use a separate host or VM.
+
+**On a new host** the restored Store knows Releases and volumes the host does
+not have. Bring them back in this order, before anything is deployed:
+
+1. `vsd server install`, then `store restore` as above.
+2. `vsd release publish`: it builds the images again and makes a new Release.
+3. `vsd config push --release N` for each Installation, with that Release. The
+   configuration comes from the Store: `vsd config pull` fetches it first.
+4. Each volume. `vsd start -i NAME` refuses and names the one that is missing,
+   `vsdeploy-STORE-INSTALLATION-RESOURCE` (three whole IDs, which are also its
+   labels). Create it as the runtime account and put the saved data into it:
+
+   ```sh
+   podman volume create --label io.vsdeploy.store=STORE \
+     --label io.vsdeploy.installation=INSTALLATION \
+     --label io.vsdeploy.resource=RESOURCE \
+     vsdeploy-STORE-INSTALLATION-RESOURCE
+   podman volume import vsdeploy-STORE-INSTALLATION-RESOURCE data.tar
+   ```
+
+   A database is restored from its dump instead, once it runs.
+5. `vsd deploy -i NAME`. That the earlier version never ran on this host is no
+   obstacle: nothing of it has to be stopped.
 
 ## Disk
 
@@ -300,7 +329,7 @@ Images are built and kept on the server. What takes space and how to free it:
 | Releases a Revision uses (`IN USE` in `release list`) | remove the old Revisions first: `vsd revision prune --keep 5`, then `release prune` ([clean up](update-and-rollback.md#clean-up-old-versions)) |
 | configuration files of removed Revisions | removed with the Revision, from the Store and from the service's mounted copies |
 | volumes | removed with their Installation |
-| build working containers left by a build killed by a reboot (`podman ps --external` as the runtime account) | `podman rm --force NAME` while no build runs |
+| build working containers left by a build a reboot cut off | removed when the next command connects to the server, before the publish is shown as interrupted |
 
 Publication refuses when the Store's file system has less than 2 GiB free.
 

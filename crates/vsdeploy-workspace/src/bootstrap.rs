@@ -7,7 +7,7 @@
 use crate::{
     VERSION,
     error::{Result, WorkspaceError},
-    remote::Remote,
+    remote::{Remote, RemoteName},
     server_binary::ServerBinary,
     target::Target,
 };
@@ -18,7 +18,9 @@ use vsdeploy_domain::{
     Digest,
     host::{Finding, HostFact},
 };
-use vsdeploy_protocol::{HostPreparation, HostReport, ServerBuild, StoreFacts};
+use vsdeploy_protocol::{
+    ErrorCode, HostPreparation, HostReport, PrepareAnswer, ServerBuild, StoreFacts,
+};
 
 /// Largest answer of a bootstrap command.
 const OUTPUT_MAX: u64 = 64 * 1024;
@@ -45,7 +47,17 @@ pub struct StoreAnswer {
     pub profile_entry: String,
 }
 
+/// Run a Store command on a server of this client's build; another one is not
+/// asked, since its answers and the Store it would create may differ.
 async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Result<StoreAnswer> {
+    let (server, current) = (server_version(remote).await?, ServerBuild::current(VERSION));
+    if server != current {
+        return Err(WorkspaceError::Server {
+            code: ErrorCode::VersionMismatch,
+            message: other_server(&server, &current, target.remote()),
+            candidates: Vec::new(),
+        });
+    }
     let text = output(remote.ssh().open(args)?).await?;
     let store: StoreFacts = serde_json::from_str(text.trim()).map_err(|error| {
         WorkspaceError::Transport(format!("cannot read the Store facts: {error}"))
@@ -55,6 +67,25 @@ async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Resul
         profile_entry: format!("[stores.{}]\nid = \"{}\"", store.name, store.id),
         store,
     })
+}
+
+/// The two builds and which side to change: the older one, or, when their
+/// protocols are the same, the server.
+fn other_server(server: &ServerBuild, client: &ServerBuild, remote: &RemoteName) -> String {
+    format!(
+        "vsd-server {server}, this client {client}; {}",
+        align(server, client, remote)
+    )
+}
+
+/// How to make the server and the client one build, by which is older: an
+/// older server put over a newer one cannot open the Stores that one updated.
+pub fn align(server: &ServerBuild, client: &ServerBuild, remote: &RemoteName) -> String {
+    if server.speaks_newer_than(client) {
+        format!("upgrade vsd on this machine to {}", server.version)
+    } else {
+        format!("`vsd server upgrade {remote}` installs this client's version")
+    }
 }
 
 /// Create the Store of `target` on its Remote (the Store need not be listed).
@@ -108,25 +139,34 @@ struct HostState {
 /// `~/.cache/vsdeploy/` of the login user, check its SHA-256 and build there,
 /// and list those of the commands that install it, allow it in sudo (sudo
 /// mode) and prepare the host for its backend which the server still needs.
-pub async fn install(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
-    let before = server_version(remote).await.ok();
+/// A server that speaks a newer protocol than this client is left alone
+/// unless `allow_downgrade`.
+pub async fn install(
+    remote: &Remote,
+    binary: &ServerBinary,
+    allow_downgrade: bool,
+) -> Result<Installation> {
+    if runtime_account(remote).is_some() {
+        expressible_in_sudoers(remote.server())?;
+    }
     let (bytes, digest) = binary.read().await?;
     let text = upload(remote, &upload_script(remote, &digest), &bytes).await?;
     let Answer {
         uploaded,
         login,
+        installed,
         state,
-    } = answer(remote, binary, &digest, &text)?;
+    } = answer(remote, binary, &digest, allow_downgrade, &text)?;
     let (commands, in_place) = steps(remote, uploaded, login, &digest, state);
     Ok(Installation {
         version: VERSION.to_owned(),
         protocol: vsdeploy_protocol::PROTOCOL,
         commands,
         in_place,
-        uploaded: (*uploaded).to_owned(),
+        uploaded: uploaded.to_owned(),
         sha256: digest,
-        installed_version: before.as_ref().map(|build| build.version.clone()),
-        installed_protocol: before.and_then(|build| build.protocol),
+        installed_version: installed.as_ref().map(|build| build.version.clone()),
+        installed_protocol: installed.and_then(|build| build.protocol),
     })
 }
 
@@ -137,64 +177,100 @@ struct Answer<'a> {
     uploaded: &'a str,
     /// The login user.
     login: &'a str,
+    /// The build of the profile's `server.binary`, when it answered.
+    installed: Option<ServerBuild>,
     state: HostState,
 }
 
-/// Read the eight lines of [`upload_script`]. A damaged copy is refused
-/// first, then another build; only a server of this build is known to answer
-/// what its backend needs.
+/// Read what [`upload_script`] printed. A damaged copy is refused first, then
+/// an upload of another build, then a downgrade; only a server of this build
+/// is known to answer what its backend needs.
 fn answer<'a>(
     remote: &Remote,
     binary: &ServerBinary,
     digest: &Digest,
+    allow_downgrade: bool,
     text: &'a str,
 ) -> Result<Answer<'a>> {
-    let lines: Vec<&str> = text.lines().collect();
+    let unexpected =
+        || WorkspaceError::Transport(format!("unexpected installation answer: {text:?}"));
+    let (sha256, rest) = text.split_once('\n').ok_or_else(unexpected)?;
+    if sha256 != digest.to_string() {
+        return Err(WorkspaceError::Transport(arrived_damaged(
+            remote, sha256, digest,
+        )));
+    }
+    let parts: Vec<&str> = rest.splitn(8, '\n').collect();
     let [
         uploaded,
         login,
-        sha256,
         version,
-        installed,
+        installed_sha256,
         protection,
+        installed,
         sudo_rule,
         preparation,
-    ] = lines.as_slice()
+    ] = parts.as_slice()
     else {
-        return Err(WorkspaceError::Transport(format!(
-            "unexpected installation answer: {text:?}"
-        )));
+        return Err(unexpected());
     };
-    if *sha256 != digest.to_string() {
-        return Err(WorkspaceError::Transport(arrived_damaged(
-            remote, uploaded, sha256, digest,
-        )));
-    }
     let current = ServerBuild::current(VERSION);
     if ServerBuild::parse(version).as_ref() != Some(&current) {
         return Err(WorkspaceError::Input(other_build(
             binary, version, &current,
         )));
     }
-    if let Some(code) = preparation.strip_prefix('-') {
-        let account = runtime_account(remote).unwrap_or(login);
-        return Err(WorkspaceError::Input(not_prepared(
-            remote, binary, account, code,
+    let installed = ServerBuild::parse(installed).filter(|_| *installed != "-");
+    if let Some(installed) = &installed
+        && installed.speaks_newer_than(&current)
+        && !allow_downgrade
+    {
+        return Err(WorkspaceError::Input(downgrade(
+            remote, installed, &current,
         )));
     }
-    let preparation: HostPreparation = serde_json::from_str(preparation).map_err(|error| {
-        WorkspaceError::Transport(format!("cannot read what the host needs: {error}"))
-    })?;
+    let account = runtime_account(remote).unwrap_or(login);
     Ok(Answer {
         uploaded,
         login,
+        installed,
         state: HostState {
-            installed_sha256: (*installed != "-").then(|| (*installed).to_owned()),
+            installed_sha256: (*installed_sha256 != "-").then(|| (*installed_sha256).to_owned()),
             installed_protected: protected(protection),
             sudo_rule: *sudo_rule == "sudo-rule",
-            preparation,
+            preparation: preparation_for(remote, binary, account, preparation.trim())?,
         },
     })
+}
+
+/// What the uploaded server answered to `prepare` for `account`. Anything but
+/// an answer is shown as it is: a guess at its cause would send the person to
+/// the wrong place.
+fn preparation_for(
+    remote: &Remote,
+    binary: &ServerBinary,
+    account: &str,
+    text: &str,
+) -> Result<HostPreparation> {
+    let destination = remote.connection().destination();
+    let reason = match serde_json::from_str(text) {
+        Ok(PrepareAnswer::Ready(preparation)) => return Ok(preparation),
+        Ok(PrepareAnswer::NoAccount) => format!(
+            "{destination} does not have the runtime account {account}; nothing was installed, \
+             create the account and run the command again"
+        ),
+        Ok(PrepareAnswer::Failed { reason }) => format!(
+            "{destination} cannot say what the runtime account {account} needs: {reason}; nothing \
+             was installed"
+        ),
+        Err(_) => format!(
+            "{} did not say on {destination} what the runtime account {account} needs, it printed \
+             {text:?}; nothing was installed. If it is of another build than vsd, install both \
+             with install.sh",
+            binary.path.display()
+        ),
+    };
+    Err(WorkspaceError::Input(reason))
 }
 
 /// Run `script` with `bytes` on its standard input and return what it printed.
@@ -214,48 +290,63 @@ async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
     output(connection).await
 }
 
-/// The shell script that receives the binary on standard input: it prints
-/// where it put it, the login user, its SHA-256 and `--version`, then the
-/// SHA-256 of the profile's `server.binary` (`-` when it is absent or the
-/// login user cannot read it), its owner and mode (`-` when absent),
-/// whether sudo lets the login user run it with any arguments as the
-/// runtime account (`-` in direct mode), and what the uploaded server says
-/// its backend needs of the host for the runtime account (`-` and its
-/// exit code when it does not say).
+/// The shell command that receives the binary on standard input. It prints the
+/// SHA-256 of what arrived and, only when that is `digest`, one line each:
 ///
-/// The upload is staged under a name of its version and SHA-256, so a
-/// later upload of another build never replaces the file a printed
-/// `sudo install` line names.
+/// - where it put the binary, the login user and its `--version`;
+/// - of the profile's `server.binary`, `-` for what the login user cannot
+///   learn: the SHA-256, the owner and mode, and `--version`;
+/// - whether sudo lets the login user run it with any arguments as the runtime
+///   account (`-` in direct mode);
+///
+/// then, on one line or more, what the uploaded server says its backend needs
+/// of the host for the runtime account, or why it does not say.
+///
+/// Every upload arrives in a file of its own, which is removed however the
+/// script ends, and is renamed only once its SHA-256 is right: two uploads
+/// never mix, and a damaged one never replaces a good one. The final name has
+/// the version and SHA-256, so a later upload of another build never replaces
+/// the file a printed `sudo install` line names.
 fn upload_script(remote: &Remote, digest: &Digest) -> String {
     let short: String = digest.to_string().chars().take(12).collect();
-    let staged = format!("vsd-server-{VERSION}-{short}");
     let runtime = runtime_account(remote);
     let target = quote(remote.server());
+    let direct = format!("build=$({target} --version 2>/dev/null) || build=");
     // `sudo -l COMMAND ARGS` answers whether the rule allows exactly that,
     // without running it; an argument the server never takes stands for any.
-    let sudo_rule = runtime.map_or_else(
-        || "echo -".to_owned(),
+    // It answers also for a rule that asks for a password, so the server is
+    // run too.
+    let installed = runtime.map_or_else(
+        || format!("rule=-; {direct}"),
         |runtime| {
+            let sudo = format!("sudo -n -u {} --", quote(runtime));
+            let listed = format!("sudo -n -l -u {} --", quote(runtime));
             format!(
-                "if sudo -n -l -u {runtime} -- {target} --vsdeploy-any-argument >/dev/null 2>&1; \
-                 then echo sudo-rule; else echo no-sudo-rule; fi",
-                runtime = quote(runtime),
+                "rule=no-sudo-rule; \
+                 if build=$({sudo} {target} --version 2>/dev/null); then \
+                 if {listed} {target} --vsdeploy-any-argument >/dev/null 2>&1; then rule=sudo-rule; fi; \
+                 else {direct}; fi"
             )
         },
     );
-    format!(
+    let script = format!(
         "set -e; umask 077; dir=\"$HOME/.cache/vsdeploy\"; mkdir -p \"$dir\"; \
-         cat > \"$dir\"/{part}; chmod 0755 \"$dir\"/{part}; mv -f \"$dir\"/{part} \"$dir\"/{name}; \
-         echo \"$dir\"/{name}; id -un; sha256sum \"$dir\"/{name} | cut -d ' ' -f 1; \"$dir\"/{name} --version; \
-         if [ -f {target} ]; then {{ sha256sum {target} 2>/dev/null || echo -; }} | cut -d ' ' -f 1; else echo -; fi; \
+         part=$(mktemp \"$dir/upload.XXXXXXXX\"); \
+         trap 'rm -f \"$part\"' EXIT; trap 'exit 1' HUP INT PIPE TERM; \
+         cat > \"$part\"; sum=$(sha256sum < \"$part\" | cut -d ' ' -f 1); echo \"$sum\"; \
+         [ \"$sum\" = {digest} ] || exit 0; \
+         server=\"$dir\"/{name}; chmod 0755 \"$part\"; mv -f \"$part\" \"$server\"; \
+         echo \"$server\"; id -un; \"$server\" --version; \
+         if [ -f {target} ] && [ -r {target} ]; then sha256sum < {target} | cut -d ' ' -f 1; else echo -; fi; \
          if [ -e {target} ]; then stat -L -c '%u %a' {target}; else echo -; fi; \
-         {sudo_rule}; \
-         \"$dir\"/{name} prepare --account {account} 2>/dev/null || echo \"-$?\"",
-        part = quote(&format!("{staged}.partial")),
-        name = quote(&staged),
+         {installed}; echo \"${{build:--}}\"; echo \"$rule\"; \
+         \"$server\" prepare --account {account} 2>&1 || echo \"exit code $?\"",
+        name = quote(&format!("vsd-server-{VERSION}-{short}")),
         // The runtime account, or the login user in direct mode.
         account = runtime.map_or_else(|| "\"$(id -un)\"".to_owned(), quote),
-    )
+    );
+    // The login shell may be no POSIX shell.
+    format!("exec sh -c {}", quote(&script))
 }
 
 /// `stat -c '%u %a'` of `server.binary` as `sudo install -o root -m 0755`
@@ -282,31 +373,23 @@ fn other_build(binary: &ServerBinary, answered: &str, current: &ServerBuild) -> 
     )
 }
 
-/// The uploaded server ended with `code` instead of saying what it needs for
-/// the runtime account: 1 when the host does not have the account, anything
-/// else when it is an earlier build of this version, which `--version` does
-/// not tell apart.
-fn not_prepared(remote: &Remote, binary: &ServerBinary, account: &str, code: &str) -> String {
-    if code == "1" {
-        return format!(
-            "{} does not have the runtime account {account}; nothing was installed, create the \
-             account and run the command again",
-            remote.connection().destination()
-        );
-    }
+/// The server installed on the host speaks a newer protocol than this client.
+fn downgrade(remote: &Remote, installed: &ServerBuild, current: &ServerBuild) -> String {
     format!(
-        "{} is an earlier build of vsd-server {VERSION} than this client; nothing was installed, \
-         install vsd and vsd-server of one build with install.sh",
-        binary.path.display()
+        "{} runs vsd-server {installed}, newer than this client {current}, which could not open \
+         the Stores a newer server updated; nothing was installed. Upgrade vsd on this machine to \
+         {}, or go back on purpose with --allow-downgrade",
+        remote.connection().destination(),
+        installed.version
     )
 }
 
-/// The copy on the server is not the file sent: say where, both digests,
-/// and that nothing was installed.
-fn arrived_damaged(remote: &Remote, uploaded: &str, there: &str, here: &Digest) -> String {
+/// The copy that arrived is not the file sent: both digests, and that nothing
+/// is left of it.
+fn arrived_damaged(remote: &Remote, there: &str, here: &Digest) -> String {
     format!(
-        "{uploaded} on {} differs from the file sent (SHA-256 {there} there, {here} here); \
-         nothing was installed, run the command again",
+        "the copy of vsd-server on {} differs from the file sent (SHA-256 {there} there, {here} \
+         here); it was removed and nothing was installed, run the command again",
         remote.connection().destination()
     )
 }
@@ -323,7 +406,7 @@ fn upload_failed(remote: &Remote, failure: Failure) -> WorkspaceError {
     let arrived = if failure.before_command {
         "the upload did not start, nothing reached the server"
     } else {
-        "the upload did not finish; nothing was installed, a partial copy may remain in ~/.cache/vsdeploy"
+        "the upload did not finish; nothing was installed"
     };
     WorkspaceError::Transport(format!(
         "{} while uploading vsd-server to {destination} ({config}); {arrived}",
@@ -407,11 +490,7 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
     if server != current {
         doctor.findings.push(Finding::problem(
             HostFact::Server,
-            format!(
-                "vsd-server {server}, this client {current}; `vsd server upgrade {}` installs \
-                 this one",
-                target.remote()
-            ),
+            other_server(&server, &current, target.remote()),
         ));
         return Ok(doctor);
     }
@@ -430,8 +509,71 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
 
 /// [`install`] onto a server that has one: the same steps, since both report
 /// the build installed before and print only what is still needed.
-pub async fn upgrade(remote: &Remote, binary: &ServerBinary) -> Result<Installation> {
-    install(remote, binary).await
+pub async fn upgrade(
+    remote: &Remote,
+    binary: &ServerBinary,
+    allow_downgrade: bool,
+) -> Result<Installation> {
+    install(remote, binary, allow_downgrade).await
+}
+
+/// The characters a sudoers command takes as a pattern. sudo refuses a rule
+/// that escapes one, and a rule that does not would allow other commands.
+const SUDOERS_PATTERN: [char; 5] = ['*', '?', '[', ']', '\\'];
+
+/// Refuse a `server.binary` no sudoers rule can name.
+fn expressible_in_sudoers(server: &str) -> Result<()> {
+    server
+        .chars()
+        .find(|c| SUDOERS_PATTERN.contains(c))
+        .map_or(Ok(()), |c| {
+            Err(WorkspaceError::Input(format!(
+                "server.binary {server:?} contains {c}, which a sudoers rule cannot name; choose \
+                 another path in the Remote profile"
+            )))
+        })
+}
+
+/// One word of a sudoers rule: what sudoers would read as syntax, escaped.
+fn sudoers_word(word: &str) -> String {
+    let mut escaped = String::with_capacity(word.len());
+    for c in word.chars() {
+        if matches!(c, ' ' | ',' | ':' | '=' | '#' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// The command that lets `login` run `server` as `runtime`. The rule is
+/// written under a name with a dot, which sudo ignores, and renamed only once
+/// `visudo` accepts it: a broken rule would stop sudo on the whole host. The
+/// file is named after the rule, so the rule of another login user, runtime
+/// account or path is never replaced.
+fn sudo_rule(login: &str, runtime: &str, server: &str) -> String {
+    let rule = format!(
+        "{} ALL=({}) NOPASSWD: {}",
+        sudoers_word(login),
+        sudoers_word(runtime),
+        sudoers_word(server)
+    );
+    let short: String = Digest::of(rule.as_bytes())
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
+    let accounts = format!("{login}-{runtime}").replace(
+        |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+        "_",
+    );
+    let file = quote(&format!("/etc/sudoers.d/vsdeploy-{accounts}-{short}"));
+    let new = quote(&format!("/etc/sudoers.d/vsdeploy-{accounts}-{short}.new"));
+    format!(
+        "printf '%s\\n' {} | sudo tee {new} && sudo chmod 0440 {new} && sudo visudo -cf {new} && \
+         sudo mv {new} {file}",
+        quote(&rule)
+    )
 }
 
 /// The runtime account in sudo mode; `None` when it is the login user.
@@ -475,14 +617,7 @@ fn steps(
             ));
         }
         Some(runtime_user) => {
-            let rule = format!("{login} ALL=({runtime_user}) NOPASSWD: {target}");
-            let file = format!("/etc/sudoers.d/vsdeploy-{runtime_user}");
-            commands.push(format!(
-                "echo {} | sudo tee {} && sudo chmod 0440 {} && sudo visudo -c",
-                quote(&rule),
-                quote(&file),
-                quote(&file)
-            ));
+            commands.push(sudo_rule(login, runtime_user, target));
         }
         None => {}
     }
@@ -511,24 +646,21 @@ mod tests {
             "{error}"
         );
         let error = upload_failed(&remote, SshFailure::Other.into()).to_string();
-        assert!(error.contains("a partial copy may remain"), "{error}");
+        assert!(
+            error.ends_with("the upload did not finish; nothing was installed"),
+            "{error}"
+        );
     }
 
     #[test]
     fn a_copy_damaged_on_the_way_names_both_digests() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
         let here = Digest::of(b"sent");
-        let error = arrived_damaged(
-            &remote,
-            "/home/admin/.cache/vsdeploy/vsd-server-1",
-            "00ff",
-            &here,
-        );
         assert_eq!(
-            error,
+            arrived_damaged(&remote, "00ff", &here),
             format!(
-                "/home/admin/.cache/vsdeploy/vsd-server-1 on unused.invalid differs from the file sent \
-                 (SHA-256 00ff there, {here} here); nothing was installed, run the command again"
+                "the copy of vsd-server on unused.invalid differs from the file sent (SHA-256 00ff \
+                 there, {here} here); it was removed and nothing was installed, run the command again"
             )
         );
     }
@@ -564,7 +696,7 @@ mod tests {
             commands,
             [
                 "sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-1' '/usr/local/bin/vsd-server'",
-                "echo 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-runtime' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-runtime' && sudo visudo -c",
+                "printf '%s\\n' 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo visudo -cf '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo mv '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1'",
                 "sudo prepare-example 'runtime'",
             ]
         );
@@ -656,79 +788,264 @@ mod tests {
         }
     }
 
-    /// The upload goes to a name of its version and SHA-256; the installed
-    /// binary is read without failing the script; sudo is asked for any
-    /// arguments, not `--version`.
-    #[test]
-    fn the_upload_script_stages_by_digest_and_asks_sudo_for_any_arguments() {
-        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
-        let digest = Digest::of(b"new");
-        let short: String = digest.to_string().chars().take(12).collect();
-        let script = upload_script(&remote, &digest);
-        assert!(
-            script.contains(&format!("'vsd-server-{VERSION}-{short}'")),
-            "{script}"
-        );
-        assert!(
-            script.contains("{ sha256sum '/usr/local/bin/vsd-server' 2>/dev/null || echo -; }"),
-            "{script}"
-        );
-        assert!(
-            script.contains(
-                "sudo -n -l -u 'runtime' -- '/usr/local/bin/vsd-server' --vsdeploy-any-argument"
-            ),
-            "{script}"
-        );
-        assert!(
-            script.ends_with(&format!(
-                "\"$dir\"/'vsd-server-{VERSION}-{short}' prepare --account 'runtime' 2>/dev/null || echo \"-$?\""
-            )),
-            "{script}"
-        );
+    /// One host for [`upload_script`]: a home and a `server.binary`.
+    struct Host {
+        root: tempfile::TempDir,
+        remote: Remote,
     }
 
-    /// The eight lines the script prints for an upload of `digest`.
-    fn printed(digest: &Digest, version: &str, preparation: &str) -> String {
-        format!("{UPLOADED}\nadmin\n{digest}\n{version}\n-\n-\nno-sudo-rule\n{preparation}\n")
-    }
-
-    /// The order of the refusals: a server of another build may not know
-    /// `prepare`, and the person must learn of the build, not of an account.
-    #[test]
-    fn a_damaged_copy_and_another_build_are_refused_before_the_preparation_is_read() {
-        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
-        let binary = ServerBinary::named("/opt/vsd-server".into());
-        let digest = Digest::of(b"new");
-        let current = ServerBuild::current(VERSION).line();
-        let read = |digest: &Digest, text: &str| {
-            answer(&remote, &binary, digest, text).map(|answer| answer.state.preparation)
-        };
-        let ready = r#"{"in_place":["example is ready for runtime"],"commands":[]}"#;
-        assert_eq!(
-            read(&digest, &printed(&digest, &current, ready)).unwrap(),
-            prepared()
-        );
-        let damaged = printed(&Digest::of(b"other"), VERSION, "-2");
-        let error = read(&digest, &damaged).unwrap_err().to_string();
-        assert!(error.contains("differs from the file sent"), "{error}");
-        let error = read(&digest, &printed(&digest, VERSION, "-2")).unwrap_err();
-        assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
-        assert!(error.to_string().contains("install vsd and"), "{error}");
-        for (code, expected) in [
-            (
-                "-1",
-                "unused.invalid does not have the runtime account runtime; nothing was installed",
-            ),
-            ("-2", "/opt/vsd-server is an earlier build of vsd-server"),
-        ] {
-            let error = read(&digest, &printed(&digest, &current, code)).unwrap_err();
-            assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
-            assert!(error.to_string().contains(expected), "{error}");
+    impl Host {
+        fn new(access: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let server = root.path().join("vsd server's");
+            let profile = crate::testing::fixture_profile(vsdeploy_domain::StoreId::generate())
+                .replace("/usr/local/bin/vsd-server", server.to_str().unwrap())
+                .replace("mode = \"sudo\"\nruntime_user = \"runtime\"", access);
+            Self {
+                root,
+                remote: Remote::parse(&profile).unwrap(),
+            }
         }
-        for text in ["", "one line", &printed(&digest, &current, "no-answer")] {
-            let error = read(&digest, text).unwrap_err();
+
+        fn direct() -> Self {
+            Self::new("mode = \"direct\"")
+        }
+
+        fn write(path: &std::path::Path, text: &str) {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// Upload `sent` as if it were `expected`.
+        fn upload(&self, expected: &str, sent: &str) -> String {
+            use std::io::Write as _;
+            let digest = Digest::of(expected.as_bytes());
+            let path = format!("{}/bin:/usr/bin:/bin", self.root.path().display());
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", &upload_script(&self.remote, &digest)])
+                .env("HOME", self.root.path())
+                .env("PATH", path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = shell.stdin.take().unwrap();
+            input.write_all(sent.as_bytes()).unwrap();
+            drop(input);
+            let output = shell.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        fn read<'a>(&self, sent: &str, allow_downgrade: bool, text: &'a str) -> Result<Answer<'a>> {
+            let binary = ServerBinary::named("/opt/vsd-server".into());
+            let digest = Digest::of(sent.as_bytes());
+            answer(&self.remote, &binary, &digest, allow_downgrade, text)
+        }
+
+        fn cached(&self) -> Vec<String> {
+            let cache = self.root.path().join(".cache/vsdeploy");
+            let mut names: Vec<String> = std::fs::read_dir(cache)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    /// A stand-in for `vsd-server`: its `--version` and its `prepare`.
+    fn server(version: &str, prepare: &str) -> String {
+        format!(
+            "#!/bin/sh\ncase $1 in --version) echo '{version}';; prepare) {prepare};; *) exit 2;; esac\n"
+        )
+    }
+
+    const READY: &str =
+        r#"echo '{"ready":{"in_place":["example is ready for runtime"],"commands":[]}}'"#;
+
+    fn this_build() -> String {
+        ServerBuild::current(VERSION).line()
+    }
+
+    #[test]
+    fn an_upload_is_checked_then_kept_under_its_digest_and_reports_the_host() {
+        let host = Host::direct();
+        let sent = server(&this_build(), READY);
+        let text = host.upload(&sent, &sent);
+        let answer = host.read(&sent, false, &text).unwrap();
+        let short = &Digest::of(sent.as_bytes()).to_string()[..12];
+        let name = format!("vsd-server-{VERSION}-{short}");
+        assert!(answer.uploaded.ends_with(&name), "{text}");
+        assert_eq!(std::fs::read_to_string(answer.uploaded).unwrap(), sent);
+        assert_eq!(host.cached(), [name]);
+        assert_eq!(answer.installed, None);
+        assert_eq!(answer.state.installed_sha256, None);
+        assert!(!answer.state.installed_protected);
+        assert_eq!(answer.state.preparation, prepared());
+
+        // The same again, over an installed server.
+        Host::write(host.remote.server().as_ref(), &server("0.8.0", "exit 2"));
+        let text = host.upload(&sent, &sent);
+        let answer = host.read(&sent, false, &text).unwrap();
+        assert_eq!(answer.installed, ServerBuild::parse("0.8.0"));
+        assert!(answer.state.installed_sha256.is_some());
+        assert_eq!(host.cached().len(), 1);
+    }
+
+    /// A damaged copy is never run, never kept, and leaves the good one of an
+    /// earlier upload alone.
+    #[test]
+    fn a_damaged_upload_is_removed_without_being_run() {
+        let host = Host::direct();
+        let sent = server(&this_build(), READY);
+        host.upload(&sent, &sent);
+        let good = host.cached();
+        let ran = host.root.path().join("ran");
+        let damaged = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        for damaged in [damaged.as_str(), &sent[..20], ""] {
+            let text = host.upload(&sent, damaged);
+            let error = host.read(&sent, false, &text).unwrap_err().to_string();
+            assert!(error.contains("differs from the file sent"), "{error}");
+            assert_eq!(host.cached(), good);
+        }
+        assert!(!ran.exists());
+    }
+
+    /// sudo as three hosts have it: a rule for any arguments, a rule for
+    /// `--version` alone, and one that asks for a password.
+    #[test]
+    fn the_sudo_rule_counts_only_when_sudo_runs_the_server_with_any_arguments() {
+        let sent = server(&this_build(), READY);
+        for (version_runs, any_listed, expected) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let host = Host::new("mode = \"sudo\"\nruntime_user = \"runtime\"");
+            Host::write(host.remote.server().as_ref(), &server("0.8.0", "exit 2"));
+            let bin = host.root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let sudo = format!(
+                "#!/bin/sh\ncase \"$*\" in \"-n -l -u runtime -- \"*--vsdeploy-any-argument) {any_listed};; \
+                 \"-n -u runtime -- \"*--version) shift 4; {version_runs} && \"$@\";; *) exit 9;; esac\n"
+            );
+            Host::write(&bin.join("sudo"), &sudo);
+            let text = host.upload(&sent, &sent);
+            let answer = host.read(&sent, false, &text).unwrap();
+            assert_eq!(answer.state.sudo_rule, expected, "{text}");
+            assert_eq!(answer.installed, ServerBuild::parse("0.8.0"), "{text}");
+        }
+    }
+
+    /// Going back to an older server is refused unless it is asked for: it
+    /// could not open the Stores the newer one updated.
+    #[test]
+    fn a_newer_installed_server_is_replaced_only_on_purpose() {
+        let host = Host::direct();
+        let newer = format!("9.0.0 protocol {}", vsdeploy_protocol::PROTOCOL + 1);
+        Host::write(host.remote.server().as_ref(), &server(&newer, "exit 2"));
+        let sent = server(&this_build(), READY);
+        let text = host.upload(&sent, &sent);
+        let error = host.read(&sent, false, &text).unwrap_err();
+        assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
+        let error = error.to_string();
+        for part in ["9.0.0", "nothing was installed", "--allow-downgrade"] {
+            assert!(error.contains(part), "{error}");
+        }
+        let answer = host.read(&sent, true, &text).unwrap();
+        assert_eq!(answer.installed, ServerBuild::parse(&newer));
+    }
+
+    /// An upload of another build may not know `prepare`: the person must
+    /// learn of the build, not of an account.
+    #[test]
+    fn an_upload_that_cannot_say_what_the_host_needs_is_refused_with_its_words() {
+        let host = Host::direct();
+        for (version, prepare, expected) in [
+            ("0.8.0", READY, "install vsd and"),
+            (
+                &this_build(),
+                r#"echo '"no_account"'"#,
+                "does not have the runtime account",
+            ),
+            (
+                &this_build(),
+                r#"echo '{"failed":{"reason":"the database is gone"}}'"#,
+                "the database is gone; nothing",
+            ),
+            (
+                &this_build(),
+                "echo first; echo second >&2; exit 2",
+                r"first\nsecond\nexit code 2",
+            ),
+        ] {
+            let sent = server(version, prepare);
+            let text = host.upload(&sent, &sent);
+            let error = host.read(&sent, false, &text).unwrap_err();
+            assert!(matches!(error, WorkspaceError::Input(_)), "{error:?}");
+            let error = error.to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains("nothing was installed"), "{error}");
+        }
+        for text in ["", "one line"] {
+            let error = host.read("", false, text).unwrap_err();
             assert!(matches!(error, WorkspaceError::Transport(_)), "{error:?}");
         }
+    }
+
+    /// What sudoers reads as syntax is escaped, and no other rule's file is
+    /// replaced.
+    #[test]
+    fn a_sudo_rule_names_exactly_its_server_in_a_file_of_its_own() {
+        let command = sudo_rule("DOM\\ann.b", "runtime", "/opt/a b,c:d=e#f/vsd-server");
+        assert!(
+            command
+                .contains(r"'DOM\\ann.b ALL=(runtime) NOPASSWD: /opt/a\ b\,c\:d\=e\#f/vsd-server'"),
+            "{command}"
+        );
+        assert!(
+            command.contains("'/etc/sudoers.d/vsdeploy-DOM_ann_b-runtime-"),
+            "{command}"
+        );
+        let file = |login, runtime, server| {
+            let command = sudo_rule(login, runtime, server);
+            command.rsplit(' ').next().unwrap().to_owned()
+        };
+        let files = std::collections::BTreeSet::from([
+            file("ann", "vsd", "/opt/vsd-server"),
+            file("bob", "vsd", "/opt/vsd-server"),
+            file("ann", "vsd2", "/opt/vsd-server"),
+            file("ann", "vsd", "/opt/2/vsd-server"),
+            file("ann-vsd", "x", "/opt/vsd-server"),
+            file("ann", "vsd-x", "/opt/vsd-server"),
+        ]);
+        assert_eq!(files.len(), 6, "{files:?}");
+    }
+
+    #[test]
+    fn a_server_path_sudoers_reads_as_a_pattern_is_refused() {
+        expressible_in_sudoers("/opt/a b,c:d=e#f/vsd-server").unwrap();
+        for path in ["/opt/*/s", "/opt/a?", "/opt/[a]", "/opt/a\\b"] {
+            let error = expressible_in_sudoers(path).unwrap_err().to_string();
+            assert!(error.contains("choose another path"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_older_side_is_the_one_to_upgrade() {
+        let remote: RemoteName = "prod".parse().unwrap();
+        let build = |line| ServerBuild::parse(line).unwrap();
+        let client = build("0.9.0 protocol 31");
+        assert_eq!(
+            align(&build("0.8.0"), &client, &remote),
+            "`vsd server upgrade prod` installs this client's version"
+        );
+        assert_eq!(
+            align(&build("0.10.0 protocol 32"), &client, &remote),
+            "upgrade vsd on this machine to 0.10.0"
+        );
     }
 
     /// The published JSON of `vsd server install`: its keys, and the order of
@@ -757,7 +1074,7 @@ mod tests {
         assert_eq!(
             json(fresh()),
             format!(
-                r#"{head}"commands":["sudo install -o root -g root -m 0755 '{UPLOADED}' '/usr/local/bin/vsd-server'","echo 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-runtime' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-runtime' && sudo visudo -c","sudo prepare-example 'runtime'"],"in_place":[]}}"#
+                r#"{head}"commands":["sudo install -o root -g root -m 0755 '{UPLOADED}' '/usr/local/bin/vsd-server'","printf '%s\\n' 'admin ALL=(runtime) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo visudo -cf '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' && sudo mv '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1.new' '/etc/sudoers.d/vsdeploy-admin-runtime-1f9b74c1'","sudo prepare-example 'runtime'"],"in_place":[]}}"#
             )
         );
         let ready = HostState {

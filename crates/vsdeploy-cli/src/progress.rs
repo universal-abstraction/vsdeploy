@@ -1,7 +1,6 @@
-//! Local presentation while the client's existing status poll is running,
-//! and the record of the command's operations in the context journal: both
-//! follow the same observations of the mutation path (D31, D33).
-use crate::{cli::Cli, commands, error::Result};
+//! Local presentation while the client's existing status poll is running:
+//! it follows the observations of the mutation path (D33).
+use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
     io::{self, IsTerminal, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -10,19 +9,20 @@ use std::{
 use tokio::sync::Notify;
 use vsdeploy_domain::{
     OperationId,
-    operation::{CheckPhase, OperationKind, OperationState, Phase},
+    operation::{CheckPhase, OperationKind, OperationResult, OperationState, Phase},
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
-    WorkspaceError,
     deploy::Chain,
-    operations::{LocalNote, OperationAnswer, OperationObserver, outcome_text, succeeded},
-    workdir::context::{Change, Context, ContextError, Journal},
+    interrupt::Interrupt,
+    operations::{LocalNote, OperationObserver, outcome_text, succeeded},
 };
 
 const DELAY: Duration = Duration::from_secs(2);
 const FRAME: Duration = Duration::from_millis(100);
 const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+/// The exit status of a command that Ctrl-C ended.
+pub(crate) const INTERRUPTED: u8 = 130;
 const CLEAR: &str = "\r\x1b[2K";
 /// One line up, for a frame of more than one line.
 const UP: &str = "\x1b[1A";
@@ -30,6 +30,8 @@ const UP: &str = "\x1b[1A";
 pub(crate) struct Ui {
     pub(crate) format: crate::output::Format,
     pub(crate) progress: Arc<Progress>,
+    /// Raised by Ctrl-C once the command has sent or follows an operation.
+    pub(crate) interrupt: Interrupt,
 }
 
 /// Command-scoped state shared by synchronous observations and the local clock.
@@ -37,47 +39,7 @@ pub(crate) struct Ui {
 pub(crate) struct Progress {
     screen: Mutex<Screen>,
     changed: Notify,
-    recorder: Mutex<Option<Recorder>>,
-}
-
-/// The journal entry the command's operations are recorded with (D31).
-#[derive(Debug)]
-struct Recorder {
-    journal: Journal,
-    context: Context,
-    /// An operation was accepted: the context is the current one.
-    used: bool,
-}
-
-impl Recorder {
-    /// The first accepted operation makes the context the current one; a
-    /// further one of the same command stays with its entry, so a choice
-    /// another terminal made meanwhile is not taken back.
-    fn accepted(&mut self, view: &OperationView) -> std::result::Result<(), ContextError> {
-        let context = self.context.clone();
-        let change = if self.used {
-            Change::Sent {
-                context,
-                operation: view.operation,
-            }
-        } else {
-            Change::Use {
-                context,
-                operation: Some(view.operation),
-            }
-        };
-        self.journal.apply(&[change], false)?;
-        self.used = true;
-        Ok(())
-    }
-
-    /// What the operation made is the context's from here on.
-    fn finished(&mut self, view: &OperationView) -> std::result::Result<(), ContextError> {
-        if let Some(context) = self.journal.learned(view)? {
-            self.context = context;
-        }
-        Ok(())
-    }
+    pub(crate) interrupts: Interrupts,
 }
 
 impl Progress {
@@ -85,40 +47,12 @@ impl Progress {
         Self {
             screen: Mutex::new(screen),
             changed: Notify::new(),
-            recorder: Mutex::new(None),
+            interrupts: Interrupts::default(),
         }
     }
 
     fn screen(&self) -> MutexGuard<'_, Screen> {
         self.screen.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn pend(&self, id: OperationId, stage: Stage) {
-        self.screen().pending = Some(Pending { id, stage });
-        self.changed.notify_one();
-    }
-
-    /// Record the operations the command sends from here on with `context`.
-    pub(crate) fn record(&self, journal: Journal, context: Context) {
-        let recorder = Recorder {
-            journal,
-            context,
-            used: false,
-        };
-        *self.recorder.lock().unwrap_or_else(PoisonError::into_inner) = Some(recorder);
-    }
-
-    /// Write to the journal. Failing to never fails the command: it warns
-    /// once and the journal is left alone (D31).
-    fn recorded(&self, write: impl FnOnce(&mut Recorder) -> std::result::Result<(), ContextError>) {
-        let mut recorder = self.recorder.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(active) = recorder.as_mut() else {
-            return;
-        };
-        if let Err(error) = write(active) {
-            eprintln!("vsd: cannot record the context: {error}");
-            *recorder = None;
-        }
     }
 }
 
@@ -129,15 +63,22 @@ fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
         // The push's own line names the Revision the copy stands on.
         LocalNote::Pushed { .. } => return None,
         LocalNote::Followed {
-            installation,
+            copy,
             release,
             version,
         } => format!(
-            "The configuration copy of {installation} now follows {}; send it with `vsd config push`",
-            crate::render::operations::release_name(*release, version)
+            "The configuration copy of {} now follows {}; send it with `vsd config push {}`",
+            copy.name,
+            crate::render::operations::release_name(*release, version),
+            crate::render::advice::scope(copy)
         ),
-        LocalNote::MovedOn { installation, kind } => format!(
-            "vsd: the configuration copy of {installation} moved on since `{}` {operation} was sent; \
+        LocalNote::OverOwnCopy { copy, number } => format!(
+            "The push has the files of the configuration copy of {}, not those of Revision \
+             {number}, which your rollback or `vsd revision copy` made",
+            copy.name
+        ),
+        LocalNote::MovedOn { copy, kind } => format!(
+            "vsd: the configuration copy of {copy} moved on since `{}` {operation} was sent; \
              its outcome changed nothing in the copy",
             crate::render::operations::command_name(*kind)
         ),
@@ -145,6 +86,9 @@ fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
             "vsd: what operation {operation} changes on this machine could not be applied: {reason}; \
              `vsd operation show {operation}` tries again"
         ),
+        LocalNote::ContextNotRecorded { reason } => {
+            format!("vsd: cannot record the context: {reason}")
+        }
         LocalNote::TicketNotUpdated { reason } => {
             format!("vsd: the ticket of operation {operation} could not be updated: {reason}")
         }
@@ -158,28 +102,21 @@ impl OperationObserver for Progress {
         }
     }
 
-    fn uploading(&self, id: OperationId) {
-        self.pend(id, Stage::Uploading);
+    fn uploading(&self, _: OperationId) {
+        self.changed.notify_one();
     }
 
-    fn submitting(&self, id: OperationId) {
-        self.pend(id, Stage::Submitting);
+    fn submitting(&self, _: OperationId) {
+        self.changed.notify_one();
     }
 
-    fn accepted(&self, view: &OperationView) {
-        self.recorded(|recorder| recorder.accepted(view));
-    }
-
-    fn tracking(&self, id: OperationId) {
-        self.pend(id, Stage::Accepted);
+    fn tracking(&self, _: OperationId) {
+        self.changed.notify_one();
     }
 
     fn updated(&self, view: &OperationView) {
         self.screen()
             .update(view, Instant::now(), &mut io::stderr().lock());
-        if view.finished_at.is_some() {
-            self.recorded(|recorder| recorder.finished(view));
-        }
         self.changed.notify_one();
     }
 }
@@ -199,6 +136,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
                         .map(|(width, _)| usize::from(width.0)),
                 ),
         )),
+        interrupt: Interrupt::default(),
     };
     let progress = &ui.progress;
     let command = commands::run(cli, &ui);
@@ -209,12 +147,21 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         result = &mut command => return result,
         () = progress.changed.notified() => {}
     }
-    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut signal = progress.interrupts.take_over()?;
+    let mut interrupted = false;
     let result = loop {
         let tick = progress.screen().needs_tick();
         tokio::select! {
             biased;
-            _ = signal.recv() => break Err(progress.screen().detach().into()),
+            // The command ends itself and says where it stood; a second
+            // Ctrl-C does not wait for that.
+            _ = signal.recv() => {
+                if interrupted {
+                    std::process::exit(i32::from(INTERRUPTED));
+                }
+                interrupted = true;
+                ui.interrupt.raise();
+            }
             result = &mut command => break result,
             () = progress.changed.notified() => {}
             () = tokio::time::sleep(FRAME), if tick => {
@@ -239,27 +186,7 @@ struct Screen {
     verbose: bool,
     /// The terminal's width, when known: redrawn lines are cut to it.
     columns: Option<usize>,
-    pending: Option<Pending>,
     active: Option<Active>,
-    steps: Vec<OperationAnswer>,
-}
-
-/// The operation a Ctrl-C would leave, and how far it got, so the message
-/// can say whether it exists.
-#[derive(Clone, Copy, Debug)]
-struct Pending {
-    id: OperationId,
-    stage: Stage,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    /// Its content is being put: nothing is submitted (D28).
-    Uploading,
-    /// Its submission is being sent: the server may or may not have it.
-    Submitting,
-    /// The server answered for it.
-    Accepted,
 }
 
 #[derive(Debug)]
@@ -320,17 +247,11 @@ impl Screen {
             json,
             verbose: false,
             columns: None,
-            pending: None,
             active: None,
-            steps: Vec::new(),
         }
     }
 
     fn update(&mut self, view: &OperationView, now: Instant, out: &mut impl Write) {
-        self.pending = Some(Pending {
-            id: view.operation,
-            stage: Stage::Accepted,
-        });
         if view.finished_at.is_some() {
             let printed = self
                 .active
@@ -346,9 +267,6 @@ impl Screen {
                     let width = step_width(chain);
                     self.finished_step(view, width, printed, out);
                 }
-                self.steps.push(OperationAnswer {
-                    operation: view.clone(),
-                });
             } else if self.verbose && !self.json {
                 Self::passed_output(view, out);
             }
@@ -551,42 +469,6 @@ impl Screen {
             }
         }
     }
-
-    fn detach(&mut self) -> WorkspaceError {
-        let Some(Pending { id, stage }) = self.pending else {
-            return WorkspaceError::Input("no operation to follow".into());
-        };
-        let cause = match stage {
-            Stage::Uploading => WorkspaceError::UploadInterrupted,
-            Stage::Submitting => WorkspaceError::SubmissionInterrupted { id },
-            Stage::Accepted => {
-                let last = self
-                    .active
-                    .as_ref()
-                    .map(|active| &active.view)
-                    .or_else(|| self.steps.last().map(|step| &step.operation))
-                    .filter(|view| view.operation == id);
-                WorkspaceError::Detached {
-                    id,
-                    last: last.cloned().map(Box::new),
-                }
-            }
-        };
-        let Some(chain) = self.chain else {
-            return cause;
-        };
-        let mut steps = std::mem::take(&mut self.steps);
-        if let Some(active) = &self.active {
-            steps.push(OperationAnswer {
-                operation: active.view.clone(),
-            });
-        }
-        WorkspaceError::ChainStopped {
-            chain,
-            steps,
-            source: Box::new(cause),
-        }
-    }
 }
 
 impl Active {
@@ -655,6 +537,7 @@ fn step_width(chain: Chain) -> usize {
     let widest = match chain {
         Chain::Deploy => OperationKind::Prepare,
         Chain::Rollback => OperationKind::RevisionCopy,
+        Chain::Prune => OperationKind::RevisionRemove,
     };
     crate::render::operations::command_name(widest).len()
 }
@@ -688,6 +571,18 @@ fn summary(view: &OperationView) -> String {
     }
     if !matches!(view.state, OperationState::Succeeded { .. }) {
         return outcome_text(&view.state);
+    }
+    if let OperationState::Succeeded {
+        result: OperationResult::ReleaseRemoved(release),
+    } = &view.state
+    {
+        return crate::render::operations::release_name(release.sequence, &release.version);
+    }
+    if let OperationState::Succeeded {
+        result: OperationResult::RevisionRemoved(revision),
+    } = &view.state
+    {
+        return format!("Revision {}", revision.revision);
     }
     match view.detail.as_deref() {
         Some(OperationDetail::Prepared(plan)) => {

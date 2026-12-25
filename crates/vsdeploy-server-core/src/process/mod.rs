@@ -10,6 +10,7 @@ mod child;
 use crate::store::{StoreError, StoreRoot, logs::OperationLog};
 use child::{Running, Stop};
 use std::{
+    net::{SocketAddr, TcpListener},
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -137,23 +138,24 @@ impl<'a> ProcessWork<'a> {
                 .line(&format!("cannot start {}: {error}", command.program()));
             RunError::Start(error.to_string())
         })?;
-        Running::start(child, command.capture(), command.log_tail_bytes())
+        Running::start(child, command)
     }
 
-    /// Wait for the command, stopping it on cancel, time limit or too much
-    /// captured output; then kill what is left of its group.
-    fn supervise(&mut self, running: &mut Running, limit: Duration) -> Option<Stop> {
+    /// Wait for the command, stopping it on cancel (unless it runs despite
+    /// one), time limit or too much captured output; then kill what is left of
+    /// its group.
+    fn supervise(&mut self, running: &mut Running, command: &NativeCommand) -> Option<Stop> {
         let started = Instant::now();
         let mut polled = started;
         let mut stop = None;
         while !running.exited() {
-            running.drain(&mut self.log);
+            running.pump(&mut self.log);
             if stop.is_none() {
                 stop = if running.overflowed() {
                     Some(Stop::OutputTooLarge)
-                } else if started.elapsed() >= limit {
+                } else if started.elapsed() >= command.time_limit() {
                     Some(Stop::TimedOut)
-                } else if polled.elapsed() >= CANCEL_POLL && {
+                } else if !command.runs_despite_cancel() && polled.elapsed() >= CANCEL_POLL && {
                     polled = Instant::now();
                     self.cancel.requested()
                 } {
@@ -167,7 +169,7 @@ impl<'a> ProcessWork<'a> {
                     running.terminate(self.grace);
                 }
             }
-            running.tick();
+            running.kill_when_due();
         }
         running.kill_group();
         stop
@@ -179,9 +181,8 @@ impl Work for ProcessWork<'_> {
         self.log.line(&format!("$ {}", shell_words(command)));
         let started = Instant::now();
         let mut running = self.spawn(command)?;
-        let stop = self.supervise(&mut running, command.time_limit());
-        let truncated = running.dropped();
-        let (code, output, log_tail, log_tail_cut) = running.finish(&mut self.log);
+        let stop = self.supervise(&mut running, command);
+        let finished = running.finish(&mut self.log);
         let elapsed = started.elapsed();
         let seconds = elapsed.as_secs_f64();
         if stop == Some(Stop::TimedOut) && command.completes_on_timeout() {
@@ -189,10 +190,10 @@ impl Work for ProcessWork<'_> {
                 .line(&format!("stopped at its time limit after {seconds:.1} s"));
             return Ok(Completed {
                 code: None,
-                output,
-                truncated,
-                log_tail,
-                log_tail_cut,
+                output: finished.output?,
+                truncated: finished.truncated,
+                log_tail: finished.log_tail,
+                log_tail_cut: finished.log_tail_cut,
                 timed_out: true,
                 elapsed,
             });
@@ -200,16 +201,21 @@ impl Work for ProcessWork<'_> {
         if let Some(stop) = stop {
             return Err(stop.error());
         }
-        let ending = code.map_or("ended by a signal".to_owned(), |code| {
-            format!("exit {code}")
-        });
+        let ending = finished
+            .code
+            .map_or("ended by a signal".to_owned(), |code| {
+                format!("exit {code}")
+            });
         self.log.line(&format!("{ending} after {seconds:.1} s"));
+        let output = finished.output.inspect_err(|error| {
+            self.log.line(&error.to_string());
+        })?;
         Ok(Completed {
-            code,
+            code: finished.code,
             output,
-            truncated,
-            log_tail,
-            log_tail_cut,
+            truncated: finished.truncated,
+            log_tail: finished.log_tail,
+            log_tail_cut: finished.log_tail_cut,
             timed_out: false,
             elapsed,
         })
@@ -231,6 +237,10 @@ impl Work for ProcessWork<'_> {
             }
             std::thread::sleep(left.min(CANCEL_POLL));
         }
+    }
+
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()> {
+        TcpListener::bind(address).map(drop)
     }
 }
 

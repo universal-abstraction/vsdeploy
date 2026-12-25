@@ -14,11 +14,13 @@ mod policy;
 mod prepare;
 mod templates;
 
-pub use bundle::{Bundle, bundle};
+pub use bundle::{Bundle, bundle, directory_digest};
 pub use capture::SourceOptions;
 pub use description::*;
-pub use discovery::{DiscoveredProject, DiscoveryError, discover, identity_at, selected_root};
-pub use error::{ProjectError, Result};
+pub use discovery::{
+    DiscoveredProject, DiscoveryError, LocatedProject, discover, locate, selected_root,
+};
+pub use error::{Problems, ProjectError, Result};
 pub use files::save_private;
 pub use inspection::{Inspection, inspect};
 pub use templates::{Initialization, InitializationStatus, TEMPLATES, Template, init, scaffold};

@@ -13,6 +13,8 @@ In an existing directory:
 vsd project init --name shop     # writes deploy/.project-id and a minimal deploy/project.toml
 ```
 
+(a directory inside another Project becomes a Project of its own),
+
 or start from a template: `vsd project scaffold ./shop --template web-postgres
 --backend podman-quadlet`. Never copy `deploy/.project-id` between different
 applications: it is the Project's identity. Copying the directory (or cloning
@@ -36,7 +38,9 @@ schema = 4
 Run `vsd project check` after every change. It validates everything that can
 be validated without the server: field names and values, references between
 sections, cycles, overlapping paths, the Containerfile rules, the source
-selection and the private-file rules.
+selection, the private-file rules and the size of the archive. Each problem
+gets a line with its place and what to write; mistakes of the manifest come
+first, then those of the files it selects.
 
 ## Images: artifacts and Containerfiles
 
@@ -126,9 +130,14 @@ Field by field, with what is different from Compose:
 | `cap_add` | every capability is dropped; you may add back only those in Podman's default set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`). |
 | `ports` | name → container port (TCP). Which host address and port each Installation uses is a [setting](configuration.md#published-ports); without one the port is reachable only inside the Installation. |
 | `depends_on` | other services of the Project. Every start, a reboot included, waits until each is healthy (or started, without a health check). A service whose dependency is replaced by a deploy restarts with it. No cycles. |
-| `healthcheck` | `test` (argv), `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
+| `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
 | `stop_grace_period` | time between SIGTERM and SIGKILL (default 10s, at most 5m). The program runs as PID 1 of its container, where SIGTERM has no default action: it must handle the signal, or every stop waits this long and kills it. The operation log names a service that was killed. |
 | `limits` | `memory` is required (`256m`, `1g`); `cpus` optional (may be fractional); `pids` default 512. |
+
+Nothing in the manifest is expanded: `$NAME` in a `command` reaches the program
+as these characters. A shell expands it from the container's environment:
+`command = ["sh", "-c", "exec server --port $PORT"]`. What differs between
+Installations goes into a config.
 
 Durations are written `30s`, `2m`, `1h` or `1m30s`. There is no `restart:` field: a service
 that fails (exits with an error, or its health check fails) is restarted after
@@ -223,10 +232,12 @@ Some files are refused when selected, to keep secrets out of archives:
   `target`, `__pycache__` and a few more;
 - files like `.env`, `*.pem`, `*.key`, `*.db`;
 - content that looks like a private key, a SQLite file, a vsd Remote profile,
-  or `password = "a-long-real-looking-value"`.
+  or `password = "a-long-real-looking-value1"`, also as `"password": …` in JSON;
+- symbolic links, and files that have a second hard link: put a copy there.
 
-Example values pass when they start with `CHANGEME` or `EXAMPLE`. The error names the file and the rule; the full
-list is in [project](../contracts/project.md#source-capture).
+Example values pass when they start with `CHANGEME` or `EXAMPLE`, and so do
+references such as `${DB_PASSWORD}`. The error names every such file with its
+rule and, for a value, the line; the full list is in [project](../contracts/project.md#source-capture).
 
 A file refused only by its name (a public certificate `cert.pem`, a directory
 `profiles/` of your application) can be published on purpose:
@@ -257,7 +268,10 @@ timeout = "1m"       # at most 10m
 Runs on your machine at `vsd project bundle` and `vsd release publish`, in a
 temporary copy of the selected sources, with `$VSDEPLOY_OUTPUT` pointing to an
 empty directory. What it writes there under `outputs` joins the archive. It
-cannot replace selected files or anything under `deploy/`. Use it for a
+cannot replace selected files or anything under `deploy/`, and follows the same
+rules as they do. An executable stays executable. When the command fails, vsd
+shows the end of what it printed. Whatever it left running in the background is
+ended with it, also after Ctrl-C. Use it for a
 front-end build or a site generator whose tools you have locally
 ([static-site](../../examples/static-site/README.md)).
 

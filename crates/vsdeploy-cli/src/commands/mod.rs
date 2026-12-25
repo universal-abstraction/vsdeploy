@@ -36,11 +36,11 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Restart(args) => deploy::control(deploy::Control::Restart, args, ui).await,
         Command::Logs(args) => deploy::logs(args, ui).await,
         Command::Release { command } => release::run(command, ui).await,
-        Command::Installation { command } => installation::run(command, ui).await,
+        Command::Installation { command } => Box::pin(installation::run(command, ui)).await,
         Command::Config { command } => config::run(command, ui).await,
         Command::Revision { command } => revision::run(command, ui).await,
         Command::Operation { command } => operation::run(command, ui).await,
-        Command::Project { command } => project::run(command, ui.format).await,
+        Command::Project { command } => project::run(command, ui).await,
         Command::Context { command } => context::run(command, ui).await,
         Command::Server { command } => setup::server(command, ui.format).await,
         Command::Store { command } => setup::store(command, ui.format).await,
@@ -79,7 +79,7 @@ pub(crate) struct PruneQuestion<'a> {
 impl PruneQuestion<'_> {
     /// Show what the prune removes and keeps, then ask. `false` only shows
     /// the decision.
-    pub(crate) fn confirm<Id: std::fmt::Display + PartialEq>(
+    pub(crate) async fn confirm<Id: std::fmt::Display + PartialEq>(
         &self,
         decision: &pruning::Decision<Id>,
     ) -> vsdeploy_workspace::Result<bool> {
@@ -126,10 +126,10 @@ impl PruneQuestion<'_> {
         match (self.asking.question, &self.asking.name) {
             (confirm::Question::Name, Some(name)) => {
                 let protected = format!("{} is protected.", self.asking.target);
-                confirm::type_name(&protected, name, "nothing was removed")?;
+                confirm::type_name(&protected, name, "nothing was removed").await?;
             }
             (confirm::Question::Name | confirm::Question::Agree | confirm::Question::None, _) => {
-                confirm::agree(&prompt, "nothing was removed")?;
+                confirm::agree(&prompt, "nothing was removed").await?;
             }
         }
         Ok(true)

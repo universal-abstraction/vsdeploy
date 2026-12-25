@@ -258,6 +258,8 @@ fn a_value_the_context_can_give_is_also_an_at_form() {
         &["vsd", "context", "use", "-"],
         &["vsd", "context", "use", "box/main", "-i", "web"],
         &["vsd", "context"],
+        &["vsd", "server", "install", "box", "--allow-downgrade"],
+        &["vsd", "server", "upgrade", "box", "--allow-downgrade"],
     ] {
         assert!(parse(args).is_ok(), "{args:?}: {:?}", parse(args).err());
     }

@@ -5,10 +5,13 @@ mod containerfile;
 mod document;
 mod images;
 mod inspect;
+mod intake;
 mod journal;
 mod launcher;
+mod leftovers;
 mod native;
 mod probe;
+mod publish;
 mod render;
 mod runtime;
 
@@ -17,18 +20,20 @@ pub use launcher::{PodmanHost, UserManagerLauncher};
 use document::PodmanQuadletDeployment;
 
 use vsdeploy_backend::{
-    Artifacts, BackendError, BuildRequest, Built, CheckProgress, ConfigFile, Definitions,
-    InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, PlanInput, Plans, Rendered,
-    Resources, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
+    Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, ConfigFile,
+    Definitions, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, PlanInput,
+    Plans, Quiescence, Rendered, Resources, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef,
+    Work,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName, PlanId, StoreId, ValueError,
+    Digest, InstallationId, InstanceIndex, LogicalName, OperationId, PlanId, StoreId, ValueError,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     plan::Plan,
     resource::NativeIdentity,
+    settings::HostBinding,
 };
 
 const SCHEMA: u32 = 2;
@@ -67,9 +72,9 @@ impl Definitions for PodmanQuadlet {
         deployment: Option<&BackendDeployment>,
         sections: &ProjectSections,
     ) -> Result<(), BackendError> {
-        PodmanQuadletDeployment::parse(deployment, sections)
-            .map(|_| ())
-            .map_err(BackendError::refused)
+        let native =
+            PodmanQuadletDeployment::parse(deployment, sections).map_err(BackendError::refused)?;
+        intake::check(sections, &native)
     }
     fn check(
         &self,
@@ -114,12 +119,11 @@ impl Plans for PodmanRuntime {
     }
     fn check(
         &self,
-        plan: &Plan,
-        configs: &[ConfigFile<'_>],
+        request: &CheckRequest<'_>,
         work: &mut dyn Work,
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
-        probe::check(&self.native, plan, configs, work, progress)
+        probe::check(&self.native, request, work, progress)
     }
 }
 impl Resources for PodmanRuntime {
@@ -149,6 +153,13 @@ impl Resources for PodmanRuntime {
     }
 }
 impl Lifecycle for PodmanRuntime {
+    fn publishable(
+        &self,
+        bindings: &[HostBinding],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        publish::publishable(bindings, work)
+    }
     fn start(
         &self,
         plan: &Plan,
@@ -218,7 +229,12 @@ impl Artifacts for PodmanRuntime {
         request: &BuildRequest<'_>,
         work: &mut dyn Work,
     ) -> Result<Built, BackendError> {
-        images::build(&self.podman, request, work)
+        let built = images::build(&self.podman, request, work)?;
+        if !built.reused {
+            // Its slice stays loaded after its last step.
+            leftovers::end_builds(&self.native, request.operation, work)?;
+        }
+        Ok(built)
     }
     fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError> {
         images::list(&self.podman, work)
@@ -228,6 +244,14 @@ impl Artifacts for PodmanRuntime {
     }
 }
 
+impl Quiescence for PodmanRuntime {
+    fn settle(&self, operation: OperationId, work: &mut dyn Work) -> Result<(), BackendError> {
+        leftovers::settle(&self.native, operation, work)
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests;
 #[cfg(test)]
 mod deploy_tests;
 #[cfg(test)]

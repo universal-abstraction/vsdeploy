@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use vsdeploy_domain::{ConfigName, InstallationId, ReleaseId, ReleaseRef, RevisionRef};
 use vsdeploy_protocol::selector::RevisionLookup;
 use vsdeploy_workspace::{
-    config::{self, ConfigPushView, InitRelease, Push},
+    config::{self, ConfigPushView, InitRelease, Opened, Push},
     operations,
     references::{BoundInstallation, BoundRelease},
     workdir::copy::LocalCopy,
@@ -132,6 +132,7 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             let sending = Sending {
                 release,
                 allow_stale,
+                edited: None,
                 wait: !waiting.no_wait,
                 yes: agreed.yes,
             };
@@ -208,6 +209,7 @@ async fn pull(
 struct Sending {
     release: Option<Chosen<BoundRelease>>,
     allow_stale: bool,
+    edited: Option<Opened>,
     wait: bool,
     yes: bool,
 }
@@ -234,10 +236,11 @@ async fn send(
     if let Some(release) = &sending.release {
         context.release = Some(release_at(&release.value));
     }
-    stage.begin(&action, context)?;
+    stage.begin(&action, context).await?;
     let push = Push {
         release: sending.release.map(|release| release.value.id),
         allow_stale: sending.allow_stale,
+        edited: sending.edited,
         wait: sending.wait,
     };
     Ok(config::push(&mut stage.link, copy, installation, push).await?)
@@ -278,22 +281,21 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(on)).await?;
     let installation = stage.installation().await?;
     let copy = stage.copy(&installation)?;
-    let sending = Sending {
-        release: None,
-        allow_stale: false,
-        wait: true,
-        yes: editing.yes,
+    // The push of what the editor saved, if one is asked for.
+    let sending = |opened| {
+        editing.push.then_some(Sending {
+            release: None,
+            allow_stale: false,
+            edited: Some(opened),
+            wait: true,
+            yes: editing.yes,
+        })
     };
     if editing.settings {
-        let path = config::edit_settings(&copy)?;
+        let (path, opened) = config::edit_settings(&copy)?;
         run_editor(&path).await?;
         config::check_settings(&copy)?;
-        let push = pushed(
-            &mut stage,
-            &copy,
-            &installation,
-            editing.push.then_some(sending),
-        );
+        let push = pushed(&mut stage, &copy, &installation, sending(opened));
         let view = SettingsEditView {
             installation: installation.id,
             path,
@@ -303,13 +305,7 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
     }
     let edited = config::edit(&mut stage.link, &copy, editing.config).await?;
     run_editor(&edited.path).await?;
-    let push = pushed(
-        &mut stage,
-        &copy,
-        &installation,
-        editing.push.then_some(sending),
-    )
-    .await?;
+    let push = pushed(&mut stage, &copy, &installation, sending(edited.opened)).await?;
     // Read after the push: a push that succeeded is what the copy is now
     // based on.
     let differs_from_pushed = config::differs_from_pushed(&copy, &edited.file)?;

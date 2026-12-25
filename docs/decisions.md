@@ -244,7 +244,7 @@ unchanged.
 
 Rules: a field enters the schema only for a concrete need ("what breaks without
 it"); a backend's own section holds an allowlist of extra
-native keys per service, passed through as written, as the way out for rare
+native keys per service, each value literal (D50), as the way out for rare
 options; the generated native files stay readable, so a Plan can be shown and
 used without vsd. Cost: a schema users learn instead of a standard, and every
 field implemented by every backend or refused
@@ -601,8 +601,7 @@ key and its own owner:
   operation exists.
 - **Cleanup.** Each session, after recovery, removes incoming files older than
   a day, sources no Release and no unfinished publish refers to, and
-  configuration sets no unfinished push refers to, both when older than a
-  day; a failed cleanup leaves files for the next session and blocks
+  configuration sets no push took (D44), both when older than a day; a failed cleanup leaves files for the next session and blocks
   nothing. It deletes content
   while holding the Store's write lock, and a `Put` of content that is
   already stored renews its age under the same lock, so content is never
@@ -646,6 +645,14 @@ pushing chooses `--allow-stale` (D34).
   configuration, and the client's compare-and-set token, not a reference: a
   stale copy fails the push with the rule's message naming both numbers, and
   the operation stays in history as before (a live-state check, D27b).
+- A copy of an earlier Revision that this machine made (a rollback, D36) is
+  not somebody's push: the client looks at the Revisions since the copy's
+  base, and when all of them are copies whose tickets it holds, it names the
+  newest one and says so. The server's guard is the same. A Revision made
+  elsewhere, or one removed since, still refuses the push.
+- The push after an edit (`config edit --push`) is also refused when a pull
+  or another choice of a person changed the copy while the editor was open:
+  the base would then be the pulled one and the saved text the older one.
 - The command carries the number instead of a Revision ID. The Revision's
   provenance (`derived_from`, against which `revision list` shows changes) is
   the Revision that was newest when it was pushed, recorded by the server.
@@ -675,11 +682,15 @@ what runs. The client keeps only what is its own or short-lived:
 Consequences now: `installation ls` and `show` report what runs as the
 backend observes it, not the last requested intent; `operation show` and
 `cancel` find any operation of the Project on the server, a ticket of that
-Project and Target only when the server has no record (outside a Project,
-any ticket of the machine); a ticket the server confirms is marked so; `operation ls` lists the server's
+Project and Store only when the server has no record (outside a Project,
+any ticket of the machine); a whole ID without `-t` is first looked up
+  among the tickets, which say where it was sent; a ticket the server confirms is marked so; `operation ls` lists the server's
 operations and marks which this machine sent, with the tickets the server
 has not confirmed apart. A command that would act on stale local state
-says so before it acts (a deploy with unpushed local changes).
+says so before it acts (a deploy with unpushed local changes). Code is
+different: an edited directory is the normal state of work, so a deploy of
+the newest Revision only warns when the directory's archive is not the one
+its Release was published from, and never refuses.
 
 ## D31. The local context of a working copy
 
@@ -763,7 +774,7 @@ a created Installation, a pushed or copied Revision). The finish is recorded
 in the entry the operation was sent with, the one whose last operation it
 is, by whichever command learns the outcome (D33): the command that waited,
 or after `--no-wait` or Ctrl-C a later `vsd operation show` (whose default
-is that operation) or `vsd operation log` of it. A further operation of the same command (a chain, a
+is that operation), `vsd operation log` or `vsd operation list`. A further operation of the same command (a chain, a
 prune) stays with its entry and does not raise it again. A finish whose
 entry is no longer the top, because another terminal chose meanwhile, is
 recorded below the top and does not take that choice back. An operation that
@@ -868,7 +879,8 @@ lines that match, and the 1 MiB bound holds lines the person asked for.
 - **Sources.** `Application` is the application's output and the
   backend's reports that something went wrong with a service (a failed
   exit, a kill, an out-of-memory kill, a timeout, an unhealthy health
-  check), so the reason of a crash is never filtered out; `Failures` is
+  check, the message of a container that could not start), so the reason of a
+  crash is never filtered out; `Failures` is
   those reports alone. `Events` adds
   every start, stop, restart and health change; `Raw` is every line the
   backend has for the services, as it has it.
@@ -907,7 +919,7 @@ profiles and stores are given to it.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `vsdeploy-client` | transports (D38), the session object, the protocol's commands and queries with full typed IDs, one batch `resolve` of a command's references (D27a, D35); it sends the submission it is given, once per call, and answers what the server said | protocol, domain |
-| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend, the Podman/Quadlet `Definitions` |
+| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend (the `Definitions` trait; `vsd` passes the implementation, D41) |
 | `vsdeploy-workspace` | all local state: `.vsd/` (configuration copies with their base, D29; the context journal, D31), tickets (D7, D27c), Remote profiles and Targets, the user's configuration; `operations`, the module that runs every mutation through the client and keeps that state in step with the answers; and the chains of operations (D11) | client, protocol, domain |
 | `vsdeploy-cli` (and a later TUI) | arguments, the context's syntax and policies, rendering, the editor | all of the above |
 
@@ -967,9 +979,19 @@ profiles and stores are given to it.
   session checks what it is answered: the handshake's protocol and Store
   also when the server did not refuse, and that `Accepted` names the
   operation, kind and Project that were submitted.
+- **The `Link` keeps the journal and hears the interrupt.** It is given the
+  working copy's journal and the context the command acts with, and records
+  what D31 says at the same places it writes tickets; a front end only
+  chooses the context. An interrupt is a signal it is given once: every
+  wait of the command (an upload, a submission, a poll, a question) ends on
+  it with an error that says how far the command got, so no front end keeps
+  a second account of what was sent.
 - **Chains** (`deploy`, `rollback`, the prunes; D11) live in the workspace
   and take one confirmation callback, so the CLI's question and a TUI's
-  dialog are the same step. The editor of `config edit` and the search for
+  dialog are the same step. A chain that stops carries the steps that ran.
+- **Errors name facts, not commands.** The workspace says which copy, on
+  which Target, which operation; the front end turns that into what to run
+  or press. The editor of `config edit` and the search for
   `vsd-server` next to the client are the front end's.
 
 Order, each step leaving `make check` green: `vsdeploy-project`; the
@@ -1097,9 +1119,9 @@ D9.
   removed.
 - **`vsd rollback [REVISION]`** is the chain copy, Prepare, Check, Promote
   (D11), by default to the Revision that ran before the active one.
-  Revisions only grow and the newest is what runs; a local copy based on the
-  abandoned Revision is refused by D29 until it is pulled or pushed with
-  `--allow-stale`. `vsd revision copy` is the first step alone.
+  Revisions only grow and the newest is what runs. The local copy keeps the
+  files of the abandoned Revision, and the command says so: a pull continues
+  from what runs, a push fixes forward (D29). `vsd revision copy` is the first step alone.
 - **The downgrade guard follows a deliberate downgrade.** A Promote refuses
   a Release older than the Installation's baseline unless it says so
   (`--allow-downgrade`; `rollback` says so by its name and asks as D31
@@ -1183,7 +1205,8 @@ D25.
   `PREFIX/bin` and the server, out of `PATH` and with its SHA-256, into
   `PREFIX/libexec/vsdeploy`, where `vsd server install` finds and checks it
   (it was one `bin` directory for both up to 0.8.0). Client
-  and server versions stay equal (D17): a team upgrades together. Building
+  and server versions stay equal (D17): a team upgrades together, in
+  [this order](guide/install.md#upgrading-vsd-later). Building
   from source (`make build`, `./install.sh` in a checkout) stays.
 - **One trust domain per runtime account.** Anyone who reaches the runtime
   account, by SSH or by the sudo rule, may do everything with its Stores;
@@ -1277,3 +1300,209 @@ A new backend is a crate, a `BackendKind` and a branch in the registry. The
 test `boundary` of `vsdeploy-backends` keeps it so: it refuses a dependency on
 a concrete backend elsewhere, and any word of a backend's mechanisms in the
 source and tests of the other crates.
+
+## D42. Looking at a Store changes nothing
+
+**Accepted**. Refines D1.
+
+A Store was migrated whenever it was opened, so any contact with a newer
+server did it: `store show`, `doctor`, and a session refused because the client
+was older. The server that wrote the Store could then no longer open it, and
+nobody had decided to upgrade.
+
+- **Finding and migrating are two steps.** `store show`, `doctor` and `store
+  backup` work on the Store as it is and report the schema it has.
+- **Work migrates.** The server compares the protocol and the Store ID first;
+  only a session it accepts, or a worker, migrates.
+- **A process of the earlier server may still run.** From 0.9.0 on every write
+  transaction checks the schema again under the lock, so that process fails
+  instead of writing into tables it does not know. One of 0.8.0 does not check;
+  the step from its schema only adds a table. An operation another version of the
+  server accepted ends as refused, with nothing run: its worker cannot know
+  what that version meant.
+
+There is no migration back. The way back is the backup made before.
+
+## D43. The older side is the one to upgrade
+
+**Accepted**. Refines D17.
+
+Every mismatch used to advise `vsd server upgrade`. With an older client that
+puts its older server over the newer one, which cannot open the Stores the
+newer one migrated.
+
+- **The protocol number gives the direction.** The side with the lower number
+  is the older one, and every message (`version_mismatch`, `vsd version`, `vsd
+  doctor`) names it. Builds of one protocol are in no order; then the server
+  takes the client's build, as before.
+- **Going back is an override.** `vsd server install` and `vsd server upgrade`
+  refuse to replace a server of a newer protocol unless `--allow-downgrade` is
+  given, named after the guard it lifts like the others.
+- **A client of 0.8.0 does not know this.** It prints `vsd server upgrade` under
+  any refusal, so the server's refusal itself tells it not to.
+
+## D44. A configuration set goes with its push
+
+**Accepted**. Refines D28.
+
+A configuration set is plain text with secrets, and a push stores its files
+again, one by one, under `payloads/configs`. The set stayed in
+`payloads/sets` for a day after the push, and for good when no session came
+to collect it, even after its Installation was removed.
+
+- **Acceptance gives the set to the operation.** The transaction that accepts a
+  push renames the set into `tmp/OPERATION_ID`. The workspace goes at every
+  outcome, also by recovery, so no outcome needs a rule of its own; one kept
+  because something of its operation still runs (D47) goes with the recovery
+  that ends it. A source
+  archive stays where it is: a Release will refer to it.
+- **A set in `payloads/sets` belongs to no push.** Its session ended, or its
+  push was refused. A session collects it after a day (D28), and
+  `installation remove` deletes it at once.
+- **A removal cannot be overtaken.** A set is stored under the Store's write
+  lock, and only for an active Installation. `Deleting` is committed before the
+  removal deletes files, so no set appears after it.
+
+Cost: when two sessions put the same set for one Installation, the first push
+takes it. The second is refused before it is accepted, with nothing recorded,
+and can be repeated.
+
+## D46. What can be known before the stop is checked before it
+
+**Accepted**. Refines D22 and D36.
+
+A Promote and a restart stop the application before they start it, so whatever
+refuses them after the stop is downtime. Some refusals were found only then: a
+configuration file that could not be read, a port another program held. And
+what a stopped Promote left behind was told by a separate write that a cancel or
+a dead worker skipped.
+
+- **Read first, then stop.** Promote, start and restart load the volumes'
+  state and every configuration file before anything stops. A Promote also
+  tries the host ports that are new with it: one held by another program is
+  refused while the old version still runs. The port can be taken a moment
+  later; then the start fails as before.
+- **A port has one owner in a Store.** Two published ports conflict when their
+  port is the same and their addresses are, or one of them is every address
+  (`0.0.0.0` for IPv4, `[::]` for both families). The rule is one function of
+  the domain, for the settings of one Installation and between Installations,
+  and Prepare applies it again in the transaction that records the Plan. An
+  Installation that is being removed holds its ports until it is gone.
+- **An outcome is written with what it means.** The state of an operation that
+  did not succeed and the Installation's `attention` (the phase it ended in,
+  the reason, who cancelled it) are one transaction, whoever writes it: the
+  worker or the recovery.
+- **Stopped is stopped.** A stop succeeds when nothing it names runs, also
+  when the service manager does not know one of them.
+- **Nothing is started by itself.** A Promote that ends before the switch
+  leaves the earlier version active and stopped; the error names `vsd start`.
+  Starting it again automatically belongs with automatic rollback
+  ([roadmap](../ROADMAP.md#011)), which needs one rule for both.
+
+## D47. An operation ends with its native work
+
+**Accepted**. Refines D5 and D6.
+
+Podman starts containers outside its own process group and outside the worker's
+unit. So neither the signal that stops a cancelled command nor the end of the
+unit reached the steps of a build or the command of a check: an operation was
+reported ended while its work went on, for as long as that work liked, and the
+next operation ran beside it (invariant 10).
+
+- **The backend ends what an operation left.** `Quiescence::settle(operation)`
+  finds it by a mark put on it when it starts, never by its age or its parent.
+  The Podman/Quadlet backend labels the container of a check with the operation
+  and runs the steps of a build in a slice named after it; the build's working
+  containers name that slice in their own record. Only the slice and these
+  containers are killed, never those of another operation, of a service or of
+  other programs.
+- **First the end, then the outcome.** A worker settles after every failure and
+  cancel, a recovery before it interrupts an operation. The commands of the
+  cleanup are not stopped by the cancel request that caused it, only by their
+  own time limit.
+- **What cannot be ended stays known.** A worker stores the outcome even if the
+  cleanup fails, and leaves its workspace: every later recovery tries again. An
+  abandoned operation stays unfinished until it is settled, so its Installation
+  stays busy, and the refusal says why. Every operation is recovered by itself:
+  one that cannot be read or ended holds up no other.
+- **A waiting client is a reason to look.** Asking for the state of an unfinished
+  operation runs the recovery too, at most every 10 seconds. Before, a client
+  waited without end for a worker that had died until another session started.
+
+## D50. A value of the manifest is literal
+
+**Accepted**. Refines D20.
+
+A generated unit is read three times: Quadlet copies most values into a
+command line, systemd expands `%` and `${NAME}` in it, and Podman splits some of
+them again. Values were escaped where somebody had thought of it, so a command
+with `$HOME` got the variable of the user manager, a path with `${NAME}` mounted
+another directory than the manifest names, and a line break in an argument
+added lines to the unit.
+
+- **One place writes values.** A unit takes only `UnitValue`, whose
+  constructors escape for all three readers. A value that would still end or
+  join its line fails the render.
+- **Nothing is expanded**, in the extra keys of a backend's section neither. A
+  value that differs between Installations belongs in a config.
+- **What can only be a mistake is refused early.** `$` in a mount path, a
+  health check that starts with Compose's `CMD`, `CMD-SHELL` or `NONE`, or that
+  is one word with spaces, is refused by `vsd project check` and at publish,
+  with the text to write instead. A health check of one word is a program.
+- **A published Release stays usable.** These refusals are in the backend's
+  intake (`Definitions`), not in the parser or the renderer, so an older Release
+  can still be prepared and rolled back to.
+
+Considered: expanding variables of the manifest (the same Release would mean
+different things on different hosts); accepting `CMD-SHELL` as
+Compose does (two ways to write one thing, and the exec form says it already).
+Cost: a unit with `$` in a value, or with a health check of one word, changes
+once, so its service restarts at the first deploy after the upgrade.
+
+## D51. An answer that failed is not an empty answer
+
+**Accepted**. Refines D25 and D26.
+
+A command that fails, is cut short or runs out of time says nothing about what
+it was asked. Reading it as "there is none" made vsd tell people to publish a
+Release again while Podman's storage was locked, and it hid the reason from the
+error.
+
+- **Absence is confirmed by a list that succeeded**; every other end of a
+  command is a failure.
+- **An incomplete output is a failure** (`OutputIncomplete`), whatever the exit
+  code.
+- **The failure carries its reason.** A failed command ends its error with the
+  last line it printed. The port no longer points to the operation log, for a
+  read has none; the pipeline adds that for an operation.
+- **A failed deploy says why.** The error of a start or of readiness ends with
+  what the application, Podman and the health check said since the service was
+  last stopped. The service manager's own lines, which only say that it failed,
+  come when there is nothing else.
+
+Observation stays the exception: a fact Podman does not give in time is
+unknown, and the state, which comes from the service manager, is shown (D26).
+Cost: the reason of an unknown fact is not shown yet; that needs a field in the
+protocol.
+
+## D52. Rules of a publish are apart from the reader of manifests
+
+**Accepted**. Refines D20.
+
+The Store keeps the manifest of every Release and reads it again with the
+parser that `vsd project check` uses. A rule added to that parser would make
+Releases published before it unreadable, so useful refusals (a build context
+with no files, a memory limit below 6 MiB) had no place.
+
+- **The parser says what a manifest means.** It accepts whatever an earlier
+  vsd of the same schema published.
+- **`refusals` says what may be published.** `ProjectManifest::refusals` in the
+  domain answers every rule a manifest breaks. `vsd project check`, a bundle
+  and the server's intake call it; reading a stored Release does not.
+- **Both answer all problems at once**, each with its line, column and field,
+  so a person corrects a manifest in one pass.
+- **What an archive may hold has one place, too**: `source.rs` of the domain,
+  with its limits, the reserved paths and the rule that no path is a file and a
+  directory at once.
+
+The checks a backend adds stay behind the port's `Definitions` (D41).

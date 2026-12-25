@@ -51,12 +51,7 @@ fn context(target_text: &str, name: Option<(&str, u64)>, release: u64, revision:
 /// serials count from 1.
 fn journal(contexts: &[Context]) -> Entries {
     let directory = tempfile::tempdir().unwrap();
-    let copy = WorkingCopy::new(
-        directory.path().to_path_buf(),
-        ProjectId::generate(),
-        "app".parse().unwrap(),
-    )
-    .unwrap();
+    let copy = WorkingCopy::new(directory.path().to_path_buf(), ProjectId::generate()).unwrap();
     let changes: Vec<Change> = contexts
         .iter()
         .map(|context| Change::Use {

@@ -1,12 +1,15 @@
 //! `store backup` and `store restore` (docs/contracts/store.md, "Backup"): one
 //! tar archive holding an online copy of the database (`SQLite`'s backup API,
 //! consistent under WAL), the source payloads the Releases reference, the
-//! configuration payloads the Revisions reference, the operation logs and a manifest with the SHA-256 of every member. Restore
+//! configuration payloads the Revisions reference, the operation logs and a
+//! manifest with the SHA-256 of every member. Operations may run meanwhile:
+//! the log of one grows, so every member is read up to the length it had when
+//! it was listed. The archive is read back before it gets its name. Restore
 //! refuses an existing name, checks every digest and the database, and moves
 //! the Store into place only when all of it is right.
 use super::{
-    Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info, revisions,
-    schema,
+    FoundStore, Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info,
+    revisions, schema,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -33,6 +36,53 @@ struct Manifest {
     files: BTreeMap<String, Digest>,
 }
 
+/// One file a backup holds: `length` bytes from its start.
+struct Member {
+    name: String,
+    path: PathBuf,
+    length: u64,
+    /// The digest a payload is stored under; a restore checks it too.
+    address: Option<Digest>,
+}
+impl Member {
+    /// The file as long as it is now: what an operation appends to its log
+    /// later is not part of the backup.
+    fn file(name: String, path: PathBuf) -> Result<Self, StoreError> {
+        let length = fs::metadata(&path)
+            .map_err(files::io("cannot read", &path))?
+            .len();
+        Ok(Self {
+            name,
+            path,
+            length,
+            address: None,
+        })
+    }
+
+    fn payload(name: String, path: PathBuf, address: Digest) -> Result<Self, StoreError> {
+        Ok(Self {
+            address: Some(address),
+            ..Self::file(name, path)?
+        })
+    }
+
+    fn open(&self) -> Result<impl Read, StoreError> {
+        let file = File::open(&self.path).map_err(files::io("cannot read", &self.path))?;
+        Ok(file.take(self.length))
+    }
+
+    fn digest(&self) -> Result<Digest, StoreError> {
+        let digest = copy(&mut self.open()?, &mut std::io::sink(), &self.path)?;
+        if self.address.is_some_and(|address| address != digest) {
+            return Err(StoreError::Record {
+                record: "payload",
+                reason: format!("{} does not match its digest", self.path.display()),
+            });
+        }
+        Ok(digest)
+    }
+}
+
 /// What a backup holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackupSummary {
@@ -40,7 +90,7 @@ pub struct BackupSummary {
     pub members: usize,
 }
 
-impl Store {
+impl FoundStore {
     /// Write a backup to `target`, which must not exist; it appears complete
     /// or not at all.
     pub fn backup(&self, target: &Path) -> Result<BackupSummary, StoreError> {
@@ -65,44 +115,61 @@ impl Store {
         )?;
         let packages = referenced_sources(&destination)?;
         let configs = revisions::config_payloads(&destination)?;
+        let schema = schema::version(&destination)?;
         drop(destination);
-        let mut members = vec![(DATABASE.to_owned(), copy)];
+        let mut members = vec![Member::file(DATABASE.to_owned(), copy)?];
         for digest in packages {
-            members.push((
+            members.push(Member::payload(
                 format!("payloads/sources/{digest}"),
                 self.root.source(digest),
-            ));
+                digest,
+            )?);
         }
         for (installation, digest) in configs {
-            members.push((
+            members.push(Member::payload(
                 format!("payloads/configs/{installation}/{digest}"),
                 self.root.config(installation, digest),
-            ));
+                digest,
+            )?);
         }
-        for log in log_files(&self.root)? {
-            members.push(log);
-        }
+        members.extend(logs(&self.root)?);
         let manifest = Manifest {
             format: FORMAT,
-            schema: schema::SCHEMA,
+            schema,
             store: self.info.id,
             files: members
                 .iter()
-                .map(|(name, path)| Ok((name.clone(), digest_of(path)?)))
+                .map(|member| Ok((member.name.clone(), member.digest()?)))
                 .collect::<Result<_, StoreError>>()?,
         };
-        let partial = PathBuf::from(format!("{}.partial", target.display()));
-        write_archive(&partial, &manifest, &members)?;
-        files::rename_new(&partial, target).map_err(|error| {
-            let _ = fs::remove_file(&partial);
-            files::io("cannot create", target)(error)
-        })?;
+        let mut partial = target.as_os_str().to_owned();
+        partial.push(".partial");
+        let partial = PathBuf::from(partial);
+        let file = files::create_private_file(&partial)?;
+        write_archive(file, &partial, &manifest, &members)
+            .and_then(|()| verify_archive(&partial))
+            .and_then(|()| {
+                files::rename_new(&partial, target).map_err(files::io("cannot create", target))
+            })
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&partial);
+            })?;
+        let directory = target.parent().filter(|path| !path.as_os_str().is_empty());
+        let directory = directory.unwrap_or(Path::new("."));
+        // A directory that is only writable cannot be opened to sync it.
+        if let Ok(opened) = File::open(directory) {
+            opened
+                .sync_all()
+                .map_err(files::io("cannot sync", directory))?;
+        }
         Ok(BackupSummary {
             store: self.info.id,
             members: members.len(),
         })
     }
+}
 
+impl Store {
     /// Restore the backup `source` as the new Store `name`.
     pub fn restore(
         stores: &StoresDir,
@@ -145,16 +212,16 @@ fn referenced_sources(db: &Connection) -> Result<Vec<Digest>, StoreError> {
     rows.map(|row| encoding::parse("release", &row?)).collect()
 }
 
-fn log_files(root: &StoreRoot) -> Result<Vec<(String, PathBuf)>, StoreError> {
+fn logs(root: &StoreRoot) -> Result<Vec<Member>, StoreError> {
     let directory = root.logs();
     let mut logs = Vec::new();
     for entry in fs::read_dir(&directory).map_err(files::io("cannot read", &directory))? {
         let entry = entry.map_err(files::io("cannot read", &directory))?;
         if let Some(name) = entry.file_name().to_str().filter(|n| log_name(n)) {
-            logs.push((format!("logs/{name}"), entry.path()));
+            logs.push(Member::file(format!("logs/{name}"), entry.path())?);
         }
     }
-    logs.sort();
+    logs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(logs)
 }
 
@@ -165,26 +232,38 @@ fn log_name(name: &str) -> bool {
 
 fn digest_of(path: &Path) -> Result<Digest, StoreError> {
     let mut file = File::open(path).map_err(files::io("cannot read", path))?;
+    copy(&mut file, &mut std::io::sink(), path)
+}
+
+/// Copy `content` to `target` and answer its digest; errors name `path`.
+fn copy(
+    content: &mut (impl Read + ?Sized),
+    target: &mut impl Write,
+    path: &Path,
+) -> Result<Digest, StoreError> {
     let mut hasher = Hasher::default();
     let mut buffer = vec![0; 64 * 1024];
     loop {
-        let read = file
+        let read = content
             .read(&mut buffer)
             .map_err(files::io("cannot read", path))?;
         if read == 0 {
             return Ok(hasher.finish());
         }
         hasher.update(&buffer[..read]);
+        target
+            .write_all(&buffer[..read])
+            .map_err(files::io("cannot write", path))?;
     }
 }
 
 fn write_archive(
+    file: File,
     partial: &Path,
     manifest: &Manifest,
-    members: &[(String, PathBuf)],
+    members: &[Member],
 ) -> Result<(), StoreError> {
     let io = |error| files::io("cannot write", partial)(error);
-    let file = files::create_private_file(partial)?;
     let mut archive = tar::Builder::new(file);
     let manifest = encoding::to_json("backup", manifest)?.into_bytes();
     append(
@@ -194,13 +273,14 @@ fn write_archive(
         manifest.len() as u64,
     )
     .map_err(io)?;
-    for (name, path) in members {
-        let mut member = File::open(path).map_err(files::io("cannot read", path))?;
-        let size = member
-            .metadata()
-            .map_err(files::io("cannot read", path))?
-            .len();
-        append(&mut archive, name, &mut member, size).map_err(io)?;
+    for member in members {
+        append(
+            &mut archive,
+            &member.name,
+            &mut member.open()?,
+            member.length,
+        )
+        .map_err(io)?;
     }
     let mut file = archive.into_inner().map_err(io)?;
     file.flush().map_err(io)?;
@@ -221,17 +301,40 @@ fn append(
     archive.append_data(&mut header, name, content)
 }
 
-/// Extract a backup into `staging` (a new Store layout) and check every
-/// member against the manifest.
+/// Read the archive back as a restore will.
+fn verify_archive(path: &Path) -> Result<(), StoreError> {
+    read_archive(path, |_, content| copy(content, &mut std::io::sink(), path))
+}
+
+/// Extract a backup into `staging`, a new Store layout.
 fn unpack(staging: &StoreRoot, source: &Path) -> Result<(), StoreError> {
     files::create_private_dir(staging.path())?;
     for dir in staging.private_dirs() {
         files::create_private_dir(&dir)?;
     }
+    read_archive(source, |name, content| {
+        let path = member_path(staging, name)
+            .ok_or_else(|| encoding::invalid("backup", format!("unexpected member {name}")))?;
+        if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
+            files::create_private_dir(directory)?;
+        }
+        let mut file = files::create_private_file(&path)?;
+        let digest = copy(content, &mut file, &path)?;
+        file.sync_all().map_err(files::io("cannot sync", &path))?;
+        Ok(digest)
+    })
+}
+
+/// Pass every member of the backup `source` to `take`, which answers the
+/// digest of what it read, and check them all against the manifest.
+fn read_archive(
+    source: &Path,
+    mut take: impl FnMut(&str, &mut dyn Read) -> Result<Digest, StoreError>,
+) -> Result<(), StoreError> {
     let archive = File::open(source).map_err(files::io("cannot read", source))?;
     let invalid = |reason: String| encoding::invalid("backup", reason);
     let mut manifest = None;
-    let mut written = BTreeMap::new();
+    let mut taken = BTreeMap::new();
     let mut archive = tar::Archive::new(archive);
     for entry in archive
         .entries()
@@ -251,16 +354,11 @@ fn unpack(staging: &StoreRoot, source: &Path) -> Result<(), StoreError> {
             manifest = Some(encoding::from_json::<Manifest>("backup", &text)?);
             continue;
         }
-        let path = member_path(staging, &name)
-            .ok_or_else(|| invalid(format!("unexpected member {name}")))?;
-        if written.contains_key(&name) {
+        if taken.contains_key(&name) {
             return Err(invalid(format!("{name} appears twice")));
         }
-        if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
-            files::create_private_dir(directory)?;
-        }
-        let digest = copy_member(&mut entry, &path)?;
-        written.insert(name, digest);
+        let digest = take(&name, &mut entry)?;
+        taken.insert(name, digest);
     }
     let manifest = manifest.ok_or_else(|| invalid(format!("{MANIFEST} is missing")))?;
     if manifest.format != FORMAT || !(schema::OLDEST..=schema::SCHEMA).contains(&manifest.schema) {
@@ -272,7 +370,7 @@ fn unpack(staging: &StoreRoot, source: &Path) -> Result<(), StoreError> {
             schema::SCHEMA
         )));
     }
-    if written != manifest.files {
+    if taken != manifest.files {
         return Err(invalid("the members differ from the manifest".to_owned()));
     }
     Ok(())
@@ -295,25 +393,6 @@ fn member_path(root: &StoreRoot, name: &str) -> Option<PathBuf> {
     }
     let log = name.strip_prefix("logs/")?;
     log_name(log).then(|| root.logs().join(log))
-}
-
-fn copy_member(content: &mut impl Read, path: &Path) -> Result<Digest, StoreError> {
-    let mut file = files::create_private_file(path)?;
-    let mut hasher = Hasher::default();
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let read = content
-            .read(&mut buffer)
-            .map_err(files::io("cannot read", path))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        file.write_all(&buffer[..read])
-            .map_err(files::io("cannot write", path))?;
-    }
-    file.sync_all().map_err(files::io("cannot sync", path))?;
-    Ok(hasher.finish())
 }
 
 /// The restored database must open as a Store of this schema, after the

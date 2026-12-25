@@ -3,13 +3,13 @@ use crate::account::RuntimeHost;
 use std::path::Path;
 use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{HostPreparation, HostReport, StoreFacts, StoreNames};
+use vsdeploy_protocol::{HostPreparation, HostReport, PrepareAnswer, StoreFacts, StoreNames};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
     queries::Probe,
     session::{self, Session, SessionError},
-    store::{Store, StoreError, StoreInfo},
+    store::{FoundStore, Store, StoreError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +32,12 @@ fn version() -> Result<Version, Error> {
 
 /// Serve one session of Store `name` on standard input and output.
 pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let mut store = Store::open(&host.stores, name)?;
+    let (input, output) = (std::io::stdin(), std::io::stdout().lock());
+    let version = version()?;
+    let opened = session::open(&host.stores, name, &version, input, output)?;
+    let Some((mut store, connection)) = opened else {
+        return Ok(());
+    };
     let info = store.info();
     let launcher = vsdeploy_backends::launcher(
         info.backend,
@@ -60,13 +65,14 @@ pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error>
     let session = Session {
         store: &mut store,
         clock: &SystemClock,
-        version: version()?,
+        version,
         launcher: &*launcher,
+        quiescence: &*runtime,
         work_for: &mut work_for,
         mutations,
         probe: Some(probe),
     };
-    session::serve(session, std::io::stdin(), std::io::stdout().lock())?;
+    session::serve(session, connection)?;
     Ok(())
 }
 
@@ -91,6 +97,7 @@ pub(crate) fn worker(
     let mut ports = Ports {
         artifacts: &*runtime,
         definitions: vsdeploy_backends::definitions(info.backend),
+        quiescence: &*runtime,
         deploy: Some(deploy),
         work: &mut work,
     };
@@ -102,13 +109,17 @@ pub(crate) fn worker(
     Ok(())
 }
 
-fn facts(name: &StoreName, info: StoreInfo) -> StoreFacts {
-    StoreFacts {
+/// The facts of the Store as it is on disk; a Store of an older schema stays
+/// as it is.
+pub(crate) fn store_show(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
+    let store = FoundStore::open(&host.stores, name)?;
+    let info = store.info();
+    print(&StoreFacts {
         name: name.clone(),
         id: info.id,
         backend: info.backend,
-        schema: Store::schema(),
-    }
+        schema: store.schema()?,
+    })
 }
 
 fn print(value: &impl serde::Serialize) -> Result<(), Error> {
@@ -122,20 +133,15 @@ pub(crate) fn store_init(
     backend: BackendKind,
 ) -> Result<(), Error> {
     let now = vsdeploy_server_core::pipeline::Clock::now(&SystemClock);
-    let info = Store::init(&host.stores, name, backend, now)?;
-    print(&facts(name, info))
-}
-
-pub(crate) fn store_show(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let store = Store::open(&host.stores, name)?;
-    print(&facts(name, store.info()))
+    Store::init(&host.stores, name, backend, now)?;
+    store_show(host, name)
 }
 
 /// `doctor`: the facts the Store's backend (the default one while no Store
 /// opens) needs of the host, then the Store's. It never fails for what it
 /// finds; that is the report.
 pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let backend = Store::open(&host.stores, name)
+    let backend = FoundStore::open(&host.stores, name)
         .map_or(vsdeploy_backends::DEFAULT, |store| store.info().backend);
     let mut work = ProcessWork::for_host(&host.account);
     let mut findings = vsdeploy_backends::host(backend, &host.account).findings(&mut work);
@@ -153,11 +159,18 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
 /// can work under `account`. Any user may ask, before the account can be
 /// reached.
 pub(crate) fn prepare(account: &str, backend: BackendKind) -> Result<(), Error> {
-    let account = crate::account::named(account)?;
-    let preparation = vsdeploy_backends::host(backend, &account).preparation();
-    print(&HostPreparation {
-        in_place: preparation.in_place,
-        commands: preparation.commands,
+    print(&match crate::account::named(account) {
+        Ok(Some(account)) => {
+            let preparation = vsdeploy_backends::host(backend, &account).preparation();
+            PrepareAnswer::Ready(HostPreparation {
+                in_place: preparation.in_place,
+                commands: preparation.commands,
+            })
+        }
+        Ok(None) => PrepareAnswer::NoAccount,
+        Err(error) => PrepareAnswer::Failed {
+            reason: error.to_string(),
+        },
     })
 }
 
@@ -168,7 +181,7 @@ pub(crate) fn store_list(host: &RuntimeHost) -> Result<(), Error> {
 }
 
 pub(crate) fn store_backup(host: &RuntimeHost, name: &StoreName, file: &Path) -> Result<(), Error> {
-    let store = Store::open(&host.stores, name)?;
+    let store = FoundStore::open(&host.stores, name)?;
     let summary = store.backup(file)?;
     eprintln!(
         "vsd-server: Store {name} ({}) written to {} with {} members; \
@@ -185,6 +198,6 @@ pub(crate) fn store_restore(
     name: &StoreName,
     file: &Path,
 ) -> Result<(), Error> {
-    let info = Store::restore(&host.stores, name, file)?;
-    print(&facts(name, info))
+    Store::restore(&host.stores, name, file)?;
+    store_show(host, name)
 }

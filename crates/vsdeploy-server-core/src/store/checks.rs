@@ -32,11 +32,11 @@ pub(crate) fn insert(tx: &mut Tx<'_>, check: &Check) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Every Check of `plan`, oldest first.
+/// Every Check of `plan` in the order they were recorded.
 pub(crate) fn of_plan(db: &Connection, plan: PlanId) -> Result<Vec<Check>, StoreError> {
     let mut statement = db.prepare_cached(
         "SELECT id, installation_id, active_revision, active_plan, data_transition, result, \
-         checked_at FROM checks WHERE plan_id = ?1 ORDER BY checked_at, id",
+         checked_at FROM checks WHERE plan_id = ?1 ORDER BY rowid",
     )?;
     let rows = statement.query_map([plan.to_string()], |row| {
         Ok((

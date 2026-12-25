@@ -8,7 +8,7 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap, path::Path};
     use vsdeploy_backend::{
         Artifacts, BackendError, BuildRequest, Built, Completed, Definitions, Launcher,
-        NativeCommand, RunError, SnapshotFiles, StoredImage, Work,
+        NativeCommand, Quiescence, RunError, SnapshotFiles, StoredImage, Work,
     };
     use vsdeploy_client::{session::Session, transport::Connection};
     use vsdeploy_domain::{
@@ -90,9 +90,17 @@ schema = 2
         fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
             Ok(())
         }
+        fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     struct Backend;
+    impl Quiescence for Backend {
+        fn settle(&self, _: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
     impl Artifacts for Backend {
         fn build(
             &self,
@@ -139,7 +147,11 @@ schema = 2
         let stores = StoresDir::of_home(home);
         let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
         let thread = std::thread::spawn(move || {
-            let mut store = Store::open(&stores, &name()).unwrap();
+            let output = server.try_clone().unwrap();
+            let opened = session::open(&stores, &name(), &version(), server, output).unwrap();
+            let Some((mut store, connection)) = opened else {
+                return;
+            };
             let launcher = Launches::default();
             let mut work_for = |_| Ok::<Box<dyn Work>, PipelineError>(Box::new(Notes));
             let session = ServerSession {
@@ -147,12 +159,12 @@ schema = 2
                 clock: &Clock100,
                 version: version(),
                 launcher: &launcher,
+                quiescence: &Backend,
                 work_for: &mut work_for,
                 mutations: Ok(()),
                 probe: None,
             };
-            let output = server.try_clone().unwrap();
-            session::serve(session, server, output).unwrap();
+            session::serve(session, connection).unwrap();
         });
         client.set_nonblocking(true).unwrap();
         let client = tokio::net::UnixStream::from_std(client).unwrap();
@@ -171,6 +183,7 @@ schema = 2
         let mut ports = Ports {
             artifacts: &Backend,
             definitions: &Backend,
+            quiescence: &Backend,
             deploy: None,
             work: &mut notes,
         };

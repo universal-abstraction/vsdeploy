@@ -1,13 +1,17 @@
 //! What a Plan needs to know about a built image (D15, B8): its content
 //! identity without the labels vsd adds, its user and its declared volumes.
-use crate::native::Native;
+use crate::{
+    native::Native,
+    runtime::{MESSAGE_BYTES, run, succeed, unsuccessful},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use vsdeploy_backend::{BackendError, NativeCommand, RunError, Work};
+use vsdeploy_backend::{BackendError, NativeCommand, Work};
 use vsdeploy_domain::{Digest, LogicalName, manifest::Service, release::ArtifactIdentity};
 
-/// The oldest Podman whose Quadlet knows `Notify=healthy`.
-const PODMAN_MAJOR: u32 = 5;
+/// The oldest Podman whose Quadlet knows every key vsd writes: `Notify=healthy`
+/// came with 5.0, `NetworkAlias=` with 5.2.
+const PODMAN_OLDEST: (u32, u32) = (5, 2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageInfo {
@@ -62,15 +66,6 @@ struct Config {
 #[derive(Default, Deserialize, Serialize)]
 struct Empty {}
 
-fn failure(action: &str, error: &RunError) -> BackendError {
-    match error {
-        RunError::Cancelled => BackendError::Cancelled,
-        other @ (RunError::TimedOut | RunError::Start(_) | RunError::OutputTooLarge) => {
-            BackendError::failed(format!("{action}: {other}"))
-        }
-    }
-}
-
 /// Read the image of `identity`.
 pub(crate) fn inspect(
     native: &Native,
@@ -93,14 +88,27 @@ pub(crate) fn read(
     work: &mut dyn Work,
 ) -> Result<Option<ImageInfo>, BackendError> {
     let command = podman
+        .clone()
         .args(["image", "inspect", "--format", "json"])
         .arg(id.to_string())
         .capture_output();
-    let completed = work
-        .run(&command)
-        .map_err(|error| failure("podman image inspect", &error))?;
+    let command = command.keep_log_tail(MESSAGE_BYTES);
+    let completed = run(work, &command, "podman image inspect")?;
     if !completed.success() {
-        return Ok(None);
+        // Podman fails alike for a missing image and for a fault of its own;
+        // only a list that succeeded says that the image is missing.
+        let list = podman
+            .args(["image", "ls", "--all", "--no-trunc", "--quiet"])
+            .capture_output();
+        let listed = succeed(work, &list, "podman image ls")?.output;
+        let present = String::from_utf8_lossy(&listed)
+            .lines()
+            .any(|line| crate::images::image_id(line) == Some(id));
+        return if present {
+            Err(unsuccessful("podman image inspect", &completed))
+        } else {
+            Ok(None)
+        };
     }
     let mut images: Vec<Inspected> = serde_json::from_slice(&completed.output)
         .map_err(|error| BackendError::failed(format!("podman image inspect: {error}")))?;
@@ -189,36 +197,37 @@ impl ImageInfo {
     }
 }
 
-/// Refuse a Podman older than 5.0, whose Quadlet lacks `Notify=healthy`.
-pub(crate) fn require_podman_5(native: &Native, work: &mut dyn Work) -> Result<(), BackendError> {
+/// Refuse a Podman older than [`PODMAN_OLDEST`].
+pub(crate) fn require_podman(native: &Native, work: &mut dyn Work) -> Result<(), BackendError> {
     podman_version(native.podman(), work).map(drop)
 }
 
 /// The version `podman` (the command given, with its environment) reports,
-/// refused below Podman 5.
+/// refused below [`PODMAN_OLDEST`]. A Podman that cannot answer, for example
+/// without the account's runtime directory, is a failure that says why, not an
+/// old version.
 pub(crate) fn podman_version(
     podman: NativeCommand,
     work: &mut dyn Work,
 ) -> Result<String, BackendError> {
-    let command: NativeCommand = podman
+    let command = podman
         .args(["version", "--format", "{{.Client.Version}}"])
         .capture_output();
-    let completed = work
-        .run(&command)
-        .map_err(|error| failure("podman version", &error))?;
+    let completed = succeed(work, &command, "podman version")?;
     let text = String::from_utf8_lossy(&completed.output);
-    let major = text
-        .trim()
-        .split('.')
-        .next()
-        .and_then(|n| n.parse::<u32>().ok());
-    match major {
-        Some(major) if completed.success() && major >= PODMAN_MAJOR => Ok(text.trim().to_owned()),
-        _ => Err(BackendError::refused(format!(
-            "Podman {} found; Podman {PODMAN_MAJOR}.0 or later is needed",
-            text.trim()
-        ))),
+    let version = text.trim();
+    let mut numbers = version.split('.').map(str::parse::<u32>);
+    let found = match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => Some((major, minor)),
+        _ => None,
+    };
+    if found.is_some_and(|found| found >= PODMAN_OLDEST) {
+        return Ok(version.to_owned());
     }
+    let (major, minor) = PODMAN_OLDEST;
+    Err(BackendError::refused(format!(
+        "Podman {version} found; Podman {major}.{minor} or later is needed"
+    )))
 }
 
 #[cfg(test)]

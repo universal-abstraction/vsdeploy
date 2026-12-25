@@ -17,7 +17,8 @@ const READ_SIZE: usize = 64 * 1024;
 /// Read buffers waiting for the session; the reader stops reading when full.
 const QUEUE: usize = 16;
 
-pub(super) struct Connection<W> {
+/// A client's byte stream, after its `Hello` was answered.
+pub struct Connection<W> {
     inbox: Receiver<Vec<u8>>,
     decoder: FrameDecoder,
     output: W,

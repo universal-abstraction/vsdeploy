@@ -97,10 +97,11 @@ impl Session {
         session.send(&hello).await?;
         let reply: HelloReply = decode(&session.message().await?)?;
         if let Some(reason) = reply.refused {
-            let code = if reply.protocol == PROTOCOL {
-                ErrorCode::StoreMismatch
-            } else {
-                ErrorCode::VersionMismatch
+            let code = match reply.store {
+                _ if reply.protocol != PROTOCOL => ErrorCode::VersionMismatch,
+                Some(_) => ErrorCode::StoreMismatch,
+                // It could not open the Store: there is none to compare.
+                None => ErrorCode::Refused,
             };
             return Err(ClientError::Server {
                 code,
@@ -487,8 +488,13 @@ fn accepted(reply: &HelloReply, expected: StoreId) -> Result<()> {
         return refuse(
             ErrorCode::VersionMismatch,
             format!(
-                "the server speaks protocol {}, this client {PROTOCOL}",
-                reply.protocol
+                "the server speaks protocol {}, this client {PROTOCOL}; upgrade the {}",
+                reply.protocol,
+                if reply.protocol > PROTOCOL {
+                    "client"
+                } else {
+                    "server"
+                }
             ),
         );
     }
@@ -706,6 +712,31 @@ mod tests {
                 panic!("{reply:?} must be refused");
             };
             assert_eq!(found, code, "{reply:?}");
+        }
+        for (store, protocol, code) in [
+            (Some(expected), PROTOCOL + 1, ErrorCode::VersionMismatch),
+            (
+                Some(StoreId::generate()),
+                PROTOCOL,
+                ErrorCode::StoreMismatch,
+            ),
+            (None, PROTOCOL, ErrorCode::Refused),
+        ] {
+            let reply = HelloReply {
+                refused: Some("the reason".to_owned()),
+                ..greeting(store, protocol)
+            };
+            let refused = Session::start(fake_server(reply, never), expected).await;
+            let Err(ClientError::Server {
+                code: found,
+                message,
+                ..
+            }) = refused
+            else {
+                panic!("a refusal must end the session");
+            };
+            assert_eq!(found, code);
+            assert!(message.ends_with("the reason"), "{message}");
         }
         let session = Session::start(
             fake_server(greeting(Some(expected), PROTOCOL), never),

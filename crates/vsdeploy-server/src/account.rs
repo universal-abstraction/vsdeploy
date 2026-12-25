@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use vsdeploy_backend::RuntimeAccount;
 use vsdeploy_server_core::store::StoresDir;
 
-/// The account `name`, whoever asks: nothing is run as it.
-pub(crate) fn named(name: &str) -> Result<RuntimeAccount, Error> {
+/// The account `name`, or `None` when the host has none, whoever asks:
+/// nothing is run as it.
+pub(crate) fn named(name: &str) -> Result<Option<RuntimeAccount>, Error> {
     let user = nix::unistd::User::from_name(name)
-        .map_err(|error| Error::Host(format!("cannot read the account database: {error}")))?
-        .ok_or_else(|| Error::Host(format!("user {name} is not in the account database")))?;
-    Ok(runtime_account(user))
+        .map_err(|error| Error::Host(format!("cannot read the account database: {error}")))?;
+    Ok(user.map(runtime_account))
 }
 
 fn runtime_account(user: nix::unistd::User) -> RuntimeAccount {

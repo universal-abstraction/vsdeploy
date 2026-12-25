@@ -4,13 +4,15 @@
 use crate::{BackendError, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, PlanId, ResourceId,
+    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, OperationId, PlanId,
+    ResourceId,
     check::{CheckName, CheckResult, CheckRun},
     logs::{LogCursor, LogFilter},
     manifest::ProjectDefinition,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::ArtifactIdentity,
     resource::NativeIdentity,
+    settings::HostBinding,
     status::{RunState, ServiceFacts},
 };
 
@@ -48,18 +50,26 @@ pub struct Rendered {
     pub services: BTreeMap<LogicalName, DigestParts>,
 }
 
+/// The checks of one Plan, run by `operation`.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckRequest<'a> {
+    pub operation: OperationId,
+    pub plan: &'a Plan,
+    pub configs: &'a [ConfigFile<'a>],
+}
+
 pub trait Plans {
     /// Render the native files of a Plan and check them; creates nothing on
     /// the host.
     fn render(&self, input: &PlanInput<'_>, work: &mut dyn Work) -> Result<Rendered, BackendError>;
-    /// Run the Release's declared checks against `plan` in their order, each
+    /// Run the Release's declared checks against the Plan in their order, each
     /// as a one-off container of its service without volumes, until one does
     /// not pass; tell `progress` as each starts and ends (D40). A check
     /// command that fails is a failed Check; a native failure is an error.
+    /// One stopped at its time limit has ended when this returns.
     fn check(
         &self,
-        plan: &Plan,
-        configs: &[ConfigFile<'_>],
+        request: &CheckRequest<'_>,
         work: &mut dyn Work,
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError>;
@@ -123,6 +133,13 @@ pub trait Resources {
 }
 
 pub trait Lifecycle {
+    /// Whether these host bindings can be published now; the refusal names
+    /// one that cannot and why. Asked before anything stops.
+    fn publishable(
+        &self,
+        bindings: &[HostBinding],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
     /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Never stops anything:
     /// refuses if a service it would change or remove is running.

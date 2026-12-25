@@ -16,8 +16,7 @@ fn git(root: &Path, args: &[&str]) {
 
 fn working_copy(root: &Path) -> WorkingCopy {
     fs::create_dir_all(root).unwrap();
-    let name = ProjectName::new("fixture").unwrap();
-    WorkingCopy::new(root.to_path_buf(), ProjectId::generate(), name).unwrap()
+    WorkingCopy::new(root.to_path_buf(), ProjectId::generate()).unwrap()
 }
 
 /// Write something private: the journal with one Target in it.
@@ -204,8 +203,7 @@ fn linked_worktrees_keep_separate_private_directories() {
 
 #[test]
 fn a_root_must_be_absolute_and_dot_vsd_a_real_directory() {
-    let name = ProjectName::new("fixture").unwrap();
-    assert!(WorkingCopy::new("relative".into(), ProjectId::generate(), name).is_err());
+    assert!(WorkingCopy::new("relative".into(), ProjectId::generate()).is_err());
     let temp = tempfile::tempdir().unwrap();
     let copy = working_copy(temp.path());
     fs::write(temp.path().join(".vsd"), "not a directory").unwrap();

@@ -33,7 +33,7 @@ that Release. `release publish` moves the copy of the context's Installation
 to the new Release and says so:
 
 ```text
-The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push`
+The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`
 ```
 
 Until that push, the copy has a change that was not pushed, so `vsd deploy`
@@ -41,8 +41,9 @@ refuses instead of deploying the old code again (`--allow-unpushed` deploys
 the newest Revision as it is). The push answer names the Release it used:
 `Revision #4 pushed to web · Release 6 (1.1.0) · …`.
 
-Only that one copy moves. For another Installation, name the Release by its
-number from `vsd release list`:
+Only that one copy moves; when the context's Installation has no copy, the
+publish says so. For another Installation, name the Release by its number
+from `vsd release list`:
 
 ```sh
 vsd config push -i production --release 6
@@ -132,13 +133,16 @@ runs on today's data. If the newer Release migrated the data in a way the old
 code cannot read, restore the data first or fix forward instead.
 
 **After a rollback** the local copy in `.vsd/` still holds the configuration
-you rolled back from. Pushing it is refused as stale, because the rollback's
-Revision is newer. Choose one:
+you rolled back from, and the command says so. Choose one:
 
 ```sh
-vsd config pull                  # continue from what runs now
-vsd config push --allow-stale    # fix forward: your files as the next Revision
+vsd config pull     # continue from what runs now
+vsd config push     # fix forward: your files as the next Revision
 ```
+
+A rollback somebody else made is a change you have not seen: your push is
+then refused as stale, as after any push of theirs
+([team workflow](configuration.md#working-in-a-team)).
 
 `vsd revision copy 4` makes the copy without deploying it, for example to
 look at its Plan with `vsd prepare` first.
@@ -195,4 +199,4 @@ are your rollback window.
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
-| `the local copy of web has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |
+| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |

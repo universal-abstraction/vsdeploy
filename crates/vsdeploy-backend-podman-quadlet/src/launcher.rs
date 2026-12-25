@@ -3,6 +3,10 @@
 //! SSH session in every logind setting tried (A1, A1b), and stopping or losing
 //! the unit stops every process of the worker. Needs linger and a running
 //! user manager, which [`PodmanHost`] reports.
+use crate::{
+    native::{JOURNAL, QUADLET},
+    runtime::run,
+};
 use std::path::{Path, PathBuf};
 use vsdeploy_backend::{BackendError, Launcher, NativeCommand, Preparation, RuntimeAccount, Work};
 use vsdeploy_domain::{
@@ -60,6 +64,8 @@ impl Launcher for UserManagerLauncher {
             .args(["--user", "--quiet", "--collect", "--unit"])
             .arg(self.unit(operation))
             .args([
+                // Started means the program runs, not only that it was forked.
+                "--property=Type=exec",
                 "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=30s",
                 "--",
@@ -149,8 +155,12 @@ fn user_manager_at(account: &RuntimeAccount, runtime: &Path) -> Result<(), Backe
 const LINGER_FACT: HostFact = HostFact::Backend(FactName::declared("linger"));
 /// The runtime account's user manager runs.
 const USER_MANAGER_FACT: HostFact = HostFact::Backend(FactName::declared("user_manager"));
-/// Podman 5.0 or later.
+/// Podman 5.2 or later.
 const PODMAN_FACT: HostFact = HostFact::Backend(FactName::declared("podman"));
+/// Podman's Quadlet generator, which turns the units vsd writes into services.
+const QUADLET_FACT: HostFact = HostFact::Backend(FactName::declared("quadlet"));
+/// `network-online.target`, which every service Quadlet generates waits for.
+const NETWORK_FACT: HostFact = HostFact::Backend(FactName::declared("network"));
 /// Persistent journal storage, which `vsd logs` reads.
 const JOURNAL_FACT: HostFact = HostFact::Backend(FactName::declared("journal"));
 
@@ -167,13 +177,13 @@ impl PodmanHost {
 }
 impl vsdeploy_backend::Host for PodmanHost {
     fn findings(&self, work: &mut dyn Work) -> Vec<Finding> {
-        host_findings_at(
-            &self.account,
-            Path::new(LINGER),
-            Path::new(RUNTIME),
-            Path::new("/var/log/journal"),
-            work,
-        )
+        let host = HostPaths {
+            linger: Path::new(LINGER),
+            runtime: Path::new(RUNTIME),
+            journal: Path::new(JOURNAL),
+            quadlet: Path::new(QUADLET),
+        };
+        host_findings_at(&self.account, &host, work)
     }
     fn accepts_operations(&self) -> Result<(), BackendError> {
         accepts_operations_at(&self.account, Path::new(LINGER), Path::new(RUNTIME))
@@ -205,13 +215,54 @@ fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Where the host keeps what the findings read.
+struct HostPaths<'p> {
+    linger: &'p Path,
+    runtime: &'p Path,
+    journal: &'p Path,
+    quadlet: &'p Path,
+}
+
+fn quadlet_at(quadlet: &Path) -> Result<String, BackendError> {
+    if quadlet.is_file() {
+        return Ok(format!("{} makes the services", quadlet.display()));
+    }
+    Err(BackendError::refused(format!(
+        "{} is missing, so no Plan can be prepared; Podman's package installs it",
+        quadlet.display()
+    )))
+}
+
+/// Whether the network counts as online: the units Quadlet generates wait up
+/// to 90 s for it at every start, and nothing starts the target by itself.
+fn network_online(work: &mut dyn Work) -> Result<String, BackendError> {
+    let command = NativeCommand::new("systemctl")
+        .args(["is-active", "network-online.target"])
+        .timeout(SYSTEMD_TIMEOUT)
+        .capture_output();
+    let completed = run(work, &command, "systemctl is-active")?;
+    if completed.success() {
+        return Ok("network-online.target is active".to_owned());
+    }
+    Err(BackendError::refused(format!(
+        "network-online.target is {}, so every start of a service first waits up to 90 s for it; \
+         an administrator runs `systemctl add-wants multi-user.target network-online.target` and \
+         `systemctl start network-online.target`",
+        String::from_utf8_lossy(&completed.output).trim()
+    )))
+}
+
 fn host_findings_at(
     account: &RuntimeAccount,
-    linger: &Path,
-    runtime: &Path,
-    journal: &Path,
+    host: &HostPaths<'_>,
     work: &mut dyn Work,
 ) -> Vec<Finding> {
+    let HostPaths {
+        linger,
+        runtime,
+        journal,
+        quadlet,
+    } = *host;
     let found = |fact, result: Result<String, BackendError>| match result {
         Ok(detail) => Finding::ok(fact, detail),
         Err(error) => Finding::problem(fact, error.to_string()),
@@ -244,6 +295,8 @@ fn host_findings_at(
             PODMAN_FACT,
             crate::inspect::podman_version(podman, work).map(|version| format!("Podman {version}")),
         ),
+        found(QUADLET_FACT, quadlet_at(quadlet)),
+        found(NETWORK_FACT, network_online(work)),
         found(JOURNAL_FACT, journal_found),
     ]
 }
@@ -256,14 +309,31 @@ mod tests {
     struct Recorder {
         commands: Vec<NativeCommand>,
         answer: Vec<u8>,
+        code: i32,
+    }
+    impl Recorder {
+        fn answering(answer: &str, code: i32) -> Self {
+            Self {
+                commands: Vec::new(),
+                answer: answer.into(),
+                code,
+            }
+        }
     }
     impl Work for Recorder {
         fn run(&mut self, command: &NativeCommand) -> Result<Completed, RunError> {
             self.commands.push(command.clone());
-            Ok(Completed::new(Some(0), self.answer.clone()))
+            let mut completed = Completed::new(Some(self.code), self.answer.clone());
+            if self.code != 0 {
+                completed.log_tail = "lstat /run/user/1001: no such file or directory\n".into();
+            }
+            Ok(completed)
         }
         fn note(&mut self, _: &str) {}
         fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
+            Ok(())
+        }
+        fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
             Ok(())
         }
     }
@@ -289,10 +359,7 @@ mod tests {
     fn a_worker_runs_as_a_transient_unit_named_by_ids() {
         let launcher = launcher();
         let operation = OperationId::generate();
-        let mut work = Recorder {
-            commands: Vec::new(),
-            answer: Vec::new(),
-        };
+        let mut work = Recorder::answering("", 0);
         launcher.launch(operation, &mut work).unwrap();
         let command = &work.commands[0];
         assert_eq!(command.program(), "systemd-run");
@@ -314,6 +381,10 @@ mod tests {
         );
         assert!(words.contains(&unit));
         assert!(
+            words.iter().any(|word| word == "--property=Type=exec"),
+            "a worker that cannot be executed is a failed launch"
+        );
+        assert!(
             command
                 .environment()
                 .contains(&("XDG_RUNTIME_DIR".into(), "/run/user/1001".into()))
@@ -330,10 +401,7 @@ mod tests {
             ("inactive\n", false),
             ("failed\n", false),
         ] {
-            let mut work = Recorder {
-                commands: Vec::new(),
-                answer: state.as_bytes().to_vec(),
-            };
+            let mut work = Recorder::answering(state, 0);
             assert_eq!(
                 launcher
                     .running(OperationId::generate(), &mut work)
@@ -395,6 +463,8 @@ mod tests {
             (LINGER_FACT, "linger", "linger"),
             (USER_MANAGER_FACT, "user_manager", "user manager"),
             (PODMAN_FACT, "podman", "podman"),
+            (QUADLET_FACT, "quadlet", "quadlet"),
+            (NETWORK_FACT, "network", "network"),
             (JOURNAL_FACT, "journal", "journal"),
         ] {
             assert_eq!(fact.name(), shown);
@@ -412,28 +482,39 @@ mod tests {
     fn doctor_reads_linger_the_user_manager_podman_and_the_journal() {
         let root = tempfile::tempdir().unwrap();
         let (linger, runtime) = (root.path().join("linger"), root.path().join("run"));
-        let journal = root.path().join("journal");
+        let (journal, quadlet) = (root.path().join("journal"), root.path().join("quadlet"));
+        let host = HostPaths {
+            linger: &linger,
+            runtime: &runtime,
+            journal: &journal,
+            quadlet: &quadlet,
+        };
         std::fs::create_dir_all(&linger).unwrap();
         std::fs::create_dir_all(runtime.join("1001")).unwrap();
-        let mut old = Recorder {
-            commands: Vec::new(),
-            answer: b"4.9.3\n".to_vec(),
-        };
-        let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut old);
+        let mut old = Recorder::answering("5.1.2\n", 0);
+        let found = host_findings_at(&account(), &host, &mut old);
         let facts: Vec<HostFact> = found.iter().map(|finding| finding.fact.clone()).collect();
         assert_eq!(
             facts,
-            [LINGER_FACT, USER_MANAGER_FACT, PODMAN_FACT, JOURNAL_FACT]
+            [
+                LINGER_FACT,
+                USER_MANAGER_FACT,
+                PODMAN_FACT,
+                QUADLET_FACT,
+                NETWORK_FACT,
+                JOURNAL_FACT
+            ]
         );
-        assert!(found.iter().all(|finding| !finding.ok), "{found:?}");
+        let missing = found.iter().filter(|finding| !finding.ok).count();
+        assert_eq!(missing, 5, "all but the network: {found:?}");
         assert!(
             found[2]
                 .detail
                 .as_str()
-                .contains("Podman 5.0 or later is needed")
+                .contains("Podman 5.2 or later is needed")
         );
         assert!(
-            found[3]
+            found[5]
                 .detail
                 .as_str()
                 .contains("restarts systemd-journald")
@@ -448,12 +529,34 @@ mod tests {
         std::fs::write(linger.join("vsd"), "").unwrap();
         std::fs::write(runtime.join("1001/bus"), "").unwrap();
         std::fs::create_dir_all(&journal).unwrap();
-        let mut current = Recorder {
-            commands: Vec::new(),
-            answer: b"5.4.2\n".to_vec(),
-        };
-        let found = host_findings_at(&account(), &linger, &runtime, &journal, &mut current);
+        std::fs::write(&quadlet, "").unwrap();
+        let mut current = Recorder::answering("5.4.2\n", 0);
+        let found = host_findings_at(&account(), &host, &mut current);
         assert!(found.iter().all(|finding| finding.ok), "{found:?}");
         assert_eq!(found[2].detail.as_str(), "Podman 5.4.2");
+    }
+
+    /// Podman cannot answer without the account's runtime directory: that is
+    /// the reason to show, not a version nobody read.
+    #[test]
+    fn doctor_says_why_podman_did_not_answer_and_that_the_network_is_not_up() {
+        let nowhere = Path::new("/nonexistent");
+        let host = HostPaths {
+            linger: nowhere,
+            runtime: nowhere,
+            journal: nowhere,
+            quadlet: nowhere,
+        };
+        let mut broken = Recorder::answering("inactive\n", 1);
+        let found = host_findings_at(&account(), &host, &mut broken);
+        assert_eq!(
+            found[2].detail.as_str(),
+            "podman version failed: lstat /run/user/1001: no such file or directory"
+        );
+        let network = found[4].detail.as_str();
+        assert!(
+            network.starts_with("network-online.target is inactive"),
+            "{network}"
+        );
     }
 }

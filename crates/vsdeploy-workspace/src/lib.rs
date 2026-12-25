@@ -7,15 +7,19 @@
 //! and works through it. Front ends (the CLI, a later TUI) call this crate
 //! and never submit through the client directly.
 pub mod bootstrap;
+mod catch_up;
 pub mod config;
 pub mod deploy;
 pub mod error;
 pub mod history;
 pub mod home;
 pub mod installations;
+pub mod interrupt;
 pub mod link;
 pub mod operations;
+mod private_files;
 pub mod pruning;
+mod recording;
 pub mod references;
 pub mod releases;
 pub mod remote;

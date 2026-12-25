@@ -3,7 +3,9 @@ use crate::store::{
     changes, operations as journal, projects, releases,
     testing::{self as store_testing, Faults, Fixture, PROJECT},
 };
-use crate::testing::{FakeArtifacts, FakeDefinitions, FakeLauncher, FakeWork, FixedClock};
+use crate::testing::{
+    FakeArtifacts, FakeDefinitions, FakeLauncher, FakeQuiescence, FakeWork, FixedClock,
+};
 use vsdeploy_backend::{BackendError, Launcher};
 use vsdeploy_domain::{
     ProjectId, ReleaseId,
@@ -62,14 +64,37 @@ fn launched(pipeline: &mut Pipeline<'_>, submission: &Submission) -> Operation {
 }
 
 fn run(pipeline: &mut Pipeline<'_>, id: OperationId, artifacts: &FakeArtifacts) -> RunOutcome {
+    run_ending(pipeline, id, artifacts, &FakeQuiescence::default()).unwrap()
+}
+
+fn run_ending(
+    pipeline: &mut Pipeline<'_>,
+    id: OperationId,
+    artifacts: &FakeArtifacts,
+    quiescence: &FakeQuiescence,
+) -> Result<RunOutcome, PipelineError> {
     let mut work = FakeWork::default();
     let mut ports = Ports {
         artifacts,
         definitions: &FakeDefinitions::default(),
+        quiescence,
         deploy: None,
         work: &mut work,
     };
-    pipeline.run(id, &mut ports).unwrap()
+    pipeline.run(id, &mut ports)
+}
+
+fn recover(
+    pipeline: &mut Pipeline<'_>,
+    launcher: &FakeLauncher,
+    quiescence: &FakeQuiescence,
+) -> Recovered {
+    let mut recovery = Recovery {
+        launcher,
+        quiescence,
+        work_for: &mut |_| Ok(Box::new(FakeWork::default())),
+    };
+    pipeline.recover(&mut recovery).unwrap()
 }
 
 fn state(pipeline: &Pipeline<'_>, id: OperationId) -> Option<OperationState> {
@@ -310,7 +335,7 @@ fn a_cancel_is_recorded_on_its_target_which_stops_at_its_next_step() {
 }
 
 #[test]
-fn a_worker_of_another_version_interrupts_instead_of_running() {
+fn a_worker_of_another_version_fails_the_operation_without_running_it() {
     let mut fixture = Fixture::new();
     let release = seeded(&mut fixture);
     let id = launched(
@@ -326,9 +351,14 @@ fn a_worker_of_another_version_interrupts_instead_of_running() {
         Version::new("0.9.0").unwrap(),
     );
     let artifacts = FakeArtifacts::default();
+    let RunOutcome::Finished(OperationState::Failed { phase: None, error }) =
+        run(&mut newer, id, &artifacts)
+    else {
+        panic!("nothing ran, so nothing was interrupted");
+    };
     assert_eq!(
-        run(&mut newer, id, &artifacts),
-        RunOutcome::Finished(OperationState::Interrupted { phase: None })
+        error.as_str(),
+        "accepted by vsd-server 0.8.0, this worker is 0.9.0; nothing was run, run the command again"
     );
     assert!(artifacts.removed.borrow().is_empty());
 }
@@ -353,12 +383,10 @@ fn recovery_interrupts_only_operations_nobody_handles() {
     let unit = launched(&mut pipeline, &remove()).id();
     launcher.launch(unit, &mut work).unwrap();
 
-    assert_eq!(
-        pipeline
-            .recover(&launcher, &mut |_| Ok(Box::new(FakeWork::default())))
-            .unwrap(),
-        [abandoned]
-    );
+    let quiescence = FakeQuiescence::default();
+    let recovered = recover(&mut pipeline, &launcher, &quiescence);
+    assert_eq!(recovered.interrupted, [abandoned]);
+    assert_eq!(*quiescence.settled.borrow(), [abandoned]);
     assert_eq!(
         state(&pipeline, abandoned),
         Some(OperationState::Interrupted { phase: None })
@@ -367,12 +395,116 @@ fn recovery_interrupts_only_operations_nobody_handles() {
     assert_eq!(state(&pipeline, unit), Some(OperationState::Accepted));
     assert!(!pipeline.store.root().workspace(abandoned).exists());
     drop(lock);
-    assert_eq!(
-        pipeline
-            .recover(&launcher, &mut |_| Ok(Box::new(FakeWork::default())))
-            .unwrap(),
-        [held]
-    );
+    let recovered = recover(&mut pipeline, &launcher, &quiescence);
+    assert_eq!(recovered.interrupted, [held]);
+}
+
+/// An operation is interrupted only once nothing of it runs (invariant 10);
+/// one that cannot be ended or read keeps the others from nothing.
+#[test]
+fn an_operation_that_cannot_be_recovered_blocks_no_other() {
+    let mut fixture = Fixture::new();
+    let release = seeded(&mut fixture);
+    let mut pipeline = pipeline(&mut fixture);
+    let [stuck, unreadable, abandoned] = std::array::from_fn(|_| {
+        let remove = ReleaseRemove {
+            release: release.id(),
+        };
+        launched(&mut pipeline, &submission(remove)).id()
+    });
+    let tx = pipeline.store.write().unwrap();
+    tx.execute(
+        "UPDATE operations SET request = '{}' WHERE id = ?1",
+        [unreadable.to_string()],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let launcher = FakeLauncher::default();
+    let quiescence = FakeQuiescence::default();
+    quiescence.stuck.borrow_mut().push(stuck);
+
+    let recovered = recover(&mut pipeline, &launcher, &quiescence);
+    assert_eq!(recovered.interrupted, [abandoned]);
+    assert_eq!(recovered.left.len(), 2, "{recovered:?}");
+    assert!(recovered.left[&stuck].contains("ending the build"));
+    assert!(recovered.left[&unreadable].contains("invalid"));
+    assert_eq!(state(&pipeline, stuck), Some(OperationState::Accepted));
+
+    quiescence.stuck.borrow_mut().clear();
+    let recovered = recover(&mut pipeline, &launcher, &quiescence);
+    assert_eq!(recovered.interrupted, [stuck]);
+}
+
+/// A failed removal of an image, whose leftovers can be ended or not.
+fn failed(
+    pipeline: &mut Pipeline<'_>,
+    release: &Release,
+    quiescence: &FakeQuiescence,
+) -> (OperationId, Result<RunOutcome, PipelineError>) {
+    let remove = ReleaseRemove {
+        release: release.id(),
+    };
+    let id = launched(pipeline, &submission(remove)).id();
+    let artifacts = on_host(release);
+    let error = BackendError::failed("removing an image");
+    artifacts.fail.set(Some(error));
+    let ran = run_ending(pipeline, id, &artifacts, quiescence);
+    assert!(matches!(
+        state(pipeline, id),
+        Some(OperationState::Failed { .. })
+    ));
+    (id, ran)
+}
+
+#[test]
+fn a_failed_operation_ends_what_it_started() {
+    let mut fixture = Fixture::new();
+    let release = seeded(&mut fixture);
+    let mut pipeline = pipeline(&mut fixture);
+    let quiescence = FakeQuiescence::default();
+    let (id, ran) = failed(&mut pipeline, &release, &quiescence);
+    ran.unwrap();
+    assert_eq!(*quiescence.settled.borrow(), [id]);
+    assert!(!pipeline.store.root().workspace(id).exists());
+}
+
+/// If what a failed operation started cannot be ended, its outcome is stored
+/// all the same, and its workspace makes a later recovery end it.
+#[test]
+fn what_a_finished_operation_left_is_ended_by_a_later_recovery() {
+    let mut fixture = Fixture::new();
+    let release = seeded(&mut fixture);
+    let mut pipeline = pipeline(&mut fixture);
+    let quiescence = FakeQuiescence::default();
+    quiescence.broken.set(true);
+    let (id, ran) = failed(&mut pipeline, &release, &quiescence);
+    assert!(matches!(ran, Err(PipelineError::Unsettled(_))), "{ran:?}");
+    let workspace = pipeline.store.root().workspace(id);
+    let launcher = FakeLauncher::default();
+    recover(&mut pipeline, &launcher, &quiescence);
+    assert!(workspace.exists());
+
+    quiescence.broken.set(false);
+    let recovered = recover(&mut pipeline, &launcher, &quiescence);
+    assert_eq!(recovered, Recovered::default(), "it had its outcome");
+    assert_eq!(*quiescence.settled.borrow(), [id]);
+    assert!(!workspace.exists());
+}
+
+/// A session killed between creating a workspace and storing its operation
+/// leaves a directory nobody else would remove.
+#[test]
+fn recovery_removes_the_workspace_of_an_unknown_operation() {
+    let mut fixture = Fixture::new();
+    let mut pipeline = pipeline(&mut fixture);
+    let root = pipeline.store.root().clone();
+    let [unknown, handled] = [OperationId::generate(), OperationId::generate()];
+    drop(WorkspaceLock::acquire(&root, unknown).unwrap());
+    let _lock = WorkspaceLock::acquire(&root, handled).unwrap();
+    let quiescence = FakeQuiescence::default();
+    recover(&mut pipeline, &FakeLauncher::default(), &quiescence);
+    assert!(!root.workspace(unknown).exists());
+    assert!(root.workspace(handled).exists());
 }
 
 #[test]
@@ -405,6 +537,27 @@ fn a_worker_that_finds_a_started_operation_interrupts_it() {
     );
 }
 
+/// Whoever finishes an operation, its workspace goes: it may hold secrets.
+#[test]
+fn no_workspace_stays_after_an_outcome() {
+    let mut fixture = Fixture::new();
+    let release = seeded(&mut fixture);
+    let mut pipeline = pipeline(&mut fixture);
+    let request = submission(ReleaseRemove {
+        release: release.id(),
+    });
+    let id = launched(&mut pipeline, &request).id();
+    let workspace = pipeline.store.root().workspace(id);
+    assert!(workspace.exists());
+    pipeline.fail_unlaunched(id, "no user manager").unwrap();
+    assert!(!workspace.exists());
+    assert!(matches!(
+        run(&mut pipeline, id, &FakeArtifacts::default()),
+        RunOutcome::AlreadyFinished(OperationState::Failed { .. })
+    ));
+    assert!(!workspace.exists());
+}
+
 /// The outcome after an injected fault and the recovery that follows it.
 fn remove_with(faults: Faults) -> (Option<OperationState>, bool, bool) {
     let mut fixture = Fixture::new();
@@ -421,17 +574,18 @@ fn remove_with(faults: Faults) -> (Option<OperationState>, bool, bool) {
         let mut ports = Ports {
             artifacts: &artifacts,
             definitions: &FakeDefinitions::default(),
+            quiescence: &FakeQuiescence::default(),
             deploy: None,
             work: &mut work,
         };
         let _ = pipeline.run(remove.operation, &mut ports);
     }
     pipeline.store.faults = Faults::default();
-    pipeline
-        .recover(&FakeLauncher::default(), &mut |_| {
-            Ok(Box::new(FakeWork::default()))
-        })
-        .unwrap();
+    recover(
+        &mut pipeline,
+        &FakeLauncher::default(),
+        &FakeQuiescence::default(),
+    );
     let removed = !release_exists(&pipeline, release.id());
     let snapshot = pipeline.store.read().unwrap();
     let all = PageLimit::new(500).unwrap();
@@ -550,7 +704,7 @@ fn a_phase_is_a_commit_point_where_a_cancel_request_stops_the_handler() {
     {
         let mut steps = Steps::<ReleasePublish>::new(&mut pipeline, id);
         steps.enter(PublishPhase::ReceivingSources).unwrap();
-        assert_eq!(steps.cancel_requested().unwrap(), None);
+        steps.stop_if_cancelled().unwrap();
     }
     assert_eq!(
         state(&pipeline, id),
@@ -566,9 +720,12 @@ fn a_phase_is_a_commit_point_where_a_cancel_request_stops_the_handler() {
 
     {
         let mut steps = Steps::<ReleasePublish>::new(&mut pipeline, id);
-        assert_eq!(steps.cancel_requested().unwrap(), Some(cancel.operation));
-        let error = steps.enter(PublishPhase::BuildingImages).unwrap_err();
-        assert!(matches!(error, StepError::Cancelled(by) if by == cancel.operation));
+        for stopped in [
+            steps.stop_if_cancelled(),
+            steps.enter(PublishPhase::BuildingImages),
+        ] {
+            assert!(matches!(stopped, Err(StepError::Cancelled)), "{stopped:?}");
+        }
     }
     assert_eq!(
         state(&pipeline, id),

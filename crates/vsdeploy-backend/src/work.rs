@@ -1,8 +1,9 @@
 //! How a backend runs native commands: it describes them, the core runs them
 //! (docs/server.md, B2 and B6).
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
-/// Standard output a command may return to the backend; more is an error.
+/// Standard output a command may return to the backend unless it sets its own
+/// limit; what happens beyond it is the command's [`Capture`].
 pub const CAPTURE_MAX_BYTES: usize = 1024 * 1024;
 /// Time limit of a command that does not set its own.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(1);
@@ -15,8 +16,10 @@ pub struct NativeCommand {
     env: Vec<(String, String)>,
     timeout: Duration,
     capture: Capture,
+    capture_limit: usize,
     log_tail: usize,
     complete_on_timeout: bool,
+    despite_cancel: bool,
 }
 
 /// What happens to a command's standard output.
@@ -24,11 +27,11 @@ pub struct NativeCommand {
 pub enum Capture {
     /// Written to the operation log.
     Log,
-    /// Returned to the backend; more than [`CAPTURE_MAX_BYTES`] is an error.
+    /// Returned to the backend; more than the limit is an error.
     All,
-    /// Returned to the backend, keeping the newest [`CAPTURE_MAX_BYTES`].
+    /// Returned to the backend, keeping the newest bytes within the limit.
     Tail,
-    /// Returned to the backend, keeping the first [`CAPTURE_MAX_BYTES`]: for
+    /// Returned to the backend, keeping the first bytes within the limit: for
     /// output that comes newest first.
     Head,
 }
@@ -40,8 +43,10 @@ impl NativeCommand {
             env: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             capture: Capture::Log,
+            capture_limit: CAPTURE_MAX_BYTES,
             log_tail: 0,
             complete_on_timeout: false,
+            despite_cancel: false,
         }
     }
     #[must_use]
@@ -73,7 +78,7 @@ impl NativeCommand {
         self.capture = Capture::All;
         self
     }
-    /// Return the newest [`CAPTURE_MAX_BYTES`] of standard output; older bytes
+    /// Return the newest bytes of standard output; those beyond the limit
     /// are dropped and [`Completed::truncated`] says so. Neither form is
     /// written to the log, which keeps private output (application logs) out.
     #[must_use]
@@ -81,12 +86,19 @@ impl NativeCommand {
         self.capture = Capture::Tail;
         self
     }
-    /// Return the first [`CAPTURE_MAX_BYTES`] of standard output; later
-    /// bytes are dropped and [`Completed::truncated`] says so. For a
+    /// Return the first bytes of standard output; those beyond the limit
+    /// are dropped and [`Completed::truncated`] says so. For a
     /// command that writes the newest first; not written to the log either.
     #[must_use]
     pub fn capture_head(mut self) -> Self {
         self.capture = Capture::Head;
+        self
+    }
+    /// Capture up to `bytes` instead of [`CAPTURE_MAX_BYTES`]: for output the
+    /// backend condenses before it answers.
+    #[must_use]
+    pub fn capture_limit(mut self, bytes: usize) -> Self {
+        self.capture_limit = bytes;
         self
     }
     /// Also return the newest `bytes` of the lines the command wrote to the
@@ -111,6 +123,16 @@ impl NativeCommand {
     pub fn completes_on_timeout(&self) -> bool {
         self.complete_on_timeout
     }
+    /// A cancel request does not stop the command, only its time limit: for
+    /// the cleanup that follows one.
+    #[must_use]
+    pub fn despite_cancel(mut self) -> Self {
+        self.despite_cancel = true;
+        self
+    }
+    pub fn runs_despite_cancel(&self) -> bool {
+        self.despite_cancel
+    }
     pub fn program(&self) -> &str {
         &self.program
     }
@@ -128,6 +150,9 @@ impl NativeCommand {
     }
     pub fn capture(&self) -> Capture {
         self.capture
+    }
+    pub fn capture_limit_bytes(&self) -> usize {
+        self.capture_limit
     }
 }
 
@@ -182,14 +207,18 @@ pub enum RunError {
     TimedOut,
     #[error("the command could not be started: {0}")]
     Start(String),
-    #[error("the command wrote more than {CAPTURE_MAX_BYTES} bytes of captured output")]
+    #[error("the command wrote more output than may be captured")]
     OutputTooLarge,
+    /// A process outside the command's group still holds its standard output,
+    /// so what was captured may not be all of it.
+    #[error("the command ended but its output was not complete")]
+    OutputIncomplete,
 }
 
 /// What the core gives every long backend call: the only way to run a native
 /// command, and the operation's log. Anything else with its own duration joins
-/// this trait when a backend needs it: waits, socket connections as
-/// described in docs/extensions.md ("Socket protocols for backends").
+/// this trait when a backend needs it: waits, a try to listen on an address of
+/// the host, socket connections as described in docs/extensions.md ("Socket protocols for backends").
 pub trait Work {
     /// Run `command` to its end in its own process group. Output that is not
     /// captured goes to the operation log.
@@ -199,4 +228,7 @@ pub trait Work {
     /// Sleep for `duration`, ending early with [`RunError::Cancelled`] when
     /// the operation is cancelled; backends never sleep themselves (B6).
     fn wait(&mut self, duration: Duration) -> Result<(), RunError>;
+    /// Listen on a TCP address of the host and stop at once: whether it could
+    /// be done now, as the runtime account.
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()>;
 }

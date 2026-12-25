@@ -707,7 +707,8 @@ def f17(c):
     """doctor finds the suite's host in order and names a Store that does not exist."""
     out, _ = c.cli("doctor", "-t", TARGET, project=False)
     require("problem" not in out, f"doctor should find nothing wrong: {out}")
-    for fact in ("server", "linger", "user manager", "podman", "journal", "store", "free space"):
+    facts = ("server", "linger", "user manager", "podman", "quadlet", "network", "journal")
+    for fact in (*facts, "store", "free space"):
         require(re.search(rf"(?m)^\s+ok\s+{fact}\b", out), f"doctor should report {fact}: {out}")
     report = c.data("doctor", "-t", TARGET, project=False)
     require(all(finding["ok"] for finding in report["findings"]), f"every finding ok: {report}")
