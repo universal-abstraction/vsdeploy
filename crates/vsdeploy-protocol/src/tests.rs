@@ -148,7 +148,9 @@ fn message_layout_matches_the_protocol_number() {
     });
     assert_eq!(
         digest, MESSAGES_SCHEMA,
-        "the message layout changed: raise PROTOCOL (now {PROTOCOL}) and pin the new digest"
+        "the message layout changed: raise PROTOCOL (now {PROTOCOL}) and pin the new digest; \
+         the Store and the CLI JSON hold some of these types too, so run the \
+         compatibility_tests of vsdeploy-server-core and check docs/contracts/cli-output.md"
     );
 }
 

@@ -229,6 +229,8 @@ impl Artifacts for PodmanRuntime {
 }
 
 #[cfg(test)]
+mod compatibility_tests;
+#[cfg(test)]
 mod deploy_tests;
 #[cfg(test)]
 mod tests;

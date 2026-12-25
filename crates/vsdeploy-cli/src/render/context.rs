@@ -15,7 +15,7 @@ use crate::{
     scope::{INSTALLATION_VARIABLE, Origin, TARGET_VARIABLE},
 };
 use vsdeploy_protocol::ServerBuild;
-use vsdeploy_workspace::workdir::context::Entry;
+use vsdeploy_workspace::{bootstrap, workdir::context::Entry};
 
 fn or_none<T>(value: Option<&T>, show: impl FnOnce(&T) -> String) -> String {
     value.map_or_else(|| NONE.to_owned(), show)
@@ -110,11 +110,9 @@ pub(super) fn entries(list: &ContextList, style: &Style<'_>) -> Result<String> {
     table(&list.entries, ENTRIES, style)
 }
 
-/// The client's version and, when the command has a Target, its server's,
-/// with how to make them equal when they differ.
 /// `vsd doctor`: a header with the Target and both versions, then one
 /// line per fact: `ok` or `problem`, its name, what was found.
-pub(crate) fn doctor(view: &vsdeploy_workspace::bootstrap::Doctor) -> String {
+pub(crate) fn doctor(view: &bootstrap::Doctor) -> String {
     let server = view
         .server()
         .map_or_else(|| "no answer".to_owned(), |build| build.to_string());
@@ -140,6 +138,8 @@ pub(crate) fn doctor(view: &vsdeploy_workspace::bootstrap::Doctor) -> String {
     lines.join("\n")
 }
 
+/// The client's version and, when the command has a Target, its server's,
+/// with how to make them equal when they differ.
 pub(crate) fn version(view: &Version) -> String {
     let client = ServerBuild {
         version: view.client.to_owned(),
@@ -159,8 +159,8 @@ pub(crate) fn version(view: &Version) -> String {
         lines.push(format!("vsd-server {build} on {}{from}", server.target));
         if build != client {
             lines.push(format!(
-                "The versions differ: vsd server upgrade {}",
-                server.target.remote()
+                "The versions differ: {}",
+                bootstrap::align(&build, &client, server.target.remote())
             ));
         }
     }

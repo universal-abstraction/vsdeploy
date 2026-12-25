@@ -23,6 +23,7 @@ pub(crate) mod scoped;
 mod tx;
 
 pub use backup::BackupSummary;
+pub(crate) use schema::SCHEMA;
 pub(crate) use tx::Tx;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
@@ -43,7 +44,7 @@ pub enum StoreError {
     Exists(StoreName),
     #[error("{}: {reason}", path.display())]
     Unsafe { path: PathBuf, reason: &'static str },
-    #[error("Store schema {found}, this server needs {needed}")]
+    #[error("Store schema {found}, this server needs {needed}{}", newer(*.found, *.needed))]
     Schema { found: i64, needed: i64 },
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
@@ -65,6 +66,15 @@ pub enum StoreError {
     /// `COMMIT` failed: the transaction may or may not be durable (invariant 9).
     #[error("outcome of the Store commit is unknown: {0}")]
     OutcomeUnknown(rusqlite::Error),
+}
+
+/// Why a Store of a later schema is refused and what helps.
+fn newer(found: i64, needed: i64) -> &'static str {
+    if found > needed {
+        ": a newer vsd-server updated it, install that version or a later one"
+    } else {
+        ""
+    }
 }
 
 /// Where the Stores of the runtime account live:
@@ -158,12 +168,64 @@ pub struct StoreInfo {
     pub created_at: Timestamp,
 }
 
-/// An open Store: one connection, its identity and its directory.
-pub struct Store {
+/// A Store as it is on disk, of this server's schema or of an older one it
+/// can migrate: one connection, its identity and its directory. Finding one
+/// changes nothing (D42), so it is what `doctor`, `store show` and `store
+/// backup` work with.
+pub struct FoundStore {
     root: StoreRoot,
     db: Connection,
     info: StoreInfo,
     key: StoreKey,
+}
+impl FoundStore {
+    /// Open an existing Store as it is: its directory must be private, its
+    /// schema one this server reads or migrates (D1).
+    pub fn open(stores: &StoresDir, name: &StoreName) -> Result<Self, StoreError> {
+        let root = stores.root(name);
+        if !root.path().exists() {
+            return Err(StoreError::NotFound(name.clone()));
+        }
+        files::check_private_dir(root.path())?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(root.database(), flags)?;
+        schema::configure(&db)?;
+        schema::check(&db)?;
+        let (info, key) = load_info(&db)?;
+        Ok(Self {
+            root,
+            db,
+            info,
+            key,
+        })
+    }
+
+    /// Move it forward to this server's schema if it has an older one (D1).
+    /// A server of the older schema cannot open it afterwards.
+    pub fn migrate(mut self) -> Result<Store, StoreError> {
+        schema::migrate(&mut self.db)?;
+        Ok(Store {
+            found: self,
+            #[cfg(test)]
+            faults: testing::Faults::default(),
+        })
+    }
+
+    pub fn info(&self) -> StoreInfo {
+        self.info
+    }
+    /// The schema number it has now.
+    pub fn schema(&self) -> Result<u32, StoreError> {
+        Ok(u32::try_from(schema::version(&self.db)?).unwrap_or(u32::MAX))
+    }
+    pub fn root(&self) -> &StoreRoot {
+        &self.root
+    }
+}
+
+/// An open Store of this server's schema, to read and write.
+pub struct Store {
+    found: FoundStore,
     #[cfg(test)]
     pub(crate) faults: testing::Faults,
 }
@@ -210,44 +272,15 @@ impl Store {
         Ok(info)
     }
 
-    /// Open an existing Store: its directory must be private, its schema the
-    /// one of this server, or an older one it migrates forward (D1).
+    /// [`FoundStore::open`], then [`FoundStore::migrate`].
     pub fn open(stores: &StoresDir, name: &StoreName) -> Result<Self, StoreError> {
-        let root = stores.root(name);
-        if !root.path().exists() {
-            return Err(StoreError::NotFound(name.clone()));
-        }
-        files::check_private_dir(root.path())?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut db = Connection::open_with_flags(root.database(), flags)?;
-        schema::configure(&db)?;
-        schema::migrate(&mut db)?;
-        schema::check(&db)?;
-        let (info, key) = load_info(&db)?;
-        Ok(Self {
-            root,
-            db,
-            info,
-            key,
-            #[cfg(test)]
-            faults: testing::Faults::default(),
-        })
+        FoundStore::open(stores, name)?.migrate()
     }
 
-    pub fn info(&self) -> StoreInfo {
-        self.info
-    }
     /// The key of names that must not reveal their content; it never leaves
     /// the server.
     pub(crate) fn key(&self) -> StoreKey {
         self.key
-    }
-    /// The schema number this server reads and writes.
-    pub fn schema() -> u32 {
-        u32::try_from(schema::SCHEMA).unwrap_or(u32::MAX)
-    }
-    pub fn root(&self) -> &StoreRoot {
-        &self.root
     }
 
     /// A consistent read snapshot.
@@ -258,11 +291,18 @@ impl Store {
     /// A write transaction; see [`Tx`].
     pub(crate) fn write(&mut self) -> Result<Tx<'_>, StoreError> {
         Tx::begin(
-            &mut self.db,
-            self.info.id,
+            &mut self.found.db,
+            self.found.info.id,
             #[cfg(test)]
             &mut self.faults,
         )
+    }
+}
+
+impl Deref for Store {
+    type Target = FoundStore;
+    fn deref(&self) -> &FoundStore {
+        &self.found
     }
 }
 
@@ -338,6 +378,8 @@ fn load_info(db: &Connection) -> Result<(StoreInfo, StoreKey), StoreError> {
     Ok((info, StoreKey::from_bytes(key)))
 }
 
+#[cfg(test)]
+mod compatibility_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

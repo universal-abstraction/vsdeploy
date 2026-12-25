@@ -8,14 +8,16 @@
 # source first.
 set -euo pipefail
 
-usage='Usage: %s [PREFIX]\nInstall vsd into PREFIX/bin and vsd-server into PREFIX/libexec/vsdeploy (default PREFIX: ~/.local).\n'
-if [[ $# -gt 1 ]]; then
-    printf "$usage" "$0"
-    exit 2
-fi
+usage() {
+    printf 'Usage: %s [PREFIX]\nInstall vsd into PREFIX/bin and vsd-server into PREFIX/libexec/vsdeploy (default PREFIX: ~/.local).\n' "$0"
+}
 if [[ $# -eq 1 && ( "$1" == --help || "$1" == -h ) ]]; then
-    printf "$usage" "$0"
+    usage
     exit 0
+fi
+if [[ $# -gt 1 || "${1-}" == -* ]]; then
+    usage >&2
+    exit 2
 fi
 
 fail() {
@@ -44,8 +46,11 @@ else
         fail 'install the pinned Rust toolchain first'
     fi
     export CARGO_HOME="${VSDEPLOY_CARGO_HOME:-$project_dir/.cargo-home}"
-    "$project_dir/scripts/build_release.sh"
-    built="${CARGO_TARGET_DIR:-$project_dir/target}/release"
+    # Cargo's configuration may name another target, and so another directory:
+    # take the files this build names, never ones an earlier build left.
+    artifacts="$("$project_dir/scripts/build_release.sh" --message-format=json-render-diagnostics)"
+    built="$(sed -n 's|.*"executable":"\([^"]*\)/vsd".*|\1|p' <<< "$artifacts")"
+    [[ -x "$built/vsd" && -x "$built/vsd-server" ]] || fail 'cargo did not name the vsd it built; nothing was installed'
     expected="$(digest "$built/vsd-server")"
 fi
 

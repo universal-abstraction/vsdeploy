@@ -160,15 +160,15 @@ once, for example (sudo mode):
 
 ```sh
 sudo install -o root -g root -m 0755 '/home/admin/.cache/vsdeploy/vsd-server-0.9.0-3f9c2a1b4c71' '/usr/local/bin/vsd-server'
-echo 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-vsd' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-vsd' && sudo visudo -c
+printf '%s\n' 'admin ALL=(vsd) NOPASSWD: /usr/local/bin/vsd-server' | sudo tee '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo chmod 0440 '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo visudo -cf '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' && sudo mv '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c.new' '/etc/sudoers.d/vsdeploy-admin-vsd-f551180c'
 sudo loginctl enable-linger 'vsd'
 ```
 
-Run them on the server. vsd never changes the host itself. It prints only
-the steps the server still needs: this binary already installed and owned
-by root, a sudo rule that already lets you run the server as the runtime
-account, or linger already enabled is listed
-under `Already in place` instead, so running `vsd server install` again
+Run them on the server. sudo ignores a rule file with a dot in its name, so
+the rule takes effect only after `visudo` accepted it. vsd never changes the
+host itself. It prints only the steps the server still needs: this binary
+already installed and owned by root, a sudo rule that already lets you run the
+server as the runtime account, or linger already enabled is listed under `Already in place` instead, so running `vsd server install` again
 prints nothing new to run. Linger keeps the
 runtime account's systemd user manager running without a login; without it
 the server refuses every operation and says so.
@@ -237,23 +237,38 @@ Or pass `-t box/main` to a command, or set `VSD_TARGET=box/main`
 
 Client and server must be the same build: version and protocol. Between
 releases the protocol can change while the version stays, so a `vsd` built
-from newer sources needs its own `vsd-server` too. After installing a new
-`vsd`:
+from newer sources needs its own `vsd-server` too. One person upgrades the
+server, in this order:
 
-```sh
-vsd server upgrade box              # uploads the new vsd-server, prints the install command
-```
+1. Wait until no operation runs: `vsd operation list` shows none that is
+   accepted or running. The new server refuses to finish an operation the old one
+   accepted.
+2. Back up each Store with the server that is still installed:
 
-and run the printed `sudo install` line on the server. The sudo rule and
-linger stay as they were, so `upgrade` does not print them again. A
-`vsd-server` of another build than the client (one left from an earlier
+   ```sh
+   ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vsd/before-upgrade.tar
+   ```
+
+   A newer server may update the Store in its first session, and an older one
+   cannot open it after that. This backup is the only way back to 0.8.0.
+3. Install the new `vsd` on your machine ([the client](#1-the-client)).
+4. `vsd server upgrade box`, and run the printed `sudo install` line on the
+   server. The sudo rule and linger stay as they were, so `upgrade` does not
+   print them again.
+5. `vsd doctor -t box/main`.
+
+Everyone else then installs only the new `vsd`. An older `vsd` is refused with
+`version_mismatch` until then: do not answer it with `vsd server upgrade`,
+which would put the older server back. From 0.9.0 on that command refuses to
+replace a server of a newer protocol; `--allow-downgrade` lifts the guard, for a
+server whose Stores you then restore from the backup.
+
+A `vsd-server` of another build than the client (one left from an earlier
 `install.sh`) is refused once it is uploaded and asked for its build, before
 anything is installed. If you use [shell
 completion](#shell-completion), write its script again: it lists the
-commands of the vsd that printed it. An old client talking
-to a new server, or the other way round, is refused with `version_mismatch`;
-`vsd version` shows both builds also then. Everyone in a team uses the
-same version.
+commands of the vsd that printed it. `vsd version` shows both builds, and
+which side to upgrade, also when they differ.
 
 ## Next
 

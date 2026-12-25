@@ -2,7 +2,7 @@
 //! register what they write; the transaction appends the change records itself
 //! when it commits, so no handler can forget or misorder them
 //! (docs/contracts/store.md, "Changes").
-use super::{StoreError, encoding};
+use super::{StoreError, encoding, schema};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::ops::Deref;
 use vsdeploy_domain::{OperationId, ProjectId, StoreId};
@@ -25,14 +25,17 @@ pub(crate) struct Tx<'a> {
 }
 impl<'a> Tx<'a> {
     /// `BEGIN IMMEDIATE`: take the write lock now, so a transaction never
-    /// fails halfway because another process wrote first.
+    /// fails halfway because another process wrote first. A Store that a
+    /// newer server migrated while this process had it open is refused.
     pub(super) fn begin(
         db: &'a mut Connection,
         store: StoreId,
         #[cfg(test)] faults: &'a mut super::testing::Faults,
     ) -> Result<Self, StoreError> {
+        let inner = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema::current(&inner)?;
         Ok(Self {
-            inner: db.transaction_with_behavior(TransactionBehavior::Immediate)?,
+            inner,
             store,
             changes: Vec::new(),
             #[cfg(test)]

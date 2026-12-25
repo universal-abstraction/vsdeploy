@@ -65,6 +65,7 @@ jobs:
               - ".github/workflows/check.yml"
             python:
               - "**/*.py"
+              - "**/*.sh"
               - "pyproject.toml"
               - "uv.lock"
               - ".python-version"
@@ -167,6 +168,7 @@ jobs:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
       - run: cargo deny --locked check advisories
 
+  # The Python tooling and the shell scripts, install.sh with its tests.
   python:
     name: python
     needs: changes
@@ -185,6 +187,7 @@ jobs:
       - run: uv run --offline ruff check scripts examples
       - run: uv run --offline ruff format --check scripts examples
       - run: uv run --offline python -m unittest discover -s scripts
+      - run: shellcheck install.sh scripts/*.sh
 
   # actionlint over .github/workflows.
   workflows:
@@ -226,6 +229,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked
       - run: make archive
+      - name: The archive installs, and its server backs up and restores a Store
+        run: |
+          mkdir "$RUNNER_TEMP/archive"
+          tar -xzf .out/release/*.tar.gz -C "$RUNNER_TEMP/archive" --strip-components=1
+          "$RUNNER_TEMP/archive/install.sh" "$RUNNER_TEMP/prefix"
+          server=$RUNNER_TEMP/prefix/libexec/vsdeploy/vsd-server
+          "$server" store init first
+          "$server" store backup first "$RUNNER_TEMP/first.tar.gz"
+          "$server" store restore second "$RUNNER_TEMP/first.tar.gz"
+          "$server" store show second
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vsdeploy-x86_64-linux-musl

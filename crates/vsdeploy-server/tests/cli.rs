@@ -1,6 +1,7 @@
 //! The binary reports its version for the client's compatibility check.
 
 use std::process::Command;
+use vsdeploy_protocol::PrepareAnswer;
 
 #[test]
 fn version_names_the_package_and_the_protocol() {
@@ -28,8 +29,6 @@ fn unknown_arguments_are_refused() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-/// `vsd server install` tells by this code that an uploaded build does not
-/// know `prepare`, and by 1 that the host does not have the account.
 #[test]
 fn an_unknown_command_ends_with_the_code_of_a_usage_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_vsd-server"))
@@ -51,20 +50,22 @@ fn store_names_are_checked_before_anything_runs() {
 
 /// Whoever runs the tests, root included: `prepare` serves no Store.
 #[test]
-fn prepare_answers_any_user_about_an_account_that_exists() {
+fn prepare_answers_any_user_about_any_account() {
     let prepare = |account: &str| {
         Command::new(env!("CARGO_BIN_EXE_vsd-server"))
             .args(["prepare", "--account", account])
             .output()
             .expect("run vsd-server")
     };
-    let output = prepare("root");
-    assert!(output.status.success(), "{output:?}");
-    let answer: vsdeploy_protocol::HostPreparation =
-        serde_json::from_slice(&output.stdout).expect("one JSON document");
-    assert_eq!(answer.in_place.len() + answer.commands.len(), 1);
-    let output = prepare("no-such-account");
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-account"));
+    let answer = |account: &str| -> PrepareAnswer {
+        let output = prepare(account);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice(&output.stdout).expect("one JSON document")
+    };
+    let PrepareAnswer::Ready(root) = answer("root") else {
+        panic!("root is an account of every host");
+    };
+    assert_eq!(root.in_place.len() + root.commands.len(), 1);
+    assert_eq!(answer("no-such-account"), PrepareAnswer::NoAccount);
 }

@@ -13,7 +13,9 @@ mod submission;
 mod transfer;
 mod view;
 
-pub use bootstrap::{HostPreparation, HostReport, ServerBuild, StoreFacts, StoreNames};
+pub use bootstrap::{
+    HostPreparation, HostReport, PrepareAnswer, ServerBuild, StoreFacts, StoreNames,
+};
 pub use detail::{CheckRunsView, CheckView, OperationDetail, PlanView};
 pub use error::{ErrorCode, ErrorReply};
 pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};

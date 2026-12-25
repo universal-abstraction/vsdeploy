@@ -5,8 +5,8 @@
 //! refuses an existing name, checks every digest and the database, and moves
 //! the Store into place only when all of it is right.
 use super::{
-    Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info, revisions,
-    schema,
+    FoundStore, Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info,
+    revisions, schema,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ pub struct BackupSummary {
     pub members: usize,
 }
 
-impl Store {
+impl FoundStore {
     /// Write a backup to `target`, which must not exist; it appears complete
     /// or not at all.
     pub fn backup(&self, target: &Path) -> Result<BackupSummary, StoreError> {
@@ -65,6 +65,7 @@ impl Store {
         )?;
         let packages = referenced_sources(&destination)?;
         let configs = revisions::config_payloads(&destination)?;
+        let schema = schema::version(&destination)?;
         drop(destination);
         let mut members = vec![(DATABASE.to_owned(), copy)];
         for digest in packages {
@@ -84,7 +85,7 @@ impl Store {
         }
         let manifest = Manifest {
             format: FORMAT,
-            schema: schema::SCHEMA,
+            schema,
             store: self.info.id,
             files: members
                 .iter()
@@ -102,7 +103,9 @@ impl Store {
             members: members.len(),
         })
     }
+}
 
+impl Store {
     /// Restore the backup `source` as the new Store `name`.
     pub fn restore(
         stores: &StoresDir,
