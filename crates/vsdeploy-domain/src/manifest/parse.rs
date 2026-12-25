@@ -1,303 +1,409 @@
-//! Conversion of the TOML document into validated manifest types.
+//! Conversion of the TOML document into validated manifest types. Each
+//! function keeps the problems it finds and goes on; it answers `None` when
+//! its part has one.
 use super::{
     Artifact, ArtifactSource, BackendDeployment, BackendKind, BuildContext, BuildSpec, ConfigSpec,
     CpuLimit, ImageReference, Management, ManifestError, MemoryLimit, PrepareStep, ProjectManifest,
-    ProjectSections, PullPolicy, ResourceSpec, SCHEMA, Service, SourcePattern, SourcePatterns,
-    Storage, document, invalid, service, value,
+    ProjectSections, PullPolicy, ResourceSpec, Service, SourcePattern, SourcePatterns, Storage,
+    document, problems::Problems, service,
 };
 use crate::value::{Argv, ConfigName, LogicalName, ProjectName, RelativePath, Version};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 pub(super) fn manifest(
     document: document::Document,
     text: &str,
-) -> Result<ProjectManifest, ManifestError> {
-    if document.schema != SCHEMA {
-        return Err(ManifestError::Schema);
-    }
-    if document.management.is_some() {
-        return Err(ManifestError::ManagedResources {
-            field: "management".to_owned(),
-        });
-    }
-    let name = value("project.name", ProjectName::new(document.project.name))?;
-    let version = document
+    problems: &mut Problems<'_>,
+) -> Option<ProjectManifest> {
+    let declared = Declared::of(&document);
+    let project = document
         .project
-        .version
-        .map(|text| value("project.version", Version::new(text)))
-        .transpose()?;
-    let sections = ProjectSections {
-        name,
-        sources: sources(document.sources)?,
-        artifacts: named("artifacts", document.artifacts, artifact)?,
-        services: services(document.services)?,
-        configs: configs(document.configs)?,
-        resources: resources(document.resources)?,
-        prepare: document.prepare.map(prepare).transpose()?,
-        checks: service::checks(document.checks)?,
-    };
-    relations(&sections)?;
-    Ok(ProjectManifest {
-        sections,
+        .and_then(|project| name_and_version(project, problems));
+    let sources = document.sources.and_then(|raw| sources(raw, problems));
+    let artifacts = named("artifacts", document.artifacts, problems, artifact);
+    let services = named(
+        "services",
+        document.services,
+        problems,
+        |field, raw, problems| service::service(field, raw, &declared, problems),
+    );
+    let configs = configs(document.configs, problems);
+    let resources = named("resources", document.resources, problems, resource);
+    let prepare = optional(document.prepare, |raw| prepare(raw, problems));
+    let checks = service::checks(document.checks, &declared.services, problems);
+    let deployment = deployment(document.deployments, text, problems);
+    acyclic(&services, problems);
+    let (name, version) = project?;
+    Some(ProjectManifest {
+        sections: ProjectSections {
+            name,
+            sources: sources?,
+            artifacts,
+            services,
+            configs,
+            resources,
+            prepare: prepare?,
+            checks: checks?,
+        },
         version,
-        deployment: deployment(document.deployments, text)?,
-        bytes: Vec::new(),
+        deployment: deployment?,
+        bytes: text.as_bytes().to_vec(),
     })
 }
 
+/// The names each section declares, also those of entries that have a
+/// problem: whoever refers to them is not wrong.
+pub(super) struct Declared {
+    pub(super) artifacts: BTreeSet<String>,
+    services: BTreeSet<String>,
+    configs: BTreeSet<String>,
+    resources: BTreeSet<String>,
+}
+impl Declared {
+    fn of(document: &document::Document) -> Self {
+        Self {
+            artifacts: document.artifacts.keys().cloned().collect(),
+            services: document.services.keys().cloned().collect(),
+            configs: document.configs.keys().cloned().collect(),
+            resources: document.resources.keys().cloned().collect(),
+        }
+    }
+    /// The configs, resources and services the service `field` names must be
+    /// declared, too.
+    pub(super) fn references(
+        &self,
+        field: &str,
+        service: &document::Service,
+        problems: &mut Problems<'_>,
+    ) {
+        let read = service.env_file.iter().enumerate();
+        let read = read.map(|(index, name)| (format!("env_file[{index}]"), name));
+        let mounted = service.configs.keys();
+        let mounted = mounted.map(|name| (format!("configs.{name}"), name));
+        for (key, name) in read.chain(mounted) {
+            if !self.configs.contains(name) {
+                problems.invalid(
+                    format!("{field}.{key}"),
+                    format!("{name} is not a declared config; add [configs.\"{name}\"]"),
+                );
+            }
+        }
+        for name in service.volumes.keys() {
+            if !self.resources.contains(name) {
+                problems.invalid(
+                    format!("{field}.volumes.{name}"),
+                    format!("{name} is not a declared resource; add [resources.{name}]"),
+                );
+            }
+        }
+        for (index, name) in service.depends_on.iter().enumerate() {
+            if !self.services.contains(name) {
+                problems.invalid(
+                    format!("{field}.depends_on[{index}]"),
+                    format!("{name} is not a declared service"),
+                );
+            }
+        }
+    }
+}
+
+/// Every item converted, or `None` if one was not; the later ones are looked
+/// at all the same.
+pub(super) fn all<T, C: FromIterator<T>>(items: impl Iterator<Item = Option<T>>) -> Option<C> {
+    let items: Vec<Option<T>> = items.collect();
+    items.into_iter().collect()
+}
+
+/// A field that may be left out: `None` only when it is there and wrong.
+#[allow(
+    clippy::option_option,
+    reason = "the outer level is a kept problem, the inner one the absent field"
+)]
+pub(super) fn optional<T, U>(
+    raw: Option<T>,
+    convert: impl FnOnce(T) -> Option<U>,
+) -> Option<Option<U>> {
+    match raw {
+        None => Some(None),
+        Some(raw) => convert(raw).map(Some),
+    }
+}
+
+/// The entries of a section that have no problem.
 fn named<T, U>(
     section: &str,
-    entries: BTreeMap<String, T>,
-    convert: impl Fn(&str, T) -> Result<U, ManifestError>,
-) -> Result<BTreeMap<LogicalName, U>, ManifestError> {
+    entries: BTreeMap<String, Option<T>>,
+    problems: &mut Problems<'_>,
+    convert: impl Fn(&str, T, &mut Problems<'_>) -> Option<U>,
+) -> BTreeMap<LogicalName, U> {
     entries
         .into_iter()
-        .map(|(key, entry)| {
+        .filter_map(|(key, entry)| {
             let field = format!("{section}.{key}");
-            let name = value(&field, LogicalName::new(key))?;
-            Ok((name, convert(&field, entry)?))
+            let name = problems.value(&field, LogicalName::new(key));
+            let entry = convert(&field, entry?, problems);
+            Some((name?, entry?))
         })
         .collect()
 }
 
-fn sources(raw: document::Sources) -> Result<SourcePatterns, ManifestError> {
-    if raw.include.is_empty() {
-        return Err(invalid("sources.include", "declare at least one pattern"));
-    }
-    let patterns = |field: &str, values: Vec<String>| {
-        values
-            .iter()
-            .map(|pattern| value(field, SourcePattern::new(pattern)))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    Ok(SourcePatterns::new(
-        patterns("sources.include", raw.include)?,
-        patterns("sources.exclude", raw.exclude)?,
-        patterns("sources.allow", raw.allow)?,
-    ))
+fn name_and_version(
+    raw: document::Project,
+    problems: &mut Problems<'_>,
+) -> Option<(ProjectName, Option<Version>)> {
+    let name = problems
+        .required("project", "name", raw.name, "name = \"my-app\"")
+        .and_then(|name| problems.value("project.name", ProjectName::new(name)));
+    let version = optional(raw.version, |text| {
+        problems.value("project.version", Version::new(text))
+    });
+    Some((name?, version?))
 }
 
-fn artifact(field: &str, raw: document::Artifact) -> Result<Artifact, ManifestError> {
-    if raw.kind != "oci-image" {
-        return Err(invalid(format!("{field}.kind"), "expected \"oci-image\""));
+fn sources(raw: document::Sources, problems: &mut Problems<'_>) -> Option<SourcePatterns> {
+    let example = "include = [\"deploy/**\"]";
+    let include = problems.required("sources", "include", raw.include, example);
+    if include.as_ref().is_some_and(Vec::is_empty) {
+        problems.invalid("sources.include", "declare at least one pattern");
     }
-    let build = match (raw.build, raw.image) {
-        (Some(build), None) => build,
-        (None, Some(image)) => {
-            let reference = ImageReference::new(image)
-                .map_err(|error| invalid(format!("{field}.image"), error.rule()))?;
-            return Ok(Artifact {
-                source: ArtifactSource::Image(reference),
-            });
+    let mut patterns = |field: &str, values: Vec<String>| {
+        all(values.iter().enumerate().map(|(index, pattern)| {
+            problems.keep(SourcePattern::new(pattern).map_err(|error| {
+                super::invalid(
+                    format!("{field}[{index}]"),
+                    format!("{pattern:?}: {}", error.rule()),
+                )
+            }))
+        }))
+    };
+    let include = include.and_then(|values| patterns("sources.include", values));
+    let exclude = patterns("sources.exclude", raw.exclude);
+    let allow = patterns("sources.allow", raw.allow);
+    Some(SourcePatterns::new(include?, exclude?, allow?))
+}
+
+fn artifact(field: &str, raw: document::Artifact, problems: &mut Problems<'_>) -> Option<Artifact> {
+    let kind = problems.required(field, "kind", raw.kind, "kind = \"oci-image\"");
+    if kind.is_some_and(|kind| kind != "oci-image") {
+        problems.invalid(format!("{field}.kind"), "expected \"oci-image\"");
+    }
+    let source = match (raw.build, raw.image) {
+        (Some(build), None) => {
+            ArtifactSource::Build(build_spec(&format!("{field}.build"), build, problems)?)
         }
+        (None, Some(image)) => ArtifactSource::Image(
+            problems.keep(
+                ImageReference::new(image)
+                    .map_err(|error| super::invalid(format!("{field}.image"), error.rule())),
+            )?,
+        ),
         (Some(_), Some(_)) | (None, None) => {
-            return Err(invalid(
+            problems.invalid(
                 field,
                 "declare exactly one of build (from the sources) or image (a registry image)",
-            ));
+            );
+            return None;
         }
     };
-    let context = match build.context.as_deref() {
-        None | Some(".") => BuildContext::ProjectRoot,
-        Some(path) => BuildContext::Directory(value(
-            format!("{field}.build.context"),
-            RelativePath::new(path),
-        )?),
-    };
-    let file = build.file.as_deref().unwrap_or("deploy/Containerfile");
-    let pull = match build.pull.as_str() {
-        "pinned" => PullPolicy::Pinned,
-        "refresh" => PullPolicy::Refresh,
-        _ => {
-            return Err(invalid(
-                format!("{field}.build.pull"),
-                "expected pinned or refresh",
-            ));
-        }
-    };
-    let spec = BuildSpec {
-        context,
-        file: value(format!("{field}.build.file"), RelativePath::new(file))?,
-        pull,
-        memory: value(
-            format!("{field}.build.memory"),
-            MemoryLimit::new(&build.memory),
-        )?,
-        cpus: value(format!("{field}.build.cpus"), CpuLimit::new(build.cpus))?,
-        timeout: service::optional_duration(
-            &format!("{field}.build.timeout"),
-            build.timeout.as_deref(),
-            (Duration::from_secs(1), Duration::from_hours(1)),
-        )?,
-    };
-    Ok(Artifact {
-        source: ArtifactSource::Build(spec),
-    })
+    Some(Artifact { source })
 }
 
-fn services(
-    raw: BTreeMap<String, document::Service>,
-) -> Result<BTreeMap<LogicalName, Service>, ManifestError> {
-    named("services", raw, service::service)
+fn build_spec(field: &str, raw: document::Build, problems: &mut Problems<'_>) -> Option<BuildSpec> {
+    let context = match raw.context.as_deref() {
+        None | Some(".") => Some(BuildContext::ProjectRoot),
+        Some(path) => problems
+            .value(format!("{field}.context"), RelativePath::new(path))
+            .map(BuildContext::Directory),
+    };
+    let file = raw.file.as_deref().unwrap_or("deploy/Containerfile");
+    let file = problems.value(format!("{field}.file"), RelativePath::new(file));
+    let example = "pull = \"refresh\" (new base images at every publish) or pull = \"pinned\"";
+    let pull = problems
+        .required(field, "pull", raw.pull, example)
+        .and_then(|pull| match pull.as_str() {
+            "pinned" => Some(PullPolicy::Pinned),
+            "refresh" => Some(PullPolicy::Refresh),
+            _ => {
+                problems.invalid(format!("{field}.pull"), "expected pinned or refresh");
+                None
+            }
+        });
+    let memory = problems
+        .required(field, "memory", raw.memory, "memory = \"1g\"")
+        .and_then(|text| problems.value(format!("{field}.memory"), MemoryLimit::new(&text)));
+    let cpus = problems
+        .required(field, "cpus", raw.cpus, "cpus = 2")
+        .and_then(|cpus| problems.value(format!("{field}.cpus"), CpuLimit::new(cpus)));
+    let timeout = problems.keep(service::optional_duration(
+        &format!("{field}.timeout"),
+        raw.timeout.as_deref(),
+        (Duration::from_secs(1), Duration::from_hours(1)),
+    ));
+    Some(BuildSpec {
+        context: context?,
+        file: file?,
+        pull: pull?,
+        memory: memory?,
+        cpus: cpus?,
+        timeout: timeout?,
+    })
 }
 
 fn configs(
-    raw: BTreeMap<String, document::Config>,
-) -> Result<BTreeMap<ConfigName, ConfigSpec>, ManifestError> {
+    raw: BTreeMap<String, Option<document::Config>>,
+    problems: &mut Problems<'_>,
+) -> BTreeMap<ConfigName, ConfigSpec> {
     raw.into_iter()
-        .map(|(key, config)| {
+        .filter_map(|(key, config)| {
             let field = format!("configs.{key}");
-            let name = value(&field, ConfigName::new(key))?;
+            let name = problems.value(&field, ConfigName::new(key));
+            let config = config?;
+            let example = "example = \"config/NAME.example\", a file of the Project";
+            let example = problems
+                .required(&field, "example", config.example, example)
+                .and_then(|path| {
+                    problems.value(format!("{field}.example"), RelativePath::new(path))
+                });
             let spec = ConfigSpec {
-                example: value(
-                    format!("{field}.example"),
-                    RelativePath::new(config.example),
-                )?,
+                example: example?,
                 required: config.required.unwrap_or(true),
                 secret_hint: config.secret.unwrap_or(false),
             };
-            Ok((name, spec))
+            Some((name?, spec))
         })
         .collect()
 }
 
-fn resources(
-    raw: BTreeMap<String, document::Resource>,
-) -> Result<BTreeMap<LogicalName, ResourceSpec>, ManifestError> {
-    named("resources", raw, |field, resource| {
-        if resource.management.is_some() {
-            return Err(ManifestError::ManagedResources {
-                field: format!("{field}.management"),
-            });
-        }
-        if resource.storage.kind != "volume" {
-            return Err(invalid(
-                format!("{field}.storage.type"),
-                "only \"volume\" is supported",
-            ));
-        }
-        Ok(ResourceSpec::new(Storage::Volume, Management::Unmanaged))
-    })
+fn resource(
+    field: &str,
+    raw: document::Resource,
+    problems: &mut Problems<'_>,
+) -> Option<ResourceSpec> {
+    if raw.management.is_some() {
+        problems.push(ManifestError::ManagedResources {
+            field: format!("{field}.management"),
+        });
+    }
+    let example = "storage = { type = \"volume\" }";
+    let storage = problems.required(field, "storage", raw.storage, example)?;
+    let storage_field = format!("{field}.storage");
+    let kind = problems.required(&storage_field, "type", storage.kind, "type = \"volume\"")?;
+    if kind != "volume" {
+        problems.invalid(
+            format!("{storage_field}.type"),
+            "only \"volume\" is supported",
+        );
+        return None;
+    }
+    Some(ResourceSpec::new(Storage::Volume, Management::Unmanaged))
 }
 
-/// Rules across sections: every name a service or check uses is declared, and
-/// the services' dependencies are acyclic.
-fn relations(sections: &ProjectSections) -> Result<(), ManifestError> {
-    for (name, service) in &sections.services {
-        let field = format!("services.{name}");
-        if !sections.artifacts.contains_key(service.artifact()) {
-            return Err(invalid(format!("{field}.artifact"), "no such artifact"));
-        }
-        let configs = service.env_file().iter().chain(service.configs().keys());
-        if let Some(config) = configs
-            .into_iter()
-            .find(|c| !sections.configs.contains_key(*c))
-        {
-            return Err(invalid(field, format!("{config} is not a declared config")));
-        }
-        if let Some(volume) = service
-            .volumes()
-            .keys()
-            .find(|v| !sections.resources.contains_key(*v))
-        {
-            return Err(invalid(
-                field,
-                format!("{volume} is not a declared resource"),
-            ));
-        }
-        dependencies(&sections.services, name, service)?;
+/// The services' dependencies must have no cycle: no start order would do.
+fn acyclic(services: &BTreeMap<LogicalName, Service>, problems: &mut Problems<'_>) {
+    if let Some(cycle) = cycle(services) {
+        let names: Vec<&str> = cycle.iter().map(|name| name.as_str()).collect();
+        problems.invalid(
+            format!("services.{}.depends_on", cycle[0]),
+            format!("the dependencies form a cycle: {}", names.join(" -> ")),
+        );
     }
-    if let Some((index, check)) = sections
-        .checks
-        .iter()
-        .enumerate()
-        .find(|(_, check)| !sections.services.contains_key(check.service()))
-    {
-        return Err(invalid(
-            format!("checks[{index}].service"),
-            format!("{} is not a declared service", check.service()),
-        ));
-    }
-    Ok(())
 }
 
-fn dependencies(
-    services: &BTreeMap<LogicalName, Service>,
-    name: &LogicalName,
-    service: &Service,
-) -> Result<(), ManifestError> {
-    let field = format!("services.{name}.depends_on");
-    for target in service.depends_on() {
-        if !services.contains_key(target) {
-            return Err(invalid(
-                field,
-                format!("{target} is not a declared service"),
-            ));
-        }
-    }
-    let mut pending: Vec<&LogicalName> = service.depends_on().iter().collect();
-    let mut seen = Vec::new();
-    while let Some(next) = pending.pop() {
-        if next == name {
-            return Err(invalid(field, "the dependencies form a cycle"));
-        }
-        if !seen.contains(&next) {
-            seen.push(next);
-            pending.extend(services.get(next).into_iter().flat_map(Service::depends_on));
-        }
-    }
-    Ok(())
-}
-
-fn prepare(raw: document::Prepare) -> Result<PrepareStep, ManifestError> {
-    let command = value("prepare.command", Argv::new(raw.command))?;
-    if raw.outputs.is_empty() {
-        return Err(invalid("prepare.outputs", "declare at least one output"));
-    }
-    let outputs = raw
-        .outputs
-        .into_iter()
-        .map(|output| {
-            let path = value("prepare.outputs", RelativePath::new(output))?;
-            if path.as_str().starts_with('.') || path.as_str().starts_with("deploy/") {
-                return Err(invalid(
-                    "prepare.outputs",
-                    "preparation cannot replace deployment inputs",
-                ));
+/// A cycle of dependencies, from a service back to itself; each service is
+/// visited once.
+fn cycle(services: &BTreeMap<LogicalName, Service>) -> Option<Vec<&LogicalName>> {
+    let mut done: BTreeSet<&LogicalName> = BTreeSet::new();
+    for start in services.keys() {
+        // The services from `start` down to the one looked at, each with the
+        // dependencies still to follow.
+        let mut path = Vec::new();
+        let mut on_path = BTreeSet::new();
+        let mut next = Some(start);
+        loop {
+            if let Some(name) = next.take().filter(|name| !done.contains(name)) {
+                if !on_path.insert(name) {
+                    let first = path.iter().position(|(other, _)| *other == name)?;
+                    let cycle = path[first..].iter().map(|(name, _)| *name);
+                    return Some(cycle.chain([name]).collect());
+                }
+                let targets = services.get(name).into_iter().flat_map(Service::depends_on);
+                path.push((name, targets));
             }
-            Ok(path)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(PrepareStep {
-        command,
-        outputs,
-        timeout: service::optional_duration(
-            "prepare.timeout",
-            raw.timeout.as_deref(),
-            (Duration::from_secs(1), Duration::from_mins(10)),
-        )?,
+            let Some((name, targets)) = path.last_mut() else {
+                break;
+            };
+            next = targets.next();
+            if next.is_none() {
+                done.insert(name);
+                on_path.remove(name);
+                path.pop();
+            }
+        }
+    }
+    None
+}
+
+fn prepare(raw: document::Prepare, problems: &mut Problems<'_>) -> Option<PrepareStep> {
+    let example = "command = [\"sh\", \"deploy/build.sh\"]";
+    let command = problems
+        .required("prepare", "command", raw.command, example)
+        .and_then(|words| problems.value("prepare.command", Argv::new(words)));
+    let outputs = problems.required("prepare", "outputs", raw.outputs, "outputs = [\"public\"]");
+    if outputs.as_ref().is_some_and(Vec::is_empty) {
+        problems.invalid("prepare.outputs", "declare at least one output");
+    }
+    let outputs = outputs.and_then(|outputs| {
+        all(outputs.into_iter().enumerate().map(|(index, output)| {
+            let field = format!("prepare.outputs[{index}]");
+            let path = problems.value(&field, RelativePath::new(output))?;
+            if path.as_str().starts_with('.') || path.as_str().starts_with("deploy/") {
+                problems.invalid(field, "preparation cannot replace deployment inputs");
+                return None;
+            }
+            Some(path)
+        }))
+    });
+    let timeout = problems.keep(service::optional_duration(
+        "prepare.timeout",
+        raw.timeout.as_deref(),
+        (Duration::from_secs(1), Duration::from_mins(10)),
+    ));
+    Some(PrepareStep {
+        command: command?,
+        outputs: outputs?,
+        timeout: timeout?,
     })
 }
 
+#[allow(
+    clippy::option_option,
+    reason = "the outer level is a kept problem, the inner one a manifest without a backend"
+)]
 fn deployment(
-    raw: BTreeMap<String, toml::Table>,
+    raw: BTreeMap<String, Option<toml::Table>>,
     text: &str,
-) -> Result<Option<BackendDeployment>, ManifestError> {
+    problems: &mut Problems<'_>,
+) -> Option<Option<BackendDeployment>> {
     let mut found = None;
     for (key, table) in raw {
-        let kind: BackendKind = key
-            .parse()
-            .map_err(|_| ManifestError::UnsupportedBackend(key))?;
+        let Ok(kind) = key.parse::<BackendKind>() else {
+            problems.push(ManifestError::UnsupportedBackend(key));
+            continue;
+        };
         if found.is_some() {
-            return Err(invalid("deployments", "declare one deployment backend"));
+            problems.invalid("deployments", "declare one deployment backend");
         }
-        let section =
-            toml::to_string(&table).map_err(|error| ManifestError::Syntax(error.to_string()))?;
+        let section = problems.keep(
+            toml::to_string(&table?).map_err(|error| ManifestError::Syntax(error.to_string())),
+        )?;
         found = Some(BackendDeployment {
             kind,
             section,
             manifest: text.into(),
         });
     }
-    Ok(found)
+    Some(found)
 }

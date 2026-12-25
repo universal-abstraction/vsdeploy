@@ -907,7 +907,7 @@ profiles and stores are given to it.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `vsdeploy-client` | transports (D38), the session object, the protocol's commands and queries with full typed IDs, one batch `resolve` of a command's references (D27a, D35); it sends the submission it is given, once per call, and answers what the server said | protocol, domain |
-| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend, the Podman/Quadlet `Definitions` |
+| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend (the `Definitions` trait; `vsd` passes the implementation, D41) |
 | `vsdeploy-workspace` | all local state: `.vsd/` (configuration copies with their base, D29; the context journal, D31), tickets (D7, D27c), Remote profiles and Targets, the user's configuration; `operations`, the module that runs every mutation through the client and keeps that state in step with the answers; and the chains of operations (D11) | client, protocol, domain |
 | `vsdeploy-cli` (and a later TUI) | arguments, the context's syntax and policies, rendering, the editor | all of the above |
 
@@ -1277,3 +1277,25 @@ A new backend is a crate, a `BackendKind` and a branch in the registry. The
 test `boundary` of `vsdeploy-backends` keeps it so: it refuses a dependency on
 a concrete backend elsewhere, and any word of a backend's mechanisms in the
 source and tests of the other crates.
+
+## D52. Rules of a publish are apart from the reader of manifests
+
+**Accepted**. Refines D20.
+
+The Store keeps the manifest of every Release and reads it again with the
+parser that `vsd project check` uses. A rule added to that parser would make
+Releases published before it unreadable, so useful refusals (a build context
+with no files, a memory limit below 6 MiB) had no place.
+
+- **The parser says what a manifest means.** It accepts whatever an earlier
+  vsd of the same schema published.
+- **`refusals` says what may be published.** `ProjectManifest::refusals` in the
+  domain answers every rule a manifest breaks. `vsd project check`, a bundle
+  and the server's intake call it; reading a stored Release does not.
+- **Both answer all problems at once**, each with its line, column and field,
+  so a person corrects a manifest in one pass.
+- **What an archive may hold has one place, too**: `source.rs` of the domain,
+  with its limits, the reserved paths and the rule that no path is a file and a
+  directory at once.
+
+The checks a backend adds stay behind the port's `Definitions` (D41).
