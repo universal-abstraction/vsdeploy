@@ -172,8 +172,8 @@ How the server pipeline keeps these states honest
 - **Recovery.** A session or worker that starts interrupts every unfinished
   operation whose lock is free and whose worker the launcher no longer sees
   (invariant 10), and removes its workspace. A worker that finds its operation
-  already running (its predecessor died) or accepted by another server version
-  interrupts it instead of running it.
+  already running (its predecessor died) interrupts it instead of running it; one
+  accepted by another server version it fails as refused, with nothing run.
 - **Cancel** is an operation accepted and finished in one transaction: it
   records a cancel request (`by`, `at`) on its unfinished target and succeeds; a
   finished target is refused. The target's handler stops with `Failed` ("cancelled

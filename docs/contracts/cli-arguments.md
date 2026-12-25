@@ -100,7 +100,9 @@ equal; `store show` and `version` take `-t` or `VSD_TARGET`.
   (a newer Revision was pushed, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)), `config pull --discard-local`
   (unpushed changes of the copy), `deploy` and `promote --allow-downgrade`
   (an older Release, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)), `prepare` and `deploy --allow-unpushed` (deploy
-  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)). No command has
+  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)), `server
+  install` and `server upgrade --allow-downgrade` (a server of a newer protocol
+  than this client, [decision 43](../decisions.md#d43-the-older-side-is-the-one-to-upgrade)). No command has
   `--force`.
 - Every list of the server continues with `--after ROW`, where `ROW` is
   what the first column shows for the last row printed; standard error names it (`More:

@@ -108,25 +108,35 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   against `FILE.sha256` beside it (required for the installed one), over SSH
   as the login user into `~/.cache/vsdeploy/vsd-server-VERSION-SHA`
   (`SHA` the first 12 hex digits of its SHA-256, so another build never
-  replaces a file a printed command names), check its
-  SHA-256 and `--version` there (`VERSION protocol N`: both must be the
-  client's, a server of protocol 30 or older prints only `VERSION`), and
+  replaces a file a printed command names). Each upload arrives in a file of
+  its own, which gets that name once its SHA-256 is right and is removed
+  otherwise. Then they check its `--version` there (`VERSION protocol N`: both must be the
+  client's, a server of protocol 30 or older prints only `VERSION`), refuse to
+  replace a server of a newer protocol without `--allow-downgrade`
+  ([decision 43](../decisions.md#d43-the-older-side-is-the-one-to-upgrade)), and
   print those commands an administrator runs once that the server still
   needs: `sudo install -o root -g root -m 0755` into the profile's `server.binary`
   (owned by root, so the runtime account cannot replace what sudo runs), in sudo
   mode the narrow rule `LOGIN ALL=(RUNTIME) NOPASSWD: BINARY` in
-  `/etc/sudoers.d/vsdeploy-RUNTIME` checked with `visudo -c`, and what the
+  `/etc/sudoers.d/vsdeploy-LOGIN-RUNTIME-HASH` (one file per rule; other
+  characters than letters, digits, `-` and `_` become `_`), checked with
+  `visudo -c` before it gets that name, and what the
   server's backend needs of the host: the uploaded `vsd-server prepare
   --account RUNTIME`, run as the login user, answers it as commands and what
-  is in place, which the client prints as they are. For Podman/Quadlet that is
+  is in place, which the client prints as they are; it always answers with one
+  JSON document, also when the host has no such account. For Podman/Quadlet that is
   `loginctl enable-linger RUNTIME` ([decision 5](../decisions.md#d5-server-process-model)),
   in place when `/var/lib/systemd/linger/RUNTIME` exists. vsd itself never changes host policy. The
   install is left out when `server.binary` has the upload's SHA-256 and is
   owned by root, writable by no one else and executable by others; the sudo
-  rule when `sudo -n -l -u RUNTIME BINARY ARG` allows the server with an
-  argument it never takes, so a rule for `--version` alone does not count;
+  rule when `sudo -n -u RUNTIME BINARY --version` runs and `sudo -n -l`
+  allows the server with an
+  argument it never takes, so neither a rule that asks for a password nor one
+  for `--version` alone counts;
   each is listed as in place instead. An account the server's account database
-  does not have is refused by name before any command is printed. A `server.binary` the login user cannot read counts as
+  does not have is refused by name before any command is printed, and in sudo
+  mode a `server.binary` with `*`, `?`, `[`, `]` or `\`, which no sudo rule can
+  name, before the upload. A `server.binary` the login user cannot read counts as
   another build. Both commands report the build installed before.
 
 ## Choosing a Target

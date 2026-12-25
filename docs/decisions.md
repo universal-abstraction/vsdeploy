@@ -1183,7 +1183,8 @@ D25.
   `PREFIX/bin` and the server, out of `PATH` and with its SHA-256, into
   `PREFIX/libexec/vsdeploy`, where `vsd server install` finds and checks it
   (it was one `bin` directory for both up to 0.8.0). Client
-  and server versions stay equal (D17): a team upgrades together. Building
+  and server versions stay equal (D17): a team upgrades together, in
+  [this order](guide/install.md#upgrading-vsd-later). Building
   from source (`make build`, `./install.sh` in a checkout) stays.
 - **One trust domain per runtime account.** Anyone who reaches the runtime
   account, by SSH or by the sudo rule, may do everything with its Stores;
@@ -1277,3 +1278,43 @@ A new backend is a crate, a `BackendKind` and a branch in the registry. The
 test `boundary` of `vsdeploy-backends` keeps it so: it refuses a dependency on
 a concrete backend elsewhere, and any word of a backend's mechanisms in the
 source and tests of the other crates.
+
+## D42. Looking at a Store changes nothing
+
+**Accepted**. Refines D1.
+
+A Store was migrated whenever it was opened, so any contact with a newer
+server did it: `store show`, `doctor`, and a session refused because the client
+was older. The server that wrote the Store could then no longer open it, and
+nobody had decided to upgrade.
+
+- **Finding and migrating are two steps.** `store show`, `doctor` and `store
+  backup` work on the Store as it is and report the schema it has.
+- **Work migrates.** The server compares the protocol and the Store ID first;
+  only a session it accepts, or a worker, migrates.
+- **A process of the earlier server may still run.** From 0.9.0 on every write
+  transaction checks the schema again under the lock, so that process fails
+  instead of writing into tables it does not know. One of 0.8.0 does not check;
+  the step from its schema only adds a table. An operation another version of the
+  server accepted ends as refused, with nothing run: its worker cannot know
+  what that version meant.
+
+There is no migration back. The way back is the backup made before.
+
+## D43. The older side is the one to upgrade
+
+**Accepted**. Refines D17.
+
+Every mismatch used to advise `vsd server upgrade`. With an older client that
+puts its older server over the newer one, which cannot open the Stores the
+newer one migrated.
+
+- **The protocol number gives the direction.** The side with the lower number
+  is the older one, and every message (`version_mismatch`, `vsd version`, `vsd
+  doctor`) names it. Builds of one protocol are in no order; then the server
+  takes the client's build, as before.
+- **Going back is an override.** `vsd server install` and `vsd server upgrade`
+  refuse to replace a server of a newer protocol unless `--allow-downgrade` is
+  given, named after the guard it lifts like the others.
+- **A client of 0.8.0 does not know this.** It prints `vsd server upgrade` under
+  any refusal, so the server's refusal itself tells it not to.

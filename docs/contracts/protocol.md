@@ -37,7 +37,11 @@ rendered, only their size.
 2. The server answers `HelloReply { protocol, server_version, store, refused }`.
    The session continues only if both protocol numbers are equal and `refused` is
    empty; otherwise the server closes after the reply. Refusal reasons: another
-   protocol, another Store than `expected_store`, no Store at the root. The
+   protocol, another Store than `expected_store`, no Store of that name, a Store
+   that cannot be opened. `store` is empty in the last two cases. The refusal
+   names the side to upgrade, the one with the lower protocol
+   ([decision 43](../decisions.md#d43-the-older-side-is-the-one-to-upgrade)). The server migrates a Store of an older schema only once
+   it has accepted the client, before the reply. The
    client does not rely on the refusal: it also ends a session whose reply
    names another protocol or another Store than it expects.
 
@@ -63,6 +67,9 @@ MIT/Apache-2.0) and compares it with a pinned value: changing any message fails
 the test until `PROTOCOL` is raised and the digest updated. Identifiers and
 validated values travel as named newtypes around their text form, so the layout
 names them and the encoding stays the plain text ([decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form)).
+The same number covers the JSON of the bootstrap commands
+(`crates/vsdeploy-protocol/src/bootstrap.rs`), which a second test pins; the
+client compares `vsd-server --version` before it reads any of them.
 
 ## Requests
 

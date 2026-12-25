@@ -25,11 +25,13 @@ about each problem ([install](install.md#5-create-a-store)).
 | `vsd-server is not installed with this vsd (looked for …)` | run `install.sh` again, or pass `--server-binary FILE` |
 | `… vsd-server is damaged or was replaced: its SHA-256 is …, … records …` | the file `vsd server install` would upload is not the one `install.sh` installed; nothing was uploaded. Run `install.sh` again |
 | `cannot check … vsd-server before the upload: … vsd-server.sha256 is missing` | the same: run `install.sh` again |
-| `… differs from the file sent (SHA-256 … there, … here)` | the copy was damaged on the way; nothing was installed, run the command again |
+| `… differs from the file sent (SHA-256 … there, … here)` | the copy was damaged on the way; it was removed and nothing was installed, run the command again |
 | `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
 | `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
-| `version_mismatch` | client and server builds differ, in version or protocol (`vsd version` shows both): `vsd server upgrade box` and the printed install command |
+| `version_mismatch` | client and server builds differ, in version or protocol: `vsd version` shows both and which side is older. An older client: install the new `vsd`. An older server: `vsd server upgrade box` and the printed install command ([upgrading](install.md#upgrading-vsd-later)) |
+| `… runs vsd-server …, newer than this client …` | a colleague upgraded the server: install that `vsd` here. `--allow-downgrade` puts the older server back, which cannot open Stores the newer one updated |
+| `accepted by vsd-server …, this worker is …; nothing was run` | the server was upgraded while the operation waited: run the command again |
 | `linger is not enabled for vsd; an administrator runs loginctl enable-linger vsd` | as it says |
 | `the user manager of vsd is not running` | linger was just enabled or the host is booting; wait a few seconds; check `loginctl show-user vsd` |
 | `Podman … found; Podman 5.0 or later is needed` | upgrade Podman on the server |

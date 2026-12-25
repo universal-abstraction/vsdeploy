@@ -85,11 +85,20 @@ the recovery of a later session or worker
   day old ([decision 28](../decisions.md#d28-content-before-intent)).
 - `PRAGMA user_version` holds the schema number. A server refuses a Store with
   another number ("Store schema N, this server needs M"), except an older
-  schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)): opening a Store of schema 11
-  (0.8.0) adds the `check_runs` table in one write transaction and sets
-  schema 12, and `store restore` of a backup of schema 11 does the same to
+  schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
+  (0.8.0) gets the `check_runs` table and schema 12 in one write transaction,
+  and `store restore` of a backup of schema 11 does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
+- Only a session whose client the server accepted, or a worker, migrates a
+  Store ([decision 42](../decisions.md#d42-looking-at-a-store-changes-nothing)). A refused client, `store show`, `doctor` and
+  `store backup` leave it as it is.
+- Every write transaction checks the schema number again after it has the
+  lock, so a process of an earlier server that is still running fails instead
+  of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
+  0.8.0 does not check, and the change to schema 12 only adds a table).
+- A migration that changes existing rows, and does not only add tables or
+  columns, must refuse a Store with unfinished operations.
 
 ## Private data
 
@@ -110,7 +119,7 @@ deferred). Invariants, each covered by a test:
 
 `vsd-server store backup NAME FILE` writes one tar archive (mode 0600, created
 as `FILE.partial` and renamed without replacing): `manifest.json` (backup format
-1, Store schema, Store ID, SHA-256 of every other member), `store.sqlite3` (an
+1, schema of the copied database, Store ID, SHA-256 of every other member), `store.sqlite3` (an
 online copy through SQLite's backup API, consistent under WAL), the source
 payloads its Releases reference, the configuration payloads its Revisions
 reference and the operation logs. `store restore NAME FILE`
@@ -462,8 +471,8 @@ handlers:
 `vsd-server store init NAME --backend KIND` creates the directory and the
 database with a new Store ID and the backend kind, and refuses an existing name.
 It is a bootstrap command, not an operation, and prints the Store ID for the
-Remote profile. `vsd-server store show NAME` prints ID, backend and schema without
-changing anything; `vsd-server store list` prints the names. These print one JSON
+Remote profile. `vsd-server store show NAME` prints ID, backend and the schema the
+Store has now, without changing anything; `vsd-server store list` prints the names. These print one JSON
 document, `StoreFacts` or `StoreNames` of `crates/vsdeploy-protocol/src/bootstrap.rs`.
 Every command of `vsd-server` takes the runtime account from the account database,
 refuses to run as root and changes into the account's home first ([decision 18](../decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n)). `vsd-server session
