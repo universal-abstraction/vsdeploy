@@ -210,7 +210,7 @@ deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
   ✓ check    2 checks passed                  5.0s
              ├ ✓ migrate                      3.1s
              └ ✓ worker                       1.9s
-Promote of Revision #3: replaces api (image), keeps db
+Promote of Revision #3: replaces api (image), keeps db; publishes 127.0.0.1:8080
 Continue? [y/N] y
   ✓ promote  replaced api, kept db           12.0s
 staging runs Revision #3 · Release 5 (1.0.1)
@@ -218,7 +218,9 @@ staging runs Revision #3 · Release 5 (1.0.1)
 
 The first line is what the command acts on; the question comes only when the
 command asks ([confirmation](cli-arguments.md#confirmation)) and shows what
-the Promote does to each service and why ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)).
+the Promote does to each service and why ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)),
+and the host addresses the version publishes; one that other hosts reach is
+marked `(open to other hosts)`.
 
 ```text
 $ vsd rollback -i staging --yes
@@ -347,7 +349,7 @@ A standalone operation prints a single result on stdout, for example
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
-| prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db` |
+| prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
 | check | `Check of Plan 1a2b3c4d passed · 2 checks`; no checks: `Check of Plan 1a2b3c4d passed · no checks declared`; not passed: `Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4 checks ran` |
 | promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db` |
 | stop | `staging stopped` |

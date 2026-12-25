@@ -111,7 +111,8 @@ vsd deploy
 `deploy` runs three operations and stops at the first that fails:
 
 1. **Prepare** renders the unit files for the newest Revision, creates
-   missing volumes, checks the host port is free among vsd's Installations.
+   missing volumes, checks the host port is free among vsd's Installations
+   (Promote also checks that nothing else on the host uses it).
 2. **Check** runs `python /app/app.py check` (the manifest's `[[checks]]`)
    in a one-off container with the new configuration. A failed check ends
    here; nothing running is touched, and what the check printed follows the
@@ -127,7 +128,7 @@ deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Promote of Revision #1: starts app (new)
+Promote of Revision #1: starts app (new); publishes 127.0.0.1:8080
 Continue? [y/N]
 ```
 

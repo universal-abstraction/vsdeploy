@@ -11,6 +11,7 @@ use vsdeploy_domain::{
     plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::ArtifactIdentity,
     resource::NativeIdentity,
+    settings::HostBinding,
     status::{RunState, ServiceFacts},
 };
 
@@ -123,6 +124,13 @@ pub trait Resources {
 }
 
 pub trait Lifecycle {
+    /// Whether these host bindings can be published now; the refusal names
+    /// one that cannot and why. Asked before anything stops.
+    fn publishable(
+        &self,
+        bindings: &[HostBinding],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError>;
     /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Never stops anything:
     /// refuses if a service it would change or remove is running.

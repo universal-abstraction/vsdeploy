@@ -124,6 +124,9 @@ impl Work for FakeWork {
     fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
         Ok(())
     }
+    fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -363,7 +366,8 @@ pub(crate) struct FakeDeploy {
     pub(crate) check_fails: Cell<bool>,
     pub(crate) check_breaks: Cell<bool>,
     pub(crate) not_ready: Cell<bool>,
-    /// Happens during the next start or stop whose line starts with this.
+    /// Happens during the next call that can fail this way and whose line
+    /// starts with this.
     during: RefCell<Option<(&'static str, Event)>>,
 }
 impl FakeDeploy {
@@ -393,7 +397,7 @@ impl vsdeploy_backend::Plans for FakeDeploy {
         input: &vsdeploy_backend::PlanInput<'_>,
         _: &mut dyn Work,
     ) -> Result<vsdeploy_backend::Rendered, BackendError> {
-        self.call("render".to_owned());
+        self.act("render".to_owned())?;
         let services = input
             .definition
             .sections()
@@ -504,6 +508,16 @@ impl vsdeploy_backend::Resources for FakeDeploy {
     }
 }
 impl vsdeploy_backend::Lifecycle for FakeDeploy {
+    fn publishable(
+        &self,
+        bindings: &[vsdeploy_domain::settings::HostBinding],
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        for binding in bindings {
+            self.act(format!("listen {binding}"))?;
+        }
+        Ok(())
+    }
     fn start(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
@@ -550,8 +564,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         _: vsdeploy_domain::InstallationId,
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
-        self.call("remove runtime".to_owned());
-        Ok(())
+        self.act("remove runtime".to_owned())
     }
     fn retain_configs(
         &self,

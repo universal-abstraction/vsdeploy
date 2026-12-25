@@ -77,6 +77,9 @@ impl Work for Notes {
     fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
         Ok(())
     }
+    fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 struct Backend;
@@ -338,6 +341,13 @@ impl Resources for FakeDeploy {
     }
 }
 impl Lifecycle for FakeDeploy {
+    fn publishable(
+        &self,
+        _: &[vsdeploy_domain::settings::HostBinding],
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
     fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())
     }

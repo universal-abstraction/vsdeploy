@@ -9,6 +9,7 @@ use vsdeploy_domain::{
     operation::{
         AccessClass, OperationKind, OperationResult, OperationState, RemovedInstallation, Scope,
     },
+    plan::PublishedPort,
     settings::InstallationSettings,
 };
 use vsdeploy_protocol::{OperationDetail, OperationView, PlanView, RevisionEntry, RevisionSummary};
@@ -164,6 +165,14 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     .collect();
     view.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
         created: vec![LogicalName::new("data").unwrap()],
+        published: ["127.0.0.1:8080", "0.0.0.0:9090"]
+            .map(|binding| PublishedPort {
+                service: LogicalName::new("api").unwrap(),
+                port: LogicalName::new("http").unwrap(),
+                container_port: 80,
+                binding: binding.parse().unwrap(),
+            })
+            .into(),
         ..plan_view(effects)
     })));
     let answer = answer(view);
@@ -172,7 +181,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     assert_eq!(
         text,
         format!(
-            "Plan {short} prepared for staging · Revision #4 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · created volumes data"
+            "Plan {short} prepared for staging · Revision #4 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080, 0.0.0.0:9090 (open to other hosts) · created volumes data"
         )
     );
     // D37: the wide form says why, where the reason adds to the action.
@@ -180,7 +189,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
     assert!(
         wide.contains(
             "replaces api (image and configuration), restarts worker (a service it depends \
-             on changes), keeps db · created"
+             on changes), keeps db · publishes 127.0.0.1:8080"
         ),
         "{wide}"
     );

@@ -266,6 +266,9 @@ mod tests {
         fn wait(&mut self, _: std::time::Duration) -> Result<(), RunError> {
             Ok(())
         }
+        fn try_listen(&mut self, _: std::net::SocketAddr) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn account() -> RuntimeAccount {

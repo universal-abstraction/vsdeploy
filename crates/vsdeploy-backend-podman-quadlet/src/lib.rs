@@ -9,6 +9,7 @@ mod journal;
 mod launcher;
 mod native;
 mod probe;
+mod publish;
 mod render;
 mod runtime;
 
@@ -29,6 +30,7 @@ use vsdeploy_domain::{
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     plan::Plan,
     resource::NativeIdentity,
+    settings::HostBinding,
 };
 
 const SCHEMA: u32 = 2;
@@ -149,6 +151,13 @@ impl Resources for PodmanRuntime {
     }
 }
 impl Lifecycle for PodmanRuntime {
+    fn publishable(
+        &self,
+        bindings: &[HostBinding],
+        work: &mut dyn Work,
+    ) -> Result<(), BackendError> {
+        publish::publishable(bindings, work)
+    }
     fn start(
         &self,
         plan: &Plan,

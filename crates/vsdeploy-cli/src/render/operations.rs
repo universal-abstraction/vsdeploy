@@ -7,6 +7,7 @@ use vsdeploy_domain::{
     check::CheckRun,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
+    plan::PublishedPort,
 };
 use vsdeploy_protocol::{
     CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
@@ -380,6 +381,36 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
     )
 }
 
+/// What a deploy of this Plan does to each service, with why, and which ports
+/// it opens: what a person agrees to before its Promote.
+pub(crate) fn planned(plan: &PlanView) -> String {
+    [
+        Some(effects(&plan.effects, false, true)),
+        publishes(&plan.published),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+/// "publishes 127.0.0.1:8080, 0.0.0.0:9090 (open to other hosts)"; `None`
+/// without a published port.
+fn publishes(ports: &[PublishedPort]) -> Option<String> {
+    let bindings: Vec<String> = ports
+        .iter()
+        .map(|port| {
+            let open = if port.binding.is_local() {
+                ""
+            } else {
+                " (open to other hosts)"
+            };
+            format!("{}{open}", port.binding)
+        })
+        .collect();
+    (!bindings.is_empty()).then(|| format!("publishes {}", bindings.join(", ")))
+}
+
 fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String {
     let mut parts = vec![
         format!(
@@ -391,6 +422,7 @@ fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String 
         release_name(plan.release_sequence, &plan.release_version),
         effects(&plan.effects, false, style.wide),
     ];
+    parts.extend(publishes(&plan.published));
     if !plan.created.is_empty() {
         let names: Vec<String> = plan.created.iter().map(ToString::to_string).collect();
         parts.push(format!("created volumes {}", names.join(", ")));

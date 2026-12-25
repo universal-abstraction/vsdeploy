@@ -10,6 +10,7 @@ mod child;
 use crate::store::{StoreError, StoreRoot, logs::OperationLog};
 use child::{Running, Stop};
 use std::{
+    net::{SocketAddr, TcpListener},
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -231,6 +232,10 @@ impl Work for ProcessWork<'_> {
             }
             std::thread::sleep(left.min(CANCEL_POLL));
         }
+    }
+
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()> {
+        TcpListener::bind(address).map(drop)
     }
 }
 

@@ -91,8 +91,8 @@ services: Promote's readiness is the first time it meets them.
 Requires that the Plan is still the prepared one, that its latest Check
 passed, and that the running version is still the one that was running when
 it was checked, and that everything the new version needs from the server is
-there and readable: its volumes and configuration files. Nothing has stopped
-until then. Then, in this order:
+there: its volumes, its configuration files, and the host ports it publishes
+in addition to the running version. Nothing has stopped until then. Then, in this order:
 
 1. records that a promotion is in progress (the Installation's **attention**);
 2. stops the services of the running version that this deploy replaces or

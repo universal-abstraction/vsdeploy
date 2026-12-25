@@ -33,6 +33,20 @@ impl HostBinding {
     pub fn port(&self) -> u16 {
         self.port
     }
+    /// Whether both cannot be published on one host: the same port on the same
+    /// address, or on every address of a family the other belongs to.
+    /// Listening on `[::]` takes the port of the IPv4 addresses too.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        fn covers(every: IpAddr, one: IpAddr) -> bool {
+            every.is_unspecified() && (every.is_ipv6() || one.is_ipv4())
+        }
+        let (own, others) = (self.address.to_canonical(), other.address.to_canonical());
+        self.port == other.port && (own == others || covers(own, others) || covers(others, own))
+    }
+    /// Whether only programs on the host itself reach it.
+    pub fn is_local(&self) -> bool {
+        self.address.to_canonical().is_loopback()
+    }
 }
 impl FromStr for HostBinding {
     type Err = ValueError;
@@ -94,11 +108,11 @@ impl InstallationSettings {
     pub fn binding(&self, service: &LogicalName, port: &LogicalName) -> Option<HostBinding> {
         self.ports.get(service)?.get(port).copied()
     }
-    /// Every binding names a port its service declares, and no host binding
-    /// is used twice.
+    /// Every binding names a port its service declares, and no two of them
+    /// conflict.
     pub fn check(&self, definition: &ProjectDefinition) -> Result<(), RuleError> {
         let services = definition.sections().services();
-        let mut used = Vec::new();
+        let mut used: Vec<HostBinding> = Vec::new();
         for (service, ports) in &self.ports {
             for (port, binding) in ports {
                 let declared = services
@@ -110,7 +124,7 @@ impl InstallationSettings {
                         port: port.clone(),
                     });
                 }
-                if used.contains(binding) {
+                if used.iter().any(|other| other.conflicts_with(binding)) {
                     return Err(RuleError::PortTaken {
                         binding: *binding,
                         by: None,
@@ -149,6 +163,28 @@ mod tests {
     }
 
     #[test]
+    fn bindings_conflict_on_one_port_of_one_address_or_of_all() {
+        let binding = |text: &str| text.parse::<HostBinding>().unwrap();
+        for (one, other, conflict) in [
+            ("8080", "127.0.0.1:8080", true),
+            ("8080", "8081", false),
+            ("127.0.0.1:8080", "10.0.0.5:8080", false),
+            ("0.0.0.0:8080", "127.0.0.1:8080", true),
+            ("0.0.0.0:8080", "127.0.0.1:8081", false),
+            ("[::]:8080", "127.0.0.1:8080", true),
+            ("[::]:8080", "0.0.0.0:8080", true),
+            ("[::]:8080", "[::1]:8080", true),
+            ("0.0.0.0:8080", "[::1]:8080", false),
+            ("[::ffff:127.0.0.1]:8080", "127.0.0.1:8080", true),
+        ] {
+            let (one, other) = (binding(one), binding(other));
+            assert_eq!(one.conflicts_with(&other), conflict, "{one} and {other}");
+            assert_eq!(other.conflicts_with(&one), conflict, "{other} and {one}");
+        }
+        assert!(binding("8080").is_local() && !binding("0.0.0.0:8080").is_local());
+    }
+
+    #[test]
     fn settings_bind_only_declared_ports_and_each_binding_once() {
         let text = crate::testing::MANIFEST.replace(
             "depends_on = [\"db\"]\n",
@@ -182,6 +218,11 @@ mod tests {
         ));
         assert!(matches!(
             settings(&[("app", "http", "8080"), ("app", "admin", "127.0.0.1:8080")])
+                .check(&definition),
+            Err(RuleError::PortTaken { by: None, .. })
+        ));
+        assert!(matches!(
+            settings(&[("app", "http", "8080"), ("app", "admin", "0.0.0.0:8080")])
                 .check(&definition),
             Err(RuleError::PortTaken { by: None, .. })
         ));

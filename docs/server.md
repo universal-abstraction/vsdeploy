@@ -247,7 +247,8 @@ pub trait Work {
   native file it creates, changes or removes. Backend crates extend the shared
   `clippy.toml` with bans on `std::process::Command`, `std::thread::sleep`,
   sockets and `std::env`. `Work::wait(duration)` is a sleep that ends early
-  with `Cancelled` (B8, readiness); socket connections come only when a
+  with `Cancelled` (B8, readiness); `Work::try_listen(address)` tells whether a
+  host port is free ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)); socket connections come only when a
   backend needs them
   ([extensions](extensions.md#socket-protocols-for-backends)).
 - **B7. Launcher.** A capability that starts a detached `vsd-server worker` for an
@@ -268,7 +269,7 @@ pub trait Work {
   | --- | --- | --- |
   | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
-  | `Lifecycle` | `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
+  | `Lifecycle` | `publishable(bindings)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
   | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, and whether autostart is on; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers and one `podman container inspect` of them however many Plans, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
   | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5, a persistent journal), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |

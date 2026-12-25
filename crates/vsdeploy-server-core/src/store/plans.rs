@@ -146,7 +146,8 @@ fn binding(address: &str, port: u16) -> Result<HostBinding, StoreError> {
 }
 
 /// The host bindings that the active or prepared Plans of other Installations
-/// of the Store publish, with the Installation that publishes each.
+/// of the Store publish, with the Installation that publishes each. One that
+/// is being removed holds them until it is gone.
 pub(crate) fn bindings_of_others(
     db: &Connection,
     installation: InstallationId,
@@ -154,7 +155,7 @@ pub(crate) fn bindings_of_others(
     let mut statement = db.prepare_cached(
         "SELECT DISTINCT i.id, pp.address, pp.host_port FROM installations i \
          JOIN plan_ports pp ON pp.plan_id IN (i.active_plan, i.prepared_plan) \
-         WHERE i.id <> ?1 AND i.state = 'Active' ORDER BY 1, 3, 2",
+         WHERE i.id <> ?1 ORDER BY 1, 3, 2",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((

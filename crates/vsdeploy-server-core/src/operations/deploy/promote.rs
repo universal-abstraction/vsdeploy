@@ -10,6 +10,7 @@ use vsdeploy_domain::{
     installation::{Promotion, Selection},
     operation::{PromotePhase, Promoted, command::Promote},
     plan::Plan,
+    settings::HostBinding,
 };
 
 use super::{Context, active_plan, context, deploy, gone, plan_of, volumes};
@@ -24,6 +25,18 @@ struct Promoting {
     old: Option<Plan>,
     files: Files,
     allow_downgrade: bool,
+}
+
+impl Promoting {
+    /// The host bindings this Promote adds: what the old version publishes may
+    /// be its own, so whether another program holds it cannot be told.
+    fn new_bindings(&self) -> Vec<HostBinding> {
+        let old = self.old.as_ref().map_or(&[][..], Plan::published);
+        let published = self.plan.published().iter().map(|port| port.binding);
+        published
+            .filter(|new| !old.iter().any(|old| old.binding.conflicts_with(new)))
+            .collect()
+    }
 }
 
 fn promoting(steps: &Steps<'_, '_, Promote>, command: &Promote) -> Result<Promoting, StepError> {
@@ -64,6 +77,9 @@ pub(in crate::operations) fn promote(
     let id = command.installation;
     let volumes = volumes(&promoting.context.installation, &promoting.context.revision);
     deploy.resources.verify(id, &volumes, ports.work)?;
+    deploy
+        .lifecycle
+        .publishable(&promoting.new_bindings(), ports.work)?;
     let by = steps.operation();
     steps.enter_with(PromotePhase::StoppingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;

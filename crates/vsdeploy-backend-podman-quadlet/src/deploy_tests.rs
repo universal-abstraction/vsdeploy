@@ -1,6 +1,11 @@
 //! The deploy capabilities against a scripted `Work`, without Podman.
 use super::*;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::ErrorKind,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use vsdeploy_backend::{Completed, NativeCommand, RunError};
 use vsdeploy_domain::{
     ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
@@ -8,7 +13,6 @@ use vsdeploy_domain::{
     manifest::ProjectManifest,
     plan::{DigestParts, PublishedPort, ServicePlan, Strategy},
     release::ArtifactIdentity,
-    settings::HostBinding,
 };
 
 const MANIFEST: &str = r#"schema = 4
@@ -91,6 +95,18 @@ impl<F: FnMut(&str) -> Result<Completed, RunError>> Work for Script<F> {
     }
     fn wait(&mut self, _: Duration) -> Result<(), RunError> {
         Ok(())
+    }
+    /// Port 81 needs a privilege, 82 is used, the host has no other address
+    /// than 127.0.0.1 and no IPv6.
+    fn try_listen(&mut self, address: SocketAddr) -> std::io::Result<()> {
+        Err(match (address.ip(), address.port()) {
+            (_, 81) => ErrorKind::PermissionDenied,
+            (_, 82) => ErrorKind::AddrInUse,
+            (IpAddr::V6(_), _) => ErrorKind::Unsupported,
+            (ip, _) if !ip.is_loopback() => ErrorKind::AddrNotAvailable,
+            _ => return Ok(()),
+        }
+        .into())
     }
 }
 
@@ -405,6 +421,32 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
     assert!(error.to_string().contains("stop it first"), "{error}");
     assert!(!running.commands.iter().any(|c| c.contains(" start ")));
     drop(fixture.home);
+}
+
+/// What another program or the host's settings take from a new version is
+/// refused with the way out; what the host's answer does not settle is noted
+/// and left to the start.
+#[test]
+fn a_binding_that_cannot_be_published_is_refused_with_the_reason() {
+    let fixture = Fixture::new();
+    let try_out = |bindings: &[&str]| {
+        let bindings: Vec<HostBinding> = bindings.iter().map(|b| b.parse().unwrap()).collect();
+        let mut work = Script::new(|_: &str| ok(""));
+        let answer = fixture.runtime.publishable(&bindings, &mut work);
+        assert!(work.commands.is_empty(), "{:?}", work.commands);
+        (answer.map_err(|error| error.to_string()), work.notes)
+    };
+    assert_eq!(try_out(&["8080"]), (Ok(()), Vec::new()));
+    for (binding, reason) in [
+        ("81", "ip_unprivileged_port_start"),
+        ("82", "127.0.0.1:82 is in use by another program"),
+        ("10.0.0.5:8080", "no address 10.0.0.5"),
+    ] {
+        let refused = try_out(&["8080", binding]).0.unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    let (answer, notes) = try_out(&["[::]:8080"]);
+    assert_eq!((answer, notes.len()), (Ok(()), 1), "{notes:?}");
 }
 
 /// The strategy names the services to stop; nothing named runs nothing.

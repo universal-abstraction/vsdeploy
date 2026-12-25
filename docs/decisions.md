@@ -1283,12 +1283,22 @@ source and tests of the other crates.
 **Accepted**. Refines D22 and D36.
 
 A Promote and a restart stop the application before they start it, so whatever
-refuses them after the stop is downtime. Some refusals were found only then,
-such as a configuration file that could not be read. And what a stopped Promote
-left behind was told by a separate write that a cancel or a dead worker skipped.
+refuses them after the stop is downtime. Some refusals were found only then: a
+configuration file that could not be read, a port another program held. And
+what a stopped Promote left behind was told by a separate write that a cancel or
+a dead worker skipped.
 
 - **Read first, then stop.** Promote, start and restart load the volumes'
-  state and every configuration file before anything stops.
+  state and every configuration file before anything stops. A Promote also
+  tries the host ports that are new with it: one held by another program is
+  refused while the old version still runs. The port can be taken a moment
+  later; then the start fails as before.
+- **A port has one owner in a Store.** Two published ports conflict when their
+  port is the same and their addresses are, or one of them is every address
+  (`0.0.0.0` for IPv4, `[::]` for both families). The rule is one function of
+  the domain, for the settings of one Installation and between Installations,
+  and Prepare applies it again in the transaction that records the Plan. An
+  Installation that is being removed holds its ports until it is gone.
 - **An outcome is written with what it means.** The state of an operation that
   did not succeed and the Installation's `attention` (the phase it ended in,
   the reason, who cancelled it) are one transaction, whoever writes it: the

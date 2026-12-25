@@ -293,6 +293,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
         deploying.calls(),
         [
             "verify 1".to_owned(),
+            "listen 127.0.0.1:8080".to_owned(),
             "autostart false".to_owned(),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -734,8 +735,74 @@ fn a_host_binding_of_another_installation_is_refused_at_prepare() {
         refused.contains("127.0.0.1:8080 is already published by Installation"),
         "{refused}"
     );
+    let every = deploying.push(production, release, Some("0.0.0.0:8080"));
+    let refused = refusal(&deploying.prepare(production, every, none()));
+    assert!(refused.contains("127.0.0.1:8080 is already"), "{refused}");
     let other = deploying.push(production, release, Some("8081"));
     let _ = prepared(&deploying.prepare(production, other, none()));
+    // One whose removal did not finish still holds its ports.
+    deploying.backend.during("remove", || {
+        Err(vsdeploy_backend::BackendError::failed("rm"))
+    });
+    let removal = InstallationRemove {
+        installation: staging,
+    };
+    assert!(refusal(&deploying.run(removal, None)).contains("rm"));
+    let refused = refusal(&deploying.prepare(production, second, none()));
+    assert!(refused.contains("already published"), "{refused}");
+}
+
+/// Two Prepares that look at the same time: the second one to record its Plan
+/// finds the port taken.
+#[test]
+fn a_port_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let staging = deploying.installation("staging");
+    let production = deploying.installation("production");
+    let first = deploying.push(staging, release, Some("8080"));
+    let second = deploying.push(production, release, Some("8080"));
+    let before = deploying.get(staging);
+    prepared(&deploying.prepare(staging, first, none()));
+    let after = deploying.get(staging);
+    let stores = deploying.fixture.stores();
+    let record = move |staging: &Installation| {
+        use crate::store::{Store, testing::name};
+        let mut store = Store::open(&stores, &name()).unwrap();
+        let mut tx = store.write().unwrap();
+        installations::update(&mut tx, staging).unwrap();
+        tx.commit().unwrap();
+    };
+    record(&before);
+    deploying.backend.during("render", move || {
+        record(&after);
+        Ok(())
+    });
+    let refused = refusal(&deploying.prepare(production, second, none()));
+    assert!(refused.contains("already published"), "{refused}");
+    assert!(deploying.get(production).prepared().is_none());
+}
+
+/// Only what a Promote publishes in addition is tried, and before the old
+/// version stops.
+#[test]
+fn a_port_another_program_holds_is_found_before_anything_stops() {
+    let mut deploying = Deploying::new();
+    let (id, running, next) = deploying.next_version();
+    deploying.backend.during("listen", || {
+        Err(vsdeploy_backend::BackendError::refused("in use"))
+    });
+    assert_eq!(refusal(&deploying.promote(id, next, none())), "in use");
+    assert_eq!(deploying.calls(), ["verify 1", "listen 127.0.0.1:8081"]);
+    let installation = deploying.get(id);
+    assert_eq!(installation.active().unwrap().plan(), running);
+    assert!(installation.attention().is_none());
+    let _: Promoted = output(&deploying.promote(id, next, none()));
+    deploying.calls();
+    let same = installation.latest_revision().unwrap();
+    let _ = deploying.deploy(id, same);
+    let calls = deploying.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("listen")), "{calls:?}");
 }
 
 /// A Release removal, to show the removed Installation no longer holds it.

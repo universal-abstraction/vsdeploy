@@ -69,6 +69,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_listen_tells_whether_an_address_is_free() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = holder.local_addr().unwrap();
+        let every = std::net::SocketAddr::new([0, 0, 0, 0].into(), address.port());
+        for held in [address, every] {
+            let error = work.try_listen(held).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        }
+        let other = std::net::SocketAddr::new([127, 0, 0, 2].into(), address.port());
+        work.try_listen(other).unwrap();
+    }
+
     fn shell(script: &str) -> NativeCommand {
         NativeCommand::new("/bin/sh").arg("-c").arg(script)
     }
