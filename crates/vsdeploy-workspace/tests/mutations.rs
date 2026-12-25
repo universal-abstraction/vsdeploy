@@ -17,7 +17,7 @@ mod tests {
     };
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
-        ConfigName, OperationId, ProjectId, ProjectName, ReleaseId, RevisionNumber,
+        ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
         operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
     };
@@ -71,8 +71,7 @@ mod tests {
             Tickets::new(&self.directory.path().join("state"))
         }
         fn working_copy(&self) -> WorkingCopy {
-            let name = ProjectName::new("fixture").unwrap();
-            WorkingCopy::new(self.directory.path().join("project"), self.project, name).unwrap()
+            WorkingCopy::new(self.directory.path().join("project"), self.project).unwrap()
         }
 
         /// One command's link, with the thread that serves its session.
@@ -307,6 +306,47 @@ mod tests {
         assert_eq!((ticket.attempts, &ticket.effect), (1, &None));
         assert_eq!(ticket.state, TicketState::Accepted);
         assert_eq!(bound(&mut link).await.newest_number, Some(base.number));
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D29: what an editor saved is not sent once a pull has replaced the
+    /// copy under it, for its text may be the one from before the pull.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_is_not_pushed_over_a_pull_made_meanwhile() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let edited = config::edit(&mut link, &copy, None).await.unwrap();
+        std::fs::write(&edited.path, "A=edited\n").unwrap();
+        let push = Push {
+            edited: Some(edited.opened),
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let (_, opened) = config::edit_settings(&copy).unwrap();
+        config::pull(&mut link, &copy, None, false).await.unwrap();
+        std::fs::write(&edited.path, "A=old text\n").unwrap();
+        for opened in [edited.opened, opened] {
+            let push = Push {
+                edited: Some(opened),
+                wait: true,
+                ..Push::default()
+            };
+            let refused = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap_err();
+            assert!(
+                refused.to_string().contains("nothing was pushed"),
+                "{refused}"
+            );
+        }
+        let newest = bound(&mut link).await.newest_number;
+        assert_eq!(newest, Some(RevisionNumber::FIRST));
         assert!(link.close(()).await.unclean.is_none());
         thread.join().unwrap();
     }

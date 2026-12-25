@@ -1,8 +1,8 @@
 //! `vsd operation`: what the server recorded, and what this machine sent.
-//! An operation is found in a Project on the server of the command's
-//! Target, else among this machine's tickets of that Project and Target;
-//! outside a Project among every ticket of this machine, each followed
-//! through its own Target (D30).
+//! An operation this machine sent is found by its whole ID anywhere, through
+//! the Target its ticket names. A prefix is found in a Project on the server
+//! of the command's Target, else among this machine's tickets of that
+//! Project and Store; outside a Project among every ticket (D30).
 use super::at;
 use crate::{
     confirm::{Asking, Policy, Weight},
@@ -24,6 +24,7 @@ use vsdeploy_workspace::{
     link::{Answer, Endpoint, Link},
     operations::{self, OperationAnswer},
     references,
+    ticket::Ticket,
     user::Confirm,
 };
 
@@ -221,10 +222,26 @@ fn outside(error: &CliError) -> bool {
     )
 }
 
+/// Find the operation a command names and reach the server that has it. A
+/// whole ID names one operation wherever it is: with a ticket of it on this
+/// machine and no `-t`, the ticket says where, so a printed `vsd operation
+/// show ID` works in any directory, whatever the context is.
 async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -> Result<Located> {
-    let site = match Site::find() {
+    let site = Site::find();
+    let whole = match operation {
+        Some(Written::Value(prefix)) if on.target.is_none() => prefix.exact(),
+        Some(_) | None => None,
+    };
+    if let Some(operation) = whole
+        && let Some(ticket) = Home::from_environment()?.tickets().of(operation)
+    {
+        return by_ticket(ui, &ticket, site.ok()).await;
+    }
+    let site = match site {
         Ok(site) => site,
-        Err(error) if outside(&error) => return by_ticket(ui, on, operation).await,
+        Err(error) if outside(&error) => {
+            return by_ticket(ui, &only_ticket(on, operation)?, None).await;
+        }
         Err(error) => return Err(error),
     };
     let on = on_target(on);
@@ -244,47 +261,40 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
     })
 }
 
-/// Outside a Project the operation is one this machine holds a ticket for,
-/// and the ticket says where it was sent.
-async fn by_ticket(
-    ui: &Ui,
-    on: &OnTarget,
-    operation: Option<&Written<IdPrefix>>,
-) -> Result<Located> {
+/// Outside a Project an operation is one this machine holds a ticket for.
+fn only_ticket(on: &OnTarget, operation: Option<&Written<IdPrefix>>) -> Result<Ticket> {
     let Some(Written::Value(prefix)) = operation else {
         return Err(CliError::Usage(
             "outside a Project there is no context: name the operation by its ID".into(),
         ));
     };
-    let home = Home::from_environment()?;
-    let ticket = home.tickets().select(prefix)?;
+    let ticket = Home::from_environment()?.tickets().select(prefix)?;
     match &on.target {
-        Some(Written::Value(target)) if *target != ticket.target => {
-            return Err(CliError::Usage(format!(
-                "the ticket names Target {}, but -t names {target}",
-                ticket.target
-            )));
-        }
-        Some(Written::At(_)) => {
-            return Err(CliError::Usage(
-                "outside a Project there is no context for an `@` form".into(),
-            ));
-        }
-        Some(Written::Value(_)) | None => {}
-    }
-    let endpoint = Endpoint::of(&home.remotes(), ticket.target.clone())?;
-    if endpoint.store() != ticket.store {
-        return Err(CliError::Usage(format!(
-            "the ticket was sent to another Store than the profile of {} names now",
+        Some(Written::Value(target)) if *target != ticket.target => Err(CliError::Usage(format!(
+            "the ticket names Target {}, but -t names {target}",
             ticket.target
-        )));
+        ))),
+        Some(Written::At(_)) => Err(CliError::Usage(
+            "outside a Project there is no context for an `@` form".into(),
+        )),
+        Some(Written::Value(_)) | None => Ok(ticket),
     }
+}
+
+/// Reach the server a ticket was sent to. In a working copy, `site`, its
+/// journal records what is learned.
+async fn by_ticket(ui: &Ui, ticket: &Ticket, site: Option<Site>) -> Result<Located> {
+    let home = Home::from_environment()?;
+    let endpoint = Endpoint::of_ticket(&home.remotes(), ticket)?;
     let link = Link::open(endpoint, ticket.project, home.tickets())
         .await?
         .observed(ui.progress.clone())
         .interruptible(ui.interrupt.clone());
     Ok(Located {
-        link,
+        link: match site {
+            Some(site) => link.recorded_in(site.journal),
+            None => link,
+        },
         operation: ticket.operation,
         sent_here: true,
     })

@@ -5,6 +5,7 @@
 //! committed: it is kept out of Git before anything is written there.
 pub mod context;
 pub mod copy;
+pub mod following;
 mod git;
 pub(crate) mod settings_file;
 
@@ -16,7 +17,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
-use vsdeploy_domain::{InstallationId, InstallationName, ProjectId, ProjectName};
+use vsdeploy_domain::{InstallationId, InstallationName, ProjectId};
 
 /// Why the private directory of a working copy cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -52,32 +53,24 @@ impl PrivateError {
 pub struct WorkingCopy {
     root: PathBuf,
     project: ProjectId,
-    name: ProjectName,
 }
 impl WorkingCopy {
     /// The working copy at `root` of the Project a front end found there
     /// (`vsdeploy-project`); `root` is absolute.
-    pub fn new(root: PathBuf, project: ProjectId, name: ProjectName) -> Result<Self, PrivateError> {
+    pub fn new(root: PathBuf, project: ProjectId) -> Result<Self, PrivateError> {
         if !root.is_absolute() {
             return Err(PrivateError::new(
                 &root,
                 "the Project root must be absolute",
             ));
         }
-        Ok(Self {
-            root,
-            project,
-            name,
-        })
+        Ok(Self { root, project })
     }
     pub fn root(&self) -> &Path {
         &self.root
     }
     pub fn project(&self) -> ProjectId {
         self.project
-    }
-    pub fn name(&self) -> &ProjectName {
-        &self.name
     }
 
     /// `.vsd/`, after it is kept out of Git; not created.

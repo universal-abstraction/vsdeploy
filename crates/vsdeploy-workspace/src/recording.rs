@@ -82,12 +82,8 @@ mod tests {
     #[test]
     fn accepted_operations_are_recorded_with_the_commands_context() {
         let directory = tempfile::tempdir().unwrap();
-        let copy = WorkingCopy::new(
-            directory.path().to_path_buf(),
-            crate::ProjectId::generate(),
-            "app".parse().unwrap(),
-        )
-        .unwrap();
+        let copy =
+            WorkingCopy::new(directory.path().to_path_buf(), crate::ProjectId::generate()).unwrap();
         let journal = copy.journal().unwrap();
         let context = Context::of("box/main".parse().unwrap(), StoreId::generate());
         let mut recording = Recording::new(journal.clone());

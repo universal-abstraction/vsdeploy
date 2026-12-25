@@ -43,6 +43,15 @@ pub enum WorkspaceError {
         path: std::path::PathBuf,
         message: String,
     },
+    /// The profile of a ticket's Target names another Store than the one the
+    /// operation was sent to.
+    #[error(
+        "operation {operation} was sent to another Store than the profile of {target} names now"
+    )]
+    TicketElsewhere {
+        operation: OperationId,
+        target: Target,
+    },
     /// Several local tickets start with the prefix (D27a).
     #[error("{} tickets match '{prefix}'. Use a longer ID", .candidates.len())]
     AmbiguousTicket {
@@ -272,7 +281,8 @@ impl WorkspaceError {
                 | RemoteError::InvalidField { .. },
             )
             | Self::InvalidValue(_)
-            | Self::Input(_) => "invalid_input",
+            | Self::Input(_)
+            | Self::TicketElsewhere { .. } => "invalid_input",
             Self::UserConfig(_) => "user_config",
             Self::Private(_)
             | Self::Context(ContextError::Private(_))

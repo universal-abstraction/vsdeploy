@@ -234,7 +234,26 @@ pub struct Push {
     pub release: Option<ReleaseId>,
     /// Push although a Revision was created since the copy's base (D29).
     pub allow_stale: bool,
+    /// Send what an editor saved, unless a person chose since it was opened
+    /// what the copy holds: the editor may have written an old text over it.
+    pub edited: Option<Opened>,
     pub wait: bool,
+}
+
+/// The copy as it was when an editor was opened on one of its files.
+#[derive(Clone, Copy, Debug)]
+pub struct Opened {
+    choices: u64,
+}
+impl Opened {
+    /// Refuse a copy whose content a person chose anew since.
+    fn still(self, copy: &LocalCopy, state: &CopyState) -> Result<()> {
+        if self.choices == state.choices {
+            Ok(())
+        } else {
+            Err(copy.changed_while_edited().into())
+        }
+    }
 }
 
 /// Send the whole copy as a new Revision for its Release, naming the
@@ -257,6 +276,9 @@ pub async fn push(
         settings,
         settings_digest,
     } = copy.snapshot()?;
+    if let Some(opened) = push.edited {
+        opened.still(copy, &state)?;
+    }
     let placement = Placement::of(&state);
     if let Some(release) = push.release {
         state.release = release;
@@ -313,6 +335,7 @@ pub struct Editing {
     pub release: ReleaseId,
     pub file: ConfigName,
     pub path: PathBuf,
+    pub opened: Opened,
 }
 
 /// Make one config of the copy ready to edit: a missing file starts from
@@ -338,11 +361,14 @@ pub async fn edit(link: &mut Link, copy: &LocalCopy, name: Option<ConfigName>) -
         });
         match copy.start(&initial, None, release, example)? {
             Started::OnRelease(settled) => release = settled,
-            Started::Done { .. } => {
+            Started::Done { state, .. } => {
                 return Ok(Editing {
                     release,
                     file,
                     path,
+                    opened: Opened {
+                        choices: state.choices,
+                    },
                 });
             }
         }
@@ -359,9 +385,10 @@ pub fn differs_from_pushed(copy: &LocalCopy, file: &ConfigName) -> Result<bool> 
 
 /// The settings file of the copy, ready for an editor: a missing file
 /// starts from the template.
-pub fn edit_settings(copy: &LocalCopy) -> Result<PathBuf> {
+pub fn edit_settings(copy: &LocalCopy) -> Result<(PathBuf, Opened)> {
+    let choices = copy.load()?.map_or(0, |state| state.choices);
     copy.ensure_settings()?;
-    Ok(copy.settings_path().to_path_buf())
+    Ok((copy.settings_path().to_path_buf(), Opened { choices }))
 }
 
 /// Check the settings file after it was edited, before a push sends it.

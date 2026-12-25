@@ -41,8 +41,9 @@ refuses instead of deploying the old code again (`--allow-unpushed` deploys
 the newest Revision as it is). The push answer names the Release it used:
 `Revision #4 pushed to web · Release 6 (1.1.0) · …`.
 
-Only that one copy moves. For another Installation, name the Release by its
-number from `vsd release list`:
+Only that one copy moves; when the context's Installation has no copy, the
+publish says so. For another Installation, name the Release by its number
+from `vsd release list`:
 
 ```sh
 vsd config push -i production --release 6

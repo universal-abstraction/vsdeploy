@@ -646,6 +646,9 @@ pushing chooses `--allow-stale` (D34).
   configuration, and the client's compare-and-set token, not a reference: a
   stale copy fails the push with the rule's message naming both numbers, and
   the operation stays in history as before (a live-state check, D27b).
+- The push after an edit (`config edit --push`) is also refused when a pull
+  or another choice of a person changed the copy while the editor was open:
+  the base would then be the pulled one and the saved text the older one.
 - The command carries the number instead of a Revision ID. The Revision's
   provenance (`derived_from`, against which `revision list` shows changes) is
   the Revision that was newest when it was pushed, recorded by the server.
@@ -675,8 +678,9 @@ what runs. The client keeps only what is its own or short-lived:
 Consequences now: `installation ls` and `show` report what runs as the
 backend observes it, not the last requested intent; `operation show` and
 `cancel` find any operation of the Project on the server, a ticket of that
-Project and Target only when the server has no record (outside a Project,
-any ticket of the machine); a ticket the server confirms is marked so; `operation ls` lists the server's
+Project and Store only when the server has no record (outside a Project,
+any ticket of the machine); a whole ID without `-t` is first looked up
+  among the tickets, which say where it was sent; a ticket the server confirms is marked so; `operation ls` lists the server's
 operations and marks which this machine sent, with the tickets the server
 has not confirmed apart. A command that would act on stale local state
 says so before it acts (a deploy with unpushed local changes).

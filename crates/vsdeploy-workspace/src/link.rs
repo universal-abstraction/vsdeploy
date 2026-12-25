@@ -4,13 +4,13 @@
 //! path of `crate::operations`. The session behind it is opened once and
 //! pings while a person answers a question.
 use crate::{
-    error::Result,
+    error::{Result, WorkspaceError},
     interrupt::Interrupt,
     operations::OperationObserver,
     recording::Recording,
     remote::{Remote, Remotes, StoreEntry},
     target::Target,
-    ticket::Tickets,
+    ticket::{Ticket, Tickets},
     workdir::context::{Context, Journal},
 };
 use serde::Serialize;
@@ -60,6 +60,19 @@ impl Endpoint {
             remote,
             profile,
         })
+    }
+    /// Where a ticket was sent. The profile of its Target may name another
+    /// Store by now; the operation is not there.
+    pub fn of_ticket(remotes: &Remotes, ticket: &Ticket) -> Result<Self> {
+        let endpoint = Self::of(remotes, ticket.target.clone())?;
+        if endpoint.store() == ticket.store {
+            Ok(endpoint)
+        } else {
+            Err(WorkspaceError::TicketElsewhere {
+                operation: ticket.operation,
+                target: ticket.target.clone(),
+            })
+        }
     }
     /// `REMOTE/STORE`, shown with every answer of a server command.
     pub fn target(&self) -> &Target {

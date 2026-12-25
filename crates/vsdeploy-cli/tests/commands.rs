@@ -252,6 +252,13 @@ mod tests {
         );
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
         a_rollback_starts_with_a_copy(&bench);
+        // The context's Installation is a new one: no copy follows.
+        bench.ok(&["installation", "create", "api"]);
+        let (_, stderr) = bench.ok(&["release", "publish"]);
+        assert!(
+            stderr.contains("`vsd config push -t box/main -i web --release 3`"),
+            "{stderr}"
+        );
     }
 
     /// D36: a rollback copies the Revision it goes back to as the newest and
@@ -412,6 +419,46 @@ mod tests {
 
         lists_continue(&bench);
         entries_are_returned_to(&bench);
+    }
+
+    /// The command an interrupted or lost wait prints works as it stands:
+    /// a whole ID is followed through its ticket, whatever the scope is.
+    #[test]
+    fn a_whole_operation_id_is_found_wherever_it_was_sent() {
+        let bench = scaffolded();
+        bench.ok(&["release", "publish"]);
+        let (stdout, _) = bench.ok(&["installation", "create", "web", "--no-wait", "-o", "id"]);
+        let operation = stdout.trim();
+        let elsewhere = [("VSD_TARGET", "elsewhere/main")];
+        let wait = ["operation", "show", operation, "--wait"];
+        let (stdout, _) = bench.ok_with(&wait, &elsewhere);
+        assert!(stdout.contains("Installation web created"), "{stdout}");
+        // What was learned is recorded in this working copy.
+        let (stdout, _) = bench.ok(&["context"]);
+        assert!(stdout.contains("installation  web\n"), "{stdout}");
+        // A prefix, and a Target that is written, are looked up there.
+        for args in [
+            &["operation", "show", &operation[..8]][..],
+            &["operation", "show", operation, "-t", "elsewhere/main"],
+        ] {
+            let output = bench.run(&[&["-C", "app"], args].concat(), &elsewhere);
+            let (_, stderr) = texts(&output);
+            assert!(stderr.contains("Error [remote_missing]"), "{stderr}");
+        }
+    }
+
+    /// A command that reads nothing of the manifest works while it is being
+    /// edited; the one that sends it says what is wrong.
+    #[test]
+    fn a_broken_manifest_stops_only_what_reads_it() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        std::fs::write(bench.app().join("deploy/project.toml"), "not a manifest").unwrap();
+        bench.ok(&["installation", "list"]);
+        bench.ok(&["config", "push"]);
+        bench.ok(&["revision", "list"]);
+        let stderr = bench.refused(&["release", "publish"]);
+        assert!(stderr.contains("project.toml"), "{stderr}");
     }
 
     /// Every list names the row the next page continues after.

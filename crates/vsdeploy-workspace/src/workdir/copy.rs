@@ -61,6 +61,13 @@ pub enum CopyError {
         copy: Box<InstallationOn>,
         changed: LocalChanges,
     },
+    /// A pull or another choice of a person came between opening an editor
+    /// and the push of what it saved: the saved text may be the old one
+    /// (D29).
+    #[error(
+        "the local copy of {0} was changed by another command while it was edited; nothing was pushed"
+    )]
+    ChangedWhileEdited(InstallationOn),
     /// A command was given the copy of another Installation than the one
     /// it acts on.
     #[error("the copy at {} is the copy of Installation {copy}, not of {installation}", path.display())]
@@ -100,6 +107,13 @@ fn io(operation: &'static str, path: &Path, source: std::io::Error) -> CopyError
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// Where the copies of a Target's Installations are.
+fn directory_of(root: &Path, target: &Target) -> PathBuf {
+    root.join(".vsd/config")
+        .join(target.remote().to_string())
+        .join(target.store().as_str())
 }
 
 /// The Revision a copy is based on.
@@ -209,10 +223,7 @@ impl LocalCopy {
         installation: InstallationId,
         name: &InstallationName,
     ) -> Self {
-        let parent = root
-            .join(".vsd/config")
-            .join(target.remote().to_string())
-            .join(target.store().as_str());
+        let parent = directory_of(root, target);
         Self {
             root: root.to_path_buf(),
             target: target.clone(),
@@ -222,6 +233,28 @@ impl LocalCopy {
             state: parent.join(format!("{name}.toml")),
             settings: parent.join(format!("{name}.settings.toml")),
         }
+    }
+
+    /// The Installations on `target` the working copy at `root` has a copy
+    /// of, by the names of their state files.
+    pub(crate) fn names(root: &Path, target: &Target) -> Result<Vec<InstallationName>, CopyError> {
+        let parent = directory_of(root, target);
+        let entries = match fs::read_dir(&parent) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(io("read", &parent, source)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let file = entry
+                .map_err(|source| io("read", &parent, source))?
+                .file_name();
+            // No name has a dot, so `web.settings.toml` is none.
+            let name = file.to_str().and_then(|name| name.strip_suffix(".toml"));
+            names.extend(name.and_then(|name| name.parse::<InstallationName>().ok()));
+        }
+        names.sort();
+        Ok(names)
     }
 
     /// Refuse a copy whose way from `.vsd/` is not this user's own: every
@@ -289,6 +322,10 @@ impl LocalCopy {
             copy: Box::new(self.of_installation()),
             changed,
         }
+    }
+
+    pub(crate) fn changed_while_edited(&self) -> CopyError {
+        CopyError::ChangedWhileEdited(self.of_installation())
     }
 
     /// The directory of the config files.

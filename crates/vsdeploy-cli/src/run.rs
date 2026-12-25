@@ -13,7 +13,6 @@ use crate::{
     scope::{Chosen, Origin, Place, Scope, Sources, Variables},
 };
 use std::path::Path;
-use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{ReleaseId, RevisionId};
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
@@ -39,11 +38,11 @@ use vsdeploy_workspace::{
 
 /// The working copy of the Project the command runs in: the current
 /// directory or the nearest parent with one, after `-C` changed into its
-/// directory.
+/// directory. Its identity is enough: a manifest that is being edited does
+/// not stand in the way of a command that reads none of it.
 pub(crate) fn working_copy() -> Result<WorkingCopy> {
-    let found = project::discover(Path::new("."), false, manifest_definitions())?;
-    let name = found.name.parse()?;
-    Ok(WorkingCopy::new(found.root, found.project_id, name)?)
+    let found = project::locate(Path::new("."))?;
+    Ok(WorkingCopy::new(found.root, found.project_id)?)
 }
 
 /// What a command finds on this machine before it reaches a server: the

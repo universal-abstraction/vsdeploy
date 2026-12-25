@@ -75,6 +75,7 @@ fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str
         | WorkspaceError::Private(_)
         | WorkspaceError::Context(_)
         | WorkspaceError::Ticket { .. }
+        | WorkspaceError::TicketElsewhere { .. }
         | WorkspaceError::AmbiguousTicket { .. }
         | WorkspaceError::Io(_)
         | WorkspaceError::LocalIo { .. }
@@ -118,6 +119,13 @@ fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
             ("try", format!("vsd config push {}", scope(copy))),
             ("or", "--discard-local, which replaces them".to_owned()),
         ],
+        CopyError::ChangedWhileEdited(copy) => vec![(
+            "try",
+            format!(
+                "look at what the copy holds now, then vsd config push {}",
+                scope(copy)
+            ),
+        )],
         CopyError::Private(_)
         | CopyError::Invalid { .. }
         | CopyError::OtherInstallation { .. }

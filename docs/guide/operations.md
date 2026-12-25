@@ -217,9 +217,10 @@ the server has no record of is listed apart, for one of two reasons:
 - with `--all`: it was refused before anything was recorded (a mistyped
   Revision, a busy Installation).
 
-Inside a Project, `operation show` and
-`cancel` ask the server of its Target first and fall back to a ticket of
-that Project and Target; outside a Project they find any ticket of this
+With the whole ID of an operation this machine sent, `operation show`, `log`
+and `cancel` work in any directory: the ticket says where the operation is.
+With a prefix, inside a Project they ask the server of its Target first and fall back to a ticket of
+that Project and Store; outside a Project they find any ticket of this
 machine. If you pass `-t` outside a Project, it must match the selected
 ticket's Target. A ticket file that cannot be read (written by another version)
 is named on standard error and skipped. `vsd operation list --local [--all]`

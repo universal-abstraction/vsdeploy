@@ -137,8 +137,7 @@ fn root() -> Result<PathBuf> {
 /// command.
 fn start_journal(root: &Path, done: &project::Initialization) {
     let started = || -> Result<()> {
-        let name = done.name.parse()?;
-        let copy = WorkingCopy::new(root.canonicalize()?, done.project_id, name)?;
+        let copy = WorkingCopy::new(root.canonicalize()?, done.project_id)?;
         Ok(copy.journal()?.create()?)
     };
     if let Err(error) = started() {

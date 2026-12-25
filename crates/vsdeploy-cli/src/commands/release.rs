@@ -10,14 +10,15 @@ use crate::{
 };
 use clap::Subcommand;
 use vsdeploy_backends::manifest_definitions;
-use vsdeploy_domain::{ReleaseId, ReleaseRef, ReleaseSequence, payload::Payload};
+use vsdeploy_domain::{InstallationName, ReleaseId, ReleaseRef, ReleaseSequence, payload::Payload};
 use vsdeploy_project as project;
-use vsdeploy_protocol::{PageLimit, selector::Lookup};
+use vsdeploy_protocol::{OperationDetail, PageLimit, selector::Lookup};
 use vsdeploy_workspace::{
     pruning,
     references::{self, BoundRelease},
     releases::{self, Publication, Publish},
-    workdir::copy::LocalCopy,
+    target::Target,
+    workdir::following::Following,
 };
 
 #[derive(Subcommand)]
@@ -142,16 +143,29 @@ struct Publishing {
     yes: bool,
 }
 
-/// The configuration copy a person works on: the one of the context's
-/// Installation on this Target, if the working copy has it (D31).
-fn copy_in_work(stage: &Stage<'_>) -> Option<LocalCopy> {
-    let at = stage.place.lineage()?.installation.as_ref()?;
-    let copy = stage
-        .site
-        .copy
-        .copy(stage.link.target(), at.id, &at.name)
-        .ok()?;
-    copy.load().ok().flatten().map(|_| copy)
+/// What a publish that no copy follows leaves: the copies stay on their
+/// Release, and a deploy of theirs runs the old code.
+fn left_behind(target: &Target, following: &Following, published: Option<u64>) -> Option<String> {
+    let others = match following {
+        Following::Copy(_) => return None,
+        Following::Unreadable(error) => {
+            return Some(format!(
+                "vsd: no configuration copy follows the new Release: {error}"
+            ));
+        }
+        Following::Nothing { others } => others,
+    };
+    let names: Vec<&str> = others.iter().map(InstallationName::as_str).collect();
+    let (name, which) = match names[..] {
+        [] => return None,
+        [only] => (only, String::new()),
+        [..] => ("INSTALLATION", format!(" ({})", names.join(", "))),
+    };
+    let release = published.map_or_else(|| "N".to_owned(), |number| number.to_string());
+    Some(format!(
+        "No configuration copy follows the new Release: the context's Installation has none. \
+         Send one for it with `vsd config push -t {target} -i {name} --release {release}`{which}"
+    ))
 }
 
 async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
@@ -183,15 +197,28 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
         package: Payload::new(bundle.size, bundle.digest)?,
         archive: &bundle.path,
     };
-    let follows = copy_in_work(&stage);
+    let at = stage
+        .place
+        .lineage()
+        .and_then(|entry| entry.installation.as_ref());
+    let following = stage.site.copy.following(stage.link.target(), at);
     let publish = Publish {
         no_cache: publishing.no_cache,
-        follows: follows.as_ref(),
+        follows: following.copy(),
         wait: publishing.wait,
     };
     // That the copy follows the new Release is said when the outcome is
     // learned, by this command or a later one (`crate::progress`).
     let answer = releases::publish(&mut stage.link, publication, publish).await?;
+    let published = match answer.operation.detail.as_deref() {
+        Some(OperationDetail::Published(release)) => Some(release.summary.sequence.get()),
+        Some(_) | None => None,
+    };
+    if (published.is_some() || !publishing.wait)
+        && let Some(line) = left_behind(stage.link.target(), &following, published)
+    {
+        eprintln!("{line}");
+    }
     stage.sent(answer, publishing.wait).await
 }
 
@@ -272,4 +299,29 @@ async fn prune(keep: usize, decision: PruneArgs, on: &OnTarget, ui: &Ui) -> Resu
     let confirm = async |decided: &pruning::Decision<ReleaseId>| question.confirm(decided).await;
     let pruned = pruning::release_prune(&mut stage.link, keep, confirm).await?;
     stage.finish(pruned).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_publish_names_the_copies_it_leaves_behind() {
+        let target = "box/main".parse().unwrap();
+        let line = |names: &[&str], published| {
+            let others = names.iter().map(|name| name.parse().unwrap()).collect();
+            left_behind(&target, &Following::Nothing { others }, published)
+        };
+        assert_eq!(line(&[], Some(6)), None);
+        let one = line(&["web"], Some(6)).unwrap();
+        assert!(
+            one.ends_with("`vsd config push -t box/main -i web --release 6`"),
+            "{one}"
+        );
+        let two = line(&["api", "web"], None).unwrap();
+        assert!(
+            two.ends_with("-i INSTALLATION --release N` (api, web)"),
+            "{two}"
+        );
+    }
 }
