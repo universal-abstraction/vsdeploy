@@ -586,19 +586,27 @@ impl LocalCopy {
         })
     }
 
-    /// What the copy has that was not pushed; nothing without a copy (D30:
-    /// the copy is the one configuration state a machine keeps). Looked at
-    /// under the copy's lock, so a pull in another terminal never shows as
-    /// changes.
-    pub fn unpushed(&self) -> Result<LocalChanges, CopyError> {
+    /// The copy's state with what differs from the Revision it is based on;
+    /// `None` without a copy. Looked at under the copy's lock, so a pull in
+    /// another terminal never shows as changes.
+    pub fn look(&self) -> Result<Option<(CopyState, LocalChanges)>, CopyError> {
         if self.load()?.is_none() {
-            return Ok(LocalChanges::default());
+            return Ok(None);
         }
         let _copy = self.lock()?;
-        match self.load()? {
-            Some(state) => self.changes(&state),
-            None => Ok(LocalChanges::default()),
-        }
+        let Some(state) = self.load()? else {
+            return Ok(None);
+        };
+        let changes = self.changes(&state)?;
+        Ok(Some((state, changes)))
+    }
+
+    /// What the copy has that was not pushed; nothing without a copy (D30:
+    /// the copy is the one configuration state a machine keeps).
+    pub fn unpushed(&self) -> Result<LocalChanges, CopyError> {
+        Ok(self
+            .look()?
+            .map_or_else(LocalChanges::default, |(_, changes)| changes))
     }
 
     /// Start the settings file from its template unless it exists, also

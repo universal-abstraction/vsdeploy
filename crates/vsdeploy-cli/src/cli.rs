@@ -20,8 +20,10 @@ use crate::{
         operation::OperationCommand,
         project::ProjectCommand,
         release::ReleaseCommand,
+        remote::RemoteCommand,
         revision::RevisionCommand,
         setup::{ServerCommand, StoreCommand, VersionArgs},
+        status::StatusArgs,
     },
     options::Shared,
     output::Format,
@@ -72,14 +74,29 @@ impl Cli {
 /// (`crate::help::SECTIONS`).
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// List and show the Remote profiles of this machine
+    ///
+    /// A Remote is a profile file, ~/.config/vsdeploy/remotes/NAME.toml
+    /// ($XDG_CONFIG_HOME/vsdeploy/remotes/NAME.toml), that says how to reach
+    /// one server account over SSH and which Stores it holds. These commands
+    /// read the files only: they contact no server and change nothing.
+    #[command(after_help = "\
+Examples:
+  vsd remote list
+  vsd remote show box
+  vsd remote example      # a commented profile, to save as NAME.toml")]
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
+
     /// Install or upgrade vsd-server on a Remote
     ///
     /// A Remote is a profile file, ~/.config/vsdeploy/remotes/NAME.toml
     /// ($XDG_CONFIG_HOME/vsdeploy/remotes/NAME.toml), that says how to reach
     /// one server account over SSH. Write it first; a field left out comes
     /// from the OpenSSH configuration, so `host` may be a Host of
-    /// ~/.ssh/config. profiles/remote.example.toml in the release archive is
-    /// a commented example.
+    /// ~/.ssh/config. `vsd remote example` prints a commented profile.
     #[command(after_help = "\
 A minimal profile, with sudo (SSH as an administrator, then `sudo -n -u vsd`):
   schema = 2
@@ -215,6 +232,16 @@ Then, once per server and Store:
                             vsd rollback 4      (its number from `vsd revision list`)")]
     Rollback(RollbackArgs),
 
+    /// Show what runs, what is prepared and what is not deployed or pushed
+    ///
+    /// Puts side by side what the server has of the Installation (the active
+    /// Revision and its state, the prepared one, the newest Revision and the
+    /// newest Release) and what the local configuration copy is based on and
+    /// has not pushed. When the server does not answer, it shows the local
+    /// copy and exits 1. `vsd installation show` lists the services.
+    #[command(after_help = "Examples:\n  vsd status\n  vsd status -t box/main -i staging")]
+    Status(StatusArgs),
+
     /// Start the active Plan again and wait until it is ready
     Start(ControlArgs),
 
@@ -308,6 +335,7 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
             | Self::Network { .. }
@@ -316,6 +344,7 @@ impl Command {
             | Self::Operation { .. }
             | Self::Project { .. }
             | Self::Context { .. }
+            | Self::Remote { .. }
             | Self::Server { .. }
             | Self::Store { .. }
             | Self::Version(_)
@@ -342,6 +371,7 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
             | Self::Network { .. }
@@ -350,6 +380,7 @@ impl Command {
             | Self::Operation { .. }
             | Self::Project { .. }
             | Self::Context { .. }
+            | Self::Remote { .. }
             | Self::Server { .. }
             | Self::Store { .. }
             | Self::Version(_)
@@ -377,8 +408,10 @@ impl Command {
             Self::Config { command } => command.prints_id(),
             Self::Operation { command } => command.prints_id(),
             Self::Logs(_)
+            | Self::Status(_)
             | Self::Network { .. }
             | Self::Context { .. }
+            | Self::Remote { .. }
             | Self::Server { .. }
             | Self::Version(_)
             | Self::Doctor(_)

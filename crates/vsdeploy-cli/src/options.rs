@@ -249,9 +249,9 @@ fn formats(ids: bool) -> Vec<Arg> {
 }
 
 /// Whether a command prints an answer that has formats. `completions`
-/// prints a script in the one form its shell reads.
+/// prints a script in the one form its shell reads, `remote example` a file.
 pub(crate) fn answers(path: &str) -> bool {
-    path != "completions"
+    !matches!(path, "completions" | "remote example")
 }
 
 /// Commands whose answer is a table (`--columns`).
@@ -264,6 +264,7 @@ fn is_list(path: &str) -> bool {
             | "revision list"
             | "operation list"
             | "context list"
+            | "remote list"
     )
 }
 
@@ -292,6 +293,7 @@ fn shows_ids(path: &str) -> bool {
                 | "network remove"
                 | "config init"
                 | "config pull"
+                | "status"
                 | "context show"
                 | "context list"
         )

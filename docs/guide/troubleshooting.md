@@ -21,7 +21,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `with --yes a removing command takes nothing from the context` | an unattended removal names its scope: `-t` and `-i`, or `VSD_TARGET` and `VSD_INSTALLATION` |
 | `not_confirmed`: `… asks before it goes on, and no terminal can answer; pass --yes` | the command would ask ([confirmation](operations.md#confirmation)) and runs without a terminal |
 | `the context is not used: …/.vsd/context.toml: …` | the journal cannot be read; the command goes on without it, while `vsd context` itself stops with `Error [context]`. Others can write it: `chmod 600` it. Another version's file: delete it and run `vsd context use REMOTE/STORE` |
-| `Remote profile is missing: …/remotes/box.toml` | create the profile ([install](install.md#3-how-you-reach-the-server-a-remote-profile)) |
+| `Remote profile is missing: …/remotes/box.toml` | `vsd remote list` shows the profiles there are; create this one ([install](install.md#3-how-you-reach-the-server-a-remote-profile)) |
 | `the Remote profile lists no Store main; add the [stores.main] entry …` | a Store that exists (a colleague created it): `vsd store show -t box/main` prints the entry, check its ID with them; a new Store: `vsd store init box/main` |
 | ``Error [transport]: … cannot start `ssh` (…); vsd needs the OpenSSH client on PATH`` | `ssh` is not installed or not on `PATH` |
 | `vsd-server is not installed with this vsd (looked for …)` | run `install.sh` again, or pass `--server-binary FILE` |

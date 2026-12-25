@@ -1,7 +1,7 @@
 //! Setup commands, which need no Project: `server install|upgrade`,
 //! `store init|show` and `version`. They reach a Remote without a session.
 use crate::{
-    error::{CliError, Result},
+    error::{CliError, Problem, Result},
     options::OnTarget,
     output::{self, Format},
     render::{self, Render},
@@ -12,7 +12,8 @@ use clap::Subcommand;
 use serde::Serialize;
 use std::path::PathBuf;
 use vsdeploy_workspace::{
-    VERSION, bootstrap, home::Home, remote::RemoteName, server_binary::ServerBinary, target::Target,
+    VERSION, bootstrap, home::Home, remote::RemoteName, server_binary::ServerBinary,
+    target::Target, workdir::context::Entries,
 };
 
 #[derive(Subcommand)]
@@ -87,14 +88,24 @@ pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()>
     output::result(&installation, format)
 }
 
+/// The context of the working copy the command runs in; none outside a
+/// Project.
+fn journal() -> Result<Option<Entries>> {
+    match run::working_copy() {
+        Ok(copy) => Ok(copy.journal()?.read()?),
+        Err(error) if run::outside(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The Target of a command that also runs outside a Project: written, the
 /// variable, else the context of the working copy the command runs in, if
 /// it runs in one.
 fn target(on: &OnTarget) -> Result<Chosen<Target>> {
-    let entries = run::working_copy()
-        .ok()
-        .and_then(|copy| copy.journal().ok())
-        .and_then(|journal| journal.read().ok().flatten());
+    let entries = journal().unwrap_or_else(|error| {
+        eprintln!("vsd: the context is not used: {error}");
+        None
+    });
     let variables = Variables::read();
     let sources = Sources {
         journal: entries.as_ref(),
@@ -154,6 +165,9 @@ pub(crate) struct Version {
     pub(crate) client_protocol: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) server: Option<ServerVersion>,
+    /// Why the server's version is missing although the command has a Target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) server_error: Option<Problem>,
 }
 impl Render for Version {
     fn text(&self, _: &render::Style<'_>) -> Result<String> {
@@ -162,28 +176,37 @@ impl Render for Version {
 }
 
 /// The server is asked without a session, so it answers also when its
-/// version differs from the client's: that is when a person asks.
+/// version differs from the client's: that is when a person asks. The
+/// client's own version is printed whatever comes of that.
 pub(crate) async fn version(args: &VersionArgs, format: Format) -> Result<()> {
-    let server = match target(&args.on) {
-        Ok(chosen) => {
-            let (_, remote) = Home::from_environment()?
-                .remotes()
-                .load(chosen.value.remote())?;
-            let build = bootstrap::server_version(&remote).await?;
-            Some(ServerVersion {
-                version: build.version,
-                protocol: build.protocol,
-                target: chosen.value,
-                origin: chosen.origin,
-            })
-        }
-        Err(CliError::Scope(ScopeError::NoTarget(_))) => None,
-        Err(error) => return Err(error),
+    let (server, error) = match version_of_server(args).await {
+        Ok(server) => (server, None),
+        Err(error) => (None, Some(error)),
     };
     let view = Version {
         client: VERSION,
         client_protocol: vsdeploy_protocol::PROTOCOL,
         server,
+        server_error: error.as_ref().map(Problem::of),
     };
-    output::result(&view, format)
+    output::result(&view, format)?;
+    error.map_or(Ok(()), |error| Err(CliError::Reported(Box::new(error))))
+}
+
+/// `None` for a command without a Target.
+async fn version_of_server(args: &VersionArgs) -> Result<Option<ServerVersion>> {
+    let chosen = match target(&args.on) {
+        Ok(chosen) => chosen,
+        Err(CliError::Scope(ScopeError::NoTarget(_))) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let remotes = Home::from_environment()?.remotes();
+    let (_, remote) = remotes.load(chosen.value.remote())?;
+    let build = bootstrap::server_version(&remote).await?;
+    Ok(Some(ServerVersion {
+        version: build.version,
+        protocol: build.protocol,
+        target: chosen.value,
+        origin: chosen.origin,
+    }))
 }

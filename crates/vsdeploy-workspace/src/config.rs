@@ -257,7 +257,7 @@ impl Opened {
 /// The Revision number a push names: the copy's base, or the newest one
 /// when only this machine's own copies were made since. The server refuses
 /// a push that names another than the newest (D29).
-async fn base_to_name(
+pub(crate) async fn base_to_name(
     link: &mut Link,
     installation: &BoundInstallation,
     base: Option<RevisionNumber>,
