@@ -6,8 +6,11 @@
 //! Front ends decide which values a command takes from it and when it moves;
 //! this module keeps the file: entries with a permanent serial, changes as
 //! absolute transitions applied under a lock, so two terminals lose nothing.
-use super::{PrivateError, bounded_read, create_private_dir, write_private};
-use crate::target::Target;
+use super::{PrivateError, staging};
+use crate::{
+    private_files::{self, Staging, bounded_read},
+    target::Target,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     os::unix::fs::MetadataExt,
@@ -235,8 +238,6 @@ impl Entries {
             .position(|entry| entry.context().same(context))
     }
 
-    /// The context an operation was sent with: the entry whose last
-    /// operation it is.
     /// The context the newest entry with `operation` holds, and whether
     /// the operation's outcome is recorded.
     fn sent_with(&self, operation: OperationId) -> Option<(Context, bool)> {
@@ -535,19 +536,20 @@ struct SchemaProbe {
 /// The journal of one working copy.
 #[derive(Clone, Debug)]
 pub struct Journal {
-    directory: PathBuf,
+    root: PathBuf,
     project: ProjectId,
 }
 impl Journal {
-    pub(super) fn at(private: &Path, project: ProjectId) -> Self {
+    /// The journal in the `.vsd/` of the working copy at `root`.
+    pub(super) fn in_root(root: &Path, project: ProjectId) -> Self {
         Self {
-            directory: private.to_path_buf(),
+            root: root.to_path_buf(),
             project,
         }
     }
 
     pub fn path(&self) -> PathBuf {
-        self.directory.join("context.toml")
+        self.root.join(".vsd/context.toml")
     }
 
     fn invalid(&self, reason: impl Into<String>) -> ContextError {
@@ -611,7 +613,7 @@ impl Journal {
         }))
     }
 
-    fn write(&self, entries: &Entries) -> Result<(), ContextError> {
+    fn write(&self, staging: &Staging, entries: &Entries) -> Result<(), ContextError> {
         let document = Document {
             schema: SCHEMA,
             project: self.project,
@@ -620,22 +622,8 @@ impl Journal {
         };
         let text = toml::to_string_pretty(&document)
             .map_err(|error| self.invalid(format!("cannot encode the journal: {error}")))?;
-        write_private(&self.path(), text.as_bytes()).map_err(|source| self.io("write", source))
-    }
-
-    /// Hold the journal's lock until the answer is dropped. The lock is a
-    /// file of its own, because the journal is replaced, not rewritten.
-    fn lock(&self) -> Result<std::fs::File, ContextError> {
-        create_private_dir(&self.directory).map_err(|source| self.io("create", source))?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.directory.join("context.lock"))
-            .map_err(|source| self.io("lock", source))?;
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|source| self.io("lock", source.into()))?;
-        Ok(lock)
+        private_files::replace(staging.path(), &self.path(), text.as_bytes())
+            .map_err(|source| self.io("write", source))
     }
 
     /// Work on the journal as it is now: lock, read again, let `work`
@@ -651,7 +639,9 @@ impl Journal {
         if !create && !self.path().exists() {
             return Ok(None);
         }
-        let _lock = self.lock()?;
+        let staging = staging(&self.root).map_err(|source| self.io("create", source))?;
+        let lock = self.path().with_extension("lock");
+        let _lock = private_files::lock(&lock).map_err(|source| self.io("lock", source))?;
         let (mut entries, new) = match self.read()? {
             Some(entries) => (entries, false),
             None if create => {
@@ -666,7 +656,7 @@ impl Journal {
         let before = entries.clone();
         let answer = work(&mut entries)?;
         if new || entries != before {
-            self.write(&entries)?;
+            self.write(&staging, &entries)?;
         }
         Ok(Some((answer, entries)))
     }

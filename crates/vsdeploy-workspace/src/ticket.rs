@@ -11,14 +11,11 @@
 //! so a wrong mark can be corrected.
 use crate::{
     error::{Result, WorkspaceError},
+    private_files,
     target::Target,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
     Digest, IdPrefix, InstallationId, InstallationName, OperationId, ProjectId, Reference, StoreId,
     Timestamp,
@@ -231,53 +228,27 @@ impl Tickets {
 
     /// Hold the lock of the ticket directory until the answer is dropped.
     fn lock(&self) -> Result<std::fs::File> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.directory)?;
+        private_files::create_dir(&self.directory)?;
         let path = self.directory.join(".lock");
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|source| WorkspaceError::LocalIo {
-                operation: "lock the tickets",
-                path: path.clone(),
-                source,
-            })?;
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
-            WorkspaceError::LocalIo {
-                operation: "lock the tickets",
-                path,
-                source: error.into(),
-            }
-        })?;
-        Ok(lock)
+        private_files::lock(&path).map_err(|source| WorkspaceError::LocalIo {
+            operation: "lock the tickets",
+            path,
+            source,
+        })
     }
 
+    /// The unfinished file lies in the directory itself: only files named
+    /// after an operation are tickets.
     fn write(&self, ticket: &Ticket, replace: bool) -> Result<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.directory)?;
+        private_files::create_dir(&self.directory)?;
         let path = self.path(ticket.operation);
         let text =
             serde_json::to_vec_pretty(ticket).map_err(|error| Self::invalid(&path, &error))?;
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.write_all(&text)?;
-        file.as_file().sync_all()?;
         if replace {
-            file.persist(&path)
-                .map_err(|error| WorkspaceError::Io(error.error))?;
-        } else {
-            file.persist_noclobber(&path)
-                .map_err(|error| WorkspaceError::Io(error.error))?;
+            private_files::replace(&self.directory, &path, &text)?;
+        } else if !private_files::create(&self.directory, &path, &text)? {
+            return Err(WorkspaceError::Io(std::io::ErrorKind::AlreadyExists.into()));
         }
-        std::fs::File::open(&self.directory)?.sync_all()?;
         Ok(())
     }
 
@@ -421,6 +392,7 @@ impl Tickets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     fn ticket(at: u64) -> Ticket {
         let submission = vsdeploy_protocol::Submission {

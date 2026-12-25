@@ -6,7 +6,7 @@ fn target(remote: &str) -> Target {
 }
 
 fn journal(directory: &Path) -> Journal {
-    Journal::at(&directory.join(".vsd"), ProjectId::generate())
+    Journal::in_root(directory, ProjectId::generate())
 }
 
 /// A Target with an Installation and a Release, by fixed labels.
@@ -239,20 +239,22 @@ fn an_outcome_is_matched_with_its_entry_under_the_journal_lock() {
     journal.apply(&[accepted], true).unwrap();
     let later = OperationId::generate();
 
-    let lock = journal.lock().unwrap();
+    let path = journal.path().with_extension("lock");
+    let lock = private_files::lock(&path).unwrap();
     let learner = {
         let (journal, view) = (journal.clone(), view.clone());
         std::thread::spawn(move || journal.learned(&view))
     };
     // The learner is at the lock now; one that read first has read.
-    crate::testing::wait_for_a_waiter(&journal.directory.join("context.lock"));
+    crate::testing::wait_for_a_waiter(&path);
     let mut entries = journal.read().unwrap().unwrap();
     let sent = Change::Sent {
         context: before.clone(),
         operation: later,
     };
     entries.apply(&sent).unwrap();
-    journal.write(&entries).unwrap();
+    let staging = staging(&journal.root).unwrap();
+    journal.write(&staging, &entries).unwrap();
     drop(lock);
 
     // The entry's last operation is the later one: nothing is attributed.
@@ -337,7 +339,7 @@ fn a_journal_of_another_project_schema_or_owner_is_refused() {
     let journal = journal(directory.path());
     journal.create().unwrap();
     let text = std::fs::read_to_string(journal.path()).unwrap();
-    let other = Journal::at(&directory.path().join(".vsd"), ProjectId::generate());
+    let other = Journal::in_root(directory.path(), ProjectId::generate());
     assert!(matches!(
         other.read().unwrap_err(),
         ContextError::ProjectMismatch { .. }

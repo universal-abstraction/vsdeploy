@@ -12,10 +12,7 @@ use crate::{
     },
 };
 use serde::Serialize;
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 use vsdeploy_domain::{
     ConfigName, InstallationId, ReleaseId, RevisionId, RevisionNumber, config_set::ConfigSet,
     operation::command::RevisionCreate, payload::Payload,
@@ -181,8 +178,8 @@ pub async fn pull(
     revision: Option<RevisionId>,
     discard_local: bool,
 ) -> Result<ConfigPullView> {
-    if !discard_local && let Some(state) = copy.load()? {
-        let changed = copy.changes(&state)?;
+    if !discard_local {
+        let changed = copy.unpushed()?;
         if !changed.is_empty() {
             return Err(CopyError::Unpushed(changed).into());
         }
@@ -252,14 +249,17 @@ pub async fn push(
     if let Some(release) = push.release {
         state.release = release;
     }
+    let (detail, _) = link
+        .ask(ReleaseShow {
+            release: state.release,
+        })
+        .await?;
+    copy.declared(files.keys(), &detail.configs)?;
     let configs = ConfigSet::new(files).map_err(input)?;
     let encoded = configs.encode().map_err(input)?;
-    // The encoded set holds secrets: stage it next to the copy, never in a
-    // shared temporary directory.
-    let staging = copy.directory().parent().unwrap_or(Path::new("."));
-    let mut upload = tempfile::NamedTempFile::new_in(staging)?;
-    upload.write_all(&encoded)?;
-    upload.as_file().sync_all()?;
+    // Swept by a later command when this one is killed: it holds secrets.
+    let staging = copy.staging()?;
+    let upload = staging.file(&encoded)?;
     // One snapshot: the base named, the files and settings sent and the
     // digests recorded are one version of the copy.
     let sent = Sent {
@@ -341,8 +341,8 @@ pub async fn edit(link: &mut Link, copy: &LocalCopy, name: Option<ConfigName>) -
 /// Whether a config of the copy now differs from the Revision the copy is
 /// based on (always for a file that was never pushed).
 pub fn differs_from_pushed(copy: &LocalCopy, file: &ConfigName) -> Result<bool> {
-    let state = copy.state()?;
-    Ok(copy.changes(&state)?.files.contains(file))
+    copy.state()?;
+    Ok(copy.unpushed()?.files.contains(file))
 }
 
 /// The settings file of the copy, ready for an editor: a missing file

@@ -8,10 +8,12 @@ pub mod copy;
 mod git;
 pub(crate) mod settings_file;
 
-use crate::target::Target;
+use crate::{
+    private_files::{self, Staging, create_dir},
+    target::Target,
+};
 use std::{
-    io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use vsdeploy_domain::{InstallationId, InstallationName, ProjectId, ProjectName};
@@ -130,31 +132,19 @@ impl WorkingCopy {
 
     /// The journal of the contexts this working copy's commands ran with.
     pub fn journal(&self) -> Result<context::Journal, PrivateError> {
-        Ok(context::Journal::at(&self.private()?, self.project))
+        self.private()?;
+        Ok(context::Journal::in_root(&self.root, self.project))
     }
 }
 
-/// Create `directory` and its parents, each private to the user, and make
-/// each new entry durable in its parent, so a file written into it later
-/// does not lose its directory to a crash.
-fn create_private_dir(directory: &Path) -> std::io::Result<()> {
-    let missing: Vec<&Path> = directory
-        .ancestors()
-        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
-        .collect();
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(directory)?;
-    for created in missing.iter().rev() {
-        if let Some(parent) = created.parent() {
-            sync_directory(parent)?;
-        }
-        if created.file_name() == Some(std::ffi::OsStr::new(".vsd")) {
-            ignore_contents(created)?;
-        }
+/// The directory of `.vsd/` where files are written before they are put in
+/// place: never inside a configuration copy, whose every file is a config.
+fn staging(root: &Path) -> std::io::Result<Staging> {
+    let private = root.join(".vsd");
+    if create_dir(&private)? {
+        ignore_contents(&private)?;
     }
-    Ok(())
+    Staging::open(private.join("tmp"))
 }
 
 /// What `.vsd/.gitignore` holds: everything under `.vsd/`, itself included.
@@ -169,100 +159,7 @@ fn ignore_contents(private: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(&path).is_ok() {
         return Ok(());
     }
-    create_private(&path, IGNORE_EVERYTHING).map(|_| ())
-}
-
-/// Make the entries of `directory` (a file removed or added) durable.
-fn sync_directory(directory: &Path) -> std::io::Result<()> {
-    let directory = if directory.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        directory
-    };
-    std::fs::File::open(directory)?.sync_all()
-}
-
-/// Create `path` with `bytes`, private to the user and durable, unless
-/// something is there already: then nothing is written and the answer is
-/// `false`. Atomic against another program creating the file meanwhile.
-fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    let directory = path.parent().unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    match file.persist_noclobber(path) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(error) => return Err(error.error),
-    }
-    sync_directory(directory)?;
-    Ok(true)
-}
-
-/// Replace `path` atomically with a file only the user can read, holding
-/// `bytes`, and make the replacement durable.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let directory = path.parent().unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    #[cfg(test)]
-    faults::after_rename(path)?;
-    sync_directory(directory)
-}
-
-/// I/O failures a unit test injects at the write that fails.
-#[cfg(test)]
-pub(crate) mod faults {
-    use std::{
-        cell::RefCell,
-        path::{Path, PathBuf},
-    };
-
-    thread_local! {
-        static AFTER_RENAME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    }
-
-    /// The next write of `path` in this thread fails once its new file
-    /// replaced the old one, where syncing the directory would fail.
-    pub(crate) fn fail_after_rename(path: &Path) {
-        AFTER_RENAME.with(|armed| *armed.borrow_mut() = Some(path.to_path_buf()));
-    }
-
-    pub(super) fn after_rename(path: &Path) -> std::io::Result<()> {
-        let fire = AFTER_RENAME.with(|armed| {
-            let mut armed = armed.borrow_mut();
-            let fire = armed.as_deref() == Some(path);
-            if fire {
-                *armed = None;
-            }
-            fire
-        });
-        if fire {
-            return Err(std::io::Error::other(
-                "injected: the directory could not be synced",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// At most `limit` bytes of a file; a larger one is an error.
-fn bounded_read(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(std::io::Error::other(format!("larger than {limit} bytes")));
-    }
-    Ok(bytes)
+    private_files::create(private, &path, IGNORE_EVERYTHING).map(|_| ())
 }
 
 #[cfg(test)]

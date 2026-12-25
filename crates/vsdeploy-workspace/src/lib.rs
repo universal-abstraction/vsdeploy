@@ -15,6 +15,7 @@ pub mod home;
 pub mod installations;
 pub mod link;
 pub mod operations;
+mod private_files;
 pub mod pruning;
 pub mod references;
 pub mod releases;

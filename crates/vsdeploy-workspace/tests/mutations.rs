@@ -337,8 +337,11 @@ mod tests {
         assert_eq!(base.number, RevisionNumber::FIRST);
         assert_eq!(machine.tickets().load(id).unwrap().effect, None);
         // The next push names the new base and is accepted.
-        copy.write(&ConfigName::new("app.env").unwrap(), b"TOKEN=2\n")
-            .unwrap();
+        std::fs::write(
+            copy.path(&ConfigName::new("app.env").unwrap()),
+            b"TOKEN=2\n",
+        )
+        .unwrap();
         let installation = bound(&mut link).await;
         let again = config::push(&mut link, &copy, &installation, Push::default())
             .await

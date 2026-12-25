@@ -2,7 +2,7 @@
 //! `.vsd/config/REMOTE/STORE/NAME.settings.toml` (docs/contracts/project.md).
 //! `[ports.SERVICE]` maps a declared port to its host side, `"127.0.0.1:8080"`
 //! or a bare port (`8080`, on 127.0.0.1). The server checks the names.
-use super::bounded_read;
+use crate::private_files::bounded_read;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 use vsdeploy_domain::{
