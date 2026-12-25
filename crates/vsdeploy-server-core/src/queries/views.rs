@@ -17,11 +17,12 @@ use vsdeploy_domain::{
     plan::Plan,
     release::Release,
     revision::Revision,
+    settings::DeclaredSettings,
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
     NetworkDetail, NetworkMember, NetworkSummary, PlanView, ReleaseDetail, ReleaseSummary,
-    ReleaseUse, ReleaseUseKind, RevisionEntry, RevisionSummary,
+    ReleaseUse, ReleaseUseKind, RevisionEntry, RevisionSummary, SettingsView,
 };
 
 pub(super) fn release_summary(
@@ -109,6 +110,7 @@ pub(super) fn release_detail(
             .iter()
             .map(|(name, resource)| (name.clone(), resource.storage().clone()))
             .collect(),
+        declared: DeclaredSettings::of(release.definition()),
     })
 }
 
@@ -144,6 +146,34 @@ pub(super) fn installation_summary(
         since: operations::last_run_change(db, installation.id())?.map(|(at, _)| at),
         created_at: operations::finished_at(db, installation.created_by())?,
         baseline: installation.baseline(),
+    })
+}
+
+/// The settings a change starts from.
+pub(super) fn settings(
+    db: &Connection,
+    installation: &Installation,
+) -> Result<SettingsView, PipelineError> {
+    let newest = match installation.latest_revision() {
+        Some(id) => revisions::get(db, id)?,
+        None => None,
+    };
+    let release = match &newest {
+        Some(newest) => Some(release(db, newest.release_id())?),
+        None => releases::newest(db, installation.project_id())?,
+    };
+    let origin = installation.settings();
+    Ok(SettingsView {
+        values: newest.map_or_else(
+            || origin.initial().clone(),
+            |newest| newest.settings().answers(),
+        ),
+        declared: release
+            .as_ref()
+            .map(|release| DeclaredSettings::of(release.definition()))
+            .unwrap_or_default(),
+        release: release.map(|release| release.sequence()),
+        delivered: origin.delivered_commit().cloned(),
     })
 }
 
@@ -209,7 +239,6 @@ pub(super) fn revision_entry(
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
         has_run: ran.contains(&id),
-        unattached: revision.settings().unattached(release.definition()),
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })
@@ -237,7 +266,7 @@ fn changes(db: &Connection, revision: &Revision) -> Result<Option<ConfigChanges>
             new,
         ),
         removed: names(&|name| !new.contains_key(name), old),
-        settings_changed: before.settings() != revision.settings(),
+        settings: before.settings().differences(revision.settings()),
     }))
 }
 
@@ -273,7 +302,6 @@ pub(super) fn plan_view(
         networks: plan.networks().to_vec(),
         network_changes: network_changes(db, plan)?,
         neighbours,
-        unattached: revision.settings().unattached(release.definition()),
         restart: plan.strategy().restart().clone(),
         created,
         created_at: plan.created_at(),

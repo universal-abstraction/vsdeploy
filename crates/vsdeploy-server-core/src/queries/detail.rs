@@ -7,7 +7,7 @@ use crate::{
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
-    PlanId, StoreId,
+    PlanId, RevisionId, StoreId,
     check::CheckRun,
     effect::Effects,
     operation::{Operation, OperationRequest, OperationResult, OperationState},
@@ -132,17 +132,11 @@ fn detail(
             ))),
             None => gone(),
         },
-        OperationResult::Revision(id) => {
-            let Some(revision) = revisions::get(db, *id)? else {
-                return gone();
-            };
-            let Some(installation) = installations::get(db, revision.installation_id())? else {
-                return gone();
-            };
-            let ran = operations::revisions_that_ran(db, installation.id())?;
-            let entry = views::revision_entry(db, &installation, &ran, *id)?;
-            Ok(Some(OperationDetail::RevisionCreated(entry)))
-        }
+        OperationResult::Revision(id) => created(db, *id).map(Some),
+        OperationResult::Configured(configured) => match configured.revision {
+            Some(id) => created(db, id).map(Some),
+            None => settled(db, operation),
+        },
         OperationResult::Prepared(prepared) => match plans::get(db, prepared.plan)? {
             Some(plan) => Ok(Some(OperationDetail::Prepared(views::plan_view(
                 db,
@@ -162,6 +156,33 @@ fn detail(
         | OperationResult::InstallationRemoved(_)
         | OperationResult::NetworkRemoved(_) => Ok(None),
     }
+}
+
+/// The Revision an operation made.
+fn created(db: &Connection, id: RevisionId) -> Result<OperationDetail, PipelineError> {
+    let Some(revision) = revisions::get(db, id)? else {
+        return Ok(OperationDetail::Gone);
+    };
+    let Some(installation) = installations::get(db, revision.installation_id())? else {
+        return Ok(OperationDetail::Gone);
+    };
+    let ran = operations::revisions_that_ran(db, installation.id())?;
+    let entry = views::revision_entry(db, &installation, &ran, id)?;
+    Ok(OperationDetail::RevisionCreated(entry))
+}
+
+/// The settings after a change that made no Revision.
+fn settled(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<Option<OperationDetail>, PipelineError> {
+    let Some(id) = operation.scope().installation_id() else {
+        return Ok(None);
+    };
+    Ok(Some(match installations::get(db, id)? {
+        Some(installation) => OperationDetail::Settled(views::settings(db, &installation)?),
+        None => OperationDetail::Gone,
+    }))
 }
 
 /// The Check a Check operation recorded.

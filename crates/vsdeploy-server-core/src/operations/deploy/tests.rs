@@ -20,7 +20,7 @@ use vsdeploy_domain::{
     },
     payload::Payload,
     plan::Strategy,
-    settings::{HostBinding, InstallationSettings, Networks},
+    settings::{HostBinding, InstallationSettings, Setting, SettingsChange, SettingsInput},
 };
 use vsdeploy_domain::{
     PlanId,
@@ -32,6 +32,7 @@ use vsdeploy_domain::{
 };
 
 mod networks;
+mod settings;
 
 fn none() -> BTreeSet<LogicalName> {
     BTreeSet::new()
@@ -160,6 +161,7 @@ impl Deploying {
         output(&self.run(
             InstallationCreate {
                 name: name.parse().unwrap(),
+                settings: SettingsInput::default(),
             },
             None,
         ))
@@ -170,19 +172,14 @@ impl Deploying {
         release: ReleaseId,
         port: Option<&str>,
     ) -> RevisionId {
-        let name = |text: &str| LogicalName::new(text).unwrap();
-        let ports = port.map(|binding| {
-            let http = [(name("http"), binding.parse::<HostBinding>().unwrap())];
-            (name("app"), http.into())
-        });
-        let settings = InstallationSettings::new(ports.into_iter().collect(), Networks::new());
-        output(&self.push_settings(installation, release, settings))
+        let change = self::port(port.unwrap_or("false"));
+        output(&self.push_settings(installation, release, [change].into_iter().collect()))
     }
     fn push_settings(
         &mut self,
         installation: InstallationId,
         release: ReleaseId,
-        settings: InstallationSettings,
+        change: SettingsChange,
     ) -> OperationState {
         let files = [(
             "settings.json".parse().unwrap(),
@@ -194,9 +191,10 @@ impl Deploying {
             installation,
             release,
             configs: Payload::of(&bytes).unwrap(),
-            settings,
+            change,
             base: self.get(installation).newest_number(),
             allow_stale: true,
+            allow_rolled_back: false,
         };
         self.run(request, Some(&bytes))
     }
@@ -212,6 +210,7 @@ impl Deploying {
                 installation,
                 revision,
                 strategy,
+                allow_rolled_back: false,
             },
             None,
         )
@@ -248,8 +247,24 @@ impl Deploying {
             .unwrap()
             .unwrap()
     }
+    /// The settings of the newest Revision.
+    fn settings(&self, id: InstallationId) -> InstallationSettings {
+        let newest = self.get(id).latest_revision().unwrap();
+        let db = self.fixture.store.read().unwrap();
+        let newest = crate::store::revisions::get(&db, newest).unwrap().unwrap();
+        newest.settings().clone()
+    }
     fn calls(&self) -> Vec<String> {
         self.backend.calls.borrow_mut().drain(..).collect()
+    }
+}
+
+/// `app.http` published on `host`, or closed by `false`.
+fn port(host: &str) -> Setting {
+    Setting::Port {
+        service: LogicalName::new("app").unwrap(),
+        port: LogicalName::new("http").unwrap(),
+        host: host.parse::<HostBinding>().ok(),
     }
 }
 
@@ -645,6 +660,7 @@ fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
         RevisionRemove {
             installation: id,
             revision: first,
+            prepared: false,
         },
         None,
     ));
@@ -754,21 +770,22 @@ fn removal_takes_the_runtime_then_the_volumes_and_keeps_a_removed_row() {
 }
 
 #[test]
-fn a_host_binding_of_another_installation_is_refused_at_prepare() {
+fn a_host_binding_of_another_installation_is_refused() {
     let mut deploying = Deploying::new();
     let release = deploying.publish();
     let staging = deploying.installation("staging");
     let production = deploying.installation("production");
     let first = deploying.push(staging, release, Some("8080"));
-    deploying.deploy(staging, first);
+    // Pushed while the port was free.
     let second = deploying.push(production, release, Some("127.0.0.1:8080"));
+    deploying.deploy(staging, first);
     let refused = refusal(&deploying.prepare(production, second, none()));
     assert!(
         refused.contains("127.0.0.1:8080 is already published by Installation"),
         "{refused}"
     );
-    let every = deploying.push(production, release, Some("0.0.0.0:8080"));
-    let refused = refusal(&deploying.prepare(production, every, none()));
+    let every = [port("0.0.0.0:8080")].into_iter().collect();
+    let refused = refusal(&deploying.push_settings(production, release, every));
     assert!(refused.contains("127.0.0.1:8080 is already"), "{refused}");
     let other = deploying.push(production, release, Some("8081"));
     let _ = prepared(&deploying.prepare(production, other, none()));
@@ -1100,6 +1117,7 @@ fn a_revision_that_neither_runs_nor_is_prepared_goes_with_its_plans_checks_and_f
             RevisionRemove {
                 installation: id,
                 revision,
+                prepared: false,
             },
             None,
         )
@@ -1144,6 +1162,7 @@ fn a_revision_that_neither_runs_nor_is_prepared_goes_with_its_plans_checks_and_f
         RevisionRemove {
             installation: id,
             revision: first,
+            prepared: false,
         }
         .into(),
         None,
@@ -1180,7 +1199,7 @@ fn publish_push_prepare_and_check_answer_with_their_objects() {
     };
     let changes = pushed.changes.unwrap();
     assert_eq!(changes.base, first);
-    assert!(changes.settings_changed && changes.changed.is_empty());
+    assert!(changes.settings.len() == 1 && changes.changed.is_empty());
     let plan = prepared(&deploying.prepare(id, second, none()));
     let OperationDetail::Prepared(view) = deploying.detail() else {
         panic!("a prepare shows its Plan");
@@ -1352,6 +1371,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
             other @ (OperationDetail::Published(_)
             | OperationDetail::InstallationCreated(_)
             | OperationDetail::RevisionCreated(_)
+            | OperationDetail::Settled(_)
             | OperationDetail::Checked(_)
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)
@@ -1368,6 +1388,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
     let removal = RevisionRemove {
         installation: id,
         revision: first,
+        prepared: false,
     };
     let removed = deploying.run(removal, None);
     assert!(

@@ -353,7 +353,7 @@ impl InstallationSettings {
     }
     /// The values that differ in `after`.
     pub fn differences(&self, after: &Self) -> Vec<SettingDifference> {
-        let (old, new) = (self.shown(), after.shown());
+        let (old, new) = (self.answers(), after.answers());
         let keys: BTreeSet<SettingKey> = old.iter().chain(new.iter()).map(Setting::key).collect();
         keys.into_iter()
             .filter_map(|key| {
@@ -362,8 +362,9 @@ impl InstallationSettings {
             })
             .collect()
     }
-    /// The values, with the networks of an older Revision as answers.
-    fn shown(&self) -> SettingsChange {
+    /// The decided values as a person reads them: the networks an older
+    /// Revision joined by hand are answers, too.
+    pub fn answers(&self) -> SettingsChange {
         let mut all = self.values();
         for joined in self.attached.values().flat_map(BTreeMap::keys) {
             if let Ok(network) = LogicalName::new(joined.as_str()) {

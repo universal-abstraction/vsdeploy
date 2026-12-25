@@ -1,36 +1,29 @@
-//! Handlers of the Installation and configuration family: create, remove,
-//! `config push` (`RevisionCreate`) and `revision copy` (`RevisionCopy`).
-//! Rules are the domain's; the handlers load, call them and store the result
+//! Handlers that create and remove an Installation and remove its Revisions;
+//! [`super::revise`] makes them. Rules are the domain's; the handlers load, call them and store the result
 //! in one transaction per step.
-use super::network;
+use super::sharing;
 use crate::{
     pipeline::{Ports, StepError, Steps},
-    store::{
-        StoreError, StoreRoot, Tx, content, installations, payloads, projects, releases, revisions,
-        scoped,
-    },
+    store::{StoreError, installations, payloads, projects, releases, revisions, scoped},
 };
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use vsdeploy_backend::VolumeRef;
 use vsdeploy_domain::{
-    ConfigName, InstallationId, OperationId, ProjectId, ReleaseId, ResourceId, RevisionId,
-    RuleError,
-    config_set::ConfigSet,
+    InstallationId, ProjectId, RuleError,
     installation::Installation,
     operation::{
         RemovalPhase, RemovedInstallation, RemovedRevision,
-        command::{
-            InstallationCreate, InstallationRemove, RevisionCopy, RevisionCreate, RevisionRemove,
-        },
+        command::{InstallationCreate, InstallationRemove, RevisionRemove},
     },
-    release::Release,
     resource::ResourceState,
-    revision::{Base, NewCopy, NewRevision, Revision},
 };
 
-/// Create an empty Installation of a registered Project under a name no other
-/// Installation of the Project uses (the unique index backs the check).
+/// Create an Installation of a registered Project under a name no other
+/// Installation of the Project uses (the unique index backs the check). It
+/// has no Revision yet, only the settings its first one starts with; they
+/// fit the Project's newest Release, so nothing about them is left to ask
+/// later.
 pub(super) fn create(
     command: &InstallationCreate,
     project: ProjectId,
@@ -47,7 +40,20 @@ pub(super) fn create(
         if installations::by_name(tx, project, &command.name)?.is_some() {
             return Err(RuleError::InstallationNameTaken(command.name.clone()).into());
         }
-        let installation = Installation::create(id, project, command.name.clone(), by);
+        let mut installation = Installation::create(id, project, command.name.clone(), by);
+        if let Some(release) = releases::newest(tx, project)? {
+            let definition = release.definition();
+            let next = installation
+                .settings()
+                .next(None, &command.settings, definition)?;
+            sharing::check(tx, id, &next.settings, definition)??;
+            installation.begin_settings(&next, by)?;
+        } else if !command.settings.is_empty() {
+            return Err(StepError::Refused(format!(
+                "Project {project} has no Release that declares ports or networks; publish one \
+                 first"
+            )));
+        }
         installations::insert(tx, &installation)?;
         Ok(id)
     })
@@ -157,7 +163,7 @@ pub(super) fn remove_revision(
         let newest = revisions::newest_other(tx, id, revision.id())?;
         let release = releases::get(tx, revision.release_id())?
             .ok_or_else(|| StepError::Failed("the Revision's Release is missing".to_owned()))?;
-        current.remove_revision(revision.id(), newest, by)?;
+        current.remove_revision(&revision, newest, command.prepared, by)?;
         installations::update(tx, &current)?;
         revisions::delete(tx, project, id, revision.id(), by)?;
         removed = Some(RemovedRevision {
@@ -199,166 +205,7 @@ fn has_native_objects(installation: &Installation) -> bool {
             .any(|resource| !matches!(resource.state(), ResourceState::Reserved))
 }
 
-/// `config push`: store the received files under their digests, then create
-/// the Revision by the one domain rule and record it with the Installation's
-/// new resources and newest Revision in one transaction.
-pub(super) fn push(
-    command: &RevisionCreate,
-    project: ProjectId,
-    steps: Steps<'_, '_, RevisionCreate>,
-    ports: &mut Ports<'_>,
-) -> Result<(), StepError> {
-    let set = receive(steps.root(), steps.operation())?;
-    let id = command.installation;
-    let revision = RevisionId::generate();
-    let base = if command.allow_stale {
-        Base::Unchecked
-    } else {
-        Base::Checked(command.base)
-    };
-    let pending = Pending {
-        id: revision,
-        config: set.digests(),
-        settings: command.settings.clone(),
-        base,
-        at: steps.now(),
-        operation: steps.operation(),
-    };
-    // Check every rule before any file is stored, so a refused push leaves
-    // nothing on the server; the transaction below checks them again.
-    steps.read(|db| {
-        let mut installation = load(db, id)?;
-        Ok(release(db, project, command.release)?.and_then(|release| {
-            Revision::create(
-                pending.with(&release, &installation),
-                &mut installation,
-                ResourceId::generate,
-            )
-            .map(drop)
-            .map_err(StepError::from)
-        }))
-    })??;
-    steps.read(|db| network::named(db, &pending.settings))??;
-    payloads::store_configs(steps.root(), steps.operation(), id, &set)?;
-    let names: Vec<&str> = set.files().keys().map(ConfigName::as_str).collect();
-    ports.work.note(&format!(
-        "received configuration files: {}",
-        names.join(", ")
-    ));
-    steps.record(|tx| {
-        let mut installation = load(tx, id)?;
-        let release = release(tx, project, command.release)??;
-        let created = Revision::create(
-            pending.with(&release, &installation),
-            &mut installation,
-            ResourceId::generate,
-        )?;
-        network::named(tx, created.settings())??;
-        store(tx, project, &installation, &created)?;
-        Ok(revision)
-    })
-}
-
-/// `revision copy` (D36): a new Revision that repeats an earlier one of the
-/// Installation, by the same domain rule as a push. No file moves:
-/// configuration is addressed by digest within the Installation, and the
-/// source uses the same payloads.
-pub(super) fn copy(
-    command: &RevisionCopy,
-    project: ProjectId,
-    steps: Steps<'_, '_, RevisionCopy>,
-) -> Result<(), StepError> {
-    let id = command.installation;
-    let revision = RevisionId::generate();
-    let (at, operation) = (steps.now(), steps.operation());
-    steps.record(|tx| {
-        let mut installation = load(tx, id)?;
-        let source = scoped::revision(tx, id, command.from)?.ok_or_else(|| {
-            StepError::Refused(format!(
-                "Revision {} of Installation {id} does not exist",
-                command.from
-            ))
-        })?;
-        let release = release(tx, project, source.release_id())??;
-        let own = NewCopy {
-            id: revision,
-            newest: command.newest,
-            derived_from: installation.latest_revision(),
-            at,
-            operation,
-        };
-        let created = Revision::create(
-            NewRevision::copy_of(&source, &release, own)?,
-            &mut installation,
-            ResourceId::generate,
-        )?;
-        // The source may be older than the removal of its network.
-        network::named(tx, created.settings())??;
-        store(tx, project, &installation, &created)?;
-        Ok(revision)
-    })
-}
-
-/// Store a created Revision with its Installation. Bindings reference
-/// resources and the Installation references its newest Revision: resources
-/// first, the Installation's row last.
-fn store(
-    tx: &mut Tx<'_>,
-    project: ProjectId,
-    installation: &Installation,
-    created: &Revision,
-) -> Result<(), StoreError> {
-    installations::save_resources(tx, installation)?;
-    revisions::insert(tx, project, created)?;
-    installations::update(tx, installation)
-}
-
-/// Decode the configuration set put for the push; its bytes were checked
-/// against the announced size and SHA-256 when they were put (D28).
-fn receive(root: &StoreRoot, operation: OperationId) -> Result<ConfigSet, StepError> {
-    let bytes = content::read_set(root, operation)?;
-    ConfigSet::decode(&bytes).map_err(|error| StepError::Refused(error.to_string()))
-}
-
-/// A Revision a push creates, before its Release is loaded.
-struct Pending {
-    id: RevisionId,
-    config: std::collections::BTreeMap<ConfigName, vsdeploy_domain::Digest>,
-    settings: vsdeploy_domain::settings::InstallationSettings,
-    base: Base,
-    at: vsdeploy_domain::Timestamp,
-    operation: OperationId,
-}
-impl Pending {
-    /// The new Revision for `release`; its provenance is the Installation's
-    /// newest Revision before it (D29).
-    fn with<'a>(&self, release: &'a Release, installation: &Installation) -> NewRevision<'a> {
-        NewRevision {
-            id: self.id,
-            release,
-            config: self.config.clone(),
-            settings: self.settings.clone(),
-            base: self.base,
-            derived_from: installation.latest_revision(),
-            copied_from: None,
-            at: self.at,
-            operation: self.operation,
-        }
-    }
-}
-
-/// The Release of the Project a new Revision is for; the inner error
-/// refuses a missing one.
-fn release(
-    db: &Connection,
-    project: ProjectId,
-    id: ReleaseId,
-) -> Result<Result<Release, StepError>, StoreError> {
-    Ok(scoped::release(db, project, id)?
-        .ok_or_else(|| StepError::Refused(format!("Release {id} does not exist"))))
-}
-
-fn load(db: &Connection, id: InstallationId) -> Result<Installation, StoreError> {
+pub(super) fn load(db: &Connection, id: InstallationId) -> Result<Installation, StoreError> {
     installations::get(db, id)?.ok_or_else(|| StoreError::Record {
         record: "installation",
         reason: format!("Installation {id} disappeared"),

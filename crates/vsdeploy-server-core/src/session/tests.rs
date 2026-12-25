@@ -244,7 +244,7 @@ fn only_an_accepted_session_migrates_the_store() {
     )
     .unwrap();
     assert_eq!(replies(&output).0.refused, None);
-    assert_eq!(schema(), 13);
+    assert_eq!(schema(), 14);
 }
 
 /// The client hears why there is no session, and never a path of the host.
@@ -272,10 +272,10 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let fixture = Fixture::new();
     let root = fixture.store.root().path().to_path_buf();
     let database = rusqlite::Connection::open(root.join("store.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 14).unwrap();
+    database.pragma_update(None, "user_version", 15).unwrap();
     let newer = refused(&fixture.stores());
     assert!(
-        newer.starts_with("Store schema 14, this server needs 13"),
+        newer.starts_with("Store schema 15, this server needs 14"),
         "{newer}"
     );
     let open = std::os::unix::fs::PermissionsExt::from_mode(0o750);
@@ -632,6 +632,7 @@ fn a_refused_submission_is_not_accepted_and_leaves_no_trace() {
             installation,
             revision: vsdeploy_domain::RevisionId::generate(),
             strategy: vsdeploy_domain::plan::Strategy::replace(std::collections::BTreeSet::new()),
+            allow_rolled_back: false,
         }
         .into(),
     };

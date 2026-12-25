@@ -317,6 +317,7 @@ fn installation_show(
             })
             .collect(),
         latest_revision,
+        settings: views::settings(db, &installation)?,
         runtime,
         created_by: installation.created_by(),
         updated_by: installation.updated_by(),

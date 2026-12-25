@@ -40,6 +40,7 @@ enum Command {
         /// The backend that will work under it.
         #[arg(long, value_parser = backend_kinds(), default_value_t = vsdeploy_backends::DEFAULT)]
         backend: BackendKind,
+        allow_rolled_back: false,
     },
     #[command(flatten)]
     Runtime(RuntimeCommand),

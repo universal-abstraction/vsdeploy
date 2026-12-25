@@ -135,6 +135,7 @@ fn prepare_request(
         installation,
         revision,
         strategy: Strategy::replace(restart.clone()),
+        allow_rolled_back: false,
     }
     .into()
 }

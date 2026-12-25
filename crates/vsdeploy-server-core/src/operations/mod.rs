@@ -7,6 +7,8 @@ mod images;
 mod installation;
 mod network;
 mod release;
+mod revise;
+mod sharing;
 
 pub(crate) use release::PUBLISH_MIN_FREE_BYTES;
 
@@ -44,14 +46,17 @@ pub(crate) fn dispatch(
         OperationRequest::InstallationRemove(command) => {
             installation::remove(command, Steps::new(pipeline, id), ports)
         }
-        OperationRequest::RevisionCreate(command) => installation::push(
+        OperationRequest::RevisionCreate(command) => revise::push(
             command,
             project(operation)?,
             Steps::new(pipeline, id),
             ports,
         ),
         OperationRequest::RevisionCopy(command) => {
-            installation::copy(command, project(operation)?, Steps::new(pipeline, id))
+            revise::copy(command, project(operation)?, Steps::new(pipeline, id))
+        }
+        OperationRequest::InstallationConfigure(command) => {
+            revise::configure(command, project(operation)?, Steps::new(pipeline, id))
         }
         OperationRequest::RevisionRemove(command) => installation::remove_revision(
             command,

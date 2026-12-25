@@ -309,6 +309,7 @@ schema = 2
         };
         let create = InstallationCreate {
             name: "main".parse().unwrap(),
+            settings: SettingsInput::default(),
         };
         let OperationResult::Installation(installation) =
             operate(home, project, create.into(), None).await

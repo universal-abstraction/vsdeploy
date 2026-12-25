@@ -3,6 +3,7 @@
 //! queries of those objects use.
 use crate::{
     InstallationSummary, NetworkMember, NetworkSummary, OperationView, ReleaseDetail, RevisionEntry,
+    SettingsView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +30,8 @@ pub enum OperationDetail {
     /// The created Revision with what it changed: a push, or a copy of an
     /// earlier Revision (D36).
     RevisionCreated(RevisionEntry),
+    /// A change of the settings that made no Revision: the settings now.
+    Settled(SettingsView),
     Prepared(PlanView),
     Checked(CheckView),
     /// A Check operation that has no verdict (yet): the checks the Release
@@ -71,8 +74,6 @@ pub struct PlanView {
     /// The services of other Installations on those networks now: they and
     /// the services of this Plan reach every port of each other.
     pub neighbours: BTreeMap<NetworkName, Vec<NetworkMember>>,
-    /// The services that expect a network and join none.
-    pub unattached: Vec<LogicalName>,
     /// The `confirm` services named with `--restart`.
     pub restart: BTreeSet<LogicalName>,
     /// The volumes its Prepare created.

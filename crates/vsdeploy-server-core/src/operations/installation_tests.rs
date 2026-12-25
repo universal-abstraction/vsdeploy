@@ -2,20 +2,23 @@ use super::*;
 use crate::{
     queries::answer,
     store::{
-        Store,
+        Store, content,
         testing::{Fixture, PROJECT},
     },
     testing::{FakeArtifacts, configured_archive, run_command},
 };
 use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use vsdeploy_domain::{
-    ConfigName, InstallationName, ReleaseId,
+    ConfigName, InstallationName, ReleaseId, RevisionId,
+    config_set::ConfigSet,
     installation::Lifecycle,
     operation::{
         OperationRequest, OperationResult, OperationState,
-        command::{ReleasePublish, ReleaseRemove},
+        command::{ReleasePublish, ReleaseRemove, RevisionCopy, RevisionCreate},
     },
     payload::Payload,
+    revision::Revision,
+    settings::{SettingsChange, SettingsInput},
 };
 use vsdeploy_protocol::{
     ConfigDownload, ErrorCode, ExamplesDownload, InstallationList, InstallationSelector,
@@ -63,6 +66,7 @@ impl Family {
         self.run(
             InstallationCreate {
                 name: name.parse().unwrap(),
+                settings: SettingsInput::default(),
             },
             None,
         )
@@ -151,9 +155,10 @@ impl Push<'_> {
             installation: self.installation,
             release: self.release,
             configs: Payload::of(&bytes).unwrap(),
-            settings: vsdeploy_domain::settings::InstallationSettings::default(),
+            change: SettingsChange::default(),
             base: self.base,
             allow_stale: self.allow_stale,
+            allow_rolled_back: false,
         };
         (request, bytes)
     }
@@ -797,6 +802,7 @@ fn a_missing_number_or_default_says_what_is_missing() {
     let removal = RevisionRemove {
         installation: main,
         revision: first,
+        prepared: false,
     };
     assert!(matches!(
         family.run(removal, None),
@@ -890,6 +896,7 @@ fn removing_the_newest_revision_does_not_make_its_copy_stale() {
         RevisionRemove {
             installation: id,
             revision: update,
+            prepared: false,
         },
         None,
     );
@@ -992,6 +999,7 @@ fn a_copy_outlives_its_source() {
     let removal = RevisionRemove {
         installation,
         revision: first,
+        prepared: false,
     };
     let removed = family.run(removal, None);
     assert!(
@@ -1029,6 +1037,7 @@ fn a_damaged_file_of_another_revision_refuses_a_removal_before_it_starts() {
         let request = RevisionRemove {
             installation,
             revision,
+            prepared: false,
         };
         let store = &mut family.fixture.store;
         let artifacts = &family.artifacts;

@@ -119,6 +119,7 @@ pub async fn revision_remove(
     let request = RevisionRemove {
         installation,
         revision,
+        prepared: false,
     };
     link.run(request, wait).await
 }
@@ -211,6 +212,7 @@ pub async fn revision_prune(
         RevisionRemove {
             installation,
             revision,
+            prepared: false,
         }
         .into()
     };

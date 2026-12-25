@@ -2,14 +2,16 @@
 //! (D37), start the new Plan, wait until it is ready.
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
-    store::{checks, installations, releases},
+    store::{StoreError, checks, installations, operations, releases, revisions},
 };
+use std::collections::BTreeSet;
 use vsdeploy_domain::{
-    RuleError,
+    Digest, RuleError,
     check::Check,
-    installation::{Promotion, Selection},
+    installation::{Installation, Promotion, Selection},
     operation::{PromotePhase, Promoted, command::Promote},
     plan::Plan,
+    revision::Revision,
     settings::HostBinding,
 };
 
@@ -112,6 +114,33 @@ pub(in crate::operations) fn promote(
     })
 }
 
+/// The code a rollback goes back from, by the digest of its package: of what
+/// runs now, and of every Revision after its source that ran, also one a
+/// `rollback N` passes over. Nothing when `revision` is no copy.
+fn left_behind(
+    db: &rusqlite::Connection,
+    current: &Installation,
+    revision: &Revision,
+) -> Result<BTreeSet<Digest>, StoreError> {
+    let Some(source) = revision.copied_from() else {
+        return Ok(BTreeSet::new());
+    };
+    let mut ran = operations::revisions_that_ran(db, current.id())?;
+    ran.extend(current.active().map(|selection| selection.revision()));
+    let mut left = BTreeSet::new();
+    for id in ran {
+        let Some(found) = revisions::get(db, id)? else {
+            continue;
+        };
+        if found.number() > source.number
+            && let Some(release) = releases::get(db, found.release_id())?
+        {
+            left.insert(release.package());
+        }
+    }
+    Ok(left)
+}
+
 /// The replace strategy after its first phase: autostart off, the services
 /// the Plan's effects stop are stopped ([`Plan::stopped`], D23), the new
 /// selection becomes active, every service of it starts (the kept ones keep
@@ -143,10 +172,13 @@ fn replace(
         lifecycle.stop(old, &stopped, ports.work)?;
     }
     let by = steps.operation();
-    let release = &promoting.context.release;
+    let Context {
+        release, revision, ..
+    } = &promoting.context;
     steps.enter_with(PromotePhase::StartingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
-        current.switch_promotion(release, by)?;
+        let left = left_behind(tx, &current, revision)?;
+        current.switch_promotion(release, left, by)?;
         installations::update(tx, &current)?;
         Ok(())
     })?;
