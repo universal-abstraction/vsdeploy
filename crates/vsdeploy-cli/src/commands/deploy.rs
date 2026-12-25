@@ -299,7 +299,7 @@ async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> 
         Ok(Some(directory)) if releases::differs_from(&release, directory) == Some(true) => {
             eprintln!(
                 "vsd: the code in {} is not the code of {}, which this deploys; `vsd release \
-                 publish` publishes it",
+                 publish` publishes it, `vsd config push --release N` takes a Release that has it",
                 stage.site.copy.root().display(),
                 release_label(&label.release_label)
             );

@@ -163,7 +163,7 @@ fn left_behind(target: &Target, following: &Following, published: Option<u64>) -
     };
     let release = published.map_or_else(|| "N".to_owned(), |number| number.to_string());
     Some(format!(
-        "No configuration copy follows the new Release: the context's Installation has none. \
+        "No configuration copy follows the new Release: the context names no Installation with one. \
          Send one for it with `vsd config push -t {target} -i {name} --release {release}`{which}"
     ))
 }

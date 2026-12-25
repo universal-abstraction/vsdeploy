@@ -22,7 +22,7 @@ With `--revision` the choice is explicit and the copy is not looked at.
 Release it deploys, for example after an edit that was not published:
 
 ```text
-vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it
+vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd config push --release N` takes a Release that has it
 ```
 
 This is only a warning: the deploy goes on. It is not given with

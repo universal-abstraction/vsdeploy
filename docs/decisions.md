@@ -1352,7 +1352,9 @@ to collect it, even after its Installation was removed.
 
 - **Acceptance gives the set to the operation.** The transaction that accepts a
   push renames the set into `tmp/OPERATION_ID`. The workspace goes at every
-  outcome, also by recovery, so no outcome needs a rule of its own. A source
+  outcome, also by recovery, so no outcome needs a rule of its own; one kept
+  because something of its operation still runs (D47) goes with the recovery
+  that ends it. A source
   archive stays where it is: a Release will refer to it.
 - **A set in `payloads/sets` belongs to no push.** Its session ended, or its
   push was refused. A session collects it after a day (D28), and
