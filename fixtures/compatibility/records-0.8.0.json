@@ -1,0 +1,756 @@
+{
+ "changes.object": [
+  {
+   "Release": "01234567-89ab-4def-8123-456789ab0003"
+  },
+  {
+   "Installation": "01234567-89ab-4def-8123-456789ab0002"
+  },
+  {
+   "Revision": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "revision": "01234567-89ab-4def-8123-456789ab0004"
+   }
+  },
+  {
+   "Plan": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "plan": "01234567-89ab-4def-8123-456789ab0005"
+   }
+  },
+  {
+   "Operation": "01234567-89ab-4def-8123-456789ab0001"
+  }
+ ],
+ "checks.result": [
+  {
+   "runs": []
+  },
+  {
+   "runs": [
+    {
+     "command": [
+      "app",
+      "check"
+     ],
+     "duration_ms": 12,
+     "outcome": "Passed",
+     "output": "ok\n",
+     "service": "app"
+    },
+    {
+     "command": [
+      "app",
+      "check"
+     ],
+     "duration_ms": 12,
+     "outcome": {
+      "Exited": {
+       "code": 2
+      }
+     },
+     "output": "bad\n",
+     "service": "app"
+    }
+   ]
+  },
+  {
+   "runs": [
+    {
+     "command": [
+      "app",
+      "check"
+     ],
+     "duration_ms": 12,
+     "outcome": "Signalled",
+     "output": "",
+     "service": "app"
+    }
+   ]
+  },
+  {
+   "runs": [
+    {
+     "command": [
+      "app",
+      "check"
+     ],
+     "duration_ms": 12,
+     "outcome": "TimedOut",
+     "output": "",
+     "service": "app"
+    }
+   ]
+  }
+ ],
+ "installations.attention": [
+  {
+   "operation": "01234567-89ab-4def-8123-456789ab0001",
+   "phase": {
+    "Promote": "StoppingApplication"
+   },
+   "reason": "build failed"
+  }
+ ],
+ "installations.lifecycle": [
+  "Active",
+  {
+   "Deleting": {
+    "operation": "01234567-89ab-4def-8123-456789ab0001"
+   }
+  },
+  {
+   "Removed": {
+    "at": 7
+   }
+  }
+ ],
+ "operations.cancel": [
+  {
+   "at": 7,
+   "by": "01234567-89ab-4def-8123-456789ab0001"
+  }
+ ],
+ "operations.request": [
+  {
+   "ReleasePublish": {
+    "no_cache": true,
+    "package": {
+     "digest": "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+     "size": 7
+    },
+    "project_name": "app"
+   }
+  },
+  {
+   "ReleaseRemove": {
+    "release": "01234567-89ab-4def-8123-456789ab0003"
+   }
+  },
+  {
+   "InstallationCreate": {
+    "name": "main"
+   }
+  },
+  {
+   "Cancel": {
+    "operation": "01234567-89ab-4def-8123-456789ab0001"
+   }
+  },
+  {
+   "RevisionCreate": {
+    "allow_stale": true,
+    "base": 1,
+    "configs": {
+     "digest": "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+     "size": 7
+    },
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "release": "01234567-89ab-4def-8123-456789ab0003",
+    "settings": {
+     "ports": {
+      "web": {
+       "http": "0.0.0.0:8080"
+      }
+     }
+    }
+   }
+  },
+  {
+   "RevisionCreate": {
+    "allow_stale": false,
+    "base": null,
+    "configs": {
+     "digest": "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+     "size": 7
+    },
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "release": "01234567-89ab-4def-8123-456789ab0003",
+    "settings": {
+     "ports": {
+      "web": {
+       "http": "0.0.0.0:8080"
+      }
+     }
+    }
+   }
+  },
+  {
+   "InstallationRemove": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002"
+   }
+  },
+  {
+   "RevisionCopy": {
+    "from": "01234567-89ab-4def-8123-456789ab0004",
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "newest": 2
+   }
+  },
+  {
+   "RevisionRemove": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "revision": "01234567-89ab-4def-8123-456789ab0004"
+   }
+  },
+  {
+   "Prepare": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "revision": "01234567-89ab-4def-8123-456789ab0004",
+    "strategy": {
+     "Replace": {
+      "restart": [
+       "db"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "Check": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "plan": "01234567-89ab-4def-8123-456789ab0005"
+   }
+  },
+  {
+   "Promote": {
+    "allow_downgrade": true,
+    "installation": "01234567-89ab-4def-8123-456789ab0002",
+    "plan": "01234567-89ab-4def-8123-456789ab0005",
+    "restart": [
+     "db"
+    ]
+   }
+  },
+  {
+   "Start": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002"
+   }
+  },
+  {
+   "Stop": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002"
+   }
+  },
+  {
+   "Restart": {
+    "installation": "01234567-89ab-4def-8123-456789ab0002"
+   }
+  }
+ ],
+ "operations.state": [
+  "Accepted",
+  {
+   "Failed": {
+    "error": "build failed",
+    "phase": null
+   }
+  },
+  {
+   "Interrupted": {
+    "phase": null
+   }
+  },
+  {
+   "Unknown": {
+    "phase": null
+   }
+  },
+  {
+   "Failed": {
+    "error": "build failed",
+    "phase": {
+     "Publish": "BuildingImages"
+    }
+   }
+  },
+  {
+   "Interrupted": {
+    "phase": {
+     "Promote": "StoppingApplication"
+    }
+   }
+  },
+  {
+   "Unknown": {
+    "phase": {
+     "Promote": "StartingApplication"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": "Recording"
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Publish": "ReceivingSources"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Publish": "BuildingImages"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Prepare": "Rendering"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Prepare": "CreatingResources"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Check": "RunningChecks"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Promote": "StoppingApplication"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Promote": "StartingApplication"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Promote": "WaitingForReadiness"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Control": "Stopping"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Control": "Starting"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Control": "WaitingForReadiness"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Removal": "RemovingRuntime"
+    }
+   }
+  },
+  {
+   "Running": {
+    "phase": {
+     "Removal": "RemovingData"
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Release": "01234567-89ab-4def-8123-456789ab0003"
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Installation": "01234567-89ab-4def-8123-456789ab0002"
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Revision": "01234567-89ab-4def-8123-456789ab0004"
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Prepared": {
+      "created": [
+       "data"
+      ],
+      "plan": "01234567-89ab-4def-8123-456789ab0005"
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Check": {
+      "check": "01234567-89ab-4def-8123-456789ab0006",
+      "passed": false
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Selection": {
+      "plan": "01234567-89ab-4def-8123-456789ab0005",
+      "revision": "01234567-89ab-4def-8123-456789ab0004"
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "Promoted": {
+      "effects": {
+       "a": {
+        "action": "Start",
+        "cause": {
+         "Difference": "New"
+        }
+       },
+       "b": {
+        "action": "Stop",
+        "cause": {
+         "Difference": "Dropped"
+        }
+       },
+       "c": {
+        "action": "Replace",
+        "cause": {
+         "Difference": {
+          "Changed": {
+           "configuration": false,
+           "definition": true,
+           "image": true
+          }
+         }
+        }
+       },
+       "d": {
+        "action": "Restart",
+        "cause": "Dependency"
+       },
+       "e": {
+        "action": "Keep",
+        "cause": {
+         "Difference": "Unchanged"
+        }
+       },
+       "f": {
+        "action": "Restart",
+        "cause": "Requested"
+       }
+      },
+      "selection": {
+       "plan": "01234567-89ab-4def-8123-456789ab0005",
+       "revision": "01234567-89ab-4def-8123-456789ab0004"
+      }
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "ReleaseRemoved": {
+      "images": 2,
+      "release": "01234567-89ab-4def-8123-456789ab0003",
+      "sequence": 3,
+      "version": "1.2.3"
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "RevisionRemoved": {
+      "configs": 1,
+      "release": "01234567-89ab-4def-8123-456789ab0003",
+      "release_sequence": 3,
+      "release_version": "1.2.3",
+      "revision": "01234567-89ab-4def-8123-456789ab0004"
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": {
+     "InstallationRemoved": {
+      "installation": "01234567-89ab-4def-8123-456789ab0002",
+      "name": "main",
+      "resources": 2,
+      "revisions": 4
+     }
+    }
+   }
+  },
+  {
+   "Succeeded": {
+    "result": "Done"
+   }
+  }
+ ],
+ "plans.backend": [
+  {
+   "schema": 1,
+   "units": {
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.container": "[Unit]\nDescription=vsdeploy service app of Installation 18b832a5-84ba-4093-80bf-333036175036\n\n[Container]\nContainerName=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app\nImage=b5971b18bc6ceeef46766dcdec0a2d0144cdc7f1ae251d9109d2da21742b44ce\nPull=never\nNetwork=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036.network\nNetworkAlias=app\nLabel=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8\nLabel=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036\nLabel=io.vsdeploy.service=app\nLabel=io.vsdeploy.digest=f1fd09caf9d00d3df8dbae23cd875eb86041891296213ae818d44658328e5b7d\nPublishPort=127.0.0.1:18308:8080/tcp\nUser=1000:1000\nUserNS=keep-id:uid=1000,gid=1000\nReadOnly=true\nNoNewPrivileges=true\nDropCapability=ALL\nPodmanArgs=--memory=256m\nPidsLimit=64\nStopTimeout=10\nVolume=/home/runtime/.local/share/vsdeploy/eaa222cf-d3b0-4ccd-84fb-9607befa47f8/18b832a5-84ba-4093-80bf-333036175036/configs/ba5f522ac5f25839dc8c083f45e00e31afdb334a1aa5ebe50ab5ade7077543e3:/config/settings.json:ro,z\nVolume=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c:/state/audit\nVolume=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33:/state/primary\nHealthCmd=[\"python\",\"/app/app.py\",\"ready\"]\nHealthInterval=2s\nHealthTimeout=5s\nHealthStartPeriod=5s\nHealthRetries=3\nHealthOnFailure=kill\nNotify=healthy\n\n[Service]\nExecStartPre=/usr/bin/podman volume exists vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c\nExecStartPre=/usr/bin/podman volume exists vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33\nRestart=on-failure\nRestartSec=5s\nTimeoutStartSec=56\nTimeoutStopSec=40\nCPUQuota=100%\n",
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036.network": "[Network]\nNetworkName=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036\nLabel=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8\nLabel=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036\n"
+   },
+   "target": "[Unit]\nDescription=vsdeploy Installation 18b832a5-84ba-4093-80bf-333036175036 instance 0\nWants=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.service\n\n[Install]\nWantedBy=default.target\n",
+   "services": {
+    "app": {
+     "unit": "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.service",
+     "container": "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app",
+     "healthcheck": true,
+     "start_timeout": 56,
+     "stop_timeout": 40
+    }
+   },
+   "volumes": [
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c",
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33"
+   ],
+   "checks": [
+    {
+     "service": "app",
+     "command": [
+      "python",
+      "/app/app.py",
+      "check"
+     ],
+     "arguments": [
+      "run",
+      "--rm",
+      "--pull=never",
+      "--network=none",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--label=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+      "--label=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036",
+      "--read-only",
+      "--memory=256m",
+      "--pids-limit=64",
+      "--userns=keep-id:uid=1000,gid=1000",
+      "--user=1000:1000",
+      "--volume=/home/runtime/.local/share/vsdeploy/eaa222cf-d3b0-4ccd-84fb-9607befa47f8/18b832a5-84ba-4093-80bf-333036175036/configs/ba5f522ac5f25839dc8c083f45e00e31afdb334a1aa5ebe50ab5ade7077543e3:/config/settings.json:ro,z",
+      "--entrypoint=python",
+      "b5971b18bc6ceeef46766dcdec0a2d0144cdc7f1ae251d9109d2da21742b44ce",
+      "/app/app.py",
+      "check"
+     ],
+     "timeout": 30
+    }
+   ]
+  },
+  {
+   "schema": 1,
+   "units": {
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.container": "[Unit]\nDescription=vsdeploy service app of Installation 18b832a5-84ba-4093-80bf-333036175036\n\n[Container]\nContainerName=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app\nImage=b5971b18bc6ceeef46766dcdec0a2d0144cdc7f1ae251d9109d2da21742b44ce\nPull=never\nNetwork=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036.network\nNetworkAlias=app\nLabel=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8\nLabel=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036\nLabel=io.vsdeploy.service=app\nLabel=io.vsdeploy.digest=12e256489d4e4f6c21c0d116d367901ca1e4ca27e398523aaa28c1c0363bba7a\nPublishPort=127.0.0.1:18308:8080/tcp\nUser=1000:1000\nUserNS=keep-id:uid=1000,gid=1000\nReadOnly=true\nNoNewPrivileges=true\nDropCapability=ALL\nPodmanArgs=--memory=256m\nPidsLimit=64\nStopTimeout=10\nVolume=/home/runtime/.local/share/vsdeploy/eaa222cf-d3b0-4ccd-84fb-9607befa47f8/18b832a5-84ba-4093-80bf-333036175036/configs/17b83c62c2edbaac7e3fad9ed1401a4f955671ee0acf9cd882cecc1b4dbcc269:/config/settings.json:ro,z\nVolume=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c:/state/audit\nVolume=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33:/state/primary\nHealthCmd=[\"python\",\"/app/app.py\",\"ready\"]\nHealthInterval=2s\nHealthTimeout=5s\nHealthStartPeriod=5s\nHealthRetries=3\nHealthOnFailure=kill\nNotify=healthy\n\n[Service]\nExecStartPre=/usr/bin/podman volume exists vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c\nExecStartPre=/usr/bin/podman volume exists vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33\nRestart=on-failure\nRestartSec=5s\nTimeoutStartSec=56\nTimeoutStopSec=40\nCPUQuota=100%\n",
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036.network": "[Network]\nNetworkName=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036\nLabel=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8\nLabel=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036\n"
+   },
+   "target": "[Unit]\nDescription=vsdeploy Installation 18b832a5-84ba-4093-80bf-333036175036 instance 0\nWants=vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.service\n\n[Install]\nWantedBy=default.target\n",
+   "services": {
+    "app": {
+     "unit": "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app.service",
+     "container": "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-0-app",
+     "healthcheck": true,
+     "start_timeout": 56,
+     "stop_timeout": 40
+    }
+   },
+   "volumes": [
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-67527042-ddd9-49cc-b178-aa996476947c",
+    "vsdeploy-eaa222cf-d3b0-4ccd-84fb-9607befa47f8-18b832a5-84ba-4093-80bf-333036175036-03ce029f-0162-4deb-a267-7f2886577b33"
+   ],
+   "checks": [
+    {
+     "service": "app",
+     "command": [
+      "python",
+      "/app/app.py",
+      "check"
+     ],
+     "arguments": [
+      "run",
+      "--rm",
+      "--pull=never",
+      "--network=none",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--label=io.vsdeploy.store=eaa222cf-d3b0-4ccd-84fb-9607befa47f8",
+      "--label=io.vsdeploy.installation=18b832a5-84ba-4093-80bf-333036175036",
+      "--read-only",
+      "--memory=256m",
+      "--pids-limit=64",
+      "--userns=keep-id:uid=1000,gid=1000",
+      "--user=1000:1000",
+      "--volume=/home/runtime/.local/share/vsdeploy/eaa222cf-d3b0-4ccd-84fb-9607befa47f8/18b832a5-84ba-4093-80bf-333036175036/configs/17b83c62c2edbaac7e3fad9ed1401a4f955671ee0acf9cd882cecc1b4dbcc269:/config/settings.json:ro,z",
+      "--entrypoint=python",
+      "b5971b18bc6ceeef46766dcdec0a2d0144cdc7f1ae251d9109d2da21742b44ce",
+      "/app/app.py",
+      "check"
+     ],
+     "timeout": 30
+    }
+   ]
+  }
+ ],
+ "plans.effects": [
+  {
+   "a": {
+    "action": "Start",
+    "cause": {
+     "Difference": "New"
+    }
+   },
+   "b": {
+    "action": "Stop",
+    "cause": {
+     "Difference": "Dropped"
+    }
+   },
+   "c": {
+    "action": "Replace",
+    "cause": {
+     "Difference": {
+      "Changed": {
+       "configuration": false,
+       "definition": true,
+       "image": true
+      }
+     }
+    }
+   },
+   "d": {
+    "action": "Restart",
+    "cause": "Dependency"
+   },
+   "e": {
+    "action": "Keep",
+    "cause": {
+     "Difference": "Unchanged"
+    }
+   },
+   "f": {
+    "action": "Restart",
+    "cause": "Requested"
+   }
+  }
+ ],
+ "plans.services": [
+  {
+   "app": {
+    "on_change": "Restart",
+    "depends_on": [],
+    "parts": {
+     "image": "cb0288b7c00b5817f5a2777f078a945d2209a0ea41b950d1fbc10a1f84714d1f",
+     "configuration": "66c86377d8cb530220e7ad887c1d12c0b3fb912538a8b8bec59ab0e061623435",
+     "definition": "d4ce5855a87d899d41aea312668abec1d72332ccf3cac1cb24ba1a50b017fe4e"
+    }
+   }
+  },
+  {
+   "app": {
+    "on_change": "Restart",
+    "depends_on": [],
+    "parts": {
+     "image": "cb0288b7c00b5817f5a2777f078a945d2209a0ea41b950d1fbc10a1f84714d1f",
+     "configuration": "12fe0f039674e7520b8d88a307ff6be6351d089d226b19d4385a0f68339c5748",
+     "definition": "d4ce5855a87d899d41aea312668abec1d72332ccf3cac1cb24ba1a50b017fe4e"
+    }
+   }
+  }
+ ],
+ "plans.strategy": [
+  {
+   "Replace": {
+    "restart": []
+   }
+  },
+  {
+   "Replace": {
+    "restart": [
+     "db"
+    ]
+   }
+  }
+ ],
+ "releases.manifest": [
+  "# single: the smallest complete Project, one web service with one config file.\n#\n# Shows: an artifact built from a Containerfile, a config file each\n# Installation fills in, a published port, a health check and a release check.\n# Start here; docs/guide/first-deploy.md deploys it step by step, and the\n# reference is docs/contracts/project.md.\nschema = 4\n\n[project]\nname = \"example-service\"\nversion = \"1.0.0\"\n\n# The image, built on the server at `vsd release publish`. \"refresh\" pulls the\n# base image again at every publish; the Release records the image it got.\n[artifacts.app]\nkind = \"oci-image\"\n\n[artifacts.app.build]\ncontext = \".\"\nfile = \"deploy/Containerfile\"\npull = \"refresh\"\nmemory = \"512m\"\ncpus = 1\n\n# A file each Installation provides: `vsd config init` starts from this\n# example, `vsd config edit` changes it, `vsd config push` sends it.\n[configs.\"settings.json\"]\nexample = \"config/settings.json.example\"\n\n# The running process. The root file system is read-only and every capability\n# is dropped unless the manifest says otherwise.\n[services.app]\nartifact = \"app\"\nuser = \"1000:1000\"\nconfigs = { \"settings.json\" = \"/config/settings.json\" }\nports = { http = 8080 }\nlimits = { memory = \"256m\", cpus = 1, pids = 64 }\nhealthcheck = { test = [\"python\", \"/app/app.py\", \"ready\"], interval = \"2s\", start_period = \"5s\" }\n\n# What the source archive contains; everything else stays on your machine.\n[sources]\ninclude = [\"app.py\", \"config/settings.json.example\", \"deploy/**\"]\nexclude = []\n\n# Runs against the prepared Plan before Promote stops the running version:\n# a configuration the application rejects never replaces a working one.\n[[checks]]\nservice = \"app\"\ncommand = [\"python\", \"/app/app.py\", \"check\"]\n",
+  "# static-site: a static site served by nginx, built in two stages.\n#\n# Shows: a [prepare] step that generates files on the client while bundling,\n# a multi-stage Containerfile from a pinned image, a configuration file of\n# another program (nginx) per Installation, an image that already runs as a\n# non-root user, sources excluded from publication, a backend option, and a\n# check that validates the server configuration. The guide explains each\n# part: docs/guide/projects.md; the reference is docs/contracts/project.md.\n#\n# Behind a domain with TLS: publish the port on 127.0.0.1 and put a reverse\n# proxy on the host in front of it (docs/guide/recipes.md).\nschema = 4\n\n[project]\nname = \"static-site\"\nversion = \"1.0.0\"\n\n[artifacts.web]\nkind = \"oci-image\"\nbuild = { context = \".\", file = \"deploy/Containerfile\", pull = \"pinned\", memory = \"256m\", cpus = 1 }\n\n[configs.\"site.conf\"]\nexample = \"config/site.conf.example\"\n\n[services.web]\nartifact = \"web\"\nuser = \"101:101\"   # the image's own non-root user, written out because a config is mounted\nconfigs = { \"site.conf\" = \"/etc/nginx/conf.d/default.conf\" }\nports = { http = 8080 }   # an unprivileged port inside; the host side is a setting\nhealthcheck = { test = [\"wget\", \"-q\", \"-O\", \"/dev/null\", \"http://127.0.0.1:8080/healthz\"], interval = \"5s\", start_period = \"5s\" }\nstop_grace_period = \"15s\"\nlimits = { memory = \"64m\", cpus = 0.5, pids = 64 }\n\n# nginx finishes open requests on SIGQUIT; the image sets this signal too,\n# the line makes it explicit.\n[deployments.podman-quadlet]\nschema = 2\nservices.web.container = { StopSignal = \"SIGQUIT\" }\n\n# Run on the client at `vsd project bundle` and `vsd release publish`, in a\n# temporary copy of the selected sources. Outputs are taken from\n# $VSDEPLOY_OUTPUT and may not replace selected files or anything in deploy/.\n[prepare]\ncommand = [\"sh\", \"deploy/build-site.sh\"]\noutputs = [\"public\"]\ntimeout = \"1m\"\n\n[sources]\ninclude = [\"site/**\", \"config/*.example\", \"deploy/**\"]\nexclude = [\"site/drafts/**\"]\n\n[[checks]]\nservice = \"web\"\ncommand = [\"nginx\", \"-t\"]\n",
+  "# web-postgres: an HTTP API with a Postgres database.\n#\n# Shows: two artifacts (an image built from the sources and a registry image\n# pinned by digest), a database that a deploy restarts only on request, a volume, a secret file shared by two services,\n# an env_file, depends_on with health checks, a tmpfs, stop_grace_period,\n# limits and an offline release check. The guide explains each part:\n# docs/guide/projects.md; the reference is docs/contracts/project.md.\nschema = 4\n\n[project]\nname = \"web-postgres\"\nversion = \"1.0.0\"   # display only; Releases are ordered by publication\n\n# --- Artifacts: images made on the server at `vsd release publish` -------\n\n[artifacts.api]\nkind = \"oci-image\"\n# context and file are Project-relative and independent of each other.\nbuild = { context = \".\", file = \"deploy/Containerfile\", pull = \"refresh\", memory = \"512m\", cpus = 1, timeout = \"15m\" }\n\n[artifacts.postgres]\nkind = \"oci-image\"\n# A registry image, pulled once by its digest: every Release that names it\n# shares one image, so publishing the API again leaves the database alone.\n# Postgres 17 keeps its data in /var/lib/postgresql/data, the path of the\n# volume below; Postgres 18 images use another path.\nimage = \"docker.io/library/postgres:17.9-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609\"\n\n# --- Configs: files each Installation fills in (vsd config init/edit/push) --\n\n[configs.\"db-password\"]\nexample = \"config/db-password.example\"\nsecret = true          # a hint for operators; every config is stored privately\n\n[configs.\"app.env\"]\nexample = \"config/app.env.example\"\n\n# --- Resources: data that outlives Releases; removed only with the Installation\n\n[resources.pgdata]\nstorage = { type = \"volume\" }\n\n# --- Services --------------------------------------------------------------\n\n# A deploy replaces only the services whose definition changed, and the\n# services that depend on them. A change to the database (its image, the\n# configs it mounts, its environment) is downtime for every client, so\n# `on_change = \"confirm\"` makes the deploy refuse it until you name it:\n# `vsd deploy --restart db`.\n[services.db]\non_change = \"confirm\"\nartifact = \"postgres\"\nuser = \"70:70\"         # the postgres user of the alpine image; files and volume are readable as it\nenvironment = { POSTGRES_USER = \"app\", POSTGRES_DB = \"app\", POSTGRES_PASSWORD_FILE = \"/config/db-password\" }\nconfigs = { \"db-password\" = \"/config/db-password\" }\n# The image declares VOLUME /var/lib/postgresql/data; a volume must cover it,\n# or Prepare refuses (an uncovered VOLUME would lose its data at every stop).\nvolumes = { pgdata = \"/var/lib/postgresql/data\" }\n# The root file system is read-only; Podman adds tmpfs on /run, /tmp, /var/tmp\n# and /dev/shm. The socket directory gets its own small tmpfs.\ntmpfs = { \"/var/run/postgresql\" = \"8m\" }\nhealthcheck = { test = [\"pg_isready\", \"-h\", \"127.0.0.1\", \"-U\", \"app\", \"-d\", \"app\"], interval = \"5s\", timeout = \"5s\", retries = 5, start_period = \"60s\" }\nstop_grace_period = \"60s\"   # let Postgres finish a checkpoint before it is killed\nlimits = { memory = \"512m\", cpus = 1, pids = 256 }\n\n[services.api]\nartifact = \"api\"\nuser = \"1000:1000\"\nenvironment = { DB_HOST = \"db\", DB_NAME = \"app\", DB_USER = \"app\" }   # services reach each other by name\nenv_file = [\"app.env\"]\nconfigs = { \"db-password\" = \"/config/db-password\" }\nports = { http = 8080 }   # the host side is a setting of each Installation\ndepends_on = [\"db\"]       # every start waits until db is healthy\nhealthcheck = { test = [\"python\", \"/app/app.py\", \"ready\"], interval = \"5s\", start_period = \"30s\" }\nlimits = { memory = \"256m\", cpus = 1 }\n\n# --- Backend options: extra Quadlet keys from a short allowlist -------------\n# Postgres uses shared memory for parallel queries; Podman's default is 64m.\n\n[deployments.podman-quadlet]\nschema = 2\nservices.db.container = { ShmSize = \"256m\" }\n\n# --- Sources: what `vsd release publish` sends ------------------------------\n\n[sources]\ninclude = [\"app.py\", \"requirements.txt\", \"config/*.example\", \"deploy/**\"]\nexclude = []\n\n# --- Checks: run against the prepared Plan before Promote stops anything ---\n# A check runs as a one-off container of the service, with its user,\n# environment and configs, without volumes and without network.\n\n[[checks]]\nservice = \"api\"\ncommand = [\"python\", \"/app/app.py\", \"check\"]\ntimeout = \"30s\"\n",
+  "# web-sqlite: an application that keeps its own SQLite data in two volumes.\n#\n# Shows: resources (volumes) that outlive Releases and are removed only with\n# the Installation, and an application that migrates its data itself when it\n# starts. There is no database service here; see web-postgres for one.\n# state.py is kept as a sketch of a deferred feature (managed state) and is not\n# run. The reference is docs/contracts/project.md.\nschema = 4\n\n[project]\nname = \"example-with-state\"\nversion = \"1.0.0\"\n\n[artifacts.app]\nkind = \"oci-image\"\n\n[artifacts.app.build]\ncontext = \".\"\nfile = \"deploy/Containerfile\"\npull = \"refresh\"\nmemory = \"512m\"\ncpus = 1\n\n[configs.\"settings.json\"]\nexample = \"config/settings.json.example\"\n\n# Each resource becomes one Podman volume per Installation, created by the\n# first Prepare that needs it. A Release that stops using a name leaves its\n# data in place; `vsd installation remove` deletes it for good.\n[resources.primary]\nstorage = { type = \"volume\" }\n\n[resources.audit]\nstorage = { type = \"volume\" }\n\n[services.app]\nartifact = \"app\"\nuser = \"1000:1000\"\nconfigs = { \"settings.json\" = \"/config/settings.json\" }\nvolumes = { primary = \"/state/primary\", audit = \"/state/audit\" }\nports = { http = 8080 }\nlimits = { memory = \"256m\", cpus = 1, pids = 64 }\nhealthcheck = { test = [\"python\", \"/app/app.py\", \"ready\"], interval = \"2s\", start_period = \"5s\" }\n\n[sources]\ninclude = [\"app.py\", \"state.py\", \"config/settings.json.example\", \"deploy/**\"]\nexclude = []\n\n[[checks]]\nservice = \"app\"\ncommand = [\"python\", \"/app/app.py\", \"check\"]\n",
+  "# worker-queue: an API, a worker and a scheduler around a Redis queue.\n#\n# Shows: one artifact for several services (each with its own `command`),\n# services without ports or health checks, graceful stop with\n# stop_grace_period, an env_file shared by two services, Redis as a registry\n# image pinned by digest with a volume, a backend option, and one release check per\n# process. The guide explains each part: docs/guide/projects.md; the reference\n# is docs/contracts/project.md.\nschema = 4\n\n[project]\nname = \"worker-queue\"\nversion = \"1.0.0\"\n\n[artifacts.app]\nkind = \"oci-image\"\nbuild = { context = \".\", file = \"deploy/Containerfile\", pull = \"refresh\", memory = \"256m\", cpus = 1 }\n\n[artifacts.redis]\nkind = \"oci-image\"\n# A registry image, pulled once by its digest. It declares VOLUME /data; the\n# service mounts a volume there.\nimage = \"docker.io/library/redis:7.4.5-alpine@sha256:bb186d083732f669da90be8b0f975a37812b15e913465bb14d845db72a4e3e08\"\n\n[configs.\"queue.env\"]\nexample = \"config/queue.env.example\"\n\n[resources.queue-data]\nstorage = { type = \"volume\" }\n\n# A deploy replaces only what changed; a change to the queue itself waits for\n# `vsd deploy --restart redis` (queued jobs survive it on the volume).\n[services.redis]\non_change = \"confirm\"\nartifact = \"redis\"\nuser = \"999:1000\"   # the redis user of the alpine image\n# appendonly keeps queued jobs across restarts; the network is private to\n# this Installation, so protected mode is not needed.\ncommand = [\"redis-server\", \"--appendonly\", \"yes\", \"--protected-mode\", \"no\"]\nvolumes = { queue-data = \"/data\" }\nhealthcheck = { test = [\"redis-cli\", \"ping\"], interval = \"5s\" }\nlimits = { memory = \"128m\" }\n\n# The three application services share the artifact `app` and differ only in\n# their command, settings and limits. Every field is written out per service:\n# the manifest has no shared blocks.\n[services.api]\nartifact = \"app\"\ncommand = [\"python\", \"/app/queue_app.py\", \"api\"]\nenvironment = { REDIS_HOST = \"redis\" }\nports = { http = 8080 }\ndepends_on = [\"redis\"]\nhealthcheck = { test = [\"python\", \"/app/queue_app.py\", \"ready\"], interval = \"5s\", start_period = \"10s\" }\nlimits = { memory = \"128m\", cpus = 0.5 }\n\n# No ports and no health check: the worker counts as ready once it has run\n# for 10 s without a restart.\n[services.worker]\nartifact = \"app\"\ncommand = [\"python\", \"/app/queue_app.py\", \"worker\"]\nenvironment = { REDIS_HOST = \"redis\" }\nenv_file = [\"queue.env\"]\ndepends_on = [\"redis\"]\nstop_grace_period = \"30s\"   # SIGTERM, then 30 s to finish the job in hand, then SIGKILL\nlimits = { memory = \"128m\", cpus = 1, pids = 64 }\n\n[services.scheduler]\nartifact = \"app\"\ncommand = [\"python\", \"/app/queue_app.py\", \"scheduler\"]\nenvironment = { REDIS_HOST = \"redis\" }\nenv_file = [\"queue.env\"]\ndepends_on = [\"redis\"]\nlimits = { memory = \"64m\" }\n\n# Backend options: a short allowlist of extra Quadlet [Container] keys per\n# service, written as Quadlet expects them (ShmSize, Ulimit, RunInit,\n# Entrypoint, WorkingDir, StopSignal). Here: a limit on open files.\n[deployments.podman-quadlet]\nschema = 2\nservices.worker.container = { Ulimit = \"nofile=1024:2048\" }\n\n[sources]\ninclude = [\"queue_app.py\", \"config/*.example\", \"deploy/**\"]\nexclude = []\n\n# One check per process: Check is the last gate before Promote stops the\n# running version, and a process nobody checked can fail only after that.\n[[checks]]\nservice = \"api\"\ncommand = [\"python\", \"/app/queue_app.py\", \"check\", \"api\"]\n\n[[checks]]\nservice = \"worker\"\ncommand = [\"python\", \"/app/queue_app.py\", \"check\", \"worker\"]\n\n[[checks]]\nservice = \"scheduler\"\ncommand = [\"python\", \"/app/queue_app.py\", \"check\", \"scheduler\"]\n"
+ ],
+ "resources.spec": [
+  {
+   "management": "Unmanaged",
+   "storage": "Volume"
+  }
+ ],
+ "resources.state": [
+  "Reserved",
+  {
+   "Creating": {
+    "operation": "01234567-89ab-4def-8123-456789ab0001"
+   }
+  },
+  {
+   "Created": {
+    "native": "volume-1"
+   }
+  }
+ ],
+ "revisions.settings": [
+  {
+   "ports": {
+    "web": {
+     "http": "127.0.0.1:8080"
+    }
+   }
+  },
+  {
+   "ports": {
+    "web": {
+     "http": "[::1]:8080"
+    }
+   }
+  },
+  {
+   "ports": {}
+  }
+ ]
+}

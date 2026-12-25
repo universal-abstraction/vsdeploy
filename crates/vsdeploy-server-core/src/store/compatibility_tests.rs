@@ -1,0 +1,166 @@
+//! What 0.8.0 wrote stays readable (D1): its Store migrates and every record
+//! of it loads, and every JSON column means the same after a read and a write.
+//! A field that was renamed or dropped fails here also when it is optional and
+//! would otherwise read as absent without a word.
+use super::{testing::*, *};
+use serde::{Serialize, de::DeserializeOwned};
+use vsdeploy_domain::{
+    check::CheckResult,
+    effect::Effects,
+    installation::{Attention, Lifecycle},
+    manifest::{ProjectManifest, ResourceSpec},
+    operation::{CancelRequest, OperationRequest, OperationState},
+    plan::{ServicePlan, Strategy},
+    resource::ResourceState,
+    settings::InstallationSettings,
+};
+use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit};
+
+type Services = std::collections::BTreeMap<vsdeploy_domain::LogicalName, ServicePlan>;
+
+fn column<T: rusqlite::types::FromSql>(db: &Connection, query: &str) -> Vec<T> {
+    let mut statement = db.prepare(query).unwrap();
+    let rows = statement.query_map((), |row| row.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn count(db: &Connection, table: &str) -> i64 {
+    column(db, &format!("SELECT count(*) FROM {table}"))[0]
+}
+
+/// `value` read as a `T` and written again is `value`.
+fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::Value) {
+    let read: T = serde_json::from_value(value.clone())
+        .unwrap_or_else(|error| panic!("{column} of 0.8.0 is not readable: {error}: {value}"));
+    let written = serde_json::to_value(&read).unwrap();
+    assert_eq!(&written, value, "{column} of 0.8.0 changed its meaning");
+}
+
+/// Check one value of `column`, a JSON column named `table.column`; `false`
+/// for a column this does not know.
+fn check(column: &str, value: &serde_json::Value) -> bool {
+    match column {
+        "changes.object" => unchanged::<ChangedObject>(column, value),
+        // Its form changed with D40; the runs and the outcome stay.
+        "checks.result" => {
+            let result: CheckResult = serde_json::from_value(value.clone()).unwrap();
+            let runs = value["runs"].as_array().unwrap();
+            assert_eq!(result.runs().len(), runs.len());
+            for (run, old) in result.runs().iter().zip(runs) {
+                let run = serde_json::to_value(run).unwrap();
+                for (field, old) in old.as_object().unwrap() {
+                    assert_eq!(&run[field], old, "{column}: {field}");
+                }
+            }
+        }
+        "installations.attention" => unchanged::<Attention>(column, value),
+        "installations.lifecycle" => unchanged::<Lifecycle>(column, value),
+        "operations.cancel" => unchanged::<CancelRequest>(column, value),
+        "operations.request" => unchanged::<OperationRequest>(column, value),
+        "operations.state" => unchanged::<OperationState>(column, value),
+        "plans.effects" => unchanged::<Effects>(column, value),
+        "plans.services" => unchanged::<Services>(column, value),
+        "plans.strategy" => unchanged::<Strategy>(column, value),
+        "resources.spec" => unchanged::<ResourceSpec>(column, value),
+        "resources.state" => unchanged::<ResourceState>(column, value),
+        "revisions.settings" => unchanged::<InstallationSettings>(column, value),
+        _ => return false,
+    }
+    true
+}
+
+/// It gains the table of check runs, and its negative Check reads with the
+/// default name of its check (D40).
+#[test]
+fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
+    let (_home, stores) = store_of_080();
+    let database = stores.root(&name()).database();
+    let version = |db: &Connection| schema::version(db).unwrap();
+    assert_eq!(version(&Connection::open(database).unwrap()), 11);
+    let store = Store::open(&stores, &name()).unwrap();
+    assert_eq!(version(&store.db), 12);
+    let results: Vec<CheckResult> = column::<String>(&store.db, "SELECT result FROM checks")
+        .iter()
+        .map(|result| serde_json::from_str(result).unwrap())
+        .collect();
+    let failed: Vec<_> = results.iter().filter(|result| !result.passed()).collect();
+    assert_eq!(failed.len(), 1, "the fixture has one negative Check");
+    assert_eq!(failed[0].reason().unwrap().as_str(), "app exited with 1");
+    assert!(
+        results
+            .iter()
+            .all(|result| result.declared().len() == result.runs().len())
+    );
+    assert_eq!(count(&store.db, "check_runs"), 0);
+}
+
+#[test]
+fn every_record_of_a_080_store_loads_through_its_repository() {
+    let (_home, stores) = store_of_080();
+    let store = Store::open(&stores, &name()).unwrap();
+    let db = &store.db;
+    let ids = |table: &str| column::<String>(db, &format!("SELECT id FROM {table}"));
+    let loaded = |table: &str, found: bool, id: &str| assert!(found, "{table} {id}");
+    for id in ids("operations") {
+        let operation = operations::get(db, store.info().id, id.parse().unwrap()).unwrap();
+        loaded("operation", operation.is_some(), &id);
+    }
+    for id in ids("releases") {
+        let release = releases::get(db, id.parse().unwrap()).unwrap();
+        loaded("release", release.is_some(), &id);
+    }
+    for id in ids("installations") {
+        let installation = installations::get(db, id.parse().unwrap()).unwrap();
+        loaded("installation", installation.is_some(), &id);
+    }
+    for id in ids("revisions") {
+        let revision = revisions::get(db, id.parse().unwrap()).unwrap();
+        loaded("revision", revision.is_some(), &id);
+    }
+    for id in ids("plans") {
+        let plan = id.parse().unwrap();
+        loaded("plan", plans::get(db, plan).unwrap().is_some(), &id);
+        checks::of_plan(db, plan).unwrap();
+    }
+    let limit = PageLimit::new(500).unwrap();
+    let mut changes = 0;
+    for project in ids("projects") {
+        let page = changes::page(db, project.parse().unwrap(), ChangeCursor::START, limit);
+        changes += page.unwrap().records.len();
+    }
+    assert_eq!(i64::try_from(changes).unwrap(), count(db, "changes"));
+}
+
+/// The columns of the fixture's own rows, and samples of what its rows do not
+/// hold: every command, state, phase and result 0.8.0 could write.
+#[test]
+fn every_json_column_of_080_reads_and_writes_back_the_same() {
+    let samples: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../fixtures/compatibility/records-0.8.0.json"
+    ))
+    .unwrap();
+    let (_home, stores) = store_of_080();
+    let store = Store::open(&stores, &name()).unwrap();
+    for (name, samples) in &samples {
+        for sample in samples.as_array().unwrap() {
+            match name.as_str() {
+                "releases.manifest" => {
+                    let manifest = sample.as_str().unwrap().as_bytes();
+                    let read = ProjectManifest::parse(manifest).unwrap().into_definition();
+                    assert!(read.is_ok(), "a manifest of 0.8.0 is refused: {read:?}");
+                }
+                // The backend's own; its crate reads them.
+                "plans.backend" => {}
+                _ => assert!(check(name, sample), "no check for {name}"),
+            }
+        }
+        let (table, column_name) = name.split_once('.').unwrap();
+        if name == "releases.manifest" || name == "plans.backend" {
+            continue;
+        }
+        let query = format!("SELECT {column_name} FROM {table} WHERE {column_name} IS NOT NULL");
+        for text in column::<String>(&store.db, &query) {
+            check(name, &serde_json::from_str(&text).unwrap());
+        }
+    }
+}

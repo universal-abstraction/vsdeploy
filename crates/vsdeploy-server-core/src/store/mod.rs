@@ -339,6 +339,8 @@ fn load_info(db: &Connection) -> Result<(StoreInfo, StoreKey), StoreError> {
 }
 
 #[cfg(test)]
+mod compatibility_tests;
+#[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

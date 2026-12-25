@@ -106,6 +106,33 @@ impl Fixture {
     }
 }
 
+/// The Store 0.8.0 wrote (schema 11, the compatibility fixture), as `main`
+/// under a new home.
+pub(crate) fn store_of_080() -> (tempfile::TempDir, StoresDir) {
+    let home = tempfile::tempdir().unwrap();
+    let stores = StoresDir::of_home(home.path());
+    let root = stores.root(&name());
+    std::fs::create_dir_all(stores.path()).unwrap();
+    super::files::create_private_dir(root.path()).unwrap();
+    for dir in root.private_dirs() {
+        super::files::create_private_dir(&dir).unwrap();
+    }
+    let archive = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/compatibility/0.8.0/guest/compatibility-store.tar"
+    );
+    let mut archive = tar::Archive::new(std::fs::File::open(archive).unwrap());
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let path = root.path().join(entry.path().unwrap());
+        if path.file_name().is_some_and(|name| name != "manifest.json") {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            entry.unpack(path).unwrap();
+        }
+    }
+    (home, stores)
+}
+
 pub(crate) fn name() -> StoreName {
     StoreName::new("main").unwrap()
 }

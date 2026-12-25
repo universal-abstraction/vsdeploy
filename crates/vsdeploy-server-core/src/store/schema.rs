@@ -225,6 +225,11 @@ pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The schema the database has now.
+pub(super) fn version(db: &Connection) -> Result<i64, StoreError> {
+    Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
 /// Turn a new, empty database into a Store database of [`SCHEMA`].
 pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
     let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
@@ -246,9 +251,6 @@ pub(super) fn create(db: &mut Connection) -> Result<(), StoreError> {
 /// transaction; a Store of this schema is left alone, one of another is
 /// refused by [`check`].
 pub(super) fn migrate(db: &mut Connection) -> Result<(), StoreError> {
-    let version = |db: &Connection| -> Result<i64, StoreError> {
-        Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
-    };
     if !(OLDEST..SCHEMA).contains(&version(db)?) {
         return Ok(());
     }
@@ -266,7 +268,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), StoreError> {
 
 /// Refuse a database of another schema before reading anything else.
 pub(super) fn check(db: &Connection) -> Result<(), StoreError> {
-    let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let found = version(db)?;
     if found != SCHEMA {
         return Err(StoreError::Schema {
             found,
