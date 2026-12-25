@@ -1,6 +1,9 @@
 use crate::{self as project, ConfigurationStatus, InitializationStatus, SourceOptions, Template};
 use std::path::Path;
 use vsdeploy_domain::manifest::BackendKind;
+
+mod publication;
+
 /// The checks `vsd` passes.
 pub(crate) fn checks() -> project::Checks {
     vsdeploy_backends::manifest_definitions()

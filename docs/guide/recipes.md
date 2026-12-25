@@ -175,10 +175,11 @@ the context holds for staging.
   ends the local wait with exit 130; a second one ends vsd at once. Use the
   printed `vsd operation show ID --wait` from any directory to continue
   following the ticket (in the working copy, `vsd operation show --wait` is
-  enough). Three cases are different:
+  enough). Four cases are different:
 
   | Ctrl-C while… | Error | What happened | What to run |
   | --- | --- | --- | --- |
+  | the sources are captured or `[prepare]` runs | `interrupted` | nothing was published | the same command again |
   | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
   | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID --wait` |
   | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted | the same command again; after `deploy` or `rollback`, `vsd promote` runs the prepared Plan |

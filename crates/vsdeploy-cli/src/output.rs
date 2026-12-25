@@ -190,6 +190,7 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
         {
             3
         }
+        None if matches!(error, CliError::Project(ProjectError::Interrupted)) => 130,
         Some(_) | None => 1,
     };
     std::process::ExitCode::from(code)

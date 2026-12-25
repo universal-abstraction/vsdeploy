@@ -591,6 +591,12 @@ pub(crate) fn kept_because(described: Option<&Described>) -> &'static str {
 
 /// What a configuration is missing or gets wrong, one line each.
 fn configuration(report: &ConfigurationReport) -> Vec<(&'static str, String)> {
+    // A complete manifest has no problem, only advice.
+    let label = if report.status == ConfigurationStatus::Configured {
+        "warning"
+    } else {
+        "problem"
+    };
     let mut rows = vec![("manifest", report.status.to_string())];
     rows.extend(
         report
@@ -602,7 +608,7 @@ fn configuration(report: &ConfigurationReport) -> Vec<(&'static str, String)> {
         report
             .diagnostics
             .iter()
-            .map(|problem| ("problem", problem.clone())),
+            .map(|diagnostic| (label, diagnostic.clone())),
     );
     rows
 }

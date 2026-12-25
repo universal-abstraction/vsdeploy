@@ -3,18 +3,23 @@
 use super::{
     capture::{Files, SourceFile, SourceOptions, capture},
     description::{Checks, ConfigurationStatus, Publication},
-    inspection::{check_definition, report},
+    inspection::{check_definition, holds, report},
     prepare,
 };
-use crate::{ProjectError, Result, error::source};
+use crate::{Problems, ProjectError, ProjectId, Result, error::source};
 use std::{
     collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use vsdeploy_domain::{
-    Digest, Hasher,
-    source::{ARCHIVE_MAX_BYTES, INVENTORY_PATH, InventoryEntry, SourceInventory},
+    Digest, Hasher, RelativePath,
+    release::SourceProvenance,
+    source::{ARCHIVE_MAX_BYTES, FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
 };
 
 #[derive(Debug)]
@@ -26,13 +31,52 @@ pub struct Bundle {
     pub inventory: SourceInventory,
 }
 
+/// Sets its flag when the future that holds it is dropped.
+struct StopOnDrop(Arc<AtomicBool>);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Capture, prepare and archive the sources of the Project at `root`.
+/// Dropping the future stops the `[prepare]` command and removes the
+/// temporary files; the runtime waits for that when it shuts down.
 pub async fn bundle(root: PathBuf, options: SourceOptions, checks: Checks) -> Result<Bundle> {
-    tokio::task::spawn_blocking(move || bundle_sync(&root, &options, checks))
+    let stopped = Arc::new(AtomicBool::new(false));
+    let _stop = StopOnDrop(stopped.clone());
+    tokio::task::spawn_blocking(move || bundle_sync(&root, &options, checks, &stopped))
         .await
         .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
 }
 
-fn bundle_sync(root: &Path, options: &SourceOptions, checks: Checks) -> Result<Bundle> {
+/// The digest of the archive that [`bundle`] would make of the directory at
+/// `root`; `None` when a `[prepare]` step has to run first to tell.
+pub async fn directory_digest(root: PathBuf, checks: Checks) -> Result<Option<Digest>> {
+    tokio::task::spawn_blocking(move || {
+        let capture = capture(&root, &SourceOptions::default(), checks)?;
+        if capture.project.manifest().sections().prepare().is_some() {
+            return Ok(None);
+        }
+        let (_, _, digest) = write_archive(
+            capture.project_id,
+            capture.source,
+            &capture.files,
+            BTreeSet::new(),
+            std::io::sink(),
+        )?;
+        Ok(Some(digest))
+    })
+    .await
+    .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
+}
+
+fn bundle_sync(
+    root: &Path,
+    options: &SourceOptions,
+    checks: Checks,
+    stopped: &AtomicBool,
+) -> Result<Bundle> {
     let capture = capture(root, options, checks)?;
     let configuration = report(&capture, checks)?;
     if configuration.status != ConfigurationStatus::Configured {
@@ -41,22 +85,37 @@ fn bundle_sync(root: &Path, options: &SourceOptions, checks: Checks) -> Result<B
     let required = capture.project.required_inputs();
     let project = capture.project.publication(capture.project_id)?;
     let mut files = capture.files;
-    let generated = match project.definition().sections().prepare() {
-        Some(step) => prepare::run(step, &mut files)?,
+    let sections = project.definition().sections();
+    let generated = match sections.prepare() {
+        Some(step) => prepare::run(step, sections.sources(), &mut files, stopped)?,
         None => BTreeSet::new(),
     };
     if let Some(path) = required.iter().find(|path| !files.contains_key(*path)) {
-        return Err(source(format!("The source snapshot misses {path}")));
+        return Err(source(format!(
+            "{path} is neither among the selected sources nor an output of [prepare]"
+        )));
+    }
+    let refused = project
+        .definition()
+        .refusals(&|directory| holds(&files, directory));
+    if !refused.is_empty() {
+        let refused = refused.iter().map(ToString::to_string).collect();
+        return Err(ProjectError::Manifest(Problems::new(refused)));
     }
     check_definition(&project, &files, checks)?;
-    let entries = files
-        .iter()
-        .map(|(path, file)| (path.clone(), InventoryEntry::of(file.mode, &file.bytes)))
-        .collect();
-    let inventory = SourceInventory::new(project.project_id(), capture.source, entries, generated)?;
-    let (path, size, digest) = write_archive(&files, &inventory)?;
+    if stopped.load(Ordering::Relaxed) {
+        return Err(ProjectError::Interrupted);
+    }
+    let mut archive = tempfile::NamedTempFile::new()?;
+    let (inventory, size, digest) = write_archive(
+        project.project_id(),
+        capture.source,
+        &files,
+        generated,
+        archive.as_file_mut(),
+    )?;
     Ok(Bundle {
-        path,
+        path: archive.into_temp_path(),
         size,
         digest,
         project,
@@ -64,23 +123,31 @@ fn bundle_sync(root: &Path, options: &SourceOptions, checks: Checks) -> Result<B
     })
 }
 
-/// Write members in path order with fixed owner, time and modes.
-fn write_archive(
+/// Write the members in path order with fixed owner, time and modes, then
+/// their inventory, and hold them to every limit of an archive.
+pub(super) fn write_archive(
+    project_id: ProjectId,
+    provenance: SourceProvenance,
     files: &Files,
-    inventory: &SourceInventory,
-) -> Result<(tempfile::TempPath, u64, Digest)> {
-    let manifest = SourceFile {
+    generated: BTreeSet<RelativePath>,
+    output: impl Write,
+) -> Result<(SourceInventory, u64, Digest)> {
+    let entries = files
+        .iter()
+        .map(|(path, file)| (path.clone(), InventoryEntry::of(file.mode, &file.bytes)))
+        .collect();
+    let inventory = SourceInventory::new(project_id, provenance, entries, generated)?;
+    let list = SourceFile {
         bytes: inventory.encode()?,
-        mode: vsdeploy_domain::source::FileMode::Regular,
+        mode: FileMode::Regular,
     };
-    let mut output = tempfile::NamedTempFile::new()?;
-    let mut writer = HashingWriter::new(output.as_file_mut());
+    let mut writer = HashingWriter::new(output);
     {
         let mut archive = tar::Builder::new(&mut writer);
         let members = files
             .iter()
             .map(|(path, file)| (path.as_str(), file))
-            .chain([(INVENTORY_PATH, &manifest)]);
+            .chain([(INVENTORY_PATH, &list)]);
         for (path, file) in members {
             let mut header = tar::Header::new_gnu();
             header.set_size(file.bytes.len() as u64);
@@ -95,9 +162,11 @@ fn write_archive(
     }
     let (size, digest) = writer.finish()?;
     if size > ARCHIVE_MAX_BYTES {
-        return Err(source("Source archive exceeds 128 MiB"));
+        return Err(source(format!(
+            "the source archive has {size} bytes; it may have at most {ARCHIVE_MAX_BYTES} (128 MiB)"
+        )));
     }
-    Ok((output.into_temp_path(), size, digest))
+    Ok((inventory, size, digest))
 }
 
 /// Counts and hashes the bytes written through it.

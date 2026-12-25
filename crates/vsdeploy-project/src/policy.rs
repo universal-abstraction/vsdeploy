@@ -3,6 +3,7 @@
 use regex::{Regex, bytes};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{path::Path, sync::LazyLock};
+use vsdeploy_domain::manifest::MANIFEST_PATH;
 
 /// Directories no Project may publish, whatever `[sources] allow` says: Git's
 /// own and the working copy's private state (configuration copies, D31).
@@ -31,22 +32,24 @@ static PRIVATE_FILE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("constant private-file pattern")
 });
 
+/// A key that names a credential, with the quote of a JSON key, and its
+/// value: in either quotes, or a bare word with the character after it.
 #[allow(
     clippy::expect_used,
     reason = "a constant pattern; the tests of this module compile it"
 )]
 static SECRET: LazyLock<bytes::Regex> = LazyLock::new(|| {
-    bytes::Regex::new(r#"(?i)(password|token|api_key|secret)\s*[:=]\s*["']?([A-Za-z0-9_/-]{16,})"#)
-        .expect("constant secret pattern")
+    bytes::Regex::new(concat!(
+        r"(?i)(?<key>password|token|api_key|secret_access_key|secret_key|secret)",
+        r#"(?<json>["'])?\s*[:=]\s*"#,
+        r#"(?:"(?<double>[^"\s]{16,})|'(?<single>[^'\s]{16,})|"#,
+        r"(?<bare>[A-Za-z0-9_/+-]{16,})(?<after>[(\[])?)",
+    ))
+    .expect("constant secret pattern")
 });
 
-/// Whether `path` names a private file, whatever its content.
-pub(super) fn private_path(path: &str) -> bool {
-    path_rule(path, false).is_some()
-}
-
-/// The rule that makes `path` private, for the person who selected it
-///: a path is no secret, so the error names it and the rule. A path
+/// The rule that makes `path` private, for the person who selected it:
+/// a path is no secret, so the error names it and the rule. A path
 /// the Project allows (`allowed`) passes every rule of its name except the
 /// directories no Project publishes.
 pub(super) fn path_rule(path: &str, allowed: bool) -> Option<String> {
@@ -84,39 +87,87 @@ pub(super) fn path_rule(path: &str, allowed: bool) -> Option<String> {
 }
 
 /// The rule private `data` matches, never its content.
-pub(super) fn content_rule(data: &[u8]) -> Option<&'static str> {
-    if data.windows(16).any(|window| window == b"PRIVATE KEY-----") {
-        return Some("it holds a private key");
-    }
-    if data.starts_with(b"SQLite format 3\0") {
-        return Some("it is an SQLite database");
-    }
-    if SECRET
-        .captures_iter(data)
-        .any(|capture| !capture[2].starts_with(b"CHANGEME") && !capture[2].starts_with(b"EXAMPLE"))
-    {
+pub(super) fn content_rule(data: &[u8]) -> Option<String> {
+    if data.starts_with(b"version https://git-lfs.github.com/spec/") {
         return Some(
-            "it assigns a password, token, api_key or secret a real-looking value; start example values with CHANGEME",
+            "it is a Git LFS pointer, not the file itself; run `git lfs pull` and publish the \
+             directory instead of a Git revision"
+                .into(),
         );
     }
+    if data.windows(16).any(|window| window == b"PRIVATE KEY-----") {
+        return Some("it holds a private key".into());
+    }
+    if data.starts_with(b"SQLite format 3\0") {
+        return Some("it is an SQLite database".into());
+    }
+    if let Some((line, key)) = secret(data) {
+        return Some(format!(
+            "line {line} gives `{key}` a real-looking value; start an example value with CHANGEME"
+        ));
+    }
     if target_profile(data) {
-        return Some("it looks like a Remote profile");
+        return Some("it looks like a Remote profile".into());
     }
     None
 }
 
-/// The message of a selected file the policy refuses: the file, the rule
-/// and the ways on.
-pub(super) fn refused(path: &str, rule: &str) -> String {
-    format!(
-        "{path} cannot be published: {rule}; exclude it in [sources] of deploy/project.toml or rename it"
-    )
+/// The line and the key of the first credential in `data`.
+fn secret(data: &[u8]) -> Option<(usize, String)> {
+    let found = SECRET.captures_iter(data).find(is_secret)?;
+    let key = found.name("key")?;
+    let before = &data[..key.start()];
+    let line = before.split(|byte| *byte == b'\n').count();
+    Some((line, String::from_utf8_lossy(key.as_bytes()).into_owned()))
 }
 
-/// Whether `data` looks private: a key, a database, a secret assignment with a
-/// real-looking value, or a Remote profile under any name.
-pub(super) fn private_content(data: &[u8]) -> bool {
-    content_rule(data).is_some()
+fn is_secret(found: &bytes::Captures<'_>) -> bool {
+    let text = |name| found.name(name).map(|value| value.as_bytes());
+    let key = text("key").unwrap_or_default();
+    let digit = |value: &[u8]| value.iter().any(u8::is_ascii_digit);
+    if let Some(value) = text("double").or_else(|| text("single")) {
+        // Words alone are a label, not a secret, except where a plain key
+        // is given a word of the characters credentials are made of.
+        let plain = text("json").is_none();
+        let credential = |c: &u8| c.is_ascii_alphanumeric() || b"_/-".contains(c);
+        return !example(value) && (digit(value) || plain && value.iter().take(16).all(credential));
+    }
+    let Some(value) = text("bare") else {
+        return false;
+    };
+    // `token = session_token(user)` and `{token: sessionToken}` are code; an
+    // environment file writes its keys in capitals.
+    let mixed =
+        value.iter().any(u8::is_ascii_lowercase) && value.iter().any(u8::is_ascii_uppercase);
+    let identifier =
+        !digit(value) && (mixed || value.contains(&b'_')) && key.iter().any(u8::is_ascii_lowercase);
+    !example(value) && text("after").is_none() && !identifier
+}
+
+/// A value to be replaced, a reference to one kept elsewhere, or an address.
+fn example(value: &[u8]) -> bool {
+    let has = |part: &[u8]| value.windows(part.len()).any(|window| window == part);
+    ["CHANGEME", "EXAMPLE", "$", "{", "<", "%"]
+        .iter()
+        .any(|start| value.starts_with(start.as_bytes()))
+        || has(b"${")
+        || has(b"{{")
+        || has(b"://")
+}
+
+/// The message of a selected file the policy refuses: the file, the rule
+/// and the way on.
+pub(super) fn refused(path: &str, rule: &str) -> String {
+    format!("{path} cannot be published: {rule}; exclude it in [sources] of {MANIFEST_PATH}")
+}
+
+/// The refusal of a selected path that no archive can carry.
+pub(super) fn unusable_name(path: &str) -> String {
+    format!(
+        "\"{}\" cannot be published: a source path is UTF-8 without `\\` and control characters; \
+         rename it or exclude it in [sources] of {MANIFEST_PATH}",
+        path.escape_debug()
+    )
 }
 
 /// The top-level shape of a Remote profile of any schema: a schema number and
@@ -147,10 +198,10 @@ mod tests {
             "db.sqlite3-wal",
             "id_rsa",
         ] {
-            assert!(private_path(path), "{path}");
+            assert!(path_rule(path, false).is_some(), "{path}");
         }
         for path in ["app.py", "config/.env.example", "deploy/project.toml"] {
-            assert!(!private_path(path), "{path}");
+            assert!(path_rule(path, false).is_none(), "{path}");
         }
     }
 
@@ -158,21 +209,44 @@ mod tests {
     fn private_content_is_recognized_whatever_the_name() {
         let profile = include_str!("../../../profiles/remote.example.toml");
         for data in [
-            b"-----BEGIN OPENSSH PRIVATE KEY-----".as_slice(),
-            b"SQLite format 3\0rest",
-            b"API_KEY = \"abcdefghijklmnopqrstuvwx\"",
-            profile.as_bytes(),
-            b"schema = 1\n[connection]\nhost = \"h\"\n",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "SQLite format 3\0rest",
+            "API_KEY = \"abcdefghijklmnopqrstuvwx\"",
+            "API_KEY=abcdefgh_ijklmnopqrstuvwx",
+            "token = abcdefghijklmnopqrstuvwx",
+            r#"{"api_key": "sk_live_abcdefghijklmnop1234"}"#,
+            r#"{"password": "abcdefghijklmnop1234"}"#,
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG+bPxRfiCY",
+            "SECRET_KEY = 'django-insecure-4x$kq!z'",
+            r#"password="p@ssw0rd!with.many.symbols.9""#,
+            "token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0",
+            "version https://git-lfs.github.com/spec/v1\noid sha256:00",
+            profile,
+            "schema = 1\n[connection]\nhost = \"h\"\n",
         ] {
-            assert!(private_content(data), "{}", String::from_utf8_lossy(data));
+            assert!(content_rule(data.as_bytes()).is_some(), "{data}");
         }
         for data in [
-            b"token = CHANGEME_abcdefghijklmnop".as_slice(),
-            b"password: short",
-            b"print()",
-            b"schema = 4\n[project]\nname = \"app\"\n",
+            "token = CHANGEME_abcdefghijklmnop",
+            "password: short",
+            "print()",
+            "schema = 4\n[project]\nname = \"app\"\n",
+            "token = generate_session_token(user)",
+            "token = sha256_of_the_session(user)",
+            "const x = {token: authenticationToken}",
+            "password: ${DATABASE_PASSWORD_2}",
+            r#"password = "${DATABASE_PASSWORD_2}""#,
+            r#"token: "https://auth.example.com/v2/token""#,
+            r#"{"password": "Passwortwiederholung"}"#,
         ] {
-            assert!(!private_content(data), "{}", String::from_utf8_lossy(data));
+            assert_eq!(content_rule(data.as_bytes()), None, "{data}");
         }
+    }
+
+    #[test]
+    fn a_secret_is_named_by_its_line_and_never_shown() {
+        let rule = content_rule(b"a = 1\n\n\"api_key\": \"sk_live_abcdefghijklmnop1234\"").unwrap();
+        assert!(rule.starts_with("line 3 gives `api_key`"), "{rule}");
+        assert!(!rule.contains("sk_live"), "{rule}");
     }
 }

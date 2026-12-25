@@ -40,7 +40,7 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Config { command } => config::run(command, ui).await,
         Command::Revision { command } => revision::run(command, ui).await,
         Command::Operation { command } => operation::run(command, ui).await,
-        Command::Project { command } => project::run(command, ui.format).await,
+        Command::Project { command } => project::run(command, ui).await,
         Command::Context { command } => context::run(command, ui).await,
         Command::Server { command } => setup::server(command, ui.format).await,
         Command::Store { command } => setup::store(command, ui.format).await,

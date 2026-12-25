@@ -6,7 +6,31 @@ use crate::value::{RelativePath, ValueError};
 
 /// One validated `[sources]` pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourcePattern(String);
+pub struct SourcePattern {
+    text: String,
+    parts: Vec<Part>,
+}
+
+/// One component of a pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Part {
+    /// `**`: zero or more directories.
+    Any,
+    Literal(String),
+    /// Has a `*` or `?`.
+    Glob(Vec<char>),
+}
+impl Part {
+    fn new(text: &str) -> Self {
+        if text == "**" {
+            Self::Any
+        } else if text.contains(['*', '?']) {
+            Self::Glob(text.chars().collect())
+        } else {
+            Self::Literal(text.to_owned())
+        }
+    }
+}
 impl SourcePattern {
     pub fn new(value: &str) -> Result<Self, ValueError> {
         let invalid = |rule| ValueError::new("source pattern", rule);
@@ -23,18 +47,26 @@ impl SourcePattern {
                 "only literals, '*', '?' and a standalone '**' are supported",
             ));
         }
-        Ok(Self(value.to_owned()))
+        Ok(Self {
+            text: value.to_owned(),
+            parts: value.split('/').map(Part::new).collect(),
+        })
     }
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+    /// Whether it names one path, without `*` or `?`.
+    fn is_literal(&self) -> bool {
+        let literal = |part: &Part| matches!(part, Part::Literal(_));
+        self.parts.iter().all(literal)
     }
     /// Whether `path` is selected by this pattern.
     pub fn matches(&self, path: &str) -> bool {
-        match_parts(path, &self.0, false)
+        match_parts(path, &self.parts, false)
     }
     /// Whether some path below the directory `prefix` can match this pattern.
     pub fn may_match_below(&self, prefix: &str) -> bool {
-        match_parts(prefix, &self.0, true)
+        match_parts(prefix, &self.parts, true)
     }
 }
 
@@ -73,10 +105,22 @@ impl SourcePatterns {
     pub fn exclude(&self) -> &[SourcePattern] {
         &self.exclude
     }
+    pub fn excludes(&self, path: &str) -> bool {
+        self.exclude.iter().any(|p| p.matches(path))
+    }
     /// Whether the file `path` is a selected source member.
     pub fn selects(&self, path: &str) -> bool {
-        self.include.iter().any(|p| p.matches(path))
-            && !self.exclude.iter().any(|p| p.matches(path))
+        self.include.iter().any(|p| p.matches(path)) && !self.excludes(path)
+    }
+    /// The patterns that name one path and could only select a file there:
+    /// a directory at such a path is a mistake (`web` for `web/**`), while a
+    /// `*` that also matches a directory just passes it.
+    pub fn files_named(&self) -> impl Iterator<Item = &str> {
+        self.include
+            .iter()
+            .filter(|p| p.is_literal())
+            .map(SourcePattern::as_str)
+            .filter(|path| !self.excludes(path) && !self.descends_into(path))
     }
     /// Whether capture must look inside the directory `path`.
     pub fn descends_into(&self, path: &str) -> bool {
@@ -88,12 +132,11 @@ impl SourcePatterns {
     }
 }
 
-fn component(path: &str, pattern: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
+fn component(path: &str, pattern: &[char]) -> bool {
     let path: Vec<char> = path.chars().collect();
     let mut reachable = vec![false; path.len() + 1];
     reachable[0] = true;
-    for character in pattern {
+    for &character in pattern {
         let mut next = vec![false; path.len() + 1];
         for i in 0..=path.len() {
             if character == '*' {
@@ -107,20 +150,19 @@ fn component(path: &str, pattern: &str) -> bool {
     reachable[path.len()]
 }
 
-fn match_parts(path: &str, pattern: &str, descendant: bool) -> bool {
+fn match_parts(path: &str, pattern: &[Part], descendant: bool) -> bool {
     let path: Vec<&str> = path.split('/').collect();
-    let pattern: Vec<&str> = pattern.split('/').collect();
     let mut table = vec![vec![false; pattern.len() + 1]; path.len() + 1];
     table[path.len()][pattern.len()] = !descendant;
     for j in (0..pattern.len()).rev() {
-        table[path.len()][j] = descendant || pattern[j] == "**" && table[path.len()][j + 1];
+        table[path.len()][j] = descendant || pattern[j] == Part::Any && table[path.len()][j + 1];
     }
     for i in (0..path.len()).rev() {
         for j in (0..pattern.len()).rev() {
-            table[i][j] = if pattern[j] == "**" {
-                table[i][j + 1] || table[i + 1][j]
-            } else {
-                component(path[i], pattern[j]) && table[i + 1][j + 1]
+            table[i][j] = match &pattern[j] {
+                Part::Any => table[i][j + 1] || table[i + 1][j],
+                Part::Literal(name) => name == path[i] && table[i + 1][j + 1],
+                Part::Glob(glob) => table[i + 1][j + 1] && component(path[i], glob),
             };
         }
     }
@@ -184,6 +226,17 @@ mod tests {
         assert!(patterns.selects("app.py"));
         assert!(!patterns.descends_into("cache"));
         assert!(patterns.descends_into("src"));
+        let named = SourcePatterns::new(
+            vec![
+                pattern("web"),
+                pattern("app"),
+                pattern("app/**"),
+                pattern("*.py"),
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(named.files_named().collect::<Vec<_>>(), ["web"]);
         // An allowed path is still selected only by `include`.
         assert!(patterns.allows("profiles/app.toml"));
         assert!(!patterns.allows("app.py"));

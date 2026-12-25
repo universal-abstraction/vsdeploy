@@ -1,6 +1,6 @@
 //! Local presentation while the client's existing status poll is running:
 //! it follows the observations of the mutation path (D33).
-use crate::{cli::Cli, commands, error::Result};
+use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
     io::{self, IsTerminal, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -39,6 +39,7 @@ pub(crate) struct Ui {
 pub(crate) struct Progress {
     screen: Mutex<Screen>,
     changed: Notify,
+    pub(crate) interrupts: Interrupts,
 }
 
 impl Progress {
@@ -46,6 +47,7 @@ impl Progress {
         Self {
             screen: Mutex::new(screen),
             changed: Notify::new(),
+            interrupts: Interrupts::default(),
         }
     }
 
@@ -145,7 +147,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         result = &mut command => return result,
         () = progress.changed.notified() => {}
     }
-    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut signal = progress.interrupts.take_over()?;
     let mut interrupted = false;
     let result = loop {
         let tick = progress.screen().needs_tick();

@@ -6,9 +6,9 @@
 //! before anything is built from them.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use vsdeploy_backend::{BackendError, Definitions};
@@ -20,7 +20,7 @@ use vsdeploy_domain::{
     },
     source::{
         FileMode, INVENTORY_MAX_BYTES, INVENTORY_PATH, InventoryEntry, InventoryError, MEMBERS_MAX,
-        SourceInventory,
+        SourceInventory, file_or_directory,
     },
 };
 
@@ -87,7 +87,7 @@ fn extract(archive: File, directory: &Path) -> Result<(Members, Option<Vec<u8>>)
     for entry in archive.entries()? {
         let mut entry = entry?;
         if members.len() + usize::from(inventory.is_some()) > MEMBERS_MAX {
-            return Err(InventoryError::Limits.into());
+            return Err(InventoryError::TooMany.into());
         }
         let header = entry.header();
         if !matches!(header.entry_type(), tar::EntryType::Regular) {
@@ -105,7 +105,11 @@ fn extract(archive: File, directory: &Path) -> Result<(Members, Option<Vec<u8>>)
                     "{INVENTORY_PATH} appears twice"
                 )));
             }
-            inventory = Some(read_bounded(&mut entry, INVENTORY_MAX_BYTES)?);
+            // One byte more than allowed, so the decoder refuses it.
+            let limit = INVENTORY_MAX_BYTES as u64 + 1;
+            let mut bytes = Vec::new();
+            (&mut entry).take(limit).read_to_end(&mut bytes)?;
+            inventory = Some(bytes);
             continue;
         }
         let path = RelativePath::new(name.as_str())
@@ -113,6 +117,7 @@ fn extract(archive: File, directory: &Path) -> Result<(Members, Option<Vec<u8>>)
         if members.contains_key(&path) {
             return Err(IntakeError::Archive(format!("member {path} appears twice")));
         }
+        file_or_directory(&members, &path)?;
         let written = write_member(&mut entry, directory, &path, mode)?;
         members.insert(path, written);
     }
@@ -128,11 +133,8 @@ fn write_member(
     mode: FileMode,
 ) -> Result<InventoryEntry, IntakeError> {
     let target = directory.join(path.as_str());
-    if let Some(parent) = target.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o755)
-            .create(parent)?;
+    for (end, _) in path.as_str().match_indices('/') {
+        create_directory(&directory.join(&path.as_str()[..end]))?;
     }
     let mut bytes = Vec::new();
     content.read_to_end(&mut bytes)?;
@@ -143,22 +145,18 @@ fn write_member(
         .mode(mode.bits())
         .open(&target)?;
     file.write_all(&bytes)?;
-    fs::set_permissions(
-        &target,
-        std::os::unix::fs::PermissionsExt::from_mode(mode.bits()),
-    )?;
+    fs::set_permissions(&target, Permissions::from_mode(mode.bits()))?;
     Ok(InventoryEntry::of(mode, &bytes))
 }
 
-fn read_bounded(content: &mut impl Read, limit: usize) -> Result<Vec<u8>, IntakeError> {
-    let mut bytes = Vec::new();
-    content
-        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(InventoryError::Limits.into());
+/// Create a directory of the sources unless it is there. A `COPY` takes its
+/// mode into the image, so the server's umask must not change it.
+fn create_directory(path: &Path) -> std::io::Result<()> {
+    match DirBuilder::new().mode(0o755).create(path) {
+        Ok(()) => fs::set_permissions(path, Permissions::from_mode(0o755)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
-    Ok(bytes)
 }
 
 /// The members must be exactly the inventory's files, with its modes, sizes
@@ -194,7 +192,7 @@ fn read_files(
 }
 
 /// The identity file names the inventory's Project, and the manifest is a
-/// complete definition whose required inputs are present.
+/// complete definition that can be published, with its required inputs.
 fn check_project(
     files: &BTreeMap<RelativePath, Vec<u8>>,
     inventory: &SourceInventory,
@@ -230,6 +228,17 @@ fn check_project(
         return Err(IntakeError::Mismatch(format!(
             "required input {path} is missing"
         )));
+    }
+    let holds = |directory: &str| {
+        let inside = |path: &RelativePath| {
+            path.as_str()
+                .strip_prefix(directory)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        files.keys().any(inside)
+    };
+    if let Some(problem) = definition.refusals(&holds).into_iter().next() {
+        return Err(problem.into_error().into());
     }
     Ok(definition)
 }

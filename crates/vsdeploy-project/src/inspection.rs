@@ -1,12 +1,17 @@
 //! Local validation of a captured snapshot: `project check` and `project files`.
 use super::{
-    capture::{Capture, Files, SourceOptions, capture},
+    bundle::write_archive,
+    capture::{Capture, Files, SourceFile, SourceOptions, capture},
     description::{Checks, ConfigurationReport, ConfigurationStatus, Publication},
 };
 use crate::{ProjectError, ProjectId, Result};
 use serde::Serialize;
-use std::path::PathBuf;
-use vsdeploy_domain::{RelativePath, release::SourceProvenance};
+use std::{collections::BTreeSet, path::PathBuf};
+use vsdeploy_domain::{
+    RelativePath,
+    manifest::{Artifact, ArtifactSource, MANIFEST_PATH, PrepareStep},
+    release::SourceProvenance,
+};
 
 #[derive(Debug, Serialize)]
 pub struct Inspection {
@@ -22,7 +27,20 @@ pub struct Inspection {
 pub async fn inspect(root: PathBuf, options: SourceOptions, checks: Checks) -> Result<Inspection> {
     tokio::task::spawn_blocking(move || {
         let capture = capture(&root, &options, checks)?;
-        let configuration = report(&capture, checks)?;
+        let mut configuration = report(&capture, checks)?;
+        // The limits of an archive. The outputs of a prepare step are not
+        // there yet; `bundle` counts them.
+        if configuration.status == ConfigurationStatus::Configured
+            && let Err(error) = write_archive(
+                capture.project_id,
+                capture.source.clone(),
+                &capture.files,
+                BTreeSet::new(),
+                std::io::sink(),
+            )
+        {
+            configuration.refuse(vec![error.to_string()]);
+        }
         let manifest = capture.project.manifest();
         Ok(Inspection {
             project_id: capture.project_id,
@@ -40,44 +58,110 @@ pub async fn inspect(root: PathBuf, options: SourceOptions, checks: Checks) -> R
     .map_err(|_| ProjectError::Internal("Source inspection worker failed"))?
 }
 
-/// The manifest report, plus missing inputs and template problems of the snapshot.
+/// The manifest report with everything a publish would refuse in the
+/// snapshot, or else what to know about it.
 pub(super) fn report(capture: &Capture, checks: Checks) -> Result<ConfigurationReport> {
     let mut report = capture.project.report();
     let manifest = capture.project.manifest();
-    let promised = |path: &RelativePath| {
-        manifest
-            .sections()
-            .prepare()
-            .is_some_and(|prepare| prepare.promises(path.as_str()))
-    };
-    let missing: Vec<String> = capture
-        .project
-        .required_inputs()
+    let prepare = manifest.sections().prepare();
+    let mut problems: Vec<String> = manifest
+        .refusals(&|directory| {
+            holds(&capture.files, directory)
+                || prepare.is_some_and(|step| prepares(step, directory))
+        })
         .iter()
-        .filter(|path| !capture.files.contains_key(*path) && !promised(path))
+        .map(ToString::to_string)
+        .collect();
+    let required = capture.project.required_inputs();
+    let absent = || {
+        required
+            .iter()
+            .filter(|path| !capture.files.contains_key(*path))
+    };
+    let missing: Vec<String> = absent()
+        .filter(|path| !prepare.is_some_and(|step| step.promises(path.as_str())))
         .map(ToString::to_string)
         .collect();
     if !missing.is_empty() {
-        report.status = ConfigurationStatus::Invalid;
-        report.diagnostics.push(format!(
+        problems.push(format!(
             "Selected inputs are missing: {}",
             missing.join(", ")
         ));
     }
     // Inputs a prepare step still has to generate are checked by `bundle`.
-    let complete = capture
-        .project
-        .required_inputs()
-        .iter()
-        .all(|path| capture.files.contains_key(path));
-    if report.status == ConfigurationStatus::Configured && complete {
+    if problems.is_empty()
+        && report.status == ConfigurationStatus::Configured
+        && absent().next().is_none()
+    {
         let project = capture.project.clone().publication(capture.project_id)?;
         if let Err(error) = check_definition(&project, &capture.files, checks) {
-            report.status = ConfigurationStatus::Invalid;
-            report.diagnostics.push(error.to_string());
+            problems.push(error.to_string());
         }
     }
+    if !problems.is_empty() {
+        report.refuse(problems);
+    } else if report.status == ConfigurationStatus::Configured {
+        report.diagnostics.extend(advice(capture));
+    }
     Ok(report)
+}
+
+/// Whether one of `files` is in `directory`.
+pub(super) fn holds(files: &Files, directory: &str) -> bool {
+    files.keys().any(|path| inside(path.as_str(), directory))
+}
+
+fn inside(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether the outputs of `step` are to fill `directory`.
+fn prepares(step: &PrepareStep, directory: &str) -> bool {
+    let mut outputs = step.outputs().iter();
+    step.promises(directory) || outputs.any(|output| inside(output.as_str(), directory))
+}
+
+/// What a publish does with these sources that a person may not expect.
+fn advice(capture: &Capture) -> Vec<String> {
+    let sections = capture.project.manifest().sections();
+    let mut advice = Vec::new();
+    for (name, service) in sections.services() {
+        let source = sections.artifacts().get(service.artifact());
+        let Some(ArtifactSource::Build(build)) = source.map(Artifact::source) else {
+            continue;
+        };
+        let file = build.file();
+        let declares = |file: &SourceFile| declares_healthcheck(&file.bytes);
+        if service.healthcheck().is_none() && capture.files.get(file).is_some_and(declares) {
+            advice.push(format!(
+                "services.{name}: the HEALTHCHECK of {file} is not used; write it as \
+                 `healthcheck` in {MANIFEST_PATH}"
+            ));
+        }
+    }
+    advice.extend(capture.linked_directories.iter().map(|path| {
+        format!("{path} is a symbolic link to a directory: nothing in it is published")
+    }));
+    advice
+}
+
+/// Whether the last stage of a Containerfile sets a health check.
+fn declares_healthcheck(containerfile: &[u8]) -> bool {
+    let mut declared = false;
+    for line in String::from_utf8_lossy(containerfile).lines() {
+        let mut words = line.split_whitespace();
+        match words.next().map(str::to_ascii_uppercase).as_deref() {
+            Some("FROM") => declared = false,
+            Some("HEALTHCHECK") => {
+                declared = !words
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("NONE"));
+            }
+            _ => {}
+        }
+    }
+    declared
 }
 
 /// The server's check of a definition at publish (templates and build

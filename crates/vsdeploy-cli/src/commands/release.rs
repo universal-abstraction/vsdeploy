@@ -176,12 +176,12 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
     let options = project::SourceOptions {
         revision: publishing.git_ref,
     };
-    let bundle = project::bundle(
+    let work = project::bundle(
         site.copy.root().to_path_buf(),
         options,
         manifest_definitions(),
-    )
-    .await?;
+    );
+    let bundle = ui.progress.interrupts.stoppable(work).await?;
     let mut stage = Stage::at(ui, site, place).await?;
     let action = Action {
         command: "release publish",

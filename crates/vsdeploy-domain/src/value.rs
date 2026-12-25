@@ -171,7 +171,7 @@ fn relative(value: &str) -> Rule {
             .components()
             .any(|part| !matches!(part, std::path::Component::Normal(_)))
     {
-        return Err("expected a canonical Project-relative path");
+        return Err("expected a canonical Project-relative path, such as deploy/Containerfile");
     }
     Ok(())
 }
@@ -244,7 +244,7 @@ fn container_user(value: &str) -> Rule {
         && parts.next().is_none_or(number)
         && parts.next().is_none();
     if !valid {
-        return Err("expected a numeric UID[:GID]");
+        return Err("expected a numeric UID[:GID], such as \"1000:1000\"");
     }
     Ok(())
 }
@@ -252,7 +252,7 @@ fn container_user(value: &str) -> Rule {
 fn image_reference(text: &str) -> Rule {
     let (name, digest) = text
         .split_once("@sha256:")
-        .ok_or("expected REGISTRY/PATH[:TAG]@sha256:DIGEST, pinned by digest")?;
+        .ok_or("pin the image by digest: write docker.io/library/postgres:17@sha256:DIGEST; `skopeo inspect --format '{{.Digest}}' docker://IMAGE` prints the digest")?;
     if digest.len() != 64
         || !digest
             .bytes()
@@ -336,6 +336,57 @@ impl MountPath {
         let inside =
             |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
         inside(self.as_str(), other.as_str()) || inside(other.as_str(), self.as_str())
+    }
+}
+
+impl ImageReference {
+    /// The whole grammar of the registry host, the path and the tag. The type
+    /// itself asks for less, because earlier vsd published Releases with it;
+    /// what is published now must keep this, too.
+    pub fn check_names(&self) -> Result<(), &'static str> {
+        let name = self.0.split_once('@').map_or(&*self.0, |(name, _)| name);
+        let (host, path) = name.split_once('/').unwrap_or(("", name));
+        let (path, tag) = match path.rsplit_once(':') {
+            Some((path, tag)) => (path, Some(tag)),
+            None => (path, None),
+        };
+        let (host, port) = match host.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host, None),
+        };
+        let edges = |part: &str| {
+            let plain = |byte: Option<u8>| {
+                byte.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            };
+            plain(part.bytes().next()) && plain(part.bytes().last())
+        };
+        let host_ok = host.split('.').all(|label| {
+            edges(label)
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if !host_ok || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+            return Err(
+                "expected a registry host in lowercase with an optional port, such as docker.io or registry.example.org:5000",
+            );
+        }
+        if !path.split('/').all(edges) {
+            return Err("a part of the image's path starts and ends with a letter or a digit");
+        }
+        let tag_ok = |tag: &str| {
+            tag.len() <= 128
+                && !tag.starts_with(['.', '-'])
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        if !tag.is_none_or(tag_ok) {
+            return Err(
+                "a tag has at most 128 letters, digits and '._-' and does not start with '.' or '-'",
+            );
+        }
+        Ok(())
     }
 }
 

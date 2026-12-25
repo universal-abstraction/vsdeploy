@@ -2,7 +2,8 @@
 //! Project gets the context journal of its working copy (D31).
 use crate::{
     error::Result,
-    output::{self, Format},
+    output,
+    progress::Ui,
     render::{self, Render},
 };
 use clap::{
@@ -145,7 +146,8 @@ fn start_journal(root: &Path, done: &project::Initialization) {
     }
 }
 
-pub(crate) async fn run(command: ProjectCommand, format: Format) -> Result<()> {
+pub(crate) async fn run(command: ProjectCommand, ui: &Ui) -> Result<()> {
+    let format = ui.format;
     match command {
         ProjectCommand::Scaffold {
             destination,
@@ -163,13 +165,24 @@ pub(crate) async fn run(command: ProjectCommand, format: Format) -> Result<()> {
             output::result(&done, format)
         }
         ProjectCommand::Init { name } => {
-            let root = root()?;
+            // Where the person stands: a directory inside another Project
+            // can be a Project of its own.
+            let root = Path::new(".").canonicalize()?;
+            if let Ok(outer) = project::selected_root(&root, false)
+                && outer != root
+            {
+                eprintln!(
+                    "vsd: this directory is inside the Project at {}; it becomes a separate one",
+                    outer.display()
+                );
+            }
             let done = project::init(root.clone(), name, manifest_definitions()).await?;
             start_journal(&root, &done);
             output::result(&done, format)
         }
         ProjectCommand::Bundle { source, file } => {
-            let bundle = project::bundle(root()?, source.into(), manifest_definitions()).await?;
+            let work = project::bundle(root()?, source.into(), manifest_definitions());
+            let bundle = ui.progress.interrupts.stoppable(work).await?;
             project::save_private(&bundle.path, &file).await?;
             let view = BundleView {
                 project_id: bundle.project.project_id(),
