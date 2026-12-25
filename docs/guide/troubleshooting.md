@@ -30,9 +30,12 @@ about each problem ([install](install.md#5-create-a-store)).
 | `… differs from the file sent (SHA-256 … there, … here)` | the copy was damaged on the way; it was removed and nothing was installed, run the command again |
 | `Broken pipe` from `vsd server install` | the SSH connection failed; run `ssh -o BatchMode=yes HOST true` to see why |
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
-| `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
-| `SSH or server process failed` | the connection ended and vsd cannot tell why. Run `ssh -o BatchMode=yes HOST true`, then `vsd doctor`. A clearer message is [planned](../../ROADMAP.md#09) |
-| a command hangs after the network changed or the laptop slept | the connection is gone and vsd has not noticed ([known problem](limitations.md#known-problems)): Ctrl-C, then `vsd operation list` shows what the server is doing |
+| `SSH refused the login` | the key is not accepted; run the `ssh` command the error gives |
+| `sudo did not start vsd-server: …` | the login works, the sudo rule does not fit: `vsd server install box` prints the right one |
+| `the server has no executable vsd-server at …` | `vsd server install box`, or correct `server.binary` in the profile |
+| `something else than vsd-server answered first; …` | a line in `~/.bashrc` or a similar file prints something in every shell; print only in interactive ones |
+| `the SSH connection was lost` | the network or the server went away, or the laptop slept. vsd notices within about a minute and never connects again by itself; the error says what goes on at the server and what to run next |
+| `the server heard nothing from this machine for a minute …` | vsd was suspended, for example with Ctrl-Z; run the command again |
 | `version_mismatch` | client and server builds differ, in version or protocol: `vsd version` shows both and which side is older. An older client: install the new `vsd`. An older server: `vsd server upgrade box` and the printed install command ([upgrading](install.md#upgrading-vsd-later)) |
 | `… runs vsd-server …, newer than this client …` | a colleague upgraded the server: install that `vsd` here. `--allow-downgrade` puts the older server back, which cannot open Stores the newer one updated |
 | `accepted by vsd-server …, this worker is …; nothing was run` | the server was upgraded while the operation waited: run the command again |
@@ -115,8 +118,9 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
-| `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: `vsd operation show OPERATION_ID` with the ID from the error tells |
-| `wait_lost` | the connection was lost while vsd waited. The operation goes on at the server: `vsd operation show OPERATION_ID --wait`. A `deploy` does not go on with its next step by itself; when the operation has ended, run `vsd deploy` again |
+| `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: run the `try` line of the error first |
+| `submission_not_sent` | the connection was lost before the operation was sent. It did not start: run the command again, or the one in the `left` line |
+| `wait_lost` | the connection was lost while vsd waited. The operation goes on at the server: the `try` line waits for it. A `deploy` does not go on with its next step by itself; the `left` line says whether the Promote was started, and `then` what to run after it |
 | `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it. If the message says that its worker is gone and that it could not be ended, the reason follows; vsd tries again with every command |
 | `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
 

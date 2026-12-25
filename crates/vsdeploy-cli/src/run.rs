@@ -21,7 +21,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_workspace::{
     home::Home,
-    link::{Answer, Endpoint, Link},
+    link::{Endpoint, Link},
     operations::{self, OperationAnswer},
     references::{self, BoundInstallation, BoundRelease, BoundRevision},
     releases,
@@ -446,7 +446,9 @@ impl<'a> Stage<'a> {
     /// End the command with its answer.
     pub(crate) async fn finish<T: Render>(self, value: T) -> Result<()> {
         let format = self.format();
-        output::result(&closed(self.link, value).await, format)
+        output::result(&self.link.answer(value), format)?;
+        close(self.link).await;
+        Ok(())
     }
 
     /// End a command that sent one operation: one that was waited for and
@@ -466,19 +468,20 @@ impl<'a> Stage<'a> {
         waited: bool,
     ) -> Result<()> {
         let format = self.format();
-        let answer = closed(self.link, value).await;
+        let answer = self.link.answer(value);
         if waited {
             operations::into_outcome(&answer.target, OperationAnswer { operation })?;
-            return output::result(&answer, format);
-        }
-        if let Format::Text | Format::Wide = format {
+            output::result(&answer, format)?;
+        } else if let Format::Text | Format::Wide = format {
             let id = operation.operation;
             let style = output::presentation().style(format == Format::Wide);
             println!("{}", style.id(id));
             eprintln!("Follow with `vsd operation show {id} --wait`");
-            return Ok(());
+        } else {
+            output::result(&answer, format)?;
         }
-        output::result(&answer, format)
+        close(self.link).await;
+        Ok(())
     }
 
     /// A Release as the journal keeps it; `known` saves asking the server
@@ -500,17 +503,13 @@ impl<'a> Stage<'a> {
     }
 }
 
-/// End a command's session and keep its answer. The server answered what
-/// the command asked; a session that did not end cleanly afterwards is a
-/// warning next to the answer, never an error instead of it.
-pub(crate) async fn closed<T>(link: Link, value: T) -> Answer<T> {
-    let closed = link.close(value).await;
-    if let Some(error) = closed.unclean {
-        eprintln!(
-            "vsd: the session did not end cleanly, after the answer below was received: {error}"
-        );
+/// End the session of a command whose answer is printed: nothing the person
+/// waits for depends on how it ends, so a session that did not end cleanly is
+/// a warning, never an error.
+pub(crate) async fn close(link: Link) {
+    if let Err(error) = link.close().await {
+        eprintln!("vsd: the session did not end cleanly after its last answer: {error}");
     }
-    closed.answer
 }
 
 /// A resolved Release as the journal keeps it.

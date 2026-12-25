@@ -1583,9 +1583,9 @@ nobody looked at.
   known, why; which operation was running or whether its outcome is unknown; and
   the command that finds out. Going on is a command the person runs.
 
-The first two points hold today. The third does not hold in every case, and a
-connection that ends without a word is noticed late: both are open for 0.9
-([roadmap](../ROADMAP.md#09)).
+- **A connection that ends without a word is noticed within about a minute**, by
+  the keepalive of `ssh` on one side and the pings of the session on the other
+  ([transport](contracts/transport.md#how-a-lost-connection-is-noticed)).
 
 Considered: connecting again within a short time and only waiting for the running
 operation (two behaviors for one event, and a person cannot tell which one

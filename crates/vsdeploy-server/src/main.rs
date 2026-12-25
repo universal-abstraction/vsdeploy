@@ -145,7 +145,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("vsd-server: {error}");
-            ExitCode::FAILURE
+            ExitCode::from(error.status())
         }
     }
 }

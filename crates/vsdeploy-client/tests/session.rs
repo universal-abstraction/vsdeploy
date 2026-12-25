@@ -14,9 +14,7 @@ mod tests {
         operation::{OperationState, command::ReleasePublish},
         payload::Payload,
     };
-    use vsdeploy_protocol::{
-        ClientRequest, ErrorCode, PageLimit, QueryResult, ReleaseList, Reply, Submission,
-    };
+    use vsdeploy_protocol::{ErrorCode, PageLimit, ReleaseList, Submission};
     use vsdeploy_server_core::{
         pipeline::{Clock, PipelineError},
         session::{self, Session as ServerSession},
@@ -117,11 +115,7 @@ mod tests {
         };
         let content = submission.request.info().content().unwrap();
         session.put(project, content, &archive).await.unwrap();
-        let body = ClientRequest::Submit(submission.clone());
-        let reply = session.request(body).await.unwrap();
-        let Reply::Accepted(view) = reply else {
-            panic!("{reply:?}")
-        };
+        let view = session.submit(submission.clone()).await.unwrap();
         assert_eq!(view.operation, submission.operation);
         assert_eq!(view.state, OperationState::Accepted);
         project
@@ -139,24 +133,12 @@ mod tests {
         let query = ReleaseList {
             limit,
             before: None,
-        }
-        .into();
-        let reply = session
-            .request(ClientRequest::Query {
-                project: Some(project),
-                query,
-            })
-            .await
-            .unwrap();
-        assert!(
-            matches!(reply, Reply::Query(QueryResult::Releases(page)) if page.releases.is_empty())
-        );
+        };
+        let (page, _) = session.ask(Some(project), query).await.unwrap();
+        assert_eq!(page.releases.len(), 0);
 
         let operation = OperationId::generate();
-        let error = session
-            .request(ClientRequest::Status { operation })
-            .await
-            .unwrap_err();
+        let error = session.status(operation).await.unwrap_err();
         assert!(
             matches!(
                 error,

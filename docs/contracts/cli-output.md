@@ -184,9 +184,7 @@ interrupted one or one with an unknown outcome says what that means. `try`
 says what to run next and `or` another way; both come from one place in the
 CLI (`render/advice.rs`), by what the error is and not by its text. A
 command there is whole: it has `-t` and `-i`, or a whole ID, so it acts on
-what the error is about whatever the context is. A lost or interrupted wait
-gives the command that goes on waiting; a chain interrupted at its question
-says in a `left` line what its steps left. A message that already
+what the error is about whatever the context is. A message that already
 names its remedy (no Target, a stale push, a `confirm` service) has no
 `try`. `taken` lines, and `taken` in the JSON error,
 say which values of a command came from the context or the environment when
@@ -200,6 +198,40 @@ stopped:`; its finished steps were printed above.
 
 A reference that does not resolve ends the command before any ticket is
 written or anything is submitted.
+
+### Lost connections
+
+A lost connection ends the command ([decision
+56](../decisions.md#d56-a-lost-connection-ends-the-command)), and Ctrl-C ends it
+the same way. The error says how far the command came:
+
+```text
+Error [wait_lost]: deploy stopped: the wait for check of web on box/main was cut off: the SSH connection was lost
+  operation  c0064593-40c3-4dc1-b524-d748f241533f (accepted 2026-12-25T22:01:05.494Z; when last seen it is running check 1/1 app)
+  left       the check goes on at the server; the Promote was not started and nothing runs differently
+  try        vsd operation show c0064593-40c3-4dc1-b524-d748f241533f --wait
+  then       once it passed, `vsd promote -t box/main -i web --restart app` runs it
+```
+
+| Line | Meaning |
+| --- | --- |
+| `operation` | the operation that was running, with its last known state |
+| `left` | for `deploy` and `rollback`: whether the Promote was started, and what the finished steps left |
+| `try`, `then` | the command that finds out, and the one that goes on |
+| `or` | what to do when the server never got the operation |
+
+| Code | Exit | What is known |
+| --- | --- | --- |
+| `transport` | 1 | the server was not reached, or the connection ended during a request that changes nothing |
+| `submission_not_sent` | 1 | the operation was not sent and did not start |
+| `submission_unknown` | 1 | the operation was sent and no answer came |
+| `wait_lost` | 1 | the operation was accepted and goes on |
+| `submission_interrupted` | 130 | Ctrl-C while the operation was sent: as `submission_unknown` |
+| `wait_interrupted` | 130 | Ctrl-C while waiting: as `wait_lost`; between two steps or at a question nothing was running |
+
+In JSON these errors carry `target`; those that name an operation carry
+`operation` with its last known state, or `operation_id`, or both. The steps of a chain
+that finished are in `steps`.
 
 ### A Check in JSON
 

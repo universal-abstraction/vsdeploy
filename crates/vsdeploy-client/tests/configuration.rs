@@ -24,10 +24,7 @@ mod tests {
         release::{ArtifactIdentity, SourceProvenance},
         source::{FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
     };
-    use vsdeploy_protocol::{
-        ClientRequest, ConfigDownload, ExamplesDownload, QueryRequest, QueryResult,
-        ReleaseExamples, Reply, RevisionConfigGet, Submission,
-    };
+    use vsdeploy_protocol::{Answer, Query, ReleaseExamples, RevisionConfigGet, Submission};
     use vsdeploy_server_core::{
         pipeline::{Clock, Pipeline, PipelineError, Ports, RunOutcome},
         session::{self, Session as ServerSession},
@@ -257,9 +254,7 @@ schema = 2
             std::fs::write(&path, bytes).unwrap();
             session.put(project, content, &path).await.unwrap();
         }
-        let body = ClientRequest::Submit(submission.clone());
-        let reply = session.request(body).await.unwrap();
-        assert!(matches!(reply, Reply::Accepted(_)), "{reply:?}");
+        session.submit(submission.clone()).await.unwrap();
         session.close().await.unwrap();
         thread.join().unwrap();
         let state = work(home, submission.operation);
@@ -270,24 +265,20 @@ schema = 2
     }
 
     /// One session: ask `query` and return the answer with its bytes.
-    async fn download(
+    async fn download<Q: Query>(
         home: &Path,
         project: ProjectId,
-        query: QueryRequest,
-    ) -> (QueryResult, Vec<u8>) {
+        query: Q,
+    ) -> (<Q as Answer>::Output, Vec<u8>) {
         let store = Store::open(&StoresDir::of_home(home), &name())
             .unwrap()
             .info()
             .id;
         let (connection, thread) = connect(home);
         let mut session = Session::start(connection, store).await.unwrap();
-        let answer = session.query(Some(project), query).await.unwrap();
+        let answer = session.ask(Some(project), query).await.unwrap();
         // The session goes on after a download.
-        let after = session
-            .request(ClientRequest::Status {
-                operation: OperationId::generate(),
-            })
-            .await;
+        let after = session.status(OperationId::generate()).await;
         assert!(after.is_err(), "an unknown operation is not found");
         session.close().await.unwrap();
         thread.join().unwrap();
@@ -351,10 +342,7 @@ schema = 2
                 ),
             }],
         };
-        let (answer, _) = download(home, project, resolve.into()).await;
-        let QueryResult::Resolved(resolved) = answer else {
-            panic!("a resolution answers with references");
-        };
+        let (resolved, _) = download(home, project, resolve).await;
         assert_eq!(
             resolved.found[0].reference,
             vsdeploy_domain::Reference::Revision {
@@ -368,12 +356,7 @@ schema = 2
     async fn a_configuration_is_pushed_and_pulled_through_the_server_core() {
         let home = tempfile::tempdir().unwrap();
         let (project, release, installation) = installed(home.path()).await;
-        let (answer, bytes) =
-            download(home.path(), project, ReleaseExamples { release }.into()).await;
-        assert!(matches!(
-            answer,
-            QueryResult::Examples(ExamplesDownload { .. })
-        ));
+        let (_, bytes) = download(home.path(), project, ReleaseExamples { release }).await;
         let examples = ConfigSet::decode(&bytes).unwrap();
         let name: ConfigName = "app.env".parse().unwrap();
         assert_eq!(examples.files()[&name], b"TOKEN=example\n");
@@ -398,18 +381,10 @@ schema = 2
             installation,
             revision: None,
         };
-        let (answer, bytes) = download(home.path(), project, pull.into()).await;
-        let QueryResult::Config(ConfigDownload {
-            revision: pulled,
-            base,
-            ..
-        }) = answer
-        else {
-            panic!("a pull answers with the configuration");
-        };
-        assert_eq!(pulled, revision);
+        let (pulled, bytes) = download(home.path(), project, pull).await;
+        assert_eq!(pulled.revision, revision);
         assert_eq!(
-            base,
+            pulled.base,
             vsdeploy_domain::RevisionNumber::FIRST,
             "the base of the next push"
         );

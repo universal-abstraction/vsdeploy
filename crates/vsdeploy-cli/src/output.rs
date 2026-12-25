@@ -3,7 +3,7 @@ use crate::error::{CliError, Result};
 use crate::render::{Render, Style};
 use serde::Serialize;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
-use vsdeploy_workspace::WorkspaceError;
+use vsdeploy_workspace::{WorkspaceError, error::Sent};
 
 const SCHEMA: u32 = 14;
 
@@ -38,7 +38,7 @@ struct ErrorView<'a> {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     configuration: Option<&'a ConfigurationReport>,
-    /// The Target and state of an operation that did not succeed.
+    /// The Target and last known state of the operation the error is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a vsdeploy_workspace::target::Target>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,15 +144,17 @@ fn failure(error: &CliError) -> Failure<'_> {
         None
     };
     let cause = error.cause().map(|(cause, _)| cause);
-    let target = if let Some(WorkspaceError::OperationFailed { target, .. }) = cause {
-        Some(target)
-    } else {
-        None
-    };
     let operation_id = if let Some(
         WorkspaceError::Detached { id, .. }
-        | WorkspaceError::SubmissionInterrupted { id }
-        | WorkspaceError::SubmissionUnknown { id, .. },
+        | WorkspaceError::SubmissionInterrupted(Sent { id, .. })
+        | WorkspaceError::SubmissionNotSent {
+            sent: Sent { id, .. },
+            ..
+        }
+        | WorkspaceError::SubmissionUnknown {
+            sent: Sent { id, .. },
+            ..
+        },
     ) = cause
     {
         Some(*id)
@@ -165,7 +167,7 @@ fn failure(error: &CliError) -> Failure<'_> {
             code: error.code(),
             message: error.to_string(),
             configuration,
-            target,
+            target: cause.and_then(WorkspaceError::target),
             operation: error.operation(),
             operation_id,
             steps: error.steps(),
@@ -180,7 +182,7 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
     let code = match error.cause() {
         Some((
             WorkspaceError::Detached { .. }
-            | WorkspaceError::SubmissionInterrupted { .. }
+            | WorkspaceError::SubmissionInterrupted(_)
             | WorkspaceError::UploadInterrupted
             | WorkspaceError::Interrupted { .. },
             _,

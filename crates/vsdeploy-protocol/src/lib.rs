@@ -9,6 +9,7 @@ mod handshake;
 mod message;
 mod query;
 pub mod selector;
+mod session;
 mod submission;
 mod transfer;
 mod view;
@@ -35,6 +36,7 @@ pub use query::{
     ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
     RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView,
 };
+pub use session::{IDLE, PING_EVERY, SessionEnd};
 pub use submission::Submission;
 pub use transfer::{TransferError, TransferReceiver};
 pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationView, PageLimit};

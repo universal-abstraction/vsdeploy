@@ -33,7 +33,8 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
-    MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, Submission, decode,
+    MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, SessionEnd, Submission,
+    decode,
 };
 
 /// Why a session ended other than by the client closing it.
@@ -45,10 +46,21 @@ pub enum SessionError {
     Codec(#[from] CodecError),
     #[error("protocol violation: {0}")]
     Protocol(String),
-    #[error("no input for {} s", connection::IDLE.as_secs())]
+    #[error("no input for {} s", vsdeploy_protocol::IDLE.as_secs())]
     Idle,
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+impl SessionError {
+    /// What the client learns from the process's exit status, if this is one
+    /// of the reasons the protocol names.
+    pub fn end(&self) -> Option<SessionEnd> {
+        match self {
+            Self::Idle => Some(SessionEnd::Idle),
+            Self::Codec(_) | Self::Protocol(_) => Some(SessionEnd::Violation),
+            Self::Io(_) | Self::Store(_) => None,
+        }
+    }
 }
 
 /// How often a client that waits for an operation makes the session look
@@ -546,7 +558,7 @@ impl<W: Write> Server<'_, W> {
     }
 
     fn reply(&mut self, id: RequestId, body: Reply) -> Result<(), SessionError> {
-        self.connection.send(&ServerMessage::Reply { id, body })
+        self.connection.reply(id, body)
     }
 }
 

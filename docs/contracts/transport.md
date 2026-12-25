@@ -15,8 +15,9 @@ Remote profiles, Targets and both access modes ([decision 18](../decisions.md#d1
 
 The session (`Session::open`) takes any transport and knows no SSH. A
 connection is the two byte streams and a classified reason when the far end
-goes away (`Failure`: a fixed message, and whether the server command ever
-started); what a transport printed is never shown. Uploading the server
+goes away (`Failure`: a fixed message, and how far the connection had come:
+`Connecting`, `Starting` the server or `Running`); what a transport printed is
+never shown. Uploading the server
 binary (T5) is not part of the trait: it is a shell command as the login
 user, which only the SSH transport offers.
 
@@ -74,8 +75,9 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   itself would. A profile can therefore name a `Host` of `~/.ssh/config` and
   nothing else, or give user, port and key explicitly; both are the same code
   path. The client adds `-T`, `BatchMode=yes`, `ClearAllForwardings=yes`,
-  `ConnectTimeout=10`, then the field options, then `--` and the host. The host
-  is never `user@host` and never starts with `-`.
+  `ConnectTimeout=10`, `ServerAliveInterval=15` and `ServerAliveCountMax=3`,
+  then the field options, then `--` and the host. These options win over the
+  OpenSSH configuration. The host is never `user@host` and never starts with `-`.
 - **T1a. Account names.** `connection.user` and `access.runtime_user` have 1–32
   bytes of ASCII letters, digits, `_`, `.` and `-`, starting with a letter or `_`,
   so no name can become an option; `runtime_user` is never `root`. The host has
@@ -163,20 +165,14 @@ differ.
 
 `crates/vsdeploy-client/src/transport/ssh.rs` starts `ssh` as described in T1
 and T2 and exposes the child's standard input and output as raw byte streams.
-SSH stderr is reduced to an 8 KiB tail and classified (host key,
-authentication, DNS, refusal, timeout); raw stderr never enters public errors. An upload
+Raw SSH stderr never enters an error: an 8 KiB tail of it is kept only to tell
+the causes below apart. An upload
 that `ssh` ends (`server install`, `upgrade`) is reported by that
 classification with the destination, the SSH configuration in use (the
 profile's `ssh_config` or OpenSSH's default with `HOME`) and what arrived: a
 failure before the remote command started sent nothing, any other may have
 left a partial copy in `~/.cache/vsdeploy`. A missing `ssh` is named as such.
-`session.rs` speaks the session protocol over it. It gives up when nothing
-arrives for 2 minutes, and the answers to its pings count, so a server that is
-alive but never answers a request keeps it waiting, and `ssh` runs without a
-keepalive of its own ([issue
-29](https://github.com/universal-abstraction/vsdeploy/issues/29)). A lost
-session ends the command; the client never opens another by itself ([decision
-56](../decisions.md#d56-a-lost-connection-ends-the-command)). `operations.rs`
+`session.rs` speaks the session protocol over it. `operations.rs`
 holds the server commands, each answering with its Target; `bootstrap.rs`
 installs the server and creates or shows Stores. Server errors keep the
 protocol's code (`not_found`, `busy`, `refused`, … in the CLI's JSON). A command
@@ -184,6 +180,36 @@ that waits for an operation polls `Status` every second and fails with
 `operation_failed` when the outcome is not a success; that error carries the
 Target and the operation's state. Every command prints exactly one document: its
 result or its error.
+
+### Why a connection ended
+
+The exit status of `ssh` says who failed: 255 is `ssh` itself, any other status
+belongs to the remote command. The words on stderr only choose the message.
+
+| Exit status | Who | The error says |
+| --- | --- | --- |
+| 255, before the login | `ssh` | host key, login, host name, refusal, no route or timeout |
+| 255, later | `ssh` | the SSH connection was lost |
+| 127, 126 | the login shell | there is no `vsd-server`, or no `sudo`, or it may not be executed |
+| 1 with a line of `sudo:` | sudo | sudo did not start `vsd-server` |
+| 3, 4 | `vsd-server` | why it ended the session ([protocol](protocol.md#the-end-of-a-session)) |
+| any other | `vsd-server` | it ended with an error of its own |
+
+Output of a login shell in front of the handshake is recognized too, and the
+error names the shell's startup files.
+
+### How a lost connection is noticed
+
+- `ssh` sends a keepalive after 15 s of silence and ends after three without an
+  answer, so a silent connection ends after about a minute.
+- A reply must arrive within 2 minutes. Answers to pings do not extend that; while
+  content is put, every message of the server does.
+- Once a session is lost or a reply is missing, no later request uses it.
+
+A lost session ends the command. The client never opens another by itself
+([decision 56](../decisions.md#d56-a-lost-connection-ends-the-command)). What is
+known of a submission is part of its error: refused, not sent, or unknown
+([error codes](cli-output.md#lost-connections)).
 
 ## Host platform
 

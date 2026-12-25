@@ -107,6 +107,7 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
     if let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause() {
         details.extend(operation_facts(operation));
     }
+    details.extend(error.cause().and_then(|(cause, _)| last_known(cause)));
     if let CliError::Project(ProjectError::Configuration(report)) = error {
         details.extend(
             report
@@ -130,6 +131,31 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
     details.extend(error.taken().iter().map(|taken| ("taken", taken.clone())));
     details.extend(super::advice::of(error));
     details
+}
+
+/// The operation of a command that ended before it did, as last seen.
+fn last_known(cause: &WorkspaceError) -> Option<(&'static str, String)> {
+    let known = if let WorkspaceError::WaitLost { operation, .. }
+    | WorkspaceError::Detached {
+        last: Some(operation),
+        ..
+    } = cause
+    {
+        let seen = if operation.state == OperationState::Accepted {
+            String::new()
+        } else {
+            format!("; when last seen it {}", outcome_text(&operation.state))
+        };
+        let accepted = operation.accepted_at.rfc3339();
+        format!("{} (accepted {accepted}{seen})", operation.operation)
+    } else if let WorkspaceError::SubmissionUnknown { sent, .. }
+    | WorkspaceError::SubmissionInterrupted(sent) = cause
+    {
+        sent.id.to_string()
+    } else {
+        return None;
+    };
+    Some(("operation", known))
 }
 
 fn operation_facts(view: &OperationView) -> Vec<(&'static str, String)> {

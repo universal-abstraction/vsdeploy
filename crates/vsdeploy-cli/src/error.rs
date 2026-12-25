@@ -6,7 +6,7 @@
 use crate::scope::ScopeError;
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
-use vsdeploy_workspace::{WorkspaceError, operations::OperationAnswer};
+use vsdeploy_workspace::{WorkspaceError, deploy::Chain, operations::OperationAnswer};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -89,6 +89,11 @@ impl CliError {
     /// workspace's error itself; `None` for an error of another kind.
     pub(crate) fn cause(&self) -> Option<(&WorkspaceError, &[OperationAnswer])> {
         self.workspace().map(WorkspaceError::parts)
+    }
+
+    /// The chain that stopped.
+    pub(crate) fn chain(&self) -> Option<Chain> {
+        self.workspace().and_then(WorkspaceError::chain)
     }
 
     /// The steps of a chain that stopped.

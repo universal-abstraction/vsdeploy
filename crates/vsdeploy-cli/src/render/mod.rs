@@ -12,6 +12,7 @@ pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
 mod table;
+pub(crate) mod unfinished;
 
 use crate::commands::{
     config::{ConfigEditView, SettingsEditView},

@@ -7,7 +7,7 @@ pub mod error;
 pub mod session;
 pub mod transport;
 
-pub use error::{ClientError, Result};
+pub use error::{ClientError, Result, SubmitError};
 
 /// The version of this client, which the handshake announces.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

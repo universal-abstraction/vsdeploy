@@ -2,13 +2,17 @@
 //! account) and which Stores it holds (docs/contracts/transport.md). A
 //! profile is read, never written. It gives the client its transport and
 //! launch (D38); the client itself reads no file.
+use crate::error::WorkspaceError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use vsdeploy_client::transport::{
-    AbsolutePath, Access, Account, Launch,
-    ssh::{Host, Ssh, SshSettings},
+use vsdeploy_client::{
+    ClientError,
+    transport::{
+        AbsolutePath, Access, Account, Launch,
+        ssh::{Host, Ssh, SshSettings},
+    },
 };
 use vsdeploy_domain::{StoreId, StoreName};
 
@@ -165,6 +169,18 @@ impl Remote {
     /// The transport this profile describes.
     pub fn ssh(&self) -> Ssh {
         Ssh::new(self.connection.clone(), self.launch.clone())
+    }
+    /// `error` of a connection to this Remote that brought no answer.
+    pub(crate) fn unreached(&self, error: ClientError) -> WorkspaceError {
+        if let ClientError::Lost(failure) = error {
+            WorkspaceError::Unreachable {
+                destination: self.connection.destination(),
+                failure,
+                trial: self.ssh().trial(),
+            }
+        } else {
+            error.into()
+        }
     }
     /// The Stores the operator listed, by name.
     pub fn stores(&self) -> &BTreeMap<StoreName, StoreEntry> {

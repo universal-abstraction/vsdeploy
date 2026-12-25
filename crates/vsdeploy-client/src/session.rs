@@ -7,11 +7,12 @@
 //! session never repeats a request on its own (D33).
 use crate::{
     VERSION,
-    error::{ClientError, Result},
-    transport::{Connection, Transport, Writer},
+    error::{ClientError, Result, SubmitError},
+    transport::{Connection, ENDS_WITHIN, Failure, STILL_OPEN, Transport, Writer},
 };
 use std::{
     path::Path,
+    pin::pin,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -19,6 +20,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::Mutex,
     task::JoinHandle,
+    time::Instant,
 };
 use vsdeploy_domain::{
     OperationId, ProjectId, StoreId, StoreName, Version,
@@ -27,19 +29,29 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     Answer, ClientMessage, ClientRequest, ErrorCode, Frame, FrameDecoder, Hello, HelloReply,
-    MAX_CHUNK, OperationView, PROTOCOL, Query, QueryRequest, QueryResult, Reply, RequestId,
-    ServerMessage, Submission, TransferReceiver, append_chunk, decode, encode,
+    MAX_CHUNK, OperationView, PING_EVERY, PROTOCOL, Query, QueryRequest, QueryResult, Reply,
+    RequestId, ServerMessage, Submission, TransferReceiver, append_chunk, decode, encode,
     selector::{Found, Lookup, Resolve},
 };
 
 /// How long the client waits for one reply; requests are short Store reads
-/// and writes.
-const REPLY_TIMEOUT: Duration = Duration::from_mins(2);
+/// and writes. The server answers in order, so a `Pong` that arrives instead
+/// is no sign that the reply will.
+const REPLY_WITHIN: Duration = Duration::from_mins(2);
+const NO_REPLY: Failure = Failure::running("the server did not answer within 2 minutes");
+/// The session cannot go on: what arrives next may belong to that request.
+const UNANSWERED: Failure =
+    Failure::running("an earlier request of this session got no complete answer");
 
-/// How often an open session pings. The server ends a session after a minute
-/// without input (`server-core/src/session/connection.rs`, `IDLE`), and a
-/// session stays open while a person answers a question or edits a file.
-const PING_EVERY: Duration = Duration::from_secs(10);
+/// What a wait for a reply takes as progress.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    /// Only the reply, within [`REPLY_WITHIN`].
+    Reply,
+    /// Any message: an upload takes as long as the link needs, and the
+    /// `Pong`s between its chunks show that they arrive.
+    Messages,
+}
 
 /// The session's input, shared by its requests and its pings; each writes
 /// whole frames under the lock, so frames never interleave.
@@ -51,6 +63,8 @@ pub struct Session {
     pinger: Option<JoinHandle<()>>,
     decoder: FrameDecoder,
     next: u32,
+    /// A request was sent, or partly, and its answer has not arrived whole.
+    unanswered: bool,
     server_version: Version,
     /// The Store the handshake confirmed; every operation it answers about
     /// must be one of it.
@@ -86,6 +100,7 @@ impl Session {
             pinger: None,
             decoder: FrameDecoder::default(),
             next: 1,
+            unanswered: false,
             server_version: Version::new(VERSION)?,
             store: expected,
         };
@@ -95,7 +110,7 @@ impl Session {
             expected_store: Some(expected),
         };
         session.send(&hello).await?;
-        let reply: HelloReply = decode(&session.message().await?)?;
+        let reply = session.greeting().await?;
         if let Some(reason) = reply.refused {
             let code = match reply.store {
                 _ if reply.protocol != PROTOCOL => ErrorCode::VersionMismatch,
@@ -122,10 +137,29 @@ impl Session {
         &self.server_version
     }
 
+    /// The server's answer to `Hello`. Whatever else comes first was not
+    /// written by `vsd-server`.
+    async fn greeting(&mut self) -> Result<HelloReply> {
+        let frame = match self.frame(Instant::now() + REPLY_WITHIN).await {
+            Err(ClientError::Transport(_)) => None,
+            answered => Some(answered?),
+        };
+        if let Some(Frame::Message(body)) = frame
+            && let Ok(reply) = decode(&body)
+        {
+            return Ok(reply);
+        }
+        Err(ClientError::Transport(
+            "something else than vsd-server answered first; a login shell on the server that \
+             prints text in its startup file (such as ~/.bashrc) does that"
+                .into(),
+        ))
+    }
+
     /// Send one request and wait for its reply; an error reply is an error.
-    pub async fn request(&mut self, body: ClientRequest) -> Result<Reply> {
+    async fn request(&mut self, body: ClientRequest) -> Result<Reply> {
         let id = self.send_request(body).await?;
-        self.reply(id).await
+        self.reply(id, Patience::Reply).await
     }
 
     /// Ask a query; the answer is its declared type. A download's bytes come
@@ -158,31 +192,37 @@ impl Session {
     }
 
     /// Send a submission, once, and answer what the server said: the view of
-    /// the accepted operation, or [`ClientError::NotAccepted`] when it was
-    /// refused before anything was recorded (D27b). Any other error leaves
-    /// its outcome unknown; whether to send it again is the caller's (D33).
-    pub async fn submit(&mut self, submission: Submission) -> Result<OperationView> {
+    /// the accepted operation, or how far the submission is known to have
+    /// come. Whether to send it again is the caller's (D33).
+    pub async fn submit(
+        &mut self,
+        submission: Submission,
+    ) -> std::result::Result<OperationView, SubmitError> {
         let expected = Expected::of(&submission, self.store);
-        match self.request(ClientRequest::Submit(submission)).await? {
+        // The server runs nothing of a frame that did not leave whole.
+        let id = self
+            .send_request(ClientRequest::Submit(submission))
+            .await
+            .map_err(SubmitError::NotSent)?;
+        let reply = self
+            .reply(id, Patience::Reply)
+            .await
+            .map_err(SubmitError::Unknown)?;
+        match reply {
             // The answer must be about what was submitted: another
             // operation, kind or scope is no acceptance of this one, and its
             // outcome stays unknown.
             Reply::Accepted(view) if expected.matches(&view) => Ok(view),
-            Reply::Accepted(view) => Err(ClientError::Transport(format!(
-                "submitted {:?} {} on {:?}, the server accepted {:?} {} in {:?}",
-                expected.kind,
-                expected.operation,
-                expected.subject,
-                view.kind,
-                view.operation,
-                view.scope
-            ))),
+            Reply::Accepted(view) => Err(SubmitError::Unknown(expected.mismatch(&view))),
+            Reply::NotAccepted(error) => Err(SubmitError::Refused {
+                code: error.code,
+                message: error.message,
+            }),
             other @ (Reply::Stored(_)
             | Reply::Status(_)
             | Reply::Changes(_)
             | Reply::Query(_)
-            | Reply::NotAccepted(_)
-            | Reply::Error(_)) => Err(ClientError::unexpected(&other)),
+            | Reply::Error(_)) => Err(SubmitError::Unknown(ClientError::unexpected(&other))),
         }
     }
 
@@ -212,35 +252,45 @@ impl Session {
 
     /// Put content a later submission refers to (D28): the request, then the
     /// file's bytes as its chunks; answers once the server has stored them.
+    /// A refusal ends it at once, whatever is still to be sent.
     pub async fn put(&mut self, project: ProjectId, content: Content, file: &Path) -> Result<()> {
+        let file = tokio::fs::File::open(file).await?;
         let id = self
             .send_request(ClientRequest::Put { project, content })
             .await?;
-        let mut file = tokio::fs::File::open(file).await?;
-        let mut buffer = vec![0; MAX_CHUNK];
-        loop {
-            let read = file.read(&mut buffer).await?;
-            if read == 0 {
-                break;
+        let input = Arc::clone(&self.input);
+        let mut sending = pin!(send_file(&input, id, file, content.payload().size()));
+        let (reply, whole) = {
+            let mut reply = pin!(self.reply(id, Patience::Messages));
+            tokio::select! {
+                reply = &mut reply => (reply, false),
+                // A link that takes no more bytes is lost: the reply says why.
+                sent = &mut sending => {
+                    let whole = sent?;
+                    (reply.await, whole)
+                }
             }
-            let mut frame = Vec::new();
-            append_chunk(id, &buffer[..read], &mut frame)?;
-            self.write(&frame).await?;
+        };
+        // What was left out may have ended inside a frame. Stored content did
+        // arrive whole, even if its sender had not seen the file's end yet.
+        self.unanswered |= !whole && !matches!(reply, Ok(Reply::Stored(_)));
+        match reply? {
+            Reply::Stored(stored) if stored == content => Ok(()),
+            Reply::Stored(_) => Err(ClientError::Transport(
+                "the server stored other content than was sent".into(),
+            )),
+            other @ (Reply::Accepted(_)
+            | Reply::Status(_)
+            | Reply::Changes(_)
+            | Reply::Query(_)
+            | Reply::NotAccepted(_)
+            | Reply::Error(_)) => Err(ClientError::unexpected(&other)),
         }
-        let reply = self.reply(id).await?;
-        if let Reply::Stored(stored) = &reply
-            && *stored == content
-        {
-            return Ok(());
-        }
-        Err(ClientError::Transport(format!(
-            "unexpected answer to a put: {reply:?}"
-        )))
     }
 
     /// Send a query; a download answer is followed by its bytes, which are
     /// checked against the announced size and SHA-256 before they are returned.
-    pub async fn query(
+    async fn query(
         &mut self,
         project: Option<ProjectId>,
         query: QueryRequest,
@@ -248,7 +298,7 @@ impl Session {
         let id = self
             .send_request(ClientRequest::Query { project, query })
             .await?;
-        let result = match self.reply(id).await? {
+        let result = match self.reply(id, Patience::Reply).await? {
             Reply::Query(result) => result,
             other @ (Reply::Accepted(_)
             | Reply::Stored(_)
@@ -266,13 +316,11 @@ impl Session {
 
     /// The chunks of a download, which follow its answer before anything else.
     async fn download(&mut self, id: RequestId, payload: Payload) -> Result<Vec<u8>> {
+        self.unanswered = true;
         let mut receiver = TransferReceiver::new(payload);
         let mut bytes = Vec::new();
         while !receiver.is_complete() {
-            let frame = tokio::time::timeout(REPLY_TIMEOUT, self.frame())
-                .await
-                .map_err(|_| ClientError::Lost("the download stalled".into()))??;
-            match frame {
+            match self.frame(Instant::now() + REPLY_WITHIN).await? {
                 Frame::Chunk { stream, data } if stream == id => {
                     receiver.accept(&data).map_err(|error| transfer(&error))?;
                     bytes.extend_from_slice(&data);
@@ -286,46 +334,55 @@ impl Session {
             }
         }
         receiver.finish().map_err(|error| transfer(&error))?;
+        self.unanswered = false;
         Ok(bytes)
     }
 
     /// Close the session and check that the server ended cleanly.
     pub async fn close(mut self) -> Result<()> {
-        self.stop_pinging();
         // Dropping the input is the end of the session for the server.
-        self.input.lock().await.take();
-        tokio::time::timeout(REPLY_TIMEOUT, self.drain())
+        self.end_input().await;
+        tokio::time::timeout(ENDS_WITHIN, self.drain())
             .await
-            .map_err(|_| ClientError::Lost("the server did not end the session".into()))??;
+            .map_err(|_| ClientError::Lost(STILL_OPEN))??;
         self.connection.finish().await
     }
 
     /// Read what the server still sends until it ends the session: the
-    /// answer to a ping sent after the last request is no error, anything
-    /// else is.
+    /// answer to a ping sent after the last request is no error, and neither
+    /// is the one nobody waits for any more; anything else is.
     async fn drain(&mut self) -> Result<()> {
         let mut buffer = vec![0; 4096];
         loop {
             while let Some(frame) = self.decoder.next_frame()? {
                 let pong = matches!(&frame, Frame::Message(body)
                     if matches!(decode(body), Ok(ServerMessage::Pong(_))));
-                if !pong {
+                if !pong && !self.unanswered {
                     return Err(ClientError::Transport(
                         "trailing bytes after response".into(),
                     ));
                 }
             }
-            let read = self.connection.output.read(&mut buffer).await?;
-            if read == 0 {
-                return if self.decoder.is_empty() {
-                    Ok(())
-                } else {
-                    Err(ClientError::Transport(
-                        "the session ended inside a frame".into(),
-                    ))
-                };
+            match self.connection.output.read(&mut buffer).await {
+                Ok(0) if self.decoder.is_empty() => return Ok(()),
+                Ok(0) | Err(_) => return Err(self.lost().await),
+                Ok(read) => self.decoder.push(&buffer[..read]),
             }
-            self.decoder.push(&buffer[..read]);
+        }
+    }
+
+    /// The far end is gone: why, as far as the transport can tell.
+    async fn lost(&mut self) -> ClientError {
+        self.end_input().await;
+        ClientError::Lost(self.connection.failure().await)
+    }
+
+    /// Close the input, unless a write that does not end still holds it: it
+    /// then closes with the session.
+    async fn end_input(&mut self) {
+        self.stop_pinging();
+        if let Ok(mut input) = tokio::time::timeout(ENDS_WITHIN, self.input.lock()).await {
+            input.take();
         }
     }
 
@@ -336,33 +393,44 @@ impl Session {
     }
 
     async fn send_request(&mut self, body: ClientRequest) -> Result<RequestId> {
+        if self.unanswered {
+            return Err(ClientError::Lost(UNANSWERED));
+        }
         let id = RequestId::new(self.next);
         self.next = self.next.wrapping_add(1);
+        self.unanswered = true;
         self.send(&ClientMessage::Request { id, body }).await?;
         Ok(id)
     }
 
-    async fn reply(&mut self, id: RequestId) -> Result<Reply> {
+    async fn reply(&mut self, id: RequestId, patience: Patience) -> Result<Reply> {
+        let mut deadline = Instant::now() + REPLY_WITHIN;
         loop {
-            let message: ServerMessage = decode(&self.message().await?)?;
-            match message {
-                ServerMessage::Pong(_) => {}
+            let Frame::Message(body) = self.frame(deadline).await? else {
+                return Err(ClientError::Transport(
+                    "the server sent a chunk nothing asked for".into(),
+                ));
+            };
+            match decode(&body)? {
+                ServerMessage::Pong(_) => {
+                    if patience == Patience::Messages {
+                        deadline = Instant::now() + REPLY_WITHIN;
+                    }
+                }
                 ServerMessage::Reply { id: answered, body } if answered == id => {
+                    self.unanswered = false;
                     return match body {
                         Reply::Error(error) => Err(ClientError::Server {
                             code: error.code,
                             message: error.message,
                             candidates: error.candidates,
                         }),
-                        Reply::NotAccepted(error) => Err(ClientError::NotAccepted {
-                            code: error.code,
-                            message: error.message,
-                        }),
                         Reply::Accepted(_)
                         | Reply::Stored(_)
                         | Reply::Status(_)
                         | Reply::Changes(_)
-                        | Reply::Query(_) => Ok(body),
+                        | Reply::Query(_)
+                        | Reply::NotAccepted(_) => Ok(body),
                     };
                 }
                 ServerMessage::Reply { id: other, .. } => {
@@ -379,46 +447,67 @@ impl Session {
     async fn send(&mut self, message: &impl serde::Serialize) -> Result<()> {
         let mut frame = Vec::new();
         encode(message, &mut frame)?;
-        self.write(&frame).await
-    }
-
-    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut input = self.input.lock().await;
-        let input = input
-            .as_mut()
-            .ok_or_else(|| ClientError::Lost("the session input is closed".into()))?;
-        input.write_all(bytes).await?;
-        input.flush().await?;
-        Ok(())
-    }
-
-    /// The body of the next message frame.
-    async fn message(&mut self) -> Result<Vec<u8>> {
-        let frame = tokio::time::timeout(REPLY_TIMEOUT, self.frame())
-            .await
-            .map_err(|_| ClientError::Lost("the server did not answer in time".into()))??;
-        match frame {
-            Frame::Message(body) => Ok(body),
-            Frame::Chunk { .. } => Err(ClientError::Transport(
-                "the server sent a chunk nothing asked for".into(),
-            )),
+        if write(&self.input, &frame).await {
+            return Ok(());
         }
+        Err(self.lost().await)
     }
 
-    async fn frame(&mut self) -> Result<Frame> {
+    /// The next frame, which must arrive whole before `deadline`.
+    async fn frame(&mut self, deadline: Instant) -> Result<Frame> {
         let mut buffer = vec![0; 64 * 1024];
         loop {
             if let Some(frame) = self.decoder.next_frame()? {
                 return Ok(frame);
             }
-            let read = self.connection.output.read(&mut buffer).await?;
-            if read == 0 {
-                let diagnostic = self.connection.diagnostic().await;
-                return Err(ClientError::Lost(format!(
-                    "the server closed the session: {diagnostic}"
-                )));
+            let reading = self.connection.output.read(&mut buffer);
+            match tokio::time::timeout_at(deadline, reading).await {
+                Ok(Ok(read @ 1..)) => self.decoder.push(&buffer[..read]),
+                Ok(Ok(0) | Err(_)) => return Err(self.lost().await),
+                Err(_) => return Err(ClientError::Lost(NO_REPLY)),
             }
-            self.decoder.push(&buffer[..read]);
+        }
+    }
+}
+
+/// Write whole frames; whether the link took every byte. A failed flush does
+/// not count: the bytes may arrive, and the missing answer tells if not.
+async fn write(input: &Mutex<Option<Writer>>, frames: &[u8]) -> bool {
+    let mut input = input.lock().await;
+    let Some(writer) = input.as_mut() else {
+        return false;
+    };
+    let written = writer.write_all(frames).await.is_ok();
+    if written {
+        let _ = writer.flush().await;
+    }
+    written
+}
+
+/// Send the `size` bytes of `file` as the chunks of request `id`; whether the
+/// link took them all. A file of another size is an error here: the server
+/// would wait for the rest, or refuse what is too much.
+async fn send_file(
+    input: &Mutex<Option<Writer>>,
+    id: RequestId,
+    mut file: tokio::fs::File,
+    size: u64,
+) -> Result<bool> {
+    let mut buffer = vec![0; MAX_CHUNK];
+    let mut sent: u64 = 0;
+    loop {
+        let read = file.read(&mut buffer).await?;
+        sent = sent.saturating_add(read as u64);
+        if sent > size || (read == 0 && sent < size) {
+            return Err(std::io::Error::other("the file to send changed while it was read").into());
+        }
+        if read == 0 {
+            return Ok(true);
+        }
+        let mut frame = Vec::new();
+        append_chunk(id, &buffer[..read], &mut frame)?;
+        if !write(input, &frame).await {
+            return Ok(false);
         }
     }
 }
@@ -457,6 +546,12 @@ impl Expected {
             && view.scope.store_id() == self.store
             && view.scope.open_to(self.project)
             && self.subject.lies_in(view.scope)
+    }
+    fn mismatch(&self, view: &OperationView) -> ClientError {
+        ClientError::Transport(format!(
+            "submitted {:?} {} on {:?}, the server accepted {:?} {} in {:?}",
+            self.kind, self.operation, self.subject, view.kind, view.operation, view.scope
+        ))
     }
 }
 
@@ -513,11 +608,7 @@ async fn ping(input: Weak<Mutex<Option<Writer>>>, every: Duration) {
         let Some(input) = input.upgrade() else {
             return;
         };
-        let mut input = input.lock().await;
-        let Some(writer) = input.as_mut() else {
-            return;
-        };
-        if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
+        if !write(&input, &frame).await {
             return;
         }
     }
@@ -817,7 +908,10 @@ mod tests {
             let mut session = a.answering(Reply::Accepted(answered.clone())).await;
             let refused = session.submit(a.submission.clone()).await;
             assert!(
-                matches!(refused, Err(ClientError::Transport(_))),
+                matches!(
+                    refused,
+                    Err(SubmitError::Unknown(ClientError::Transport(_)))
+                ),
                 "{answered:?}"
             );
         }
@@ -873,5 +967,157 @@ mod tests {
             let status = session.status(a.view.operation).await;
             assert_eq!(status.is_ok(), answered, "{scope:?}: {status:?}");
         }
+    }
+
+    /// A client connected to pipes the test holds: the far input and output.
+    fn piped() -> (Connection, tokio::io::DuplexStream, tokio::io::DuplexStream) {
+        let (client_write, far_input) = tokio::io::duplex(64 * 1024);
+        let (far_output, client_read) = tokio::io::duplex(64 * 1024);
+        let connection = Connection::from_streams(Box::pin(client_write), Box::pin(client_read));
+        (connection, far_input, far_output)
+    }
+
+    /// Greet the client and answer the pipes of an open session.
+    async fn greeted(
+        store: StoreId,
+    ) -> (Session, tokio::io::DuplexStream, tokio::io::DuplexStream) {
+        let (connection, input, mut output) = piped();
+        let mut frame = Vec::new();
+        encode(&greeting(Some(store), PROTOCOL), &mut frame).unwrap();
+        output.write_all(&frame).await.unwrap();
+        let session = Session::start(connection, store).await.unwrap();
+        (session, input, output)
+    }
+
+    /// What did not leave whole was not submitted; what left without an
+    /// answer may have been, and nothing else goes through that session.
+    #[tokio::test]
+    async fn a_lost_link_tells_an_unsent_submission_from_an_unknown_one() {
+        let a = Accepting::new();
+        let (mut session, input, output) = greeted(a.store).await;
+        drop(input);
+        let answer = session.submit(a.submission.clone()).await;
+        assert!(
+            matches!(answer, Err(SubmitError::NotSent(ClientError::Lost(_)))),
+            "{answer:?}"
+        );
+        drop(output);
+
+        let (mut session, _input, output) = greeted(a.store).await;
+        drop(output);
+        let answer = session.submit(a.submission.clone()).await;
+        assert!(
+            matches!(answer, Err(SubmitError::Unknown(ClientError::Lost(_)))),
+            "{answer:?}"
+        );
+        let answer = session.submit(a.submission.clone()).await;
+        assert!(
+            matches!(
+                answer,
+                Err(SubmitError::NotSent(ClientError::Lost(UNANSWERED)))
+            ),
+            "{answer:?}"
+        );
+    }
+
+    /// The server answers in order: one that only answers pings has lost the
+    /// request, and the wait for it ends.
+    #[tokio::test(start_paused = true)]
+    async fn pongs_do_not_prolong_the_wait_for_a_reply() {
+        let a = Accepting::new();
+        let (mut session, _input, mut output) = greeted(a.store).await;
+        tokio::spawn(async move {
+            let mut pong = Vec::new();
+            encode(&ServerMessage::Pong(1), &mut pong).unwrap();
+            while output.write_all(&pong).await.is_ok() {
+                tokio::time::sleep(PING_EVERY).await;
+            }
+        });
+        let started = Instant::now();
+        let status = session.status(a.view.operation).await;
+        assert!(matches!(status, Err(ClientError::Lost(NO_REPLY))));
+        assert!(started.elapsed() <= REPLY_WITHIN + Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_does_not_wait_for_a_server_that_never_ends() {
+        let (session, _input, _output) = greeted(StoreId::generate()).await;
+        let started = Instant::now();
+        let closed = session.close().await;
+        assert!(matches!(closed, Err(ClientError::Lost(STILL_OPEN))));
+        assert!(started.elapsed() <= ENDS_WITHIN + Duration::from_secs(1));
+    }
+
+    /// Text of a login shell arrives before the server's first byte.
+    #[tokio::test]
+    async fn text_before_the_handshake_names_the_login_shell() {
+        let (connection, _input, mut output) = piped();
+        output.write_all(b"Welcome to box!\n").await.unwrap();
+        let refused = Session::start(connection, StoreId::generate()).await;
+        let Err(ClientError::Transport(message)) = refused else {
+            panic!("no session starts with text");
+        };
+        assert!(message.contains(".bashrc"), "{message}");
+    }
+
+    /// A refused upload ends with the refusal, not after every byte was
+    /// sent; and a file that is not what was announced leaves no server
+    /// waiting for the rest.
+    #[tokio::test]
+    async fn an_upload_ends_early_on_a_refusal_or_a_changed_file() {
+        let a = Accepting::new();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("sources.tar");
+        let bytes = vec![7; 1024 * 1024];
+        std::fs::write(&file, &bytes).unwrap();
+        let content = Content::SourceArchive(Payload::of(&bytes).unwrap());
+
+        // It reads nothing, so the pipe is full long before the end.
+        let (mut session, _input, mut output) = greeted(a.store).await;
+        let mut frame = Vec::new();
+        let refusal = Reply::Error(vsdeploy_protocol::ErrorReply::new(
+            ErrorCode::Refused,
+            "no space",
+        ));
+        let reply = ServerMessage::Reply {
+            id: RequestId::new(1),
+            body: refusal,
+        };
+        encode(&reply, &mut frame).unwrap();
+        output.write_all(&frame).await.unwrap();
+        let answer = session.put(a.project, content, &file).await;
+        assert!(
+            matches!(&answer, Err(ClientError::Server { message, .. }) if message == "no space"),
+            "{answer:?}"
+        );
+        assert!(session.unanswered, "a frame may have been left unfinished");
+
+        std::fs::write(&file, b"shorter").unwrap();
+        let (mut session, _input, _output) = greeted(a.store).await;
+        let answer = session.put(a.project, content, &file).await;
+        assert!(matches!(answer, Err(ClientError::Io(_))), "{answer:?}");
+    }
+
+    /// The server can answer `Stored` before the sender has seen the end of
+    /// the file: the answer says that every byte arrived, so the session goes
+    /// on.
+    #[tokio::test]
+    async fn a_stored_upload_leaves_the_session_usable() {
+        let a = Accepting::new();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("sources.tar");
+        std::fs::write(&file, b"small").unwrap();
+        let content = Content::SourceArchive(Payload::of(b"small").unwrap());
+
+        let (mut session, _input, mut output) = greeted(a.store).await;
+        let mut frame = Vec::new();
+        let reply = ServerMessage::Reply {
+            id: RequestId::new(1),
+            body: Reply::Stored(content),
+        };
+        encode(&reply, &mut frame).unwrap();
+        output.write_all(&frame).await.unwrap();
+        session.put(a.project, content, &file).await.unwrap();
+        assert!(!session.unanswered);
     }
 }

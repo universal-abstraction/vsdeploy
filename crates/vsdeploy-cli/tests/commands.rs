@@ -292,6 +292,89 @@ mod tests {
         );
     }
 
+    /// An `ssh` that loses its connection once the file it answers exists.
+    fn losing_ssh(bench: &Bench) -> PathBuf {
+        let lost = bench.root().join("lost");
+        let script = format!(
+            "#!/bin/sh\n\
+             exec 4<&0\n\
+             \"$VSD_TEST_SERVER\" --exact tests::server_child --nocapture \
+             3>&1 1>/dev/null <&4 &\n\
+             server=$!\n\
+             while kill -0 $server 2>/dev/null; do\n\
+             if [ -e '{}' ]; then kill -9 $server; \
+             echo 'Connection to box closed by remote host.' >&2; exit 255; fi\n\
+             sleep 0.05\n\
+             done\n\
+             wait $server\n",
+            lost.display()
+        );
+        std::fs::write(bench.root().join("bin/ssh"), script).unwrap();
+        lost
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Lost {
+        error: LostWait,
+    }
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct LostWait {
+        code: String,
+        message: String,
+        target: String,
+        operation: LostOperation,
+    }
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct LostOperation {
+        kind: String,
+    }
+
+    /// D56: a deploy whose connection is lost ends at that step. It says
+    /// which operation goes on, that the Promote was not started, and what to
+    /// run next; the same facts are in its JSON document.
+    #[test]
+    fn a_deploy_that_loses_its_connection_says_where_it_stands() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        let home = bench.root().join("server");
+        support::deploy_with(&home, support::CheckMode::Pass);
+        let lost = losing_ssh(&bench);
+        let _held = support::hold_workers(&home);
+        let deploy = ["-C", "app", "deploy", "--yes", "-o", "json"];
+        let output = std::thread::scope(|scope| {
+            let deploy = scope.spawn(|| bench.run(&deploy, &[]));
+            // The Prepare is accepted, and held there.
+            while !bench.ok(&["operation", "list"]).0.contains("prepare") {
+                assert!(!deploy.is_finished(), "the deploy ended before its Prepare");
+            }
+            std::fs::write(&lost, b"").unwrap();
+            deploy.join().unwrap()
+        });
+        assert_eq!(output.status.code(), Some(1), "{:?}", texts(&output));
+        let lost: Lost = serde_json::from_slice(&output.stdout).unwrap();
+        let expected = Lost {
+            error: LostWait {
+                code: "wait_lost".into(),
+                message: "deploy stopped: the wait for prepare of web on box/main was cut off: \
+                          the SSH connection was lost"
+                    .into(),
+                target: "box/main".into(),
+                operation: LostOperation {
+                    kind: "Prepare".into(),
+                },
+            },
+        };
+        assert_eq!(lost, expected);
+        // Every later connection is lost too: the text form of a command
+        // that never got one.
+        let stderr = bench.refused(&["operation", "list"]);
+        assert!(stderr.starts_with("Error [transport]:"), "{stderr}");
+        assert!(
+            stderr.contains("  try        ssh -o BatchMode=yes"),
+            "{stderr}"
+        );
+    }
+
     /// D30: a deploy says when the directory has other code than the
     /// Release it deploys, and goes on; what a publish leaves out does not
     /// count.

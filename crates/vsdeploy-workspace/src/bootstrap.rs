@@ -12,8 +12,10 @@ use crate::{
     target::Target,
 };
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vsdeploy_client::transport::{Access, Connection, Failure, Transport, ssh::quote};
+use vsdeploy_client::{
+    ClientError,
+    transport::{Access, Failure, Stage, Transport, ssh::quote},
+};
 use vsdeploy_domain::{
     Digest,
     host::{Finding, HostFact},
@@ -25,15 +27,14 @@ use vsdeploy_protocol::{
 /// Largest answer of a bootstrap command.
 const OUTPUT_MAX: u64 = 64 * 1024;
 
-/// Read the whole standard output of a finished SSH command.
-async fn output(mut connection: Connection) -> Result<String> {
-    connection.input.take();
-    let mut bytes = Vec::new();
-    (&mut connection.output)
-        .take(OUTPUT_MAX)
-        .read_to_end(&mut bytes)
-        .await?;
-    connection.finish().await?;
+/// What `vsd-server ARGUMENTS…` of a Remote prints.
+async fn ask(remote: &Remote, arguments: &[&str]) -> Result<String> {
+    let connection = remote.ssh().open(arguments)?;
+    let answered = connection.exchange(&[], OUTPUT_MAX).await;
+    text(answered.map_err(|error| remote.unreached(error))?)
+}
+
+fn text(bytes: Vec<u8>) -> Result<String> {
     String::from_utf8(bytes)
         .map_err(|_| WorkspaceError::Transport("the server printed invalid UTF-8".into()))
 }
@@ -58,15 +59,23 @@ async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Resul
             candidates: Vec::new(),
         });
     }
-    let text = output(remote.ssh().open(args)?).await?;
-    let store: StoreFacts = serde_json::from_str(text.trim()).map_err(|error| {
-        WorkspaceError::Transport(format!("cannot read the Store facts: {error}"))
-    })?;
+    let store = store_facts(remote, args).await?;
     Ok(StoreAnswer {
         target: target.clone(),
-        profile_entry: format!("[stores.{}]\nid = \"{}\"", store.name, store.id),
+        profile_entry: profile_entry(&store),
         store,
     })
+}
+
+async fn store_facts(remote: &Remote, args: &[&str]) -> Result<StoreFacts> {
+    let text = ask(remote, args).await?;
+    serde_json::from_str(text.trim())
+        .map_err(|error| WorkspaceError::Transport(format!("cannot read the Store facts: {error}")))
+}
+
+/// The lines a Remote profile lists a Store with.
+fn profile_entry(store: &StoreFacts) -> String {
+    format!("[stores.{}]\nid = \"{}\"", store.name, store.id)
 }
 
 /// The two builds and which side to change: the older one, or, when their
@@ -275,19 +284,12 @@ fn preparation_for(
 
 /// Run `script` with `bytes` on its standard input and return what it printed.
 async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
-    let mut connection = remote.ssh().open_shell(script)?;
-    let written = match connection.input.as_mut() {
-        Some(input) => match input.write_all(bytes).await {
-            Ok(()) => input.shutdown().await,
-            Err(error) => Err(error),
-        },
-        None => Ok(()),
-    };
-    if written.is_err() {
-        // The write fails when ssh ended: say why it ended, not "Broken pipe".
-        return Err(upload_failed(remote, connection.failure().await));
+    let connection = remote.ssh().open_shell(script)?;
+    match connection.exchange(bytes, OUTPUT_MAX).await {
+        Ok(printed) => text(printed),
+        Err(ClientError::Lost(failure)) => Err(upload_failed(remote, failure)),
+        Err(error) => Err(error.into()),
     }
-    output(connection).await
 }
 
 /// The shell command that receives the binary on standard input. It prints the
@@ -403,14 +405,12 @@ fn upload_failed(remote: &Remote, failure: Failure) -> WorkspaceError {
         || "OpenSSH's own configuration, ~/.ssh/config".to_owned(),
         |path| format!("ssh config {}", path.as_str()),
     );
-    let arrived = if failure.before_command {
-        "the upload did not start, nothing reached the server"
-    } else {
-        "the upload did not finish; nothing was installed"
+    let arrived = match failure.stage {
+        Stage::Connecting => "the upload did not start, nothing reached the server",
+        Stage::Starting | Stage::Running => "the upload did not finish; nothing was installed",
     };
     WorkspaceError::Transport(format!(
-        "{} while uploading vsd-server to {destination} ({config}); {arrived}",
-        failure.message
+        "{failure} while uploading vsd-server to {destination} ({config}); {arrived}"
     ))
 }
 
@@ -418,7 +418,7 @@ fn upload_failed(remote: &Remote, failure: Failure) -> WorkspaceError {
 /// it answers also when the client's version differs, which is when a
 /// person asks.
 pub async fn server_version(remote: &Remote) -> Result<ServerBuild> {
-    let text = output(remote.ssh().open(&["--version"])?).await?;
+    let text = ask(remote, &["--version"]).await?;
     ServerBuild::parse(text.trim()).ok_or_else(|| {
         WorkspaceError::Transport(format!("vsd-server answered --version with {text:?}"))
     })
@@ -474,13 +474,10 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
     let server = match server_version(remote).await {
         Ok(version) => version,
         Err(error) => {
-            doctor.findings.push(Finding::problem(
-                HostFact::Server,
-                format!(
-                    "vsd-server does not answer ({error}); `vsd server install {}` installs it",
-                    target.remote()
-                ),
-            ));
+            let silent = no_answer(&error, target.remote());
+            doctor
+                .findings
+                .push(Finding::problem(HostFact::Server, silent));
             return Ok(doctor);
         }
     };
@@ -499,12 +496,55 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
         format!("vsd-server {server}"),
     ));
     let store = target.store().as_str();
-    let text = output(remote.ssh().open(&["doctor", "--store", store])?).await?;
+    let text = ask(remote, &["doctor", "--store", store]).await?;
     let report: HostReport = serde_json::from_str(text.trim()).map_err(|error| {
         WorkspaceError::Transport(format!("cannot read the host report: {error}"))
     })?;
     doctor.findings.extend(report.findings);
+    for finding in &mut doctor.findings {
+        if finding.fact == HostFact::Store && finding.ok {
+            let facts = store_facts(remote, &["store", "show", store]).await?;
+            if let Some(problem) = not_in_profile(remote, &facts) {
+                *finding = Finding::problem(HostFact::Store, problem);
+            }
+        }
+    }
     Ok(doctor)
+}
+
+/// Why `vsd-server` did not say its version, and what to do: an install helps
+/// only where the host was reached and did not start it.
+fn no_answer(error: &WorkspaceError, remote: &RemoteName) -> String {
+    let WorkspaceError::Unreachable { failure, trial, .. } = error else {
+        return error.to_string();
+    };
+    match failure.stage {
+        Stage::Connecting => {
+            format!("{failure}; vsd-server was not asked, `{trial}` shows what ssh says")
+        }
+        Stage::Starting => {
+            format!("{failure}; `vsd server install {remote}` prints what the server still needs")
+        }
+        Stage::Running => format!("vsd-server did not answer: {failure}"),
+    }
+}
+
+/// Why the session of any command would refuse the Store the server has: the
+/// profile names another one, or none.
+fn not_in_profile(remote: &Remote, facts: &StoreFacts) -> Option<String> {
+    let (name, there) = (&facts.name, facts.id);
+    match remote.store(name) {
+        Ok(entry) if entry.id == there => None,
+        Ok(entry) => Some(format!(
+            "the server's Store {name} is {there}, but the Remote profile names {}: every command \
+             is refused. If this is the Store you mean, write id = \"{there}\" under [stores.{name}]",
+            entry.id
+        )),
+        Err(_) => Some(format!(
+            "the server has Store {name} ({there}), but the Remote profile does not list it: add \
+             [stores.{name}] with id = \"{there}\""
+        )),
+    }
 }
 
 /// [`install`] onto a server that has one: the same steps, since both report
@@ -629,12 +669,15 @@ fn steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vsdeploy_client::transport::ssh::SshFailure;
 
     #[test]
     fn an_upload_ssh_ended_says_why_where_and_what_arrived() {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
-        let error = upload_failed(&remote, SshFailure::Hostname.into()).to_string();
+        let error = upload_failed(
+            &remote,
+            Failure::connecting("SSH hostname could not be resolved"),
+        )
+        .to_string();
         assert!(
             error.starts_with(
                 "transport failure: SSH hostname could not be resolved while uploading vsd-server to unused.invalid (OpenSSH's own configuration, ~/.ssh/config); "
@@ -645,11 +688,54 @@ mod tests {
             error.ends_with("the upload did not start, nothing reached the server"),
             "{error}"
         );
-        let error = upload_failed(&remote, SshFailure::Other.into()).to_string();
+        let error =
+            upload_failed(&remote, Failure::running("the SSH connection was lost")).to_string();
         assert!(
             error.ends_with("the upload did not finish; nothing was installed"),
             "{error}"
         );
+    }
+
+    /// Only a host that was reached and has no server lacks an install.
+    #[test]
+    fn a_server_that_does_not_answer_gets_the_advice_of_its_cause() {
+        let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
+        let name: RemoteName = "box".parse().unwrap();
+        let said = |failure| {
+            let error = remote.unreached(ClientError::Lost(failure));
+            no_answer(&error, &name)
+        };
+        let login = said(Failure::connecting("SSH refused the login"));
+        assert_eq!(
+            login,
+            "SSH refused the login; vsd-server was not asked, `ssh -o BatchMode=yes -- \
+             unused.invalid true` shows what ssh says"
+        );
+        let missing = said(Failure::starting("no vsd-server"));
+        assert!(missing.contains("vsd server install box"), "{missing}");
+        let ended = said(Failure::running("it ended"));
+        assert_eq!(ended, "vsd-server did not answer: it ended");
+    }
+
+    /// The handshake refuses a Store of another ID, so a report that calls it
+    /// fine would send the person to the wrong place.
+    #[test]
+    fn a_store_the_profile_does_not_name_is_a_problem() {
+        let listed = vsdeploy_domain::StoreId::generate();
+        let remote = crate::testing::fixture_remote(listed);
+        let facts = |name: &str, id| StoreFacts {
+            name: name.parse().unwrap(),
+            id,
+            backend: vsdeploy_domain::manifest::BackendKind::PodmanQuadlet,
+            schema: 1,
+        };
+        assert_eq!(not_in_profile(&remote, &facts("main", listed)), None);
+        let other = vsdeploy_domain::StoreId::generate();
+        let problem = not_in_profile(&remote, &facts("main", other)).unwrap();
+        assert!(problem.contains(&format!("is {other}")), "{problem}");
+        assert!(problem.contains(&format!("names {listed}")), "{problem}");
+        let unlisted = not_in_profile(&remote, &facts("spare", other)).unwrap();
+        assert!(unlisted.contains("does not list it"), "{unlisted}");
     }
 
     #[test]
