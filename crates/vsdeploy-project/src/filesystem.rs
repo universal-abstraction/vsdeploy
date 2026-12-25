@@ -1,16 +1,55 @@
 //! Linux descriptor-relative access; selected paths never traverse symlinks.
 use super::relative;
 use crate::{ProjectError, Result};
-use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat};
+use rustix::{
+    fs::{
+        AtFlags, FileType, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, statat,
+        unlinkat,
+    },
+    io::Errno,
+};
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-pub(super) struct Directory(pub(super) File);
+/// What a directory holds under a name.
+pub(super) struct Entry {
+    pub(super) kind: FileType,
+    pub(super) owner: u32,
+}
+
+fn unreadable(path: &Path, error: impl Into<std::io::Error>) -> ProjectError {
+    ProjectError::File {
+        path: path.to_path_buf(),
+        error: error.into(),
+    }
+}
+
+fn open_directory(path: &Path, access: OFlags) -> std::io::Result<File> {
+    let flags = access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
+}
+
+/// An open directory and the path it was opened at, for the errors.
+pub(super) struct Directory {
+    file: File,
+    path: PathBuf,
+}
 impl Directory {
+    pub(super) fn try_clone(&self) -> Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            path: self.path.clone(),
+        })
+    }
+    /// The error of a file system call on `name` in this directory.
+    fn failed(&self, name: &str, error: impl Into<std::io::Error>) -> ProjectError {
+        unreadable(&self.path.join(name), error)
+    }
     pub(super) fn metadata(&self, name: &str) -> Result<std::fs::Metadata> {
         relative(name)?;
         let (parent, leaf) = name
@@ -18,43 +57,59 @@ impl Directory {
             .map_or((None, name), |(p, n)| (Some(p), n));
         let parent = parent.map(|p| self.directory(p)).transpose()?;
         let directory = parent.as_ref().unwrap_or(self);
-        Ok(fs::symlink_metadata(format!(
+        fs::symlink_metadata(format!(
             "/proc/self/fd/{}/{}",
-            directory.0.as_raw_fd(),
+            directory.file.as_raw_fd(),
             leaf
-        ))?)
+        ))
+        .map_err(|error| self.failed(name, error))
     }
     pub(super) fn same(&self, other: &Self) -> Result<bool> {
-        let (left, right) = (self.0.metadata()?, other.0.metadata()?);
+        let (left, right) = (self.file.metadata()?, other.file.metadata()?);
         Ok(left.dev() == right.dev() && left.ino() == right.ino())
     }
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let canonical = path.canonicalize()?;
-        let fd = rustix::fs::open(
-            &canonical,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let file = File::from(fd);
+        let failed = |error| unreadable(path, error);
+        let canonical = path.canonicalize().map_err(failed)?;
+        let file = open_directory(&canonical, OFlags::RDONLY).map_err(failed)?;
         if fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != canonical {
-            return Err(ProjectError::Directory(
-                "Selected Project directory changed while opening it".into(),
-            ));
+            return Err(ProjectError::Directory(format!(
+                "{} changed while opening it",
+                path.display()
+            )));
         }
-        Ok(Self(file))
+        Ok(Self {
+            file,
+            path: canonical,
+        })
+    }
+    /// The directory at the canonical `path`, only to look names up in it:
+    /// that needs the right to pass through it, not to list it.
+    pub(super) fn pass_through(path: &Path) -> Result<Self> {
+        let file = open_directory(path, OFlags::PATH).map_err(|error| unreadable(path, error))?;
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+        })
     }
     pub(super) fn directory(&self, path: &str) -> Result<Self> {
         relative(path)?;
-        let mut current = self.0.try_clone()?;
+        let mut current = self.file.try_clone()?;
         for part in path.split('/') {
-            current = File::from(openat(
-                &current,
-                part,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?);
+            current = File::from(
+                openat(
+                    &current,
+                    part,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|error| self.failed(path, error))?,
+            );
         }
-        Ok(Self(current))
+        Ok(Self {
+            file: current,
+            path: self.path.join(path),
+        })
     }
     pub(super) fn ensure_directory(&self, name: &str) -> Result<Self> {
         relative(name)?;
@@ -63,32 +118,37 @@ impl Directory {
                 "Expected one directory component".into(),
             ));
         }
-        match mkdirat(&self.0, name, Mode::from_bits_truncate(0o755)) {
-            Ok(()) => self.0.sync_all()?,
-            Err(error) if error == rustix::io::Errno::EXIST => (),
-            Err(error) => return Err(std::io::Error::from(error).into()),
+        match mkdirat(&self.file, name, Mode::from_bits_truncate(0o755)) {
+            Ok(()) => self.sync()?,
+            Err(error) if error == Errno::EXIST => (),
+            Err(error) => return Err(self.failed(name, error)),
         }
         self.directory(name)
     }
-    pub(super) fn names(&self) -> Result<Vec<String>> {
-        let mut result = Vec::new();
-        for entry in fs::read_dir(format!("/proc/self/fd/{}", self.0.as_raw_fd()))? {
-            result.push(
-                entry?
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| ProjectError::Directory("Project paths must be UTF-8".into()))?,
-            );
-        }
+    /// The names in this directory, sorted; not every one is a name a
+    /// Project can publish.
+    pub(super) fn names(&self) -> Result<Vec<OsString>> {
+        let failed = |error| unreadable(&self.path, error);
+        let mut result = fs::read_dir(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+            .map_err(failed)?
+            .map(|entry| Ok(entry.map_err(failed)?.file_name()))
+            .collect::<Result<Vec<_>>>()?;
         result.sort();
         Ok(result)
     }
-    pub(super) fn present(&self, name: &str) -> Result<bool> {
-        match rustix::fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => Ok(true),
-            Err(error) if error == rustix::io::Errno::NOENT => Ok(false),
-            Err(error) => Err(std::io::Error::from(error).into()),
+    /// What `name` is, without following a link; `None` when it is absent.
+    pub(super) fn entry(&self, name: &str) -> Result<Option<Entry>> {
+        match statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Ok(Some(Entry {
+                kind: FileType::from_raw_mode(stat.st_mode),
+                owner: stat.st_uid,
+            })),
+            Err(error) if error == Errno::NOENT => Ok(None),
+            Err(error) => Err(self.failed(name, error)),
         }
+    }
+    pub(super) fn present(&self, name: &str) -> Result<bool> {
+        Ok(self.entry(name)?.is_some())
     }
     pub(super) fn file(&self, path: &str) -> Result<File> {
         relative(path)?;
@@ -97,36 +157,68 @@ impl Directory {
             .map_or((None, path), |(p, n)| (Some(p), n));
         let parent = parent.map(|path| self.directory(path)).transpose()?;
         let directory = parent.as_ref().unwrap_or(self);
-        let file = File::from(openat(
-            &directory.0,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
+        let refused = |what: &str| {
+            ProjectError::Directory(format!("{} {what}", self.path.join(path).display()))
+        };
+        let file = File::from(
+            openat(
+                &directory.file,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| match error {
+                Errno::LOOP => refused("is a symbolic link; vsd reads only regular files"),
+                error => self.failed(path, error),
+            })?,
+        );
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(ProjectError::Directory(
-                "Expected a regular Project file without hard links".into(),
+        if !metadata.is_file() {
+            return Err(refused("is not a regular file"));
+        }
+        if metadata.nlink() != 1 {
+            return Err(refused(
+                "has more than one hard link, so another path can change it; replace it with a copy",
             ));
         }
         Ok(file)
     }
     pub(super) fn read(&self, path: &str, limit: u64) -> Result<(Vec<u8>, Identity)> {
-        let mut file = self.file(path)?;
+        let file = self.file(path)?;
         let before = Identity::of(&file)?;
         if before.size > limit {
-            return Err(ProjectError::Directory(
-                "Project input exceeds size limit".into(),
-            ));
+            return Err(ProjectError::Directory(format!(
+                "{} has {} bytes; at most {limit} fit here",
+                self.path.join(path).display(),
+                before.size
+            )));
         }
         let mut bytes = Vec::with_capacity(usize::try_from(before.size).unwrap_or_default());
-        (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
+        (&file)
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| self.failed(path, error))?;
         if bytes.len() as u64 != before.size || before != Identity::of(&file)? {
-            return Err(ProjectError::Directory(
-                "Project input changed during capture".into(),
-            ));
+            return Err(ProjectError::Directory(format!(
+                "{} changed while it was read; run the command again",
+                self.path.join(path).display()
+            )));
         }
         Ok((bytes, before))
+    }
+    /// Make the directory's entries durable, on a file system that can.
+    pub(super) fn sync(&self) -> Result<()> {
+        match self.file.sync_all() {
+            Err(error)
+                if matches!(
+                    Errno::from_io_error(&error),
+                    Some(Errno::INVAL | Errno::OPNOTSUPP)
+                ) =>
+            {
+                Ok(())
+            }
+            result => result.map_err(|error| unreadable(&self.path, error)),
+        }
     }
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<bool> {
         relative(name)?;
@@ -139,7 +231,7 @@ impl Directory {
         let mut created = false;
         let result = (|| {
             let mut file = File::from(openat(
-                &self.0,
+                &self.file,
                 temporary.as_str(),
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::from_bits_truncate(0o600),
@@ -148,30 +240,30 @@ impl Directory {
             file.write_all(bytes)?;
             file.sync_all()?;
             let published = match renameat_with(
-                &self.0,
+                &self.file,
                 temporary.as_str(),
-                &self.0,
+                &self.file,
                 name,
                 RenameFlags::NOREPLACE,
             ) {
                 Ok(()) => true,
-                Err(error) if error == rustix::io::Errno::EXIST => false,
-                Err(error) => return Err(std::io::Error::from(error).into()),
+                Err(error) if error == Errno::EXIST => false,
+                Err(error) => return Err(self.failed(name, error)),
             };
-            self.0.sync_all()?;
+            self.sync()?;
             Ok(published)
         })();
         let removal = if created {
-            unlinkat(&self.0, temporary.as_str(), AtFlags::empty())
+            unlinkat(&self.file, temporary.as_str(), AtFlags::empty())
         } else {
             Ok(())
         };
         if let Err(error) = removal
-            && error != rustix::io::Errno::NOENT
+            && error != Errno::NOENT
         {
-            return Err(std::io::Error::from(error).into());
+            return Err(self.failed(name, error));
         }
-        self.0.sync_all()?;
+        self.sync()?;
         result
     }
 }

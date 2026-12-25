@@ -97,6 +97,9 @@ impl Outputs {
         }
         if metadata.is_dir() {
             for child in self.root.directory(name)?.names()? {
+                let child = child
+                    .into_string()
+                    .map_err(|_| preparation("Prepare outputs must have UTF-8 names"))?;
                 self.collect(&format!("{name}/{child}"))?;
             }
             return Ok(());

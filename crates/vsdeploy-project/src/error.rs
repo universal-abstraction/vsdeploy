@@ -37,6 +37,12 @@ pub enum ProjectError {
     /// directories, or changed while it was read.
     #[error("{0}")]
     Directory(String),
+    #[error("cannot use {}: {error}", path.display())]
+    File {
+        path: std::path::PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
     #[error("local I/O failed: {0}")]
     Io(#[from] std::io::Error),
     /// A blocking worker of this library ended without an answer.
@@ -65,7 +71,7 @@ impl ProjectError {
             Self::Preparation(_) => "project_prepare",
             Self::Initialization(_) => "project_init",
             Self::Directory(_) => "project_directory",
-            Self::Io(_) => "local_io",
+            Self::File { .. } | Self::Io(_) => "local_io",
             Self::Internal(_) => "internal",
         }
     }

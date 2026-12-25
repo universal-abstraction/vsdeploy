@@ -93,6 +93,9 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn directory(&mut self, directory: &Directory, prefix: &str) -> Result<()> {
         for name in directory.names()? {
+            let name = name
+                .into_string()
+                .map_err(|_| source("Project paths must be UTF-8"))?;
             let path = if prefix.is_empty() {
                 name.clone()
             } else {
