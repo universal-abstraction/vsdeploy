@@ -2,8 +2,8 @@
 
 Everything that differs between Installations, or must stay out of the
 published sources, is configuration: files the manifest declares under
-`[configs]`, and settings (the published ports). You edit them locally and
-send the whole set with `vsd config push`; the server stores it as a new
+`[configs]`, and settings (the published ports and the shared networks). You
+edit them locally and send the whole set with `vsd config push`; the server stores it as a new
 Revision.
 
 ## The local copy
@@ -13,7 +13,7 @@ For each Installation, the working copy keeps:
 ```text
 .vsd/config/box/main/web/                one file per config, mode 0600
 .vsd/config/box/main/web.toml            which Release the files are for and which Revision they started from
-.vsd/config/box/main/web.settings.toml   published ports
+.vsd/config/box/main/web.settings.toml   published ports and shared networks
 ```
 
 The directory is named after the Installation (`web` here), under its
@@ -39,7 +39,8 @@ a `vsd release publish` moves the copy of the context's Installation to the
 new Release ([update the code](update-and-rollback.md#update-the-code)).
 
 A push is refused when a required config is missing, when a file is not
-declared by the Release, or when a port name is not declared.
+declared by the Release, when a port name is not declared, or when a network
+of the settings does not exist.
 
 ## Published ports
 
@@ -66,6 +67,64 @@ http = 8080                    # 127.0.0.1:8080
   which of them are open to other hosts.
 - Ports below 1024 need a host setting (`net.ipv4.ip_unprivileged_port_start`)
   because Podman runs rootless; a reverse proxy on 80/443 is the usual way.
+
+## Shared networks
+
+An Installation is closed: other Installations reach neither its names nor its
+addresses. To let services of different Installations talk to each other,
+make a network in the Store and join the services to it, as with an external
+network in Compose:
+
+```sh
+vsd network create edge
+```
+
+```toml
+# web.settings.toml
+[networks.api]
+edge = ["shop"]                # the others on edge open http://shop:8080
+```
+
+Then `vsd config push` and `vsd deploy`. The deploy says what changes:
+`api joins edge as shop (with cloudflared of tunnel/main)`.
+
+- The table is named after the service. Each line in it is a network and the
+  names the service has there. `edge = []` joins without a name, for a
+  service that only calls others.
+- Others use the **container's** port (`8080`), not a host port. Nothing has to
+  be published. The program must listen on `0.0.0.0`, not on `127.0.0.1`.
+- The service stays in its own Installation's network, so it still reaches
+  its database by name, and the internet. The database does not join, and
+  nobody on `edge` reaches it.
+- **Services on one network reach every port of each other**, not only the
+  declared ones. If two applications should not see each other, give each its
+  own network and join the tunnel or the proxy to both.
+- Name a service after its application (`shop`), not after its role (`web`,
+  `db`). A name must mean one service for everyone who sees it, so Prepare
+  refuses one that another service on the network has, and one that a member
+  already uses for a service of its own Installation.
+- Joining and leaving restarts only the service whose settings changed. The
+  others on the network keep running and find it by name after every deploy.
+- The attachment is part of the Revision. A rollback to a Revision from before
+  it takes the service off the network; the deploy says `api leaves edge
+  (shop)`.
+
+| Command | What it does |
+| --- | --- |
+| `vsd network create NAME` | makes a network in the Store; the name cannot be changed later |
+| `vsd network ls` | the Store's networks |
+| `vsd network show NAME` | which services are on it, of which Installation, under which names |
+| `vsd network rm NAME` | removes it; refused while a service is on it, also a stopped one |
+
+They act on a Target and work outside a Project with `-t box/main`. Removing an
+Installation leaves the network and its other members as they are.
+
+If an application makes little sense without a shared network, say so in the
+manifest with [`expects_network = true`](projects.md#processes-services): vsd then reminds
+whoever forgets the settings.
+
+[One tunnel for several applications](recipes.md#one-tunnel-for-several-applications)
+is a complete example.
 
 ## Secrets
 

@@ -1,4 +1,4 @@
-"""Native feature checks F1-F18 of docs/native-testing.md, on a new clone of
+"""Native feature checks F1-F19 of docs/native-testing.md, on a new clone of
 the frozen base, through vm_suite_step3.run.
 
 The setup follows the `step3` suite (Remote profiles, `server install` with
@@ -771,6 +771,104 @@ def f18(c):
     c.cli("installation", "remove", "checked", "--yes", "-t", TARGET, project=root)
 
 
+def write_networks(c, name, networks):
+    lines = "".join(f"{network} = {json.dumps(names)}\n" for network, names in networks.items())
+    (copy_dir(c.root, name).parent / f"{name}.settings.toml").write_text(f"[networks.app]\n{lines}")
+
+
+def f19(c):
+    """Services of different Installations meet on networks of the Store and
+    nowhere else."""
+
+    def container(name):
+        label = f"io.vsdeploy.installation={installations[name]}"
+        out, _ = c.guest(f"podman ps -q --no-trunc --filter label={label}")
+        require(re.fullmatch(r"[0-9a-f]{64}", out), f"one running container of {name}: {out!r}")
+        return out
+
+    def python(name, code, expected=0):
+        return c.guest(f"podman exec {container(name)} python -c {shlex.quote(code)}", expected=expected)
+
+    def opens(name, address, expected=0):
+        code = f"import urllib.request; urllib.request.urlopen('http://{address}:8080/', timeout=5)"
+        return python(name, code, expected=expected)
+
+    def member(name, networks, message=None):
+        installations[name] = whole(c.cli("installation", "create", name, "-q")[0])
+        c.cli("config", "init", "-i", name)
+        write_message(c.root, name, message or name)
+        write_networks(c, name, networks)
+
+    installations = {}
+    c.cli("network", "create", "edge")
+    c.cli("network", "create", "mon")
+    # An application on each of two networks, and a caller on both.
+    member("shop", {"egde": ["shop"]})
+    _, err = c.cli("config", "push", "-i", "shop", expected=1)
+    matches(err, "network egde does not exist", "vsd network create egde")
+    write_networks(c, "shop", {"edge": ["shop"]})
+    member("blog", {"mon": ["blog"]})
+    member("caller", {"edge": [], "mon": []})
+    member("outsider", {})
+    for name in installations:
+        c.cli("config", "push", "-i", name)
+        _, err = c.cli("deploy", "-i", name)
+        if name == "caller":
+            matches(err, "app joins edge (with app of ", "app joins mon (with app of ")
+    opens("caller", "shop")
+    opens("caller", "blog")
+    python("caller", "import socket; socket.create_connection(('docker.io', 443), 10)")
+
+    # Closed: other names, and every address for whoever is not on the network.
+    opens("blog", "shop", expected=1)
+    opens("outsider", "shop", expected=1)
+    template = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
+    addresses = c.guest(f"podman inspect {container('shop')} --format {shlex.quote(template)}")[0].split()
+    require(len(addresses) == 2, f"shop has a private and a shared address: {addresses}")
+    for address in addresses:
+        opens("shop", address)
+        opens("outsider", address, expected=1)
+
+    # One name means one service; the refusal changes nothing that runs.
+    write_networks(c, "blog", {"mon": ["blog"], "edge": ["shop"]})
+    c.cli("config", "push", "-i", "blog")
+    _, err = c.cli("prepare", "-i", "blog", expected=1)
+    matches(err, "the name shop is taken", "on network edge")
+    opens("caller", "blog")
+
+    # A new version of an application leaves the caller running.
+    before = container("caller")
+    write_message(c.root, "shop", "second")
+    c.cli("config", "push", "-i", "shop")
+    c.cli("deploy", "-i", "shop")
+    require(container("caller") == before, "a deploy of shop must not restart the caller")
+    opens("caller", "shop")
+
+    # In use it stays; a rollback to before the attachment says who leaves.
+    _, err = c.cli("network", "remove", "edge", "--yes", "-t", TARGET, expected=1)
+    matches(err, "network edge is used by")
+    shown = c.data("network", "show", "edge")["members"]
+    require(
+        sorted((entry["installation_name"], entry["aliases"]) for entry in shown)
+        == [("caller", []), ("shop", ["shop"])],
+        f"members of edge: {shown}",
+    )
+    write_networks(c, "shop", {})
+    c.cli("config", "push", "-i", "shop")
+    _, err = c.cli("deploy", "-i", "shop")
+    matches(err, "app leaves edge (shop)")
+    opens("caller", "shop", expected=1)
+
+    # Removing a member, also the last one of a network, removes no network.
+    c.cli("installation", "remove", "caller", "--yes", "-t", TARGET)
+    c.guest("podman network ls --format '{{.Name}}' | grep -c -- -net- | grep -qx 2")
+    for name in ("shop", "blog", "outsider"):
+        c.cli("installation", "remove", name, "--yes", "-t", TARGET)
+    for network in ("edge", "mon"):
+        c.cli("network", "remove", network, "--yes", "-t", TARGET)
+    c.guest("podman network ls --format '{{.Name}}' | grep -- -net-", expected=1)
+
+
 def diagnostics(c):
     # Collecting evidence must not stop the failure report from being written.
     try:
@@ -815,7 +913,7 @@ def setup(vsd, booted, directory, report):
 def cases(vsd, booted, directory, report):
     c = setup(vsd, booted, directory, report)
     failures = []
-    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18):
+    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19):
         name = check.__name__.upper()
         c.entries = []
         entry = report[name] = dict(commands=c.entries)

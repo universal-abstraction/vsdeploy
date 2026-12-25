@@ -129,6 +129,7 @@ Field by field, with what is different from Compose:
 | `read_only` | default `true`: the image's file system is read-only. Podman still mounts writable tmpfs on `/run`, `/tmp`, `/var/tmp` and `/dev/shm`. A program that writes elsewhere needs a `tmpfs`, a volume or `read_only = false`. |
 | `cap_add` | every capability is dropped; you may add back only those in Podman's default set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`). |
 | `ports` | name → container port (TCP). Which host address and port each Installation uses is a [setting](configuration.md#published-ports); without one the port is reachable only inside the Installation. |
+| `expects_network` | `true` reminds whoever deploys that this service is meant to join a [shared network](configuration.md#shared-networks) while the Installation's settings attach it to none. It attaches nothing and refuses nothing. |
 | `depends_on` | other services of the Project. Every start, a reboot included, waits until each is healthy (or started, without a health check). A service whose dependency is replaced by a deploy restarts with it. No cycles. |
 | `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
 | `stop_grace_period` | time between SIGTERM and SIGKILL (default 10s, at most 5m). The program runs as PID 1 of its container, where SIGTERM has no default action: it must handle the signal, or every stop waits this long and kills it. The operation log names a service that was killed. |
@@ -144,7 +145,9 @@ that fails (exits with an error, or its health check fails) is restarted after
 5 s; one that exits cleanly stays stopped.
 
 **Networking.** Each Installation has its own network; services reach each
-other by service name (`db:5432`). Installations do not see each other.
+other by service name (`db:5432`). Other Installations reach neither the names
+nor the addresses, unless you join a service to a
+[shared network](configuration.md#shared-networks).
 
 **Readiness.** Promote and start wait until each service is ready: its health
 check passed, or, without one, it ran 10 s without a restart. The wait for a

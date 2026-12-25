@@ -255,7 +255,7 @@ the operation's log.
   | --- | --- | --- |
   | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan, for one operation; a check stopped at its time limit has ended when it returns) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
-  | `Lifecycle` | `publishable(bindings)` and `networks_usable(plan)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal |
+  | `Lifecycle` | `publishable(bindings)` and `networks_usable(plan)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `remove_network(network)`, `retain_configs(installation, keyed names)` | Promote, start, stop, restart, removal; Revision removal; `network remove` |
   | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, whether autostart is on, and whether the Installation's network keeps the others out; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers, one `podman network ls` and one `podman container inspect` per 100 containers of these Plans, asked only for the fields it reads, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
   | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5.2 or later, the Quadlet generator, `network-online.target`, a persistent journal, Installations whose network others still reach), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |
@@ -283,11 +283,19 @@ the operation's log.
     `podman network create` of a `start` that finds it missing; one of its name
     without vsd's labels refuses before anything stops. Every
     container joins it with its service name as alias, so services reach each
-    other by name. No field of the Project definition names a network. Which
-    networks a service joins is a list inside the backend, so a later topology
-    (Installations that talk to each other, [extensions](extensions.md#networks-between-installations))
-    adds entries instead of reshaping the renderer; `Lifecycle::remove` removes
-    it with the Installation.
+    other by name. `Lifecycle::remove` removes it with the Installation.
+  - Networks of the Store ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations)): the
+    core passes the Plan's attachments (service, network, aliases). The Podman/Quadlet
+    network of one is `vsdeploy-STORE-net-NETWORK`, `Internal=true` and
+    `isolate=strict`, labelled with the Store and the network. Every member
+    Installation has its own `.network` file for it with this common name:
+    stopping one shared unit would stop the services of all members. An
+    attached service has one `Network=…:alias=…` per network instead of
+    `NetworkAlias=`, which would show its private name on every network. A start
+    makes a missing network; `networks_usable` refuses one of the same name
+    without vsd's labels before anything stops. After a detach, a start stops the
+    member's network unit and then removes its file. `remove_network` checks
+    the labels and removes the host's network.
   - Volumes (invariant 6): only Prepare creates a volume,
     with this Store's, Installation's and Resource's labels; a Plan installs no
     `.volume` units, containers mount the volume by name, and every service that

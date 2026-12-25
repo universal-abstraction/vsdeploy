@@ -61,7 +61,9 @@ limits = { memory = "128m" }
 ```
 
 Protected mode can be off because only services of the same Installation
-reach Redis. Without `appendonly` (or `save`), queued data is lost when Redis
+reach Redis; if you join Redis to a
+[shared network](configuration.md#shared-networks), set a password first. Without
+`appendonly` (or `save`), queued data is lost when Redis
 restarts.
 
 ## nginx and other images that write to their file system
@@ -113,6 +115,77 @@ shop.example.org {
 During a Promote the service is briefly down; the proxy answers 502 for that
 time. Two Installations (staging and production) use two ports and two site
 blocks.
+
+## One tunnel for several applications
+
+One Installation runs `cloudflared`, and it reaches the applications of other
+Installations, also of other Projects, over a
+[shared network](configuration.md#shared-networks). No application publishes
+a port on the host.
+
+Create the network once per Store:
+
+```sh
+vsd network create edge -t box/main
+```
+
+The tunnel is a Project of its own; `config/tunnel-token.example` holds only
+`CHANGEME`:
+
+```toml
+# deploy/project.toml of the tunnel
+[artifacts.cloudflared]
+kind = "oci-image"
+image = "docker.io/cloudflare/cloudflared:VERSION@sha256:…"   # the full digest
+
+[configs."tunnel-token"]
+example = "config/tunnel-token.example"
+secret = true
+
+[services.cloudflared]
+artifact = "cloudflared"
+command = ["tunnel", "run"]
+user = "65532:65532"
+environment = { TUNNEL_TOKEN_FILE = "/config/tunnel-token", TUNNEL_METRICS = "127.0.0.1:20241" }
+configs = { "tunnel-token" = "/config/tunnel-token" }
+healthcheck = { test = ["cloudflared", "tunnel", "ready"], start_period = "30s" }
+expects_network = true
+limits = { memory = "256m" }
+```
+
+```toml
+# settings of the tunnel's Installation (vsd config edit --settings)
+[networks.cloudflared]
+edge = []                      # it only calls others
+```
+
+Put the token of a tunnel managed in the Cloudflare dashboard into
+`tunnel-token` (`vsd config edit tunnel-token`), then `vsd config push` and
+`vsd deploy`.
+
+Each application joins with a name of its own:
+
+```toml
+# settings of the application's Installation
+[networks.web]
+edge = ["shop"]
+```
+
+After its `vsd config push` and `vsd deploy`, enter `http://shop:8080` as the
+service of a public hostname in the Cloudflare dashboard, where `8080` is the
+container's port. The tunnel is not restarted, now or at later deploys of the
+application. While the application is stopped the tunnel answers with an
+error.
+
+`vsd network show edge -t box/main` lists who is connected:
+
+```text
+SERVICE      PROJECT  INSTALLATION  NAMES
+cloudflared  tunnel   main          -
+web          shop     main          shop
+```
+
+A reverse proxy in an Installation of its own works the same way.
 
 ## Ports below 1024
 

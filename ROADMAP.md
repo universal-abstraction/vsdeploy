@@ -57,6 +57,9 @@ release may change a published format; the
 - **Upgrades and backups without surprises.** A Store changes its format only
   for a client the server accepts, and a backup taken during an operation can
   be restored (done).
+- **Networks between Installations.** Services of several Installations meet
+  on a network of the Store, for example behind one tunnel, and everything
+  else of an Installation is closed to the others (done).
 - **`vsd status`:** what runs, what is prepared, and what the local
   configuration copy is based on, side by side.
 - **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store
@@ -173,7 +176,7 @@ Planned, roughly in the order they build on each other:
   around a deploy, driven by the application state driver.
 - **Metrics** as an Installation capability.
 - **Deployment groups:** several Installations, also of different Projects,
-  updated in a declared order with one result, and networks between them.
+  updated in a declared order with one result.
 - **Store-wide features:** facilities for every Installation of a Store, such
   as a metrics stack (for example Grafana) that picks up new Installations, or
   a status web panel.
@@ -196,6 +199,8 @@ Planned, roughly in the order they build on each other:
 Planned, not yet given a release; each can land in any minor release:
 
 - **Scheduled jobs** (cron-like tasks of an Installation).
+- **More for shared networks:** opening only chosen ports to the other
+  members, renaming a network, and joining one without a restart.
 - **Less repetition in the manifest:** service defaults or `extends`, and a
   manifest split over several files.
 - **A guided merge** of two people's configuration edits.

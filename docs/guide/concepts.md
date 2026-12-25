@@ -35,7 +35,11 @@ alike. In scripts, use whole IDs or numbers.
 
 Staging and production are two Installations, of one Project, on one or two
 Targets. There are no overlay files: each Installation has its own
-configuration files and its own settings (published ports).
+configuration files and its own settings (published ports and shared networks).
+
+Installations are closed to each other. A **network** made in the Store with
+`vsd network create` connects the services you join to it
+([shared networks](configuration.md#shared-networks)).
 
 ## The context
 

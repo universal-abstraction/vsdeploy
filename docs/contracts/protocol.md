@@ -165,7 +165,7 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | `RevisionShow { installation, revision }` | Installation | R | `RevisionEntry` of one Revision of the Installation |
 | `OperationList { installation, limit, before }` | Project, or the Installation when given | R | `OperationPage { operations, next }`: `OperationView`s of the Project (or of one Installation) with the Installation's name and without `detail`, newest first in the order they were accepted, whoever submitted them |
 | `NetworkList { limit, after }` | Store | R | `NetworkPage { networks, next }` by name, without removed ones; each `NetworkSummary` has ID, name, lifecycle and `created_at` |
-| `NetworkShow { name }` | Store | R | `NetworkSummary` of the network with this name that is not removed |
+| `NetworkShow { name }` | Store | R | `NetworkDetail` of the network with this name that is not removed: its `summary` and `members`, one `NetworkMember { project, installation, installation_name, service, aliases, prepared }` per service that an active or prepared Plan attaches to it, running or not; `prepared` when it joins, or has these aliases, only after a Promote |
 | `Resolve { lookups }` | Project | R | `Resolved { found }`: one `Found { reference, label }` per `Lookup`, in order (below) |
 | `OperationLog { operation, offset }` | Operation | P | download: `OperationLogDownload { operation, offset, next, complete, payload }`, at most 1 MiB of the operation's log from `offset` (clamped to its length) with the operation's state, read before the log; `complete` when that state is final and `next` is the end of the log. The cursor is a byte offset ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); a part may end inside a line or a UTF-8 sequence, and the next part continues it |
 
@@ -184,7 +184,7 @@ private read too, because build and check output can print anything.
 `InstallationShow` also
 carries `runtime`: the observed state of the active Plan (each service's state,
 whether its container runs the Plan's definition, health, restarts, when it
-started and its published ports, autostart, and `isolated`: whether its network
+started, its published ports and the `networks` it joins, autostart, and `isolated`: whether its network
 keeps other Installations out by address, `None` when the backend did not say), or why it is unavailable,
 read through the backend when the Installation is shown.
 
@@ -200,7 +200,7 @@ objects use:
 | `Installation` | `InstallationCreated(InstallationSummary)` |
 | `Network` | `NetworkCreated(NetworkSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
-| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created |
+| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers) and `unattached` (services with `expects_network` that join none) |
 | `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
@@ -221,9 +221,11 @@ Bounded logs are refused while nothing is active, and with the remedy when the
 host keeps no persistent user journal. The CLI asks for 200 lines unless told
 otherwise.
 
-`RevisionCreate` gains `settings: InstallationSettings` (the Revision's ports,
+`RevisionCreate` gains `settings: InstallationSettings` (the Revision's ports
+and networks,
 [domain](../domain.md#revision-immutable)); `ConfigDownload` and `RevisionSummary`
-carry the Revision's settings. `RevisionCreate.allow_stale` pushes although a
+carry the Revision's settings, and `RevisionEntry` has `unattached`, the services with
+`expects_network` that they attach to no network. `RevisionCreate.allow_stale` pushes although a
 Revision was created since `base` ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)).
 
 `RevisionCopy { installation, from, newest }` creates a Revision that repeats
