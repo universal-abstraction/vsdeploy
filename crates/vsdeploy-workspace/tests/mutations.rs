@@ -9,7 +9,7 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::support::{
-        CheckMode, create_store, deploy_with, hold_workers, serve, source_archive,
+        CheckMode, Started, create_store, deploy_with, hold_workers, serve, source_archive,
     };
     use std::{
         path::PathBuf,
@@ -41,7 +41,7 @@ mod tests {
     struct Machine {
         directory: tempfile::TempDir,
         project: ProjectId,
-        workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+        workers: Started,
     }
     impl Machine {
         fn new() -> Self {
@@ -168,7 +168,7 @@ mod tests {
         /// Wait until every worker started so far has finished.
         fn workers_done(&self) {
             let started: Vec<_> = self.workers.lock().unwrap().drain(..).collect();
-            for worker in started {
+            for (_, worker) in started {
                 worker.join().unwrap();
             }
         }

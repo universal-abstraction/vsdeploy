@@ -109,8 +109,7 @@ impl Host {
         let mutations = self.mutations.clone();
         let result = session(
             &stores,
-            &self.launcher,
-            &self.quiescence,
+            (&self.launcher, &self.quiescence),
             mutations,
             script,
             &mut output,
@@ -124,8 +123,7 @@ impl Host {
 /// What one `vsd-server session` of the Store `main` does.
 fn session(
     stores: &StoresDir,
-    launcher: &dyn Launcher,
-    quiescence: &dyn Quiescence,
+    (launcher, quiescence): (&dyn Launcher, &dyn Quiescence),
     mutations: Result<(), String>,
     script: Script,
     output: &mut Vec<u8>,
@@ -225,8 +223,7 @@ fn only_an_accepted_session_migrates_the_store() {
         let mut output = Vec::new();
         session(
             &stores,
-            &launcher,
-            &FakeQuiescence::default(),
+            (&launcher, &FakeQuiescence::default()),
             Ok(()),
             hello,
             &mut output,
@@ -240,8 +237,7 @@ fn only_an_accepted_session_migrates_the_store() {
     let hello = Script::default().hello(PROTOCOL, None);
     session(
         &stores,
-        &launcher,
-        &FakeQuiescence::default(),
+        (&launcher, &FakeQuiescence::default()),
         Ok(()),
         hello,
         &mut output,
@@ -260,8 +256,7 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
         let launcher = FakeLauncher::default();
         let result = session(
             stores,
-            &launcher,
-            &FakeQuiescence::default(),
+            (&launcher, &FakeQuiescence::default()),
             Ok(()),
             hello,
             &mut output,
@@ -472,8 +467,7 @@ fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
     let stores = fixture.stores();
     session(
         &stores,
-        &BrokenLauncher,
-        &FakeQuiescence::default(),
+        (&BrokenLauncher, &FakeQuiescence::default()),
         Ok(()),
         script,
         &mut output,

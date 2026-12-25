@@ -461,20 +461,26 @@ fn clock(mode: Option<CheckMode>) -> &'static dyn Clock {
     }
 }
 
+/// The worker threads a server started, each with its operation.
+pub(crate) type Started = Arc<Mutex<Vec<(OperationId, std::thread::JoinHandle<()>)>>>;
+
 /// Starts each accepted operation's worker as a thread.
 struct Workers {
     home: PathBuf,
-    started: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    started: Started,
 }
 impl Launcher for Workers {
     fn launch(&self, operation: OperationId, _: &mut dyn Work) -> Result<(), BackendError> {
         let home = self.home.clone();
         let worker = std::thread::spawn(move || work(&home, operation));
-        self.started.lock().unwrap().push(worker);
+        self.started.lock().unwrap().push((operation, worker));
         Ok(())
     }
-    fn running(&self, _: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
-        Ok(false)
+    fn running(&self, operation: OperationId, _: &mut dyn Work) -> Result<bool, BackendError> {
+        let started = self.started.lock().unwrap();
+        Ok(started
+            .iter()
+            .any(|(id, worker)| *id == operation && !worker.is_finished()))
     }
 }
 
@@ -533,7 +539,7 @@ pub(crate) fn create_store(home: &Path) -> StoreId {
 /// recorded in `started`.
 pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
     home: &Path,
-    started: &Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    started: &Started,
     input: R,
     output: W,
 ) {

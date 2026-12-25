@@ -4,7 +4,7 @@ use crate::{
     journal, leftovers,
     native::{Native, STORE_LABEL},
     render::{NativeCheck, NativePlan, NativeService},
-    runtime::{run, write_configs},
+    runtime::{self, run, write_configs},
 };
 use serde::Deserialize;
 use std::{
@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 use vsdeploy_backend::{
-    BackendError, CAPTURE_MAX_BYTES, Capture, CheckProgress, CheckRequest, InstanceStatus,
-    LogRequest, LogText, NativeCommand, Observed, RunError, Work,
+    BackendError, CAPTURE_MAX_BYTES, Capture, CheckProgress, CheckRequest, Completed,
+    InstanceStatus, LogRequest, LogText, NativeCommand, Observed, RunError, Work,
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId, PlanId, Timestamp,
@@ -61,26 +61,14 @@ pub(crate) fn check(
         let completed = match work.run(&command) {
             Ok(completed) => completed,
             // A runner that keeps nothing of a stopped command.
-            Err(RunError::TimedOut) => vsdeploy_backend::Completed {
+            Err(RunError::TimedOut) => Completed {
                 timed_out: true,
                 elapsed: Duration::from_secs(check.timeout),
-                ..vsdeploy_backend::Completed::new(None, Vec::new())
+                ..Completed::new(None, Vec::new())
             },
             Err(other) => return Err(BackendError::unfinished("podman run", &other)),
         };
-        let outcome = match completed.code {
-            _ if completed.timed_out => CheckRunOutcome::TimedOut,
-            Some(0) => CheckRunOutcome::Passed,
-            Some(PODMAN_ERROR) => {
-                // Podman's own words: the check did not run.
-                return Err(crate::runtime::unsuccessful(
-                    "podman run of a check",
-                    &completed,
-                ));
-            }
-            Some(code) => CheckRunOutcome::Exited { code },
-            None => CheckRunOutcome::Signalled,
-        };
+        let outcome = check_outcome(&completed)?;
         let run = CheckResult::kept_run(CheckRun {
             name: *name,
             service: check.service.clone(),
@@ -101,6 +89,18 @@ pub(crate) fn check(
         }
     }
     Ok(CheckResult::new(names, runs))
+}
+
+/// How a check ended; an error if Podman could not run it.
+fn check_outcome(completed: &Completed) -> Result<CheckRunOutcome, BackendError> {
+    match completed.code {
+        _ if completed.timed_out => Ok(CheckRunOutcome::TimedOut),
+        Some(0) => Ok(CheckRunOutcome::Passed),
+        // Podman's own words: the check did not run.
+        Some(PODMAN_ERROR) => Err(runtime::unsuccessful("podman run of a check", completed)),
+        Some(code) => Ok(CheckRunOutcome::Exited { code }),
+        None => Ok(CheckRunOutcome::Signalled),
+    }
 }
 
 /// The `podman run` of a check, its container labelled with the operation: the
@@ -416,7 +416,7 @@ const JOURNALCTL_ERRORS: usize = 1024;
 /// checked natively on `ddae1f3`; only the text tells them apart.
 fn unsuccessful(
     grep: Option<&vsdeploy_domain::logs::LogPattern>,
-    completed: &vsdeploy_backend::Completed,
+    completed: &Completed,
 ) -> Result<LogText, BackendError> {
     let errors = completed.log_tail.trim();
     match grep {
@@ -520,7 +520,7 @@ fn lost_from(text: Option<LogText>) -> LogText {
 fn failed_read(
     request: &LogRequest<'_>,
     after: Option<&LogCursor>,
-    completed: &vsdeploy_backend::Completed,
+    completed: &Completed,
 ) -> Result<Option<LogText>, BackendError> {
     let nothing = request.filter.grep.is_some()
         && completed.output.is_empty()
@@ -681,7 +681,6 @@ fn newest_text(lines: &[String]) -> (Vec<u8>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vsdeploy_backend::Completed;
     use vsdeploy_domain::logs::LogPattern;
 
     #[test]

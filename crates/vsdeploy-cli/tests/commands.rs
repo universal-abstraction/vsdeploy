@@ -16,7 +16,6 @@ mod tests {
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
         process::{Command, Output, Stdio},
-        sync::{Arc, Mutex},
     };
 
     /// The stand-in for `ssh` runs this: one server session on standard
@@ -28,14 +27,14 @@ mod tests {
         let Some(home) = std::env::var_os("VSD_TEST_SERVER_HOME") else {
             return;
         };
-        let started: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::default();
+        let started = support::Started::default();
         let output = std::fs::OpenOptions::new()
             .write(true)
             .open("/proc/self/fd/3")
             .unwrap();
         support::serve(Path::new(&home), &started, std::io::stdin(), output);
         let workers: Vec<_> = started.lock().unwrap().drain(..).collect();
-        for worker in workers {
+        for (_, worker) in workers {
             worker.join().unwrap();
         }
     }
