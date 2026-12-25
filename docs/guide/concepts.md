@@ -39,7 +39,8 @@ configuration files and its own settings (published ports and shared networks).
 
 Installations are closed to each other. A **network** made in the Store with
 `vsd network create` connects the services you join to it
-([shared networks](configuration.md#shared-networks)).
+([shared networks](configuration.md#shared-networks)). A service reaches the
+internet unless its Project says [`internet = false`](projects.md#a-service-without-internet).
 
 ## The context
 

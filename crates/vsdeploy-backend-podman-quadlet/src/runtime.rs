@@ -245,7 +245,7 @@ pub(crate) fn start(
 ) -> Result<(), BackendError> {
     let units = NativePlan::of(plan)?;
     write_configs(native, plan.installation_id(), configs, work)?;
-    let networks = networks::of_plan(native, plan);
+    let networks = networks::of_plan(native, plan, &units);
     networks::ensure(native, plan, &networks, work)?;
     install(native, plan, &units, &networks, work)?;
     let names = units.units();

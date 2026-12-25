@@ -94,7 +94,8 @@ Then `vsd config push` and `vsd deploy`. The deploy says what changes:
 - Others use the **container's** port (`8080`), not a host port. Nothing has to
   be published. The program must listen on `0.0.0.0`, not on `127.0.0.1`.
 - The service stays in its own Installation's network, so it still reaches
-  its database by name, and the internet. The database does not join, and
+  its database by name, and the internet unless it has
+  [`internet = false`](projects.md#a-service-without-internet). The database does not join, and
   nobody on `edge` reaches it.
 - **Services on one network reach every port of each other**, not only the
   declared ones. If two applications should not see each other, give each its

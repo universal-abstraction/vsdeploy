@@ -116,6 +116,7 @@ the meaning matches):
 | `cap_add` | only these capabilities may be added (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`); default none, all others dropped |
 | `ports` | name → container port, TCP; the host side is a setting of each Installation's Revision |
 | `expects_network` | default `false`; with `true`, a push and a Plan name the service when the Installation's settings attach it to no network of the Store. A reminder only: not part of the unit or the digest ([decision 54](../decisions.md#d54-a-network-of-the-store-connects-installations)) |
+| `internet` | default `true`; with `false` the service opens no connection outside its Installation: not to the internet, the local network, or the host, and names outside do not resolve. It still reaches the services of its Installation and, when attached, the members of its networks, and answers on its published ports. Part of the definition: a change replaces the service ([decision 57](../decisions.md#d57-a-service-can-be-kept-from-the-internet)) |
 | `depends_on` | list of services; a start waits until each is healthy, or started if it has no `healthcheck`, at every start (a reboot included) |
 | `healthcheck` | `test` (exec form: the program and its arguments, without the `CMD` or `CMD-SHELL` of Compose; for a shell write `["sh", "-c", "…"]`), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |
 | `stop_grace_period` | default 10 s, at most 300 s |

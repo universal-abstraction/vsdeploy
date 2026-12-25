@@ -4,7 +4,7 @@
 //! the network itself is gone, and would not make it again.
 use crate::{
     native::{INSTALLATION_LABEL, NETWORK_LABEL, Native, STORE_LABEL},
-    render::UnitText,
+    render::{NativePlan, UnitText},
     runtime::{owned, running_services, stop_units, succeed},
 };
 use serde::Deserialize;
@@ -32,8 +32,9 @@ pub(crate) struct Network {
     /// unit with it, and that is never another Installation.
     stem: String,
     name: String,
-    /// It has no way out of the host. A service has that on its private
-    /// network; with two, Podman would pick either as its default route.
+    /// It has no way out, and its resolver answers no outside name. A
+    /// service has that on its Installation's open network; with two, Podman
+    /// would pick either as its default route.
     internal: bool,
     labels: [(&'static str, String); 2],
 }
@@ -96,6 +97,19 @@ impl Network {
                 (STORE_LABEL, native.store.to_string()),
                 (INSTALLATION_LABEL, installation.to_string()),
             ],
+        }
+    }
+
+    /// The network on which the services of an Installation meet when some
+    /// of them must not reach the internet (D57). Those are on no other of
+    /// the Installation; the rest also stays on the open one, its way out.
+    fn closed(native: &Native, installation: InstallationId) -> Self {
+        let name = format!("{}-closed", native.installation(installation));
+        Self {
+            stem: name.clone(),
+            name,
+            internal: true,
+            ..Self::of_installation(native, installation)
         }
     }
 
@@ -184,19 +198,26 @@ fn unit(stem: &str) -> String {
 }
 
 /// The networks of a Plan's containers.
-pub(crate) fn of_plan(native: &Native, plan: &Plan) -> Vec<Network> {
-    joined(native, plan.installation_id(), plan.networks())
+pub(crate) fn of_plan(native: &Native, plan: &Plan, units: &NativePlan) -> Vec<Network> {
+    joined(
+        native,
+        plan.installation_id(),
+        units.closed,
+        plan.networks(),
+    )
 }
 
-/// The private network of an Installation and those of the Store its
-/// services join, each once.
+/// The networks of an Installation, the closed one if it needs it, and those
+/// of the Store its services join, each once.
 pub(crate) fn joined(
     native: &Native,
     installation: InstallationId,
+    closed: bool,
     attachments: &[Attachment],
 ) -> Vec<Network> {
     let shared: BTreeSet<NetworkId> = attachments.iter().map(|joined| joined.network).collect();
     std::iter::once(Network::of_installation(native, installation))
+        .chain(closed.then(|| Network::closed(native, installation)))
         .chain(
             shared
                 .into_iter()
@@ -205,16 +226,32 @@ pub(crate) fn joined(
         .collect()
 }
 
-/// The `Network=` values of an attached service: its private network under
-/// its own name, then each network of the Store under its aliases there.
-/// `NetworkAlias=` would give every name to every network.
+/// How a service is in the networks of its Installation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Within {
+    /// No service is kept from the internet: all meet on the open network.
+    Open,
+    /// The services meet on the closed network, and this one is also on the
+    /// open one. It has its name only on the closed one, so that the name has
+    /// one address.
+    Both,
+    /// Only on the closed network: it must not reach the internet.
+    Closed,
+}
+
+/// The `Network=` values of a service: the networks of its Installation, one
+/// of them under its own name, then each network of the Store under its
+/// aliases there. `NetworkAlias=` would give every name to every network.
 pub(crate) fn values(
     native: &Native,
     installation: InstallationId,
     service: &LogicalName,
+    within: Within,
     attachments: &[&Attachment],
 ) -> Vec<String> {
-    let private = Network::of_installation(native, installation);
+    let open = Network::of_installation(native, installation);
+    let closed = Network::closed(native, installation);
+    let own = BTreeSet::from([service.clone()]);
     let value = |network: &Network, aliases: &BTreeSet<LogicalName>| {
         let aliases: Vec<String> = aliases.iter().map(|name| format!("alias={name}")).collect();
         let file = network.file();
@@ -224,12 +261,16 @@ pub(crate) fn values(
             format!("{file}:{}", aliases.join(","))
         }
     };
-    std::iter::once(value(&private, &BTreeSet::from([service.clone()])))
-        .chain(attachments.iter().map(|joined| {
-            let shared = Network::of_store(native, installation, joined.network);
-            value(&shared, &joined.aliases)
-        }))
-        .collect()
+    let mut values = match within {
+        Within::Open => vec![value(&open, &own)],
+        Within::Both => vec![value(&open, &BTreeSet::new()), value(&closed, &own)],
+        Within::Closed => vec![value(&closed, &own)],
+    };
+    values.extend(attachments.iter().map(|joined| {
+        let shared = Network::of_store(native, installation, joined.network);
+        value(&shared, &joined.aliases)
+    }));
+    values
 }
 
 /// Refuse a Plan one of whose networks is not vsd's; a missing one is made
@@ -239,8 +280,9 @@ pub(crate) fn usable(
     plan: &Plan,
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
+    let units = NativePlan::of(plan)?;
     let listed = of_store(native, work)?;
-    for network in of_plan(native, plan) {
+    for network in of_plan(native, plan, &units) {
         network.found(&listed)?;
     }
     Ok(())
@@ -278,17 +320,23 @@ pub(crate) fn ensure(
     Ok(())
 }
 
-/// Remove an Installation's private network; already absent counts as done.
+/// Remove an Installation's own networks; already absent counts as done.
 pub(crate) fn remove(
     native: &Native,
     installation: InstallationId,
     work: &mut dyn Work,
 ) -> Result<(), BackendError> {
-    let network = Network::of_installation(native, installation);
-    match network.found(&of_store(native, work)?)? {
-        Found::Missing => Ok(()),
-        Found::Current | Found::Open => remove_native(native, &network.name, work),
+    let listed = of_store(native, work)?;
+    for network in [
+        Network::of_installation(native, installation),
+        Network::closed(native, installation),
+    ] {
+        match network.found(&listed)? {
+            Found::Missing => {}
+            Found::Current | Found::Open => remove_native(native, &network.name, work)?,
+        }
     }
+    Ok(())
 }
 
 /// Remove a network of the Store; already absent counts as done.
@@ -359,22 +407,25 @@ fn list(
     Ok(listed.unwrap_or_default())
 }
 
-/// The Installations whose private network keeps others out (`true`) or is
-/// still open (`false`), as `podman`, a command of the runtime account,
+/// The Installations whose own networks all keep others out (`true`) or one
+/// is still open (`false`), as `podman`, a command of the runtime account,
 /// tells; in all its Stores.
 pub(crate) fn isolation(
     podman: NativeCommand,
     work: &mut dyn Work,
 ) -> Result<BTreeMap<InstallationId, bool>, BackendError> {
     let listed = list(podman, &format!("label={INSTALLATION_LABEL}"), work)?;
-    Ok(listed
-        .iter()
-        .filter_map(|network| {
-            let labels = network.labels.as_ref()?;
-            let installation = labels.get(INSTALLATION_LABEL)?.parse().ok()?;
-            Some((installation, network.isolated()))
-        })
-        .collect())
+    let mut isolation = BTreeMap::new();
+    for network in &listed {
+        let labels = network.labels.as_ref();
+        let installation = labels
+            .and_then(|labels| labels.get(INSTALLATION_LABEL))
+            .and_then(|installation| installation.parse().ok());
+        if let Some(installation) = installation {
+            *isolation.entry(installation).or_insert(true) &= network.isolated();
+        }
+    }
+    Ok(isolation)
 }
 
 /// The Installations of the runtime account that others still reach.

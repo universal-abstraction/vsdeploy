@@ -1,4 +1,4 @@
-"""Native feature checks F1-F19 of docs/native-testing.md, on a new clone of
+"""Native feature checks F1-F20 of docs/native-testing.md, on a new clone of
 the frozen base, through vm_suite_step3.run.
 
 The setup follows the `step3` suite (Remote profiles, `server install` with
@@ -870,6 +870,71 @@ def f19(c):
     c.guest("podman network ls --format '{{.Name}}' | grep -- -net-", expected=1)
 
 
+def f20(c):
+    """A service with `internet = false` reaches its neighbours and nothing
+    outside, and still answers on its published port."""
+    manifest = c.root / "deploy/project.toml"
+    before = manifest.read_text()
+    app = before[before.index("[services.app]") :]
+    app = app[: app.index("\n[", 1) + 1] if "\n[" in app else app + "\n"
+    head = "[services.app]\n"
+
+    def container(service):
+        label = f"io.vsdeploy.installation={installation}"
+        out, _ = c.guest(
+            f"podman ps -q --no-trunc --filter label={label} --filter label=io.vsdeploy.service={service}"
+        )
+        require(re.fullmatch(r"[0-9a-f]{64}", out), f"one running container of {service}: {out!r}")
+        return out
+
+    def python(service, code, expected=0):
+        return c.guest(f"podman exec {container(service)} python -c {shlex.quote(code)}", expected=expected)
+
+    def opens(service, address, expected=0):
+        code = f"import urllib.request; urllib.request.urlopen('http://{address}:8080/', timeout=5)"
+        return python(service, code, expected=expected)
+
+    def connect(host):
+        return f"import socket; socket.create_connection(({host!r}, 443), 10)"
+
+    def published(service, port):
+        settings = copy_dir(c.root, "closed").parent / "closed.settings.toml"
+        settings.write_text(f'[ports.{service}]\nhttp = "127.0.0.1:{port}"\n')
+
+    try:
+        manifest.write_text(before + "\n" + app.replace(head, "[services.inner]\ninternet = false\n"))
+        c.cli("release", "publish", "-q")
+        installation = whole(c.cli("installation", "create", "closed", "-q")[0])
+        c.cli("config", "init", "-i", "closed")
+        write_message(c.root, "closed", "closed")
+        published("inner", 18090)
+        c.cli("config", "push", "-i", "closed")
+        c.cli("deploy", "-i", "closed")
+        for _ in range(2):
+            opens("app", "inner")
+            opens("inner", "app")
+            python("app", connect("docker.io"))
+            python("inner", connect("docker.io"), expected=1)
+            # Nor by address: a missing name is not all that keeps it in.
+            address, _ = python("app", "import socket; print(socket.gethostbyname('docker.io'))")
+            python("inner", connect(address), expected=1)
+            c.guest("curl -fsS --max-time 5 http://127.0.0.1:18090/")
+            # The same after a stop of everything, networks included.
+            c.cli("restart", "-i", "closed")
+
+        # Without the mark the way out is back.
+        manifest.write_text(manifest.read_text().replace("internet = false\n", ""))
+        c.cli("release", "publish", "-q")
+        c.cli("config", "push", "-i", "closed")
+        c.cli("deploy", "-i", "closed")
+        python("inner", connect("docker.io"))
+        opens("app", "inner")
+        c.cli("installation", "remove", "closed", "--yes", "-t", TARGET)
+        c.guest(f"podman network ls --format '{{{{.Name}}}}' | grep -- {installation}", expected=1)
+    finally:
+        manifest.write_text(before)
+
+
 def diagnostics(c):
     # Collecting evidence must not stop the failure report from being written.
     try:
@@ -914,7 +979,7 @@ def setup(vsd, booted, directory, report):
 def cases(vsd, booted, directory, report):
     c = setup(vsd, booted, directory, report)
     failures = []
-    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19):
+    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20):
         name = check.__name__.upper()
         c.entries = []
         entry = report[name] = dict(commands=c.entries)
