@@ -187,8 +187,8 @@ the context holds for staging.
 - Useful paths (with `-o json`): the new Release of a publish,
   `.result.operation.state.Succeeded.result.Release`; the new Revision of a
   push, `.result.operation.state.Succeeded.result.Revision`; the running
-  Revision, `.result.summary.active.revision` of `installation show`; the
-  Revisions, `.result.revisions[].revision.id` of `revision list`.
+  Revision, `.result.summary.active.selection.revision` of `installation
+  show`; the Revisions, `.result.revisions[].revision.id` of `revision list`.
 - ssh runs non-interactively (`BatchMode=yes`): give CI a key and a
   `known_hosts` entry; in sudo mode the narrow sudo rule is all it needs.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID
