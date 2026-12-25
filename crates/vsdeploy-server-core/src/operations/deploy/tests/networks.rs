@@ -241,7 +241,7 @@ fn a_name_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
         Ok(())
     });
     let refused = refusal(&deploying.prepare(two, second, none()));
-    assert!(refused.contains("shop would mean both"), "{refused}");
+    assert!(refused.contains("the name shop is taken"), "{refused}");
     assert!(deploying.get(two).prepared().is_none());
 }
 

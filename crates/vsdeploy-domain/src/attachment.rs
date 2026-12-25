@@ -217,17 +217,31 @@ fn ambiguous<'a>(
 }
 
 /// A name that would mean two services.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "to {viewer}, {name} would mean both {one} and {other}; choose another name in the \
-     [networks] settings"
-)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ambiguity {
     pub name: LogicalName,
     /// The service that sees both.
     pub viewer: Named,
+    /// The one of the Plan that is prepared, if one of them is.
     pub one: Named,
     pub other: Named,
+}
+impl std::error::Error for Ambiguity {}
+impl fmt::Display for Ambiguity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            name,
+            viewer,
+            one,
+            other,
+        } = self;
+        if one.network.is_some() && one.network == other.network {
+            write!(f, "the name {name} is taken: it means {other}")?;
+        } else {
+            write!(f, "to {viewer}, {name} would mean both {one} and {other}")?;
+        }
+        f.write_str("; choose another name in the [networks] settings")
+    }
 }
 
 /// What a Plan changes about one service on one network, against the Plan it
@@ -336,8 +350,7 @@ mod tests {
         let second = neighbour("other", shop.clone());
         assert_eq!(
             refused(&shop, &[tunnel, blog, second]),
-            "to service web of this Installation, shop would mean both service web of this \
-             Installation on network edge and service web of Installation main of Project other \
+            "the name shop is taken: it means service web of Installation main of Project other \
              on network edge; choose another name in the [networks] settings"
         );
         // The same name on another network, and none that joins both.

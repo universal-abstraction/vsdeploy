@@ -336,6 +336,11 @@ impl Screen {
             }
             let _ = writeln!(out, "{}", step_line(view, width));
         }
+        if let Some(OperationDetail::Prepared(plan)) = view.detail.as_deref() {
+            for line in crate::render::operations::network_lines(plan) {
+                let _ = writeln!(out, "{:indent$}{line}", "");
+            }
+        }
         if self.verbose {
             Self::passed_output(view, out);
         }

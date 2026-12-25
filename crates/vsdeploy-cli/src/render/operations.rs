@@ -406,7 +406,7 @@ pub(crate) fn planned(plan: &PlanView) -> String {
 
 /// What a Plan changes about the networks of the Store, and the services
 /// that expect one and join none.
-fn network_lines(plan: &PlanView) -> Vec<String> {
+pub(crate) fn network_lines(plan: &PlanView) -> Vec<String> {
     let changes = plan.network_changes.iter().map(|change| {
         let (service, network) = (&change.service, &change.network);
         match &change.kind {
