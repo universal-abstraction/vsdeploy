@@ -110,7 +110,9 @@ impl SourcePatterns {
     }
     /// Whether the file `path` is a selected source member.
     pub fn selects(&self, path: &str) -> bool {
-        self.include.iter().any(|p| p.matches(path)) && !self.excludes(path)
+        self.include.iter().any(|p| p.matches(path))
+            && !self.excludes(path)
+            && !of_installations(path)
     }
     /// The patterns that name one path and could only select a file there:
     /// a directory at such a path is a mistake (`web` for `web/**`), while a
@@ -125,11 +127,22 @@ impl SourcePatterns {
     /// Whether capture must look inside the directory `path`.
     pub fn descends_into(&self, path: &str) -> bool {
         self.include.iter().any(|p| p.may_match_below(path))
+            && !of_installations(path)
             && !self
                 .exclude
                 .iter()
                 .any(|p| p.as_str().ends_with("/**") && p.matches(path))
     }
+}
+
+/// Where the settings files of the Installations are in a Project.
+pub const INSTALLATIONS_PATH: &str = "deploy/installations";
+
+/// The settings of an Installation are not the application's: their files
+/// never belong to a Release, whatever the patterns say.
+fn of_installations(path: &str) -> bool {
+    path.strip_prefix(INSTALLATIONS_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn component(path: &str, pattern: &[char]) -> bool {
@@ -212,6 +225,18 @@ mod tests {
         ] {
             assert!(SourcePattern::new(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn the_settings_of_installations_are_never_sources() {
+        let all = SourcePatterns::new(
+            vec![SourcePattern::new("**").unwrap()],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!all.selects("deploy/installations/production.toml"));
+        assert!(!all.descends_into("deploy/installations"));
+        assert!(all.selects("deploy/installations.md") && all.descends_into("deploy"));
     }
 
     #[test]

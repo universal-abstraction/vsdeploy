@@ -142,6 +142,7 @@ pub struct Service {
     read_only: bool,
     cap_add: BTreeSet<Capability>,
     ports: BTreeMap<LogicalName, u16>,
+    networks: BTreeMap<LogicalName, BTreeSet<LogicalName>>,
     expects_network: bool,
     internet: bool,
     depends_on: BTreeSet<LogicalName>,
@@ -193,8 +194,14 @@ impl Service {
     pub fn ports(&self) -> &BTreeMap<LogicalName, u16> {
         &self.ports
     }
-    /// Whether it is of no use without a network of the Store: a reminder
-    /// for who deploys it. The settings of the Installation attach it.
+    /// The networks it needs besides the private one of its Installation, by
+    /// the Project's name for each, with the names the service carries there.
+    /// Which network of the Store each one is, the Installation says.
+    pub fn networks(&self) -> &BTreeMap<LogicalName, BTreeSet<LogicalName>> {
+        &self.networks
+    }
+    /// What Releases published before there was [`Self::networks`] have
+    /// instead: a reminder, which a new Release may not use.
     pub fn expects_network(&self) -> bool {
         self.expects_network
     }
@@ -320,6 +327,7 @@ pub(super) fn service(
     let tmpfs = tmpfs(field, raw.tmpfs, problems);
     let cap_add = capabilities(field, &raw.cap_add, problems);
     let ports = ports(field, raw.ports, problems);
+    let networks = networks(field, raw.networks, problems);
     let depends_on = names(
         field,
         "depends_on",
@@ -343,6 +351,7 @@ pub(super) fn service(
         read_only: raw.read_only.unwrap_or(true),
         cap_add: cap_add?,
         ports: ports?,
+        networks: networks?,
         expects_network: raw.expects_network.unwrap_or(false),
         internet: raw.internet.unwrap_or(true),
         depends_on: depends_on?.into_iter().collect(),
@@ -492,6 +501,39 @@ fn ports(
         }
         Some((name?, port))
     }))
+}
+
+fn networks(
+    field: &str,
+    raw: Option<document::Networks>,
+    problems: &mut Problems<'_>,
+) -> Option<BTreeMap<LogicalName, BTreeSet<LogicalName>>> {
+    let named: Vec<(String, Vec<String>)> = match raw {
+        None => Vec::new(),
+        Some(document::Networks::Joined(joined)) => {
+            let joined = joined.into_iter();
+            joined.map(|network| (network, Vec::new())).collect()
+        }
+        Some(document::Networks::Named(named)) => named.into_iter().collect(),
+    };
+    let section = format!("{field}.networks");
+    let mut found = BTreeMap::new();
+    for (network, aliases) in named {
+        if network == "default" {
+            problems.invalid(
+                &section,
+                "every service is on the private network of its Installation already; list only \
+                 the networks it shares with other Installations",
+            );
+            return None;
+        }
+        let aliases = names(&section, &network, aliases, LogicalName::new, problems);
+        let network = problems.value(&section, LogicalName::new(network))?;
+        if found.insert(network, aliases?.into_iter().collect()).is_some() {
+            problems.invalid(&section, "names an entry twice");
+        }
+    }
+    Some(found)
 }
 
 fn healthcheck(

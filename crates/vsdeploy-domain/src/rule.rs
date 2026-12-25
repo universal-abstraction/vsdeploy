@@ -1,7 +1,11 @@
 //! Violations of the documented invariants of the first-release models.
 use crate::{
     id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
-    value::{ConfigName, DraftGeneration, LogicalName, ProjectName, ReleaseSequence},
+    release::GitCommit,
+    settings::{HostBinding, SettingKey},
+    value::{
+        ConfigName, DraftGeneration, InstallationName, LogicalName, ProjectName, ReleaseSequence,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -22,7 +26,7 @@ pub enum RuleError {
     #[error("Release {0} is used by a Revision of an Installation")]
     ReleaseInUse(ReleaseId),
     #[error("an Installation named {0:?} exists already")]
-    InstallationNameTaken(crate::value::InstallationName),
+    InstallationNameTaken(InstallationName),
     #[error("a network named {0} exists already")]
     NetworkNameTaken(crate::value::NetworkName),
     #[error("network {0} was removed")]
@@ -32,8 +36,8 @@ pub enum RuleError {
     #[error("network {0} is being removed")]
     NetworkDeleting(crate::value::NetworkName),
     #[error(
-        "network {network} is used by {}; detach them in their [networks] settings and deploy, \
-         or remove their Installations",
+        "network {network} is used by {}; disconnect them with \
+         `vsd installation set NAME --network NETWORK=false`, or remove their Installations",
         members.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
     )]
     NetworkInUse {
@@ -42,8 +46,72 @@ pub enum RuleError {
     },
     #[error("network {0} does not exist; create it with `vsd network create {0}`")]
     NetworkMissing(crate::value::NetworkName),
-    #[error("the settings attach service {0} to a network, but the Release has no such service")]
-    NetworkServiceNotDeclared(LogicalName),
+    #[error(
+        "the Release needs {} {} and nobody said which network of the server {} is; name one \
+         with --network {}=NETWORK, or stay out of it with --network {}=false",
+        if .0.len() == 1 { "network" } else { "networks" },
+        names(.0),
+        if .0.len() == 1 { "it" } else { "each" },
+        .0.first().map_or("NAME", LogicalName::as_str),
+        .0.first().map_or("NAME", LogicalName::as_str)
+    )]
+    NetworkUndecided(Vec<LogicalName>),
+    #[error("{0} is given twice")]
+    SettingTwice(SettingKey),
+    #[error(
+        "the Release does not declare {key}; it has {}",
+        if declared.is_empty() { "none".to_owned() } else { declared.join(", ") }
+    )]
+    SettingNotDeclared {
+        key: SettingKey,
+        /// The names it has instead.
+        declared: Vec<String>,
+    },
+    #[error(
+        "port {service}.{port} is published on {host}, but the Release has no such port; \
+         publish another one there with --port SERVICE.PORT={host}{}, or close it with \
+         --port {service}.{port}=false",
+        if declared.is_empty() { String::new() } else { format!(" (it has {})", declared.join(", ")) }
+    )]
+    PortDropped {
+        service: LogicalName,
+        port: LogicalName,
+        host: HostBinding,
+        /// The ports the Release has.
+        declared: Vec<String>,
+    },
+    #[error(
+        "somebody changed the server since the file did ({0}); take the server's values into the \
+         file with `vsd installation export`, or repeat with --overwrite"
+    )]
+    DecidedOnServer(crate::value::Reason),
+    #[error(
+        "a newer settings file was delivered already{}; deploy the newest commit, or repeat with \
+         --overwrite",
+        .0.as_ref().map_or_else(String::new, |commit| format!(", from commit {commit}"))
+    )]
+    OlderFile(Option<GitCommit>),
+    #[error(
+        "the last settings file came from commit {0}, which this repository does not have, so \
+         nobody can tell which file is newer; fetch the whole history (`git fetch --unshallow`, \
+         or `fetch-depth: 0` of actions/checkout), or repeat with --overwrite"
+    )]
+    DeliveredCommitUnknown(GitCommit),
+    #[error("another settings file was delivered meanwhile; repeat the command")]
+    FileDeliveredMeanwhile,
+    #[error(
+        "Release {waiting} waits in Revision {revision} and was never deployed, so this change \
+         would start it; run `vsd deploy` first, or remove it with `vsd revision remove {revision}`"
+    )]
+    ReleaseWaiting {
+        waiting: ReleaseSequence,
+        revision: crate::value::RevisionNumber,
+    },
+    #[error(
+        "a rollback left the code of Release {0}; deploy a Release with the fix, or repeat with \
+         --allow-rolled-back to run it again"
+    )]
+    RolledBack(ReleaseSequence),
     #[error(transparent)]
     NameAmbiguous(Box<crate::attachment::Ambiguity>),
     #[error("the object refers to another Release than {0}")]
@@ -125,15 +193,13 @@ pub enum RuleError {
     Transition(OperationId),
     #[error("the phase or result does not belong to the operation kind")]
     KindMismatch,
-    #[error("services.{service}.ports.{port} is not declared by the Release")]
-    PortNotDeclared {
-        service: LogicalName,
-        port: LogicalName,
-    },
-    #[error("{binding} is already published{}", by.map_or_else(String::new, |id| format!(" by Installation {id}")))]
+    #[error("two ports of the Installation cannot both be published on {0}")]
+    PortTwice(HostBinding),
+    #[error("{binding} is already published by Installation {by} of Project {project}")]
     PortTaken {
-        binding: crate::settings::HostBinding,
-        by: Option<InstallationId>,
+        binding: HostBinding,
+        by: InstallationName,
+        project: ProjectName,
     },
     #[error(
         "service {service} would be {effect} and its on_change is confirm; \
@@ -170,4 +236,9 @@ fn stale_base(
         ),
         (None, None) => "the configuration and the Installation agree".to_owned(),
     }
+}
+
+fn names(names: &[LogicalName]) -> String {
+    let names: Vec<&str> = names.iter().map(LogicalName::as_str).collect();
+    names.join(", ")
 }

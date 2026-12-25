@@ -11,7 +11,7 @@ use crate::{
     payload::{Content, Payload},
     plan::Strategy,
     reference::Reference,
-    settings::InstallationSettings,
+    settings::{SettingsChange, SettingsInput},
     value::{InstallationName, LogicalName, NetworkName, ProjectName, RevisionNumber},
 };
 use serde::{Deserialize, Serialize};
@@ -51,12 +51,14 @@ impl Command for ReleaseRemove {
     }
 }
 
-/// Remove a Revision that is neither active nor prepared, with its Plans and
-/// Checks; the newest of the others becomes the newest Revision.
+/// Remove a Revision that is not active, with its Plans and Checks; the newest of the others becomes the newest Revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionRemove {
     pub installation: InstallationId,
     pub revision: RevisionId,
+    /// Also when it is prepared: a deploy somebody declined leaves nothing.
+    #[serde(default)]
+    pub prepared: bool,
 }
 impl Command for RevisionRemove {
     type Phase = NoPhase;
@@ -72,16 +74,45 @@ impl Command for RevisionRemove {
     }
 }
 
-/// Create an empty Installation of the expected Project.
+/// Create an Installation of the expected Project without a Revision;
+/// `settings` are what its first one starts with, checked against the
+/// Project's newest Release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallationCreate {
     pub name: InstallationName,
+    /// Requests of schema 13 and older have none.
+    #[serde(default)]
+    pub settings: SettingsInput,
 }
 impl Command for InstallationCreate {
     type Phase = NoPhase;
     type Output = InstallationId;
     fn subject(&self) -> Subject {
         Subject::Project
+    }
+}
+
+/// Change what an Installation has besides the application's config files:
+/// its settings, its Release, or both. That makes a Revision with the config
+/// files of the newest one; without a Revision and a Release it changes the
+/// settings the first Revision will have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallationConfigure {
+    pub installation: InstallationId,
+    /// `None` keeps the Release of the newest Revision.
+    pub release: Option<ReleaseId>,
+    pub settings: SettingsInput,
+    /// Take a Release whose code a rollback left.
+    pub allow_rolled_back: bool,
+}
+impl Command for InstallationConfigure {
+    type Phase = NoPhase;
+    type Output = super::Configured;
+    fn subject(&self) -> Subject {
+        Subject::Installation(self.installation)
+    }
+    fn references(&self) -> Vec<Reference> {
+        self.release.map(Reference::Release).into_iter().collect()
     }
 }
 
@@ -112,11 +143,17 @@ pub struct RevisionCreate {
     pub installation: InstallationId,
     pub release: ReleaseId,
     pub configs: Payload,
-    /// The Revision's settings (published ports); not secret.
-    pub settings: InstallationSettings,
+    /// What to change in the Installation's settings with it; the Revision
+    /// has the others already. Requests of schema 13 and older have the whole
+    /// settings instead, under another name.
+    #[serde(default)]
+    pub change: SettingsChange,
     pub base: Option<RevisionNumber>,
     /// Push although a Revision was created since `base`.
     pub allow_stale: bool,
+    /// Take a Release whose code a rollback left.
+    #[serde(default)]
+    pub allow_rolled_back: bool,
 }
 impl Command for RevisionCreate {
     type Phase = NoPhase;
@@ -169,6 +206,9 @@ pub struct Prepare {
     pub installation: InstallationId,
     pub revision: RevisionId,
     pub strategy: Strategy,
+    /// Run code a rollback left.
+    #[serde(default)]
+    pub allow_rolled_back: bool,
 }
 impl Command for Prepare {
     type Phase = PreparePhase;
@@ -329,9 +369,10 @@ mod tests {
             installation,
             release: ReleaseId::generate(),
             configs: Payload::of(b"set").unwrap(),
-            settings: InstallationSettings::default(),
+            change: SettingsChange::default(),
             base: Some(crate::value::RevisionNumber::FIRST),
             allow_stale: false,
+            allow_rolled_back: false,
         }
     }
 
@@ -353,6 +394,14 @@ mod tests {
             .into(),
             OperationKind::InstallationCreate => InstallationCreate {
                 name: "main".parse().unwrap(),
+                settings: SettingsInput::default(),
+            }
+            .into(),
+            OperationKind::InstallationConfigure => InstallationConfigure {
+                installation,
+                release: Some(ReleaseId::generate()),
+                settings: SettingsInput::default(),
+                allow_rolled_back: false,
             }
             .into(),
             OperationKind::InstallationRemove => InstallationRemove { installation }.into(),
@@ -366,12 +415,14 @@ mod tests {
             OperationKind::RevisionRemove => RevisionRemove {
                 installation,
                 revision: RevisionId::generate(),
+                prepared: false,
             }
             .into(),
             OperationKind::Prepare => Prepare {
                 installation,
                 revision: RevisionId::generate(),
                 strategy: Strategy::replace(BTreeSet::new()),
+                allow_rolled_back: false,
             }
             .into(),
             OperationKind::Check => Check {
@@ -416,6 +467,7 @@ mod tests {
             OperationKind::ReleasePublish,
             OperationKind::ReleaseRemove,
             OperationKind::InstallationCreate,
+            OperationKind::InstallationConfigure,
             OperationKind::InstallationRemove,
             OperationKind::RevisionCreate,
             OperationKind::RevisionCopy,

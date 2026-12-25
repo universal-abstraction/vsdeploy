@@ -33,7 +33,11 @@ fn project_commands() -> Vec<OperationRequest> {
         }
         .into(),
         ReleaseRemove { release }.into(),
-        InstallationCreate { name }.into(),
+        InstallationCreate {
+            name,
+            settings: crate::settings::SettingsInput::default(),
+        }
+        .into(),
         Cancel {
             operation: OperationId::generate(),
         }
@@ -54,9 +58,10 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
         installation,
         release: ReleaseId::generate(),
         configs: Payload::of(b"configs").unwrap(),
-        settings: crate::settings::InstallationSettings::default(),
+        change: crate::settings::SettingsChange::default(),
         base: None,
         allow_stale: false,
+        allow_rolled_back: false,
     }
     .into()
 }
@@ -66,6 +71,13 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
     let strategy = crate::plan::Strategy::replace(std::collections::BTreeSet::new());
     vec![
         InstallationRemove { installation }.into(),
+        InstallationConfigure {
+            installation,
+            release: None,
+            settings: crate::settings::SettingsInput::default(),
+            allow_rolled_back: false,
+        }
+        .into(),
         RevisionCopy {
             installation,
             from: revision,
@@ -75,12 +87,14 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
         RevisionRemove {
             installation,
             revision,
+            prepared: false,
         }
         .into(),
         Prepare {
             installation,
             revision,
             strategy,
+            allow_rolled_back: false,
         }
         .into(),
         Check { installation, plan }.into(),
@@ -135,7 +149,7 @@ fn every_command_declares_its_kind_target_and_access() {
     let requests = commands(target);
     let mut kinds: Vec<_> = requests.iter().map(|r| r.info().kind()).collect();
     kinds.dedup();
-    assert_eq!(kinds.len(), 16, "one sample per kind");
+    assert_eq!(kinds.len(), 17, "one sample per kind");
     for request in &requests {
         let info = request.info();
         match info.kind() {
@@ -153,7 +167,8 @@ fn every_command_declares_its_kind_target_and_access() {
                 assert_eq!(info.subject(), Subject::Installation(target));
                 assert_eq!(info.access(), Access::Class(AccessClass::Destructive));
             }
-            OperationKind::RevisionCreate
+            OperationKind::InstallationConfigure
+            | OperationKind::RevisionCreate
             | OperationKind::RevisionCopy
             | OperationKind::RevisionRemove
             | OperationKind::Prepare

@@ -26,7 +26,9 @@ pub struct Commit<'a> {
     pub release: &'a Release,
     pub revision_id: RevisionId,
     /// The new Revision's settings; the Draft holds only files.
-    pub settings: crate::settings::InstallationSettings,
+    pub settings: crate::settings::NextSettings,
+    /// The settings of the newest Revision before it.
+    pub settings_before: Option<crate::settings::InstallationSettings>,
     pub at: Timestamp,
     pub operation: OperationId,
 }
@@ -213,6 +215,7 @@ impl Draft {
                 release: commit.release,
                 config: self.0.files.clone(),
                 settings: commit.settings,
+                settings_before: commit.settings_before,
                 base: Base::Unchecked,
                 derived_from: self.0.derived_from,
                 copied_from: None,

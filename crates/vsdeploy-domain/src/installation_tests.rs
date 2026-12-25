@@ -7,7 +7,8 @@ use crate::{
     operation::{Phase, PromotePhase},
     plan::{BackendPlan, DigestParts, NewPlan, ServicePlan, Strategy},
     resource::ResourceState,
-    testing::{MANIFEST, at, installation, name, release},
+    release::ReleaseRecord,
+    testing::{MANIFEST, at, definition, installation, name, new_release, release},
     value::{Digest, InstanceIndex},
 };
 
@@ -96,7 +97,7 @@ fn with_attention(installation: &Installation) -> Installation {
 fn promote(installation: &mut Installation, promotion: Promotion<'_>) -> Result<(), RuleError> {
     let operation = op();
     installation.begin_promotion(promotion, operation)?;
-    installation.switch_promotion(promotion.release, operation)?;
+    installation.switch_promotion(promotion.release, BTreeSet::new(), operation)?;
     installation.complete_promotion(promotion.release, promotion.allow_downgrade, operation)
 }
 
@@ -455,7 +456,7 @@ fn a_newer_release_raises_the_baseline_even_when_a_downgrade_was_allowed() {
     };
     let operation = op();
     installation.begin_promotion(allowed, operation).unwrap();
-    installation.switch_promotion(&third, operation).unwrap();
+    installation.switch_promotion(&third, BTreeSet::new(), operation).unwrap();
     assert_eq!(installation.baseline(), Some(third.sequence()));
     let deploy = prepared(&mut installation, &second);
     assert!(matches!(
@@ -614,11 +615,11 @@ fn a_promote_records_attention_before_it_stops_and_switches_before_new_code_star
     let stranger = op();
     assert_eq!(
         installation
-            .switch_promotion(&release, stranger)
+            .switch_promotion(&release, BTreeSet::new(), stranger)
             .unwrap_err(),
         RuleError::Transition(stranger)
     );
-    installation.switch_promotion(&release, operation).unwrap();
+    installation.switch_promotion(&release, BTreeSet::new(), operation).unwrap();
     assert_eq!(installation.active().unwrap().plan(), deploy.plan.id());
     assert_eq!(installation.prepared(), None);
     assert_eq!(installation.run_intent(), RunIntent::Started);
@@ -727,11 +728,11 @@ fn a_revision_that_is_neither_active_nor_prepared_can_be_removed() {
     let active = ready.revision.id();
     let refused = |installation: &mut Installation, revision| {
         installation
-            .remove_revision(revision, None, op())
+            .remove_revision(revision, None, false, op())
             .unwrap_err()
     };
     assert_eq!(
-        refused(&mut installation, active),
+        refused(&mut installation, &ready.revision),
         RuleError::RevisionInUse {
             revision: active,
             how: "active"
@@ -739,7 +740,7 @@ fn a_revision_that_is_neither_active_nor_prepared_can_be_removed() {
     );
     let pending = next.revision.id();
     assert_eq!(
-        refused(&mut installation, pending),
+        refused(&mut installation, &next.revision),
         RuleError::RevisionInUse {
             revision: pending,
             how: "prepared"
@@ -749,9 +750,50 @@ fn a_revision_that_is_neither_active_nor_prepared_can_be_removed() {
     let newest = committed(&mut installation, &release);
     assert_eq!(installation.latest_revision(), Some(newest.id()));
     installation
-        .remove_revision(newest.id(), Some(pending), op())
+        .remove_revision(&newest, Some(pending), false, op())
         .unwrap();
     assert_eq!(installation.latest_revision(), Some(pending));
+    // A declined deploy takes its prepared Revision along.
+    installation
+        .remove_revision(&next.revision, Some(active), true, op())
+        .unwrap();
+    assert_eq!(installation.prepared(), None);
+    assert_eq!(installation.latest_revision(), Some(active));
+}
+
+/// The code a rollback left needs a decision, under whatever Release number
+/// it comes back; one that was taken again is code like any other.
+#[test]
+fn code_a_rollback_left_comes_back_only_on_purpose() {
+    let mut installation = installation();
+    let good = release(1, MANIFEST);
+    let mut bad = new_release(&definition());
+    bad.sequence = ReleaseSequence::new(2);
+    bad.package = Digest::of(b"bad");
+    let again = Release::restore(ReleaseRecord {
+        id: crate::ReleaseId::generate(),
+        sequence: ReleaseSequence::new(3),
+        ..bad.clone()
+    })
+    .unwrap();
+    let bad = Release::restore(bad).unwrap();
+    let copy = prepared(&mut installation, &good);
+    let operation = op();
+    installation
+        .begin_promotion(promotion(&copy, &good), operation)
+        .unwrap();
+    installation
+        .switch_promotion(&good, [bad.package()].into(), operation)
+        .unwrap();
+    installation.admit(&good, false).unwrap();
+    for release in [&bad, &again] {
+        assert_eq!(
+            installation.admit(release, false),
+            Err(RuleError::RolledBack(release.sequence()))
+        );
+    }
+    installation.admit(&again, true).unwrap();
+    installation.admit(&bad, false).unwrap();
 }
 
 /// D23, D37: a changed service is replaced, one that waits for it restarts,

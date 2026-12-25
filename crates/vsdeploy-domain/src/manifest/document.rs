@@ -189,6 +189,8 @@ pub(super) struct Service {
     pub(super) cap_add: Vec<String>,
     #[serde(default)]
     pub(super) ports: BTreeMap<String, u16>,
+    pub(super) networks: Option<Networks>,
+    /// What Releases published before `networks` have instead.
     pub(super) expects_network: Option<bool>,
     pub(super) internet: Option<bool>,
     #[serde(default)]
@@ -196,6 +198,17 @@ pub(super) struct Service {
     pub(super) healthcheck: Option<HealthCheck>,
     pub(super) stop_grace_period: Option<DurationText>,
     pub(super) limits: Option<Limits>,
+}
+
+/// The networks a service needs, with or without its names there.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected networks = [\"NETWORK\"] or networks = { NETWORK = [\"NAME\"] }"
+)]
+pub(super) enum Networks {
+    Joined(Vec<String>),
+    Named(BTreeMap<String, Vec<String>>),
 }
 
 #[derive(Deserialize)]

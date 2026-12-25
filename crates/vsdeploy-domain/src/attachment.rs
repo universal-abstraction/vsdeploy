@@ -2,8 +2,8 @@
 //! joins, under which names, and the one rule for those names.
 use crate::{
     id::{InstallationId, NetworkId},
-    revision::Revision,
     rule::RuleError,
+    settings::Networks,
     value::{InstallationName, LogicalName, NetworkName, ProjectName},
 };
 use std::{
@@ -23,14 +23,14 @@ pub struct Attachment {
     pub aliases: BTreeSet<LogicalName>,
 }
 
-/// The attachments a Revision's settings ask for; `networks` are the ones of
-/// the Store by name.
+/// The attachments of a Revision's services on the networks of the Store,
+/// which `networks` has by name.
 pub fn attachments(
-    revision: &Revision,
+    joined: &Networks,
     networks: &BTreeMap<NetworkName, NetworkId>,
 ) -> Result<Vec<Attachment>, RuleError> {
     let mut attachments = Vec::new();
-    for (service, joined) in revision.settings().networks() {
+    for (service, joined) in joined {
         for (name, aliases) in joined {
             let network = networks
                 .get(name)
@@ -52,7 +52,7 @@ pub fn attachments(
 pub struct Membership {
     pub services: BTreeSet<LogicalName>,
     /// Service → network → aliases.
-    pub networks: BTreeMap<LogicalName, BTreeMap<NetworkName, BTreeSet<LogicalName>>>,
+    pub networks: Networks,
 }
 impl Membership {
     /// The aliases on `network`, each with the service it names.
@@ -240,7 +240,7 @@ impl fmt::Display for Ambiguity {
         } else {
             write!(f, "to {viewer}, {name} would mean both {one} and {other}")?;
         }
-        f.write_str("; choose another name in the [networks] settings")
+        f.write_str("; choose another name with --alias SERVICE.NETWORK=NAME")
     }
 }
 
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(
             refused(&shop, &[tunnel, blog, second]),
             "the name shop is taken: it means service web of Installation main of Project other \
-             on network edge; choose another name in the [networks] settings"
+             on network edge; choose another name with --alias SERVICE.NETWORK=NAME"
         );
         // The same name on another network, and none that joins both.
         let staging = plan(&["web"], &[("web", "test", &["shop"])]);

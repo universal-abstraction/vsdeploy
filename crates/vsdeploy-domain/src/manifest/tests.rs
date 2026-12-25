@@ -138,6 +138,49 @@ fn a_service_can_be_kept_from_the_internet() {
 }
 
 #[test]
+fn a_service_names_the_networks_it_needs() {
+    let with = |app: &str, db: &str| {
+        let text = crate::testing::MANIFEST
+            .replace("[services.app]\n", &format!("[services.app]\n{app}\n"))
+            .replace("[services.db]\n", &format!("[services.db]\n{db}\n"));
+        parse(&text)
+    };
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    let named = with(
+        "networks = { edge = [\"shop\", \"store\"], mail = [] }",
+        "networks = [\"edge\"]",
+    )
+    .unwrap();
+    let services = named.sections().services();
+    let edge = &services[&name("app")].networks()[&name("edge")];
+    assert_eq!(*edge, [name("shop"), name("store")].into());
+    assert!(services[&name("app")].networks()[&name("mail")].is_empty());
+    assert!(services[&name("db")].networks()[&name("edge")].is_empty());
+    // Its own name is no other service's.
+    with("networks = { edge = [\"app\"] }", "").unwrap();
+    for (app, db, expected) in [
+        ("networks = [\"default\"]", "", "already"),
+        ("networks = [\"Edge\"]", "", "logical name"),
+        ("networks = [\"edge\", \"edge\"]", "", "twice"),
+        ("networks = { edge = [\"x\", \"x\"] }", "", "twice"),
+        ("networks = \"edge\"", "", "expected networks = ["),
+        (
+            "networks = { edge = [\"db\"] }",
+            "",
+            "db is another service of the Project",
+        ),
+        (
+            "networks = { edge = [\"shop\"] }",
+            "networks = { edge = [\"shop\"] }",
+            "service app has the name shop there",
+        ),
+    ] {
+        let error = with(app, db).unwrap_err().to_string();
+        assert!(error.contains(expected), "{app}: {error}");
+    }
+}
+
+#[test]
 fn incomplete_manifests_report_what_is_missing() {
     let minimal =
         parse("schema = 4\n[project]\nname = \"existing\"\n[sources]\ninclude = [\"deploy/**\"]\n")
@@ -960,6 +1003,13 @@ fn rules_of_a_publish_do_not_close_stored_manifests() {
         (
             BASE.replace("cpus = 1", "cpus = 0.001"),
             "artifacts.app.build.cpus: ",
+        ),
+        (
+            BASE.replace(
+                "[services.app]\n",
+                "[services.app]\nexpects_network = true\n",
+            ),
+            "services.app.expects_network: ",
         ),
         (format!("{BASE}{prepare}"), "prepare.outputs[1]: "),
         (image("--tls-verify=false.x/a"), "artifacts.app.image: "),

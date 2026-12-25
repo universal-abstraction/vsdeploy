@@ -8,7 +8,7 @@ use crate::{
     release::Release,
     revision::Revision,
     rule::RuleError,
-    settings::HostBinding,
+    settings::{DeclaredSettings, HostBinding},
     value::{Digest, Hasher, InstanceIndex, LogicalName, NetworkName, Timestamp, ValueError},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -362,7 +362,12 @@ impl Plan {
             services: new.services,
             effects,
             published: published_ports(revision, release),
-            networks: attachments(revision, &new.networks)?,
+            networks: attachments(
+                &revision
+                    .settings()
+                    .networks(&DeclaredSettings::of(release.definition())),
+                &new.networks,
+            )?,
             backend: new.backend,
             created_at: new.created_at,
             created_by: new.created_by,

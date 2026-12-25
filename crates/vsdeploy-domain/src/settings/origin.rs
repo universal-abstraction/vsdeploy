@@ -1,0 +1,300 @@
+//! Where the settings of an Installation come from between its Revisions:
+//! the values it starts with, and what a settings file delivered. Both are
+//! the Installation's and not a Revision's: a rollback repeats a Revision,
+//! and must not make an old file look new.
+use super::{
+    DeclaredSettings, InstallationSettings, Setting, SettingKey, SettingsChange, change::same,
+};
+use crate::{
+    id::RevisionId, manifest::ProjectDefinition, release::GitCommit, rule::RuleError,
+    value::Reason,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// What a command says about settings: the values of a file, if it names
+/// one, and over them the values of its options.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsInput {
+    pub change: SettingsChange,
+    pub file: Option<Delivery>,
+}
+impl SettingsInput {
+    pub fn is_empty(&self) -> bool {
+        self.change.is_empty() && self.file.is_none()
+    }
+}
+impl From<SettingsChange> for SettingsInput {
+    fn from(change: SettingsChange) -> Self {
+        Self { change, file: None }
+    }
+}
+
+/// A settings file as it is delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub values: SettingsChange,
+    pub commit: Option<Commit>,
+    /// Take the values of the file over the ones somebody decided on the
+    /// server since.
+    pub overwrite: bool,
+}
+
+/// The commit a settings file is delivered from, and what the client's
+/// repository says about the one delivered last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: GitCommit,
+    pub last: LastDelivered,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LastDelivered {
+    /// The Installation has no commit of a file.
+    None,
+    /// `id` is this commit or follows it.
+    Included(GitCommit),
+    /// `id` does not follow this commit: an old job, or another branch.
+    NotIncluded(GitCommit),
+    /// The repository does not have the commit, for example a shallow clone.
+    Unknown(GitCommit),
+}
+impl LastDelivered {
+    fn commit(&self) -> Option<&GitCommit> {
+        match self {
+            Self::None => None,
+            Self::Included(id) | Self::NotIncluded(id) | Self::Unknown(id) => Some(id),
+        }
+    }
+}
+
+/// The settings of a Revision to make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextSettings {
+    pub settings: InstallationSettings,
+    /// What the file of the command brought.
+    pub file: Option<FileChange>,
+}
+impl From<InstallationSettings> for NextSettings {
+    fn from(settings: InstallationSettings) -> Self {
+        Self {
+            settings,
+            file: None,
+        }
+    }
+}
+
+/// What the file rule answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileChange {
+    /// The values to change.
+    change: SettingsChange,
+    /// Values of the file that are the server's now, changed or not.
+    delivered: SettingsChange,
+    commit: Option<GitCommit>,
+    /// Values the server has differently since the file delivered them; the
+    /// file did not change, so the server's stay.
+    pub kept: Vec<Setting>,
+    /// Values for names the Release does not declare.
+    pub unknown: Vec<SettingKey>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct FileState {
+    /// Every value a file delivered last.
+    values: SettingsChange,
+    commit: Option<GitCommit>,
+    /// Values somebody changed on the server since a file delivered them.
+    touched: BTreeSet<SettingKey>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsOrigin {
+    /// The values for the first Revision; unused while there is one.
+    initial: SettingsChange,
+    file: FileState,
+    /// The state before the newest Revision, for its removal.
+    before: Option<(RevisionId, FileState)>,
+}
+impl SettingsOrigin {
+    pub fn initial(&self) -> &SettingsChange {
+        &self.initial
+    }
+    /// The commit of the settings file delivered last.
+    pub fn delivered_commit(&self) -> Option<&GitCommit> {
+        self.file.commit.as_ref()
+    }
+
+    /// The settings of the next Revision, for the Release of `definition`:
+    /// those of `newest`, or the initial values before there is one, with
+    /// what `input` changes.
+    pub fn next(
+        &self,
+        newest: Option<&InstallationSettings>,
+        input: &SettingsInput,
+        definition: &ProjectDefinition,
+    ) -> Result<NextSettings, RuleError> {
+        let declared = DeclaredSettings::of(definition);
+        let file = input.file.as_ref();
+        let file = file
+            .map(|file| self.from_file(file, newest, &declared))
+            .transpose()?;
+        let mut change = file.as_ref().map_or_else(SettingsChange::default, |file| file.change.clone());
+        change.extend(input.change.iter().cloned());
+        let settings = match newest {
+            Some(newest) => newest.with(&change, definition)?,
+            None => self.first(&change, &declared, definition)?,
+        };
+        Ok(NextSettings { settings, file })
+    }
+    fn first(
+        &self,
+        change: &SettingsChange,
+        declared: &DeclaredSettings,
+        definition: &ProjectDefinition,
+    ) -> Result<InstallationSettings, RuleError> {
+        let mut first = self.initial.clone();
+        first.apply(change);
+        first.retain(|setting| !setting.is_off() || declared.declares(&setting.key()));
+        InstallationSettings::default().with(&first, definition)
+    }
+
+    /// The values the first Revision will take.
+    pub(crate) fn begin(&mut self, next: &NextSettings) {
+        self.initial = next.settings.values();
+        if let Some(file) = &next.file {
+            self.delivered(file);
+        }
+    }
+
+    /// What a settings file changes, value by value (docs/domain.md,
+    /// Settings file). A file that says what it said last brings nothing new,
+    /// so the server's value stays. A new value of the file replaces the one
+    /// the file gave before, never one somebody decided on the server.
+    fn from_file(
+        &self,
+        delivery: &Delivery,
+        newest: Option<&InstallationSettings>,
+        declared: &DeclaredSettings,
+    ) -> Result<FileChange, RuleError> {
+        let current = newest.map_or_else(|| self.initial.clone(), InstallationSettings::values);
+        let last = delivery.commit.as_ref().map(|commit| &commit.last);
+        if last.is_some_and(|last| last.commit() != self.file.commit.as_ref()) {
+            return Err(RuleError::FileDeliveredMeanwhile);
+        }
+        let mut found = FileChange::default();
+        let mut decided = Vec::new();
+        for setting in delivery.values.iter() {
+            let key = setting.key();
+            if !declared.declares(&key) {
+                if !setting.is_off() {
+                    found.unknown.push(key);
+                }
+                continue;
+            }
+            let server = current.get(&key);
+            let last = self.file.values.get(&key);
+            if same(Some(setting), server) {
+                found.delivered.extend([setting.clone()]);
+                continue;
+            }
+            let answers = matches!(key, SettingKey::Network(_)) && server.is_none();
+            if last == Some(setting) && !delivery.overwrite && !answers {
+                found.kept.push(setting.clone());
+                continue;
+            }
+            let own = self.file.touched.contains(&key) || (last.is_none() && server.is_some());
+            if own && !delivery.overwrite {
+                decided.push((setting.clone(), server.cloned()));
+                continue;
+            }
+            found.change.extend([setting.clone()]);
+            found.delivered.extend([setting.clone()]);
+        }
+        if !decided.is_empty() {
+            return Err(RuleError::DecidedOnServer(conflict(&decided)));
+        }
+        let ordered = match last {
+            None | Some(LastDelivered::None | LastDelivered::Included(_)) => true,
+            Some(LastDelivered::NotIncluded(_) | LastDelivered::Unknown(_)) => delivery.overwrite,
+        };
+        if !ordered && !found.change.is_empty() {
+            return Err(match last {
+                Some(LastDelivered::Unknown(commit)) => {
+                    RuleError::DeliveredCommitUnknown(commit.clone())
+                }
+                _ => RuleError::OlderFile(self.file.commit.clone()),
+            });
+        }
+        if ordered {
+            found.commit = delivery.commit.as_ref().map(|commit| commit.id.clone());
+        } else {
+            found.delivered = SettingsChange::default();
+        }
+        Ok(found)
+    }
+
+    /// Remember what the file delivered.
+    pub(crate) fn delivered(&mut self, file: &FileChange) {
+        for setting in file.delivered.iter() {
+            self.file.touched.remove(&setting.key());
+        }
+        self.file.values.extend(file.delivered.iter().cloned());
+        if file.commit.is_some() {
+            self.file.commit.clone_from(&file.commit);
+        }
+    }
+
+    /// A new Revision has the settings `after`. What differs from the ones
+    /// before and did not come from a file, somebody decided here.
+    pub(crate) fn revised(
+        &mut self,
+        revision: RevisionId,
+        before: Option<&InstallationSettings>,
+        next: &NextSettings,
+    ) {
+        self.before = Some((revision, self.file.clone()));
+        if let Some(before) = before {
+            let changed = before.differences(&next.settings).into_iter().map(|d| d.key);
+            self.file.touched.extend(changed);
+        }
+        if let Some(file) = &next.file {
+            self.delivered(file);
+        }
+    }
+
+    /// `revision` is removed: if it was the newest, the file has not
+    /// delivered what only it had; if it was the last, its values are the
+    /// ones to start with.
+    pub(crate) fn removed(
+        &mut self,
+        revision: RevisionId,
+        settings: &InstallationSettings,
+        last: bool,
+    ) {
+        if let Some((_, file)) = self.before.take_if(|(id, _)| *id == revision) {
+            self.file = file;
+        }
+        if last {
+            self.initial = settings.values();
+        }
+    }
+}
+
+/// `app.http: the file says 4000, the server has 127.0.0.1:3456`, each.
+fn conflict(decided: &[(Setting, Option<Setting>)]) -> Reason {
+    let lines: Vec<String> = decided
+        .iter()
+        .map(|(file, server)| {
+            let server = server
+                .as_ref()
+                .map_or_else(|| "false".to_owned(), Setting::value);
+            format!(
+                "{}: the file says {}, the server has {server}",
+                file.key(),
+                file.value()
+            )
+        })
+        .collect();
+    Reason::lossy(&lines.join("; "))
+}

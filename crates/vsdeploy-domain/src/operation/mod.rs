@@ -23,12 +23,13 @@ use crate::{
     },
     installation::Selection,
     payload::Content,
+    settings::{Setting, SettingKey},
     value::{
         InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, Timestamp, Version,
     },
 };
 use command::{
-    Cancel, Check, InstallationCreate, InstallationRemove, NetworkCreate, NetworkRemove, Prepare,
+    Cancel, Check, InstallationConfigure, InstallationCreate, InstallationRemove, NetworkCreate, NetworkRemove, Prepare,
     Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy, RevisionCreate, RevisionRemove,
     Start, Stop,
 };
@@ -275,6 +276,7 @@ commands!(
     ReleasePublish,
     ReleaseRemove,
     InstallationCreate,
+    InstallationConfigure,
     InstallationRemove,
     RevisionCreate,
     RevisionCopy,
@@ -303,6 +305,7 @@ impl OperationKind {
             Self::ReleasePublish
             | Self::ReleaseRemove
             | Self::InstallationCreate
+            | Self::InstallationConfigure
             | Self::InstallationRemove
             | Self::RevisionCreate
             | Self::RevisionCopy
@@ -325,6 +328,7 @@ impl OperationKind {
             Self::ReleasePublish
             | Self::ReleaseRemove
             | Self::InstallationCreate
+            | Self::InstallationConfigure
             | Self::InstallationRemove
             | Self::RevisionCreate
             | Self::RevisionCopy
@@ -344,6 +348,19 @@ impl OperationKind {
 pub struct CancelRequest {
     pub by: OperationId,
     pub at: Timestamp,
+}
+
+/// What an [`InstallationConfigure`] changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Configured {
+    /// The new Revision; `None` when there was nothing to change, or no
+    /// Revision to change yet.
+    pub revision: Option<RevisionId>,
+    /// Values of the settings file the server has differently since the file
+    /// delivered them, which stay the server's.
+    pub kept: Vec<Setting>,
+    /// Names of the settings file the Release does not declare.
+    pub unknown: Vec<SettingKey>,
 }
 
 /// A recorded Check and whether it passed.
@@ -441,6 +458,7 @@ results!(
     Release(ReleaseId),
     Installation(InstallationId),
     Revision(RevisionId),
+    Configured(Configured),
     Prepared(Prepared),
     Check(CheckOutcome),
     Selection(Selection),
