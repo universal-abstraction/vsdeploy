@@ -74,12 +74,12 @@ impl Pipeline<'_> {
             return self.interrupt(id);
         }
         if operation.server_version() != &self.version {
-            ports.work.note(&format!(
-                "accepted by vsd-server {}, this worker is {}; not run",
+            let refused = StepError::Refused(format!(
+                "accepted by vsd-server {}, this worker is {}; nothing was run, run the command again",
                 operation.server_version(),
                 self.version
             ));
-            return self.interrupt(id);
+            return self.settle(id, &refused, ports.work);
         }
         if let Some(cancel) = operation.cancel_request() {
             return self.settle(id, &StepError::Cancelled(cancel.by), ports.work);

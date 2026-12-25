@@ -310,7 +310,7 @@ fn a_cancel_is_recorded_on_its_target_which_stops_at_its_next_step() {
 }
 
 #[test]
-fn a_worker_of_another_version_interrupts_instead_of_running() {
+fn a_worker_of_another_version_fails_the_operation_without_running_it() {
     let mut fixture = Fixture::new();
     let release = seeded(&mut fixture);
     let id = launched(
@@ -326,9 +326,14 @@ fn a_worker_of_another_version_interrupts_instead_of_running() {
         Version::new("0.9.0").unwrap(),
     );
     let artifacts = FakeArtifacts::default();
+    let RunOutcome::Finished(OperationState::Failed { phase: None, error }) =
+        run(&mut newer, id, &artifacts)
+    else {
+        panic!("nothing ran, so nothing was interrupted");
+    };
     assert_eq!(
-        run(&mut newer, id, &artifacts),
-        RunOutcome::Finished(OperationState::Interrupted { phase: None })
+        error.as_str(),
+        "accepted by vsd-server 0.8.0, this worker is 0.9.0; nothing was run, run the command again"
     );
     assert!(artifacts.removed.borrow().is_empty());
 }
