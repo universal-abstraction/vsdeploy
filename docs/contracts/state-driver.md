@@ -1,7 +1,7 @@
 # Application state driver (contract 1)
 
 Not implemented yet: the design for managed state, which is
-[planned](../../ROADMAP.md#014). 0.8.0 refuses managed resources
+[planned](../../ROADMAP.md#014). Until then vsd refuses managed resources
 ([extensions](../extensions.md)). `examples/web-sqlite/state.py` is a driver
 for this contract and the starting point.
 

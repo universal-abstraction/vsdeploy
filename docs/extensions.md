@@ -1,6 +1,6 @@
 # Deferred capabilities and extension points
 
-What the first release deliberately leaves out, and how each item is meant to come
+What vsd deliberately leaves out so far, and how each item is meant to come
 back without reshaping the code. For every item: the **hook** that exists from the
 first release, the **plan** for integrating it, and **where to start**.
 
@@ -9,8 +9,8 @@ first release, the **plan** for integrating it, and **where to start**.
 | Kind | Use when | Example |
 | --- | --- | --- |
 | **Refusal at the boundary** | input that can already be written today but is not supported yet | `[management]` in `project.toml` → "managed resources are not supported yet", raised once in the manifest parser |
-| **Enum with one variant** | a choice point that will certainly grow | deploy strategy `Replace` |
-| **Trait with one implementation** | a behavior that will get other implementations | backend runtime port (Podman/Quadlet), data-transition planner (application-managed) |
+| **Enum with one variant** | a choice point that will certainly grow | deploy strategy `Replace`, data transition `ApplicationManaged` |
+| **Trait with one implementation** | a behavior that will get other implementations | the backend port (Podman/Quadlet), the client's `Transport` (OpenSSH) |
 | **Generic record field** | information every future variant needs | operation phase, access class, server version |
 | **Nothing** | a capability without a model yet | capabilities, deployment groups. No empty fields, interfaces or ports "for later": they turn into dead code |
 
@@ -84,10 +84,10 @@ server core. An Installation has one active and one prepared selection.
 Observation reports actual service health. Native object names reserve an
 instance component, currently `0` ([decision 14](decisions.md#d14-native-names-reserve-an-instance-component)).
 
-After 0.8.0, compare models for running a candidate alongside the installed
-version. Each model needs a traffic switch, draining, safe use of volumes
-and recovery if a switch is interrupted. Capability and group design are
-independent of the strategy choice.
+The next step ([0.11](../ROADMAP.md#011)) compares models for running a
+candidate alongside the installed version. Each model needs a traffic switch,
+draining, safe use of volumes and recovery if a switch is interrupted.
+Capability and group design are independent of the strategy choice.
 
 ## Installation capabilities: logging, ingress, metrics
 
@@ -164,7 +164,7 @@ independent of the strategy choice.
   generations (see cleanup).
 - **Start with.** The Draft commands and `config edit` over a Draft.
 
-## Cold volume copy during Promote (open question in scope)
+## Cold volume copy during Promote
 
 - **Hook.** The replace strategy has an explicit step between "old stopped" and
   "new started".
@@ -220,7 +220,7 @@ independent of the strategy choice.
 
 - **Hook.** Backends reach the host only through the core's `Work`
   ([server](server.md#backend-port)); today `Work` runs commands. Backend crates
-  will forbid opening sockets themselves, so a socket can only be added to `Work`.
+  forbid opening sockets themselves, so a socket can only be added to `Work`.
 - **Plan.** `Work::connect(target)` returns a connected stream: the core checks
   the path (inside the runtime account's directories or declared by the backend),
   bounds the connect time, logs open and close, and shuts the connection down on

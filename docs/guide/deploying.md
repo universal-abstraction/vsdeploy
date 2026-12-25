@@ -230,7 +230,10 @@ string. `vsd installation list -o wide` shows the baseline.
 
 An Installation runs one operation at a time; a second is refused with
 `busy` until the first ends. Operations run on the server: closing your
-terminal or losing SSH does not stop them. Individual deploy steps take
+terminal or losing SSH does not stop them. `vsd deploy` itself does stop: vsd
+does not connect again and does not start the next step by itself. Find the
+operation in the error or in `vsd operation list`, see how it ended with `vsd
+operation show ID --wait`, then run `vsd deploy` again. Individual deploy steps take
 `--no-wait` to return their ticket ID upon acceptance. `vsd operation show
 --wait` then follows the outcome of the context's last operation, and `vsd
 operation log --follow` streams its log

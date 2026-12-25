@@ -25,7 +25,7 @@ Then, as you need them:
 | [Day-to-day operations](operations.md) | status, logs, start and stop, when a command asks first, a shell, backups, disk, upgrades of vsd |
 | [Recipes](recipes.md) | Postgres, Redis, nginx, a domain with TLS, one tunnel for several applications, staging and production, scripts |
 | [Troubleshooting](troubleshooting.md) | an error message and what to do about it |
-| [Limitations](limitations.md) | what vsd does not do yet, and the way around it |
+| [Limitations](limitations.md) | what vsd does not do yet, known problems, and the way around them |
 
 ## Where things are described
 
@@ -38,4 +38,6 @@ server's Store in [store](../contracts/store.md).
 
 ## Status
 
-This guide describes vsd 0.8.0 ([release notes](../releases/0.8.0.md)).
+This guide describes `main`, which becomes vsd 0.9.0
+([release notes](../releases/0.9.0.md)). What is still open for it is in the
+[roadmap](../../ROADMAP.md#09).

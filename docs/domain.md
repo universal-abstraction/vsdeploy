@@ -1,6 +1,6 @@
 # Domain model
 
-The models of 0.8.0 (`crates/vsdeploy-domain`), shared by client and server
+The models of vsd (`crates/vsdeploy-domain`), shared by client and server
 ([server](server.md)), and the reasons behind them in decisions 9 to 14 ([decisions](decisions.md)). Field lists are
 sketches: names and exact types are settled in code, the meaning is settled here.
 
@@ -266,7 +266,8 @@ of the configuration set, are not secret, and pass through the same rule: a
 port name the Release does not declare is refused; a declared port without a
 binding is reachable only inside the Installation's network. Prepare refuses a
 binding that the active or prepared Plan of another Installation of the Store
-already uses; a port taken by something else on the host fails at start.
+already uses; Promote refuses a new port that something else on the host holds,
+before anything stops ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)).
 They also hold which networks of the Store a service joins and the names it has
 there (an empty set for a member that only calls others). A push or a copy is
 refused when a service or a network does not exist
@@ -361,8 +362,8 @@ Check
   after the old version began to stop leaves attention set, with its phase and
   reason, and the Store names
   the version that is installed: a later `start` runs the new code, never the
-  old code on data the new code may have migrated, and going back is a Prepare
-  of the earlier Revision and a forced Promote.
+  old code on data the new code may have migrated, and going back is a deploy of
+  a copy of the earlier Revision (`vsd rollback`).
 - `data_transition` is the hook for managed state: later it carries the state plan.
 
 ## Operation (journal record)

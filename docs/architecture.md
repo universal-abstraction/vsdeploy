@@ -37,8 +37,7 @@ crates/
   vsdeploy-server                  `vsd-server` binary: wiring only
 ```
 
-Dependency rules, the layout inside the server core, coding rules and the
-development order are in [server](server.md).
+Dependency rules, the layout inside the server core and coding rules are in [server](server.md).
 
 ## Runtime picture
 
@@ -203,7 +202,8 @@ the client. The server knows only individual operations.
 - Authorization is configurable and enforced by the server: a session lifetime
   and/or a separate approval (a fresh authorized channel) for chosen operation
   classes. Every operation declares its access class (read, mutation, private
-  export, risky). A session never outlives its SSH connection. Until the policy
+  export, risky). A session never outlives its SSH connection, and a lost one ends the command:
+  the client never opens another by itself ([decision 56](decisions.md#d56-a-lost-connection-ends-the-command)). Until the policy
   ([decision 13](decisions.md#d13-configurable-session-authorization)) is designed, access classes are only computed and recorded; nothing else
   is built on them.
 - Clients poll for changes; a change sequence in the Store answers "what changed

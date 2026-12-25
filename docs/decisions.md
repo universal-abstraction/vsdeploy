@@ -4,6 +4,7 @@ Short records of decisions that shape the project. Each entry says what was deci
 why, and what follows. Change a decision by editing its entry (status and
 reason); Git keeps the history. Status values: **Accepted**, **Proposed**,
 **Superseded**. Code comments refer to entries by their number, such as `D3`.
+Numbers are not given again: D45, D48, D49 and D53 were never used.
 
 ## D1. Compatibility: Stores migrate forward from 0.8.0
 
@@ -274,8 +275,7 @@ token keeps the protocol free of any backend's log model and still continues
 exactly; a neutral time cursor would repeat or lose entries that share a
 timestamp. Cost: about a second of latency and one native log read per poll and
 viewer. Considered: the whole session on tokio and a synchronous session with one thread per stream; both
-need a shared writer, stream closing and back-pressure for slow clients. To be revisited
-after the first release.
+need a shared writer, stream closing and back-pressure for slow clients.
 
 ## D22. Artifacts are content-addressed objects of the Store
 
@@ -287,7 +287,7 @@ Releases reference it; Releases reference images, they do not own them.
 - A publish that builds an image whose content the Store already has records
   the existing image and discards the new one. A registry image
   (`image = "REF@sha256:…"` in the manifest) is pulled and recorded without a
-  build; the one-line Containerfile is no longer needed .
+  build.
 - Native images carry the Store's label and the building operation's, no
   Release label. An image goes when no Release references it any more: the
   transaction that deletes a Release decides that from the records, and the
@@ -348,13 +348,11 @@ applies and leaves room for `defer`.
 **Accepted**. The
 manifest does not change.
 
-Today every publish builds every artifact. Buildah's layer cache makes an
-unchanged build fast and, when every layer is reused, D22 then records the
-existing image; but the build still runs, the cache is not a record (removing
-an image removes its cached parents), and there is no way to force a fresh
-build when a `RUN` step should fetch something new.
-
-Proposal:
+Buildah's layer cache alone makes an unchanged build fast and, when every layer
+is reused, D22 then records the existing image; but the build still runs, the
+cache is not a record (removing an image removes its cached parents), and it
+gives no way to force a fresh build when a `RUN` step should fetch something new.
+So the Store records what each build read:
 
 - **Build key.** Before building, the backend computes a digest of what a
   build reads: a recipe version constant, the artifact's `file` and
@@ -377,7 +375,7 @@ Proposal:
 - **CLI.** `vsd release publish --no-cache` ignores recorded keys and passes
   `--no-cache` to the build, for a `RUN` whose result should change although
   its text did not (`apt-get upgrade`, an unpinned `pip install`), as
-  `docker build --no-cache` does. Today no command can force that.
+  `docker build --no-cache` does.
 - The publish log names each artifact as built or reused, with the operation
   that built the reused image.
 
@@ -438,15 +436,15 @@ progress within a phase (one artifact of a publish) would be a `progress` text t
 
 ## D26. What the server reports about a running service
 
-**Accepted** (direction). `vsd installation stats` is planned. The optional fields
-are `ServiceFacts` in `vsdeploy-domain::status`; the Podman/Quadlet backend
-reads `podman ps --all` (JSON) for the names and one `podman container
-inspect` of them, and `Result`, `ExecMainStatus`, `MemoryCurrent`,
-`CPUUsageNSec` and `TasksCurrent` from `systemctl show`.
+**Accepted**. Implemented except for `vsd installation stats`, which is
+[planned](../ROADMAP.md#smaller-features). The optional fields are
+`ServiceFacts` in `vsdeploy-domain::status`; the Podman/Quadlet backend reads
+`podman ps --all` (JSON) for the names and one `podman container inspect` of
+them, and `Result`, `ExecMainStatus`, `MemoryCurrent`, `CPUUsageNSec` and
+`TasksCurrent` from `systemctl show`.
 
-Today `observe` reads a service's state and restarts from systemd and its
-health and start from the text `podman ps` prints for a person ("Up 2 minutes
-(healthy)"), which is not a format any tool promises.
+The text `podman ps` prints for a person ("Up 2 minutes (healthy)") is not a
+format any tool promises, so nothing is read from it.
 
 - **Structured sources only.** The Podman/Quadlet backend reads containers with
   `podman container inspect` (JSON, one call for all containers of an
@@ -993,15 +991,6 @@ profiles and stores are given to it.
   which Target, which operation; the front end turns that into what to run
   or press. The editor of `config edit` and the search for
   `vsd-server` next to the client are the front end's.
-
-Order, each step leaving `make check` green: `vsdeploy-project`; the
-transport trait (D38); the references and formats the session needs (D35 to
-D37); `vsdeploy-workspace` with tickets, profiles, copies and the mutation
-path, and the client reduced to the session; the CLI's arguments (D34) and
-the context (D31) with `-C`. The first order injected tickets into the client
-before moving them out, which would have written the write-ahead path twice,
-and built the batch resolve before numbers and defaults had reshaped its
-lookups.
 
 Considered: two crates, with source capture in the workspace (the workspace
 would depend on the backend and Git capture); a separate context crate with
@@ -1574,3 +1563,30 @@ only its own Installation reaches it.
 
 Cost: a published port of one Installation is no longer reachable from another
 one by the host's own address, only by `host.containers.internal`.
+
+## D56. A lost connection ends the command
+
+**Accepted**. Refines D5, D7 and D33.
+
+A connection can end at any moment: the network drops, a laptop sleeps, the
+server restarts. For vsd these are one case. It would be possible to connect
+again and go on with the remaining steps of a deploy, but then something changes
+on the server at a moment nobody chose, perhaps hours later, and against a state
+nobody looked at.
+
+- **vsd never connects again by itself** and never submits the next step of a
+  chain after a lost connection. `deploy`, `rollback` and the prunes stop where
+  they are, as they do after Ctrl-C.
+- **The operation that was accepted goes on.** It belongs to the server (D5), and
+  its outcome is recorded.
+- **The error says what the person needs:** that the connection was lost and, if
+  known, why; which operation was running or whether its outcome is unknown; and
+  the command that finds out. Going on is a command the person runs.
+
+The first two points hold today. The third does not hold in every case, and a
+connection that ends without a word is noticed late: both are open for 0.9
+([roadmap](../ROADMAP.md#09)).
+
+Considered: connecting again within a short time and only waiting for the running
+operation (two behaviors for one event, and a person cannot tell which one
+applies).

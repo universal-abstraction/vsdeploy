@@ -148,7 +148,7 @@ Human diagnostics on stderr are plain on purpose: the first line says what
 failed and where, the lines below give every detail, with whole IDs. In
 JSON mode stdout carries one versioned document, also on error; its
 `message` is the first line with the reason. A negative Check includes its
-typed result and failed check. A prune's `applied` says whether its removals
+typed result and failed check ([below](#a-check-in-json)). A prune's `applied` says whether its removals
 ran: `false` for `--dry-run` even when nothing would be removed, `true` for a
 prune that ran, also with nothing to remove.
 
@@ -200,6 +200,29 @@ stopped:`; its finished steps were printed above.
 
 A reference that does not resolve ends the command before any ticket is
 written or anything is submitted.
+
+### A Check in JSON
+
+A Check that ran is an operation that succeeded, whatever its verdict. Where its
+operation stands depends on the command and the verdict:
+
+| Command | Every check passed (exit 0) | A check did not pass (exit 3, `check_failed`) |
+| --- | --- | --- |
+| `vsd check`, `vsd operation show ID --wait` | `.result.operation` | `.error.operation` |
+| `vsd deploy`, `vsd rollback` | the step of kind `Check` in `.result.steps` | `.error.operation`, and the last of `.error.steps` |
+
+A plain `vsd operation show ID` reads the state, so it answers `.result.operation`
+and exits 0 for both. In the operation, `.detail.Checked` has `passed`,
+`declared` and `runs`; the `outcome` of a run is `"Passed"`, `{"Exited": {"code":
+2}}`, `"Signalled"` or `"TimedOut"`; `name` is `null` in records of 0.8.0. The checks that did not
+pass, after any of these commands:
+
+```sh
+vsd deploy --yes -o json > deploy.json
+jq -r '[.error.operation, .result.operation?, (.result.steps[]?.operation)][]
+  | .detail.Checked? // empty | .runs[] | select(.outcome != "Passed")
+  | "\(.name // .service): \(.outcome | tojson)"' deploy.json
+```
 
 ## Forms by group
 
@@ -470,7 +493,8 @@ that joins it) and NAMES.
 
 **Text streams** (`logs`, `operation log`): the text as it is; their notes on
 standard error. `logs --follow` and `operation log --follow` print as the
-text comes and take no `-o`; `logs --follow` notes on standard error where
+text comes and take no `-o` (`operation log --follow` still accepts `-o json` and
+prints one document at the end, [issue 37](https://github.com/universal-abstraction/vsdeploy/issues/37)); `logs --follow` notes on standard error where
 lines may be missing.
 
 **Local commands** (`project …`, `config init|edit|pull`): one summary line

@@ -1,8 +1,7 @@
 # Rust server: crates, layout and rules
 
 How the Rust code is organized and which rules keep it
-clean: crates, the layout of the server core, the backend port, coding rules
-and the order in which it was built. The system-level picture is in
+clean: crates, the layout of the server core, the backend port and coding rules. The system-level picture is in
 [architecture](architecture.md), the models in [domain](domain.md), the formats
 in [protocol](contracts/protocol.md) and [store](contracts/store.md).
 
@@ -50,7 +49,7 @@ backend's words (`podman`, `linger`, …) in their sources and tests
 ([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)).
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
-so the duplicated Rust/Python rules are gone ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:
+so no rule exists twice ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:
 `vsdeploy-project` holds the Project directory, the manifest check and source
 capture. It knows no backend: its functions take the port's `Definitions`
 checks as a parameter (`Checks`), and `vsdeploy-cli` passes those of the
@@ -480,12 +479,12 @@ Async is a deliberate choice per component, not a default:
 | --- | --- | --- |
 | Session I/O, heartbeats, timeouts | synchronous | the session answers short requests in order, with one reader thread for the idle deadline; `logs --follow` and operation progress are polled with a cursor ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)), so a connection carries no long-lived streams |
 | Operation handlers and use cases | synchronous | a sequence of backend calls and Store writes; async would add cancellation points and `Send` bounds without benefit |
-| Store (SQLite) | synchronous | `rusqlite` is synchronous; called from the operation's thread |
+| Store (SQLite) | synchronous | `rusqlite` is synchronous; called from the process of the session or operation that needs it |
 | Backend calls that run commands | synchronous | they wait for one child process; a log read after a cursor is one short call |
 
-An operation runs on its own thread (or process, depending on the process model)
-and reports progress through a channel. If an async component is added, its
-reason is written in the module documentation.
+An operation runs in a process of its own, `vsd-server worker`, and records its
+progress in the Store, where sessions read it. If an async component is added,
+its reason is written in the module documentation.
 
 ## Tooling
 

@@ -32,6 +32,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `SSH host key verification failed` | log in once with plain `ssh` to accept the host key; vsd never asks |
 | `SSH or sudo authorization was refused` | the key is not accepted, or (sudo mode) the sudo rule is missing or names another login or binary |
 | `SSH or server process failed` | the connection ended and vsd cannot tell why. Run `ssh -o BatchMode=yes HOST true`, then `vsd doctor`. A clearer message is [planned](../../ROADMAP.md#09) |
+| a command hangs after the network changed or the laptop slept | the connection is gone and vsd has not noticed ([known problem](limitations.md#known-problems)): Ctrl-C, then `vsd operation list` shows what the server is doing |
 | `version_mismatch` | client and server builds differ, in version or protocol: `vsd version` shows both and which side is older. An older client: install the new `vsd`. An older server: `vsd server upgrade box` and the printed install command ([upgrading](install.md#upgrading-vsd-later)) |
 | `… runs vsd-server …, newer than this client …` | a colleague upgraded the server: install that `vsd` here. `--allow-downgrade` puts the older server back, which cannot open Stores the newer one updated |
 | `accepted by vsd-server …, this worker is …; nothing was run` | the server was upgraded while the operation waited: run the command again |

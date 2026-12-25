@@ -181,7 +181,7 @@ durations, prune, the CI recipe and a failing health check. The report is
 `.out/vm-runs/features-*/features-report.json`. `make verify` runs the three
 suites after `make check`.
 
-**Host profiles for the rewrite.** Native tests of the new server cover both
+**Host profiles.** Native tests cover both
 access modes of [decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n) (direct SSH to the runtime account; administrator plus
 `sudo -n` with a narrow NOPASSWD rule) and a common service-account setup: runtime
 account with a `nologin` shell, locked password, a home outside `/home`, linger
@@ -197,5 +197,4 @@ under `.out/`.
 | --- | --- |
 | `.out/vm-images/debian-13-genericcloud-amd64.qcow2` | backing image of the frozen base |
 | `.out/vm-bases/debian13/` | frozen base and `base.json` |
-| `dist/0.6.0/` | retained 0.6.0 release artifacts |
 | `.cargo-home/`, `.uv-cache/`, `.venv/` | toolchain and dependency caches |
