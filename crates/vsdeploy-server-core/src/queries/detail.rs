@@ -8,6 +8,7 @@ use crate::{
 use rusqlite::Connection;
 use vsdeploy_domain::{
     PlanId, StoreId,
+    check::CheckRun,
     effect::Effects,
     operation::{Operation, OperationRequest, OperationResult, OperationState},
 };
@@ -33,9 +34,28 @@ pub(crate) fn operation_view(
     Ok(view)
 }
 
-/// The output a Check without a verdict carries in its status, over all
-/// its runs: well under a frame's 1 MiB.
-const CHECKING_OUTPUT: usize = 256 * 1024;
+/// The output of a Check that its operation's view carries, over all its
+/// runs: well under a frame's 1 MiB.
+const SHOWN_OUTPUT: usize = 256 * 1024;
+
+/// Keep the output of `runs` within [`SHOWN_OUTPUT`], so no number of checks
+/// makes the view too large to send: that of a check that did not pass
+/// first, then that of the newest. The others say their output was cut; the
+/// operation log has all of it.
+fn fit_output(runs: &mut [CheckRun]) {
+    let mut budget = SHOWN_OUTPUT;
+    let mut kept: Vec<&mut CheckRun> = runs.iter_mut().rev().collect();
+    kept.sort_by_key(|run| run.passed());
+    for run in kept {
+        if run.output.len() <= budget {
+            budget -= run.output.len();
+        } else {
+            run.output.clear();
+            run.output_cut = true;
+            budget = 0;
+        }
+    }
+}
 
 /// A Check operation without a verdict: the checks its Plan's Release
 /// declares and the runs recorded so far (D40). The runs stay visible when
@@ -47,19 +67,7 @@ fn checking(
     plan: PlanId,
 ) -> Result<Option<OperationDetail>, PipelineError> {
     let mut runs = checks::runs_of(db, operation.id())?;
-    // The status of an operation is one message: the output of the newest
-    // runs is kept up to a budget, so no number of checks makes it too
-    // large to send. The older ones say their output was cut.
-    let mut budget = CHECKING_OUTPUT;
-    for run in runs.iter_mut().rev() {
-        if run.output.len() <= budget {
-            budget -= run.output.len();
-        } else {
-            run.output.clear();
-            run.output_cut = true;
-            budget = 0;
-        }
-    }
+    fit_output(&mut runs);
     let declared = match declared_checks(db, plan)? {
         Some(declared) => declared,
         None if runs.is_empty() => return Ok(None),
@@ -169,7 +177,9 @@ fn checked(
         .into_iter()
         .find(|check| check.id() == id);
     Ok(Some(found.map_or(OperationDetail::Gone, |check| {
-        OperationDetail::Checked(views::check_view(&check))
+        let mut view = views::check_view(&check);
+        fit_output(&mut view.runs);
+        OperationDetail::Checked(view)
     })))
 }
 
@@ -232,4 +242,35 @@ fn done(
         });
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsdeploy_domain::check::{CheckName, CheckRunOutcome};
+
+    /// However much the checks of a Release print, the view of the operation
+    /// fits into a message, and the output kept is that of the check a person
+    /// asks about.
+    #[test]
+    fn the_output_of_a_view_is_bounded_and_keeps_the_failed_check() {
+        let size = SHOWN_OUTPUT / 4;
+        let run = |index: usize, outcome| CheckRun {
+            name: CheckName::new(&format!("check-{index}")).unwrap(),
+            service: "app".parse().unwrap(),
+            command: Vec::new(),
+            outcome,
+            duration_ms: 1,
+            output: "x".repeat(size),
+            output_cut: false,
+        };
+        let mut runs = vec![run(0, CheckRunOutcome::TimedOut)];
+        runs.extend((1..10).map(|index| run(index, CheckRunOutcome::Passed)));
+        fit_output(&mut runs);
+        let kept: Vec<usize> = (0..10).filter(|&at| !runs[at].output.is_empty()).collect();
+        assert_eq!(kept, [0, 7, 8, 9]);
+        for run in &runs {
+            assert_eq!(run.output_cut, run.output.is_empty(), "{}", run.name);
+        }
+    }
 }

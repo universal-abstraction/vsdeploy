@@ -11,7 +11,7 @@ use crate::{
     output::{self, Format},
     progress::Ui,
     render::{self, Render},
-    run::{Site, Stage, closed, on_target, outside},
+    run::{Site, Stage, close, on_target, outside},
     scope::{Field, Origin, Scope, Unwritten, Wanted},
 };
 use clap::Subcommand;
@@ -291,19 +291,15 @@ async fn by_ticket(ui: &Ui, ticket: &Ticket, site: Option<Site>) -> Result<Locat
 }
 
 async fn show(mut located: Located, wait: bool, ui: &Ui) -> Result<()> {
-    let answer = operations::show(&mut located.link, located.operation, wait).await?;
-    let answer = closed(located.link, answer).await;
-    let answer = if wait {
-        let target = answer.target;
-        let value = operations::into_outcome(&target, answer.value)?;
-        Answer { target, value }
-    } else {
-        answer
-    };
-    output::result(
-        &render::Operation::new(&answer, located.sent_here),
-        ui.format,
-    )
+    let mut answer = operations::show(&mut located.link, located.operation, wait).await?;
+    if wait {
+        answer = operations::into_outcome(located.link.target(), answer)?;
+    }
+    let answer = located.link.answer(answer);
+    let shown = render::Operation::new(&answer, located.sent_here);
+    output::result(&shown, ui.format)?;
+    close(located.link).await;
+    Ok(())
 }
 
 /// A cancel is not recorded in the journal: the context's last operation
@@ -326,11 +322,11 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
     eprintln!("{}", asking.what);
     asking.ask().await?;
     let answer = operations::cancel(&mut located.link, located.operation).await?;
-    let answer = closed(located.link, answer).await;
-    output::result(
-        &render::Operation::result(&answer, located.sent_here),
-        ui.format,
-    )
+    let answer = located.link.answer(answer);
+    let shown = render::Operation::result(&answer, located.sent_here);
+    output::result(&shown, ui.format)?;
+    close(located.link).await;
+    Ok(())
 }
 
 /// The text of an operation log and the operation's state, for `--json`.
@@ -363,20 +359,20 @@ async fn log(mut located: Located, follow: bool, json: bool) -> Result<()> {
     };
     let link = &mut located.link;
     let answer = history::operation_log(link, located.operation, follow, &mut sink).await?;
-    let answer = closed(located.link, answer).await;
+    let answer = located.link.answer(answer);
     if json {
         let view = LogView {
             answer,
             text: String::from_utf8_lossy(&text).into_owned(),
         };
-        return output::result(&view, Format::Json);
-    }
-    if answer.value.operation.finished_at.is_none() {
+        output::result(&view, Format::Json)?;
+    } else if answer.value.operation.finished_at.is_none() {
         eprintln!(
             "vsd: operation {} {}",
             answer.value.operation.operation,
             operations::outcome_text(&answer.value.operation.state)
         );
     }
+    close(located.link).await;
     Ok(())
 }

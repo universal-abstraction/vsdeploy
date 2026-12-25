@@ -33,13 +33,6 @@ list with its plan is in the [roadmap](../../ROADMAP.md#known-debts).
 
 | Problem | Until then |
 | --- | --- |
-| After a connection is lost without a word (a laptop that slept, a firewall), a command can hang instead of ending with an error ([#29](https://github.com/universal-abstraction/vsdeploy/issues/29)) | Ctrl-C, then `vsd operation list` for what the server does; the operation is not affected |
-| `SSH or server process failed` does not say why the session ended ([#30](https://github.com/universal-abstraction/vsdeploy/issues/30)) | `ssh -o BatchMode=yes HOST true`, then `vsd doctor` |
-| After an error while an operation is sent, the message can lack the operation's ID ([#31](https://github.com/universal-abstraction/vsdeploy/issues/31)) | look at `vsd operation list` before you repeat the command |
-| `vsd doctor` says `ok store` although the profile has another Store ID ([#10](https://github.com/universal-abstraction/vsdeploy/issues/10)) | compare the ID with `vsd store show` |
-| `vsd doctor` advises `vsd server install` when SSH itself fails ([#11](https://github.com/universal-abstraction/vsdeploy/issues/11)) | read the cause in parentheses; try plain `ssh` first |
-| A Check whose checks print very much passes, but `vsd deploy` stops with `wait_lost` ([#32](https://github.com/universal-abstraction/vsdeploy/issues/32)) | let the checks print less |
-| The hint after a declined or interrupted `deploy` leaves out options of `vsd promote` ([#46](https://github.com/universal-abstraction/vsdeploy/issues/46)) | add them yourself ([confirmation](operations.md#confirmation)), or run `vsd deploy` again |
 | A `vsd config pull` that was killed can leave files of two Revisions, which look like your edits ([#41](https://github.com/universal-abstraction/vsdeploy/issues/41)) | `vsd config pull --discard-local` |
 | An image named in `RUN --mount=…,from=IMAGE` is not pinned, and a changed tag causes no new build ([#39](https://github.com/universal-abstraction/vsdeploy/issues/39)) | name the image in a `FROM … AS STAGE` of its own and mount from that stage |
 | `vsd logs` prints control sequences of the application as they are ([#38](https://github.com/universal-abstraction/vsdeploy/issues/38)) | `vsd logs \| cat -v` when the application logs what strangers send it |

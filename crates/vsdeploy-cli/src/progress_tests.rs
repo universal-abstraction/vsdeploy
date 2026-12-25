@@ -116,8 +116,18 @@ fn an_interrupted_command_exits_with_130() {
             target: "box/main".parse().unwrap(),
         },
         |_| WorkspaceError::UploadInterrupted,
-        |id| WorkspaceError::SubmissionInterrupted { id },
-        |id| WorkspaceError::Detached { id, last: None },
+        |id| {
+            WorkspaceError::SubmissionInterrupted(vsdeploy_workspace::error::Sent {
+                id,
+                kind: OperationKind::Prepare,
+                target: "box/main".parse().unwrap(),
+            })
+        },
+        |id| WorkspaceError::Detached {
+            id,
+            target: "box/main".parse().unwrap(),
+            last: None,
+        },
     ];
     for end in ends {
         let chain = WorkspaceError::ChainStopped {

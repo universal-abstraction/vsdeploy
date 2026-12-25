@@ -9,7 +9,7 @@
 //! applied when its outcome becomes known, whichever command learns it
 //! ([`settle`]): the waiting command, or a later `operation show` or list.
 use crate::{
-    error::{Result, WorkspaceError},
+    error::{Result, Sent, WorkspaceError},
     link::Link,
     recording::Recording,
     target::{InstallationOn, Target},
@@ -21,7 +21,7 @@ use std::{
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use vsdeploy_client::ClientError;
+use vsdeploy_client::SubmitError;
 use vsdeploy_domain::{
     IdPrefix, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
     operation::{
@@ -216,9 +216,14 @@ impl Link {
         if let Some(observer) = self.observer() {
             observer.submitting(operation);
         }
+        let sent = Sent {
+            id: operation,
+            kind: sending.submission.request.info().kind(),
+            target: ticket.target.clone(),
+        };
         let submit = self.session.submit(sending.submission.clone());
         let Some(answer) = self.interrupt.or(submit).await else {
-            return Err(WorkspaceError::SubmissionInterrupted { id: operation });
+            return Err(WorkspaceError::SubmissionInterrupted(sent));
         };
         match answer {
             Ok(view) => {
@@ -231,20 +236,19 @@ impl Link {
                 self.write_context(operation, |recording| recording.accepted(operation));
                 Ok(view)
             }
-            Err(ClientError::NotAccepted { code, message }) => {
+            Err(SubmitError::Refused { code, message }) => {
                 let at = now();
                 self.write_ticket(ticket, |stored| stored.refuse(code, &message, at));
                 Err(WorkspaceError::NotAccepted { code, message })
             }
-            Err(
-                error @ (ClientError::Transport(_) | ClientError::Lost(_) | ClientError::Io(_)),
-            ) => Err(WorkspaceError::SubmissionUnknown {
-                id: ticket.operation,
+            Err(SubmitError::NotSent(error)) => Err(WorkspaceError::SubmissionNotSent {
+                sent,
                 source: Box::new(error.into()),
             }),
-            Err(error @ (ClientError::Server { .. } | ClientError::InvalidValue(_))) => {
-                Err(error.into())
-            }
+            Err(SubmitError::Unknown(error)) => Err(WorkspaceError::SubmissionUnknown {
+                sent,
+                source: Box::new(error.into()),
+            }),
         }
     }
 
@@ -261,10 +265,17 @@ impl Link {
             };
             let next = match self.interrupt.or(status).await {
                 Some(Ok(next)) => next,
-                Some(Err(error)) => return Err(WorkspaceError::wait_lost(view, error.into())),
+                Some(Err(error)) => {
+                    return Err(WorkspaceError::WaitLost {
+                        target: self.target().clone(),
+                        operation: Box::new(view),
+                        source: Box::new(error.into()),
+                    });
+                }
                 None => {
                     return Err(WorkspaceError::Detached {
                         id: view.operation,
+                        target: self.target().clone(),
                         last: Some(Box::new(view)),
                     });
                 }
@@ -549,6 +560,7 @@ pub async fn show(link: &mut Link, operation: OperationId, wait: bool) -> Result
     let Some(status) = interrupt.or(link.status(operation)).await else {
         return Err(WorkspaceError::Detached {
             id: operation,
+            target: link.target().clone(),
             last: None,
         });
     };

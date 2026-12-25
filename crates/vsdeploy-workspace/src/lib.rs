@@ -31,7 +31,7 @@ pub mod user;
 pub mod workdir;
 
 pub use error::{Result, WorkspaceError};
-pub use vsdeploy_client::VERSION;
+pub use vsdeploy_client::{VERSION, transport::Stage};
 pub use vsdeploy_domain::{ProjectId, StoreId, StoreName};
 
 #[cfg(test)]

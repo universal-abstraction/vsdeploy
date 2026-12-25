@@ -21,7 +21,7 @@ mod tests {
         operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
     };
-    use vsdeploy_protocol::{ErrorCode, InstallationSelector, selector::Lookup};
+    use vsdeploy_protocol::{ClientRequest, ErrorCode, InstallationSelector, selector::Lookup};
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
@@ -109,12 +109,15 @@ mod tests {
             (link, thread)
         }
 
-        /// A link whose session is cut, both ways, when the client asks for
-        /// an operation's status: what came before reaches it, no status
-        /// answer does.
-        async fn link_cut_at_status(&self) -> (Link, std::thread::JoinHandle<()>) {
+        /// A link whose session is cut, both ways, at the first request
+        /// `at` names: what came before is answered, that request does not
+        /// reach the server.
+        async fn link_cut_at(
+            &self,
+            at: fn(&ClientRequest) -> bool,
+        ) -> (Link, std::thread::JoinHandle<()>) {
             use std::io::{Read as _, Write as _};
-            use vsdeploy_protocol::{ClientMessage, ClientRequest, Frame, FrameDecoder, decode};
+            use vsdeploy_protocol::{ClientMessage, Frame, FrameDecoder, decode};
             let (client, near) = std::os::unix::net::UnixStream::pair().unwrap();
             let (far, server) = std::os::unix::net::UnixStream::pair().unwrap();
             let home = self.home();
@@ -134,18 +137,15 @@ mod tests {
                 let mut buffer = vec![0; 64 * 1024];
                 while let Ok(read @ 1..) = from_client.read(&mut buffer) {
                     decoder.push(&buffer[..read]);
-                    let mut status = false;
+                    let mut cut = false;
                     while let Ok(Some(frame)) = decoder.next_frame() {
                         if let Frame::Message(body) = frame
-                            && let Ok(ClientMessage::Request {
-                                body: ClientRequest::Status { .. },
-                                ..
-                            }) = decode::<ClientMessage>(&body)
+                            && let Ok(ClientMessage::Request { body, .. }) = decode(&body)
                         {
-                            status = true;
+                            cut |= at(&body);
                         }
                     }
-                    if status {
+                    if cut {
                         let _ = from_client.shutdown(std::net::Shutdown::Both);
                         let _ = to_server.shutdown(std::net::Shutdown::Both);
                         break;
@@ -285,7 +285,7 @@ mod tests {
         let view = config::init(&mut link, &copy, chosen).await.unwrap();
         assert_eq!(view.release, second);
         assert_eq!(copy.state().unwrap().release, second);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!((ticket.attempts, &ticket.effect), (1, &None));
         assert_eq!(ticket.state, TicketState::Accepted);
         assert_eq!(bound(&mut link).await.newest_number, Some(base.number));
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -360,7 +360,7 @@ mod tests {
         }
         let newest = bound(&mut link).await.newest_number;
         assert_eq!(newest, Some(RevisionNumber::FIRST));
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -416,7 +416,7 @@ mod tests {
             );
         }
         assert_eq!(pushed_number(&copy).get(), first.get() + 3);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -436,7 +436,7 @@ mod tests {
         machine.workers_done();
         assert_eq!(copy.state().unwrap().base, None, "nobody learned it yet");
         assert!(machine.tickets().load(id).unwrap().effect.is_some());
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
 
         // Another command, another session: the history learns the outcome.
@@ -463,7 +463,7 @@ mod tests {
             copy.state().unwrap().base.unwrap().number,
             RevisionNumber::new(2)
         );
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -526,7 +526,7 @@ mod tests {
         let (mut link, thread) = machine.link().await;
         let (_, copy) = machine.installed(&mut link).await;
         let installation = bound(&mut link).await;
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
         let _held = hold_workers(&machine.home());
         for at in [At::Upload, At::Submission, At::Wait] {
@@ -543,14 +543,15 @@ mod tests {
             let sent = machine.tickets().list(true).unwrap().tickets.len() - before;
             match (at, &error) {
                 (At::Upload, WorkspaceError::UploadInterrupted) => assert_eq!(sent, 0),
-                (At::Submission, WorkspaceError::SubmissionInterrupted { id }) => {
-                    assert!(machine.tickets().holds(*id));
+                (At::Submission, WorkspaceError::SubmissionInterrupted(sent)) => {
+                    assert!(machine.tickets().holds(sent.id));
                 }
                 (
                     At::Wait,
                     WorkspaceError::Detached {
                         id,
                         last: Some(last),
+                        ..
                     },
                 ) => {
                     assert_eq!(*id, last.operation);
@@ -597,7 +598,7 @@ mod tests {
         );
         let kinds: Vec<_> = steps.iter().map(|step| step.operation.kind).collect();
         assert_eq!(kinds, [OperationKind::Prepare, OperationKind::Check]);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
 
         let (link, _thread) = machine.link().await;
@@ -639,7 +640,7 @@ mod tests {
             .unwrap();
         assert_eq!(top().revision.unwrap().number, RevisionNumber::FIRST);
         assert!(top().learned);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -702,7 +703,7 @@ mod tests {
         Deployable::newest(&mut link, &installation, None)
             .await
             .unwrap();
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -725,7 +726,7 @@ mod tests {
             matches!(refused, WorkspaceError::CopyBehind { .. }),
             "{refused}"
         );
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -745,7 +746,7 @@ mod tests {
         assert_eq!(refused.code(), "configuration_copy");
         assert!(refused.to_string().contains(".app.env.swp"), "{refused}");
         assert_eq!(machine.tickets().list(true).unwrap().tickets.len(), sent);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -763,7 +764,7 @@ mod tests {
             .unwrap();
         let id = sent.operation.operation.operation;
         machine.workers_done();
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
         let (mut alias, thread) = machine.link_ending("alias/main", b"").await;
         let learned = operations::show(&mut alias, id, true).await.unwrap();
@@ -780,7 +781,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(elsewhere.load().unwrap(), None, "no copy of the alias");
-        assert!(alias.close(()).await.unclean.is_none());
+        assert!(alias.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -820,7 +821,7 @@ mod tests {
             .unwrap();
         assert!(copy.unpushed().unwrap().is_empty());
         assert_eq!(copy.state().unwrap().base.unwrap().release, third);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -865,7 +866,7 @@ mod tests {
         assert_eq!(ticket.attempts, 2);
         assert_eq!(ticket.state, TicketState::Accepted);
         machine.workers_done();
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -905,8 +906,8 @@ mod tests {
             matches!(answered, WorkspaceError::NotAccepted { .. }),
             "the right server answers it: {answered}"
         );
-        assert!(prepared_on.close(()).await.unclean.is_none());
-        assert!(other.close(()).await.unclean.is_none());
+        assert!(prepared_on.close().await.is_ok());
+        assert!(other.close().await.is_ok());
         first.join().unwrap();
         second.join().unwrap();
     }
@@ -991,7 +992,7 @@ mod tests {
             "Release 4 is still to push"
         );
         assert_ne!(first, fourth);
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -1044,7 +1045,7 @@ mod tests {
         operations::show(&mut link, push, true).await.unwrap();
         let left = notes.taken();
         assert!(left.is_empty(), "{left:?}");
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
 
@@ -1056,24 +1057,59 @@ mod tests {
         // The Project exists on the server once it has a Release.
         let (mut link, thread) = machine.link().await;
         machine.published(&mut link, None).await;
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
         let (mut link, thread) = machine.link_ending("box/main", &[0xff; 64]).await;
         let name: vsdeploy_domain::InstallationName = "main".parse().unwrap();
         let created = installations::create(&mut link, name, true).await.unwrap();
         assert!(operations::succeeded(&created.operation));
         let operation = created.operation.operation;
-        let closed = link.close(created).await;
+        let answer = link.answer(created);
         assert!(
-            closed.unclean.is_some(),
+            link.close().await.is_err(),
             "the server wrote after the session"
         );
-        assert_eq!(closed.answer.value.operation.operation, operation);
-        assert!(operations::succeeded(&closed.answer.value.operation));
+        assert_eq!(answer.target.to_string(), "box/main");
         thread.join().unwrap();
         // The ticket says the same to a later command.
         let ticket = machine.tickets().load(operation).unwrap();
         assert_eq!(ticket.state, TicketState::Accepted);
+    }
+
+    /// A session cut while a command submits leaves the outcome unknown, one
+    /// cut before it sends nothing: each error names the operation, and its
+    /// ticket stays pending, so a later command can find out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_cut_at_a_submission_says_what_is_known_of_it() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        machine.published(&mut link, None).await;
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+
+        let submitting = |request: &ClientRequest| matches!(request, ClientRequest::Submit(_));
+        let (mut link, thread) = machine.link_cut_at(submitting).await;
+        let mut create = async |name: &str| {
+            let created = installations::create(&mut link, name.parse().unwrap(), true).await;
+            created.unwrap_err()
+        };
+        let error = create("one").await;
+        let WorkspaceError::SubmissionUnknown { sent, source } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(matches!(**source, WorkspaceError::Lost(_)), "{source:?}");
+        assert_eq!(sent.kind, OperationKind::InstallationCreate);
+        assert_eq!(error.target().unwrap().to_string(), "box/main");
+        let again = create("two").await;
+        let WorkspaceError::SubmissionNotSent { sent: unsent, .. } = &again else {
+            panic!("{again:?}");
+        };
+        for id in [sent.id, unsent.id] {
+            let ticket = machine.tickets().load(id).unwrap();
+            assert!(matches!(ticket.state, TicketState::Pending), "{ticket:?}");
+        }
+        drop(link);
+        thread.join().unwrap();
     }
 
     /// The whole log of a finished operation was read when the session is
@@ -1086,10 +1122,12 @@ mod tests {
         machine.published(&mut link, None).await;
         let listed = machine.tickets().list(false).unwrap();
         let publish = listed.tickets.last().unwrap().operation;
-        assert!(link.close(()).await.unclean.is_none());
+        assert!(link.close().await.is_ok());
         thread.join().unwrap();
 
-        let (mut link, thread) = machine.link_cut_at_status().await;
+        let (mut link, thread) = machine
+            .link_cut_at(|request| matches!(request, ClientRequest::Status { .. }))
+            .await;
         let mut log = Vec::new();
         let mut sink = |bytes: &[u8]| {
             log.extend_from_slice(bytes);

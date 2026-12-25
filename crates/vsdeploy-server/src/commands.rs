@@ -3,7 +3,9 @@ use crate::account::RuntimeHost;
 use std::path::Path;
 use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{HostPreparation, HostReport, PrepareAnswer, StoreFacts, StoreNames};
+use vsdeploy_protocol::{
+    HostPreparation, HostReport, PrepareAnswer, SessionEnd, StoreFacts, StoreNames,
+};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
@@ -24,6 +26,18 @@ pub(crate) enum Error {
     Session(#[from] SessionError),
     #[error("cannot print the answer: {0}")]
     Output(#[from] serde_json::Error),
+}
+
+impl Error {
+    /// The exit status that says it: a session's end has one of its own for
+    /// each reason the client can name.
+    pub(crate) fn status(&self) -> u8 {
+        let end = match self {
+            Self::Session(error) => error.end(),
+            Self::Host(_) | Self::Store(_) | Self::Pipeline(_) | Self::Output(_) => None,
+        };
+        end.map_or(1, SessionEnd::status)
+    }
 }
 
 fn version() -> Result<Version, Error> {
@@ -200,4 +214,22 @@ pub(crate) fn store_restore(
 ) -> Result<(), Error> {
     Store::restore(&host.stores, name, file)?;
     store_show(host, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The client reads why a session ended from these numbers.
+    #[test]
+    fn a_session_ends_with_the_status_of_its_reason() {
+        for (error, status) in [
+            (Error::Session(SessionError::Idle), 3),
+            (Error::Session(SessionError::Protocol(String::new())), 4),
+            (Error::Session(std::io::Error::other("gone").into()), 1),
+            (Error::Host(String::new()), 1),
+        ] {
+            assert_eq!(error.status(), status, "{error:?}");
+        }
+    }
 }

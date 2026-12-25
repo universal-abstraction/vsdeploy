@@ -47,13 +47,25 @@ rendered, only their size.
 
 The server (`crates/vsdeploy-server-core/src/session`) answers requests in the
 order they arrive and ends a session that sends nothing for 60 s (clients ping
-every 10 s). Content a command consumes is put before the command ([decision 28](../decisions.md#d28-content-before-intent)): a
+every 10 s; both times are constants of the protocol crate). Content a command consumes is put before the command ([decision 28](../decisions.md#d28-content-before-intent)): a
 refused `Put`'s chunks are read and dropped; a chunk of a request without an
 open `Put` ends the session, and a `Put` still open when the session ends is
 dropped with its file. On a host without linger or a running user manager
 every `Put` and new submission is refused with `Refused` and the remedy; reads
 and a repeated submission of an accepted operation (its stored state) still
 work.
+
+### The end of a session
+
+A client ends a session by closing its side; the server then exits with 0. When
+the server ends it, the exit status says why (`SessionEnd` in
+`crates/vsdeploy-protocol/src/session.rs`):
+
+| Exit status | Reason |
+| --- | --- |
+| 3 | the client sent nothing for 60 s |
+| 4 | the client broke the protocol: a malformed frame, a chunk nobody asked for |
+| 1 | an error of the server; its text goes to stderr |
 
 `Hello` and `HelloReply` never change and contain no enum that can grow, so peers
 of different versions can always read them. A test pins the layout of exactly
@@ -201,7 +213,7 @@ objects use:
 | `Network` | `NetworkCreated(NetworkSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
 | `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers) and `unattached` (services with `expects_network` that join none) |
-| `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut |
+| `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut. All runs of one view carry at most 256 KiB of output, the checks that failed first and then the newest; the operation log has the rest |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
 | `Done` of `cancel` | `Cancelled(OperationView)` of the target |
@@ -298,7 +310,8 @@ each file in the Revision.
 `Busy`, `Refused` (a domain rule; the message names it), `RequestMismatch`
 (same operation ID, other request), `AccessDenied`, `Internal`.
 `ErrorReply { code, message, candidates }` carries candidates only for
-`AmbiguousPrefix`.
+`AmbiguousPrefix`. An answer that does not fit into a frame becomes an `Internal`
+error of its request; the session goes on.
 The server maps its errors to these codes in one place. Session authorization
 ([decision 13](../decisions.md#d13-configurable-session-authorization)) is not designed yet; until then the server only answers `AccessDenied`
 where a later policy refuses.

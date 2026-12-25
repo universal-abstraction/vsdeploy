@@ -1,6 +1,8 @@
 //! The OpenSSH transport: `ssh` as a child process whose standard input and
 //! output carry the session (docs/contracts/transport.md, T1 and T2).
-use super::{AbsolutePath, Account, Connection, Failure, Launch, Transport};
+use super::{
+    AbsolutePath, Account, Classify, Connection, Exit, Failure, Launch, Transport, ended_by_server,
+};
 use crate::error::{ClientError, Result};
 use std::{num::NonZeroU16, process::Stdio};
 use tokio::process::Command;
@@ -60,72 +62,96 @@ impl SshSettings {
     }
 }
 
-/// Why an SSH command failed, read from its stderr; the text itself never
-/// leaves this classification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SshFailure {
-    HostKey,
-    Authorization,
-    Hostname,
-    Refused,
-    TimedOut,
-    Other,
-}
-impl SshFailure {
-    pub(crate) fn of(text: &str) -> Self {
-        if text.contains("Host key verification failed")
-            || text.contains("REMOTE HOST IDENTIFICATION")
-        {
-            Self::HostKey
-        } else if text.contains("Permission denied") || text.contains("password is required") {
-            Self::Authorization
-        } else if text.contains("Could not resolve hostname") {
-            Self::Hostname
-        } else if text.contains("Connection refused") {
-            Self::Refused
-        } else if text.contains("timed out") {
-            Self::TimedOut
-        } else {
-            Self::Other
-        }
-    }
+/// The exit status of `ssh` when it failed itself; any other is the remote
+/// command's.
+const SSH_FAILED: i32 = 255;
 
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::HostKey => "SSH host key verification failed",
-            Self::Authorization => "SSH or sudo authorization was refused",
-            Self::Hostname => "SSH hostname could not be resolved",
-            Self::Refused => "SSH connection was refused",
-            Self::TimedOut => "SSH connection timed out",
-            Self::Other => {
-                "SSH or server process failed; verify the Remote and authorization policy"
-            }
-        }
-    }
+const LOST: Failure = Failure::running("the SSH connection was lost");
+/// What `ssh` says when a connection that stood breaks. The last two it also
+/// says before the login, so they do not tell that nothing ran.
+const LOST_WORDS: [&str; 6] = [
+    "not responding",
+    "client_loop:",
+    "Read from remote host",
+    "closed by remote host",
+    "Connection reset by",
+    "Connection closed by",
+];
+/// What `ssh` says when it does not get in, and what that means.
+const REFUSALS: [(&str, Failure); 10] = [
+    ("Host key verification failed", HOST_KEY),
+    ("REMOTE HOST IDENTIFICATION", HOST_KEY),
+    ("Permission denied (", LOGIN),
+    ("Too many authentication failures", LOGIN),
+    (
+        "Could not resolve hostname",
+        Failure::connecting("SSH hostname could not be resolved"),
+    ),
+    (
+        "Connection refused",
+        Failure::connecting("SSH connection was refused"),
+    ),
+    ("No route to host", UNREACHABLE),
+    ("Network is unreachable", UNREACHABLE),
+    (
+        "kex_exchange_identification",
+        Failure::connecting("the SSH server closed the connection before the login"),
+    ),
+    ("timed out", Failure::connecting("SSH connection timed out")),
+];
+const HOST_KEY: Failure = Failure::connecting("SSH host key verification failed");
+const LOGIN: Failure = Failure::connecting("SSH refused the login");
+const UNREACHABLE: Failure = Failure::connecting("SSH could not reach the host");
 
-    /// The remote command never started: nothing reached the server.
-    pub fn before_command(self) -> bool {
-        match self {
-            Self::HostKey
-            | Self::Authorization
-            | Self::Hostname
-            | Self::Refused
-            | Self::TimedOut => true,
-            Self::Other => false,
-        }
-    }
-}
-impl From<SshFailure> for Failure {
-    fn from(failure: SshFailure) -> Self {
-        Self {
-            message: failure.message(),
-            before_command: failure.before_command(),
+/// Why `ssh` itself failed, by the words it is known to use.
+fn ssh_failed(said: &str) -> Failure {
+    // "Read from remote host h: Connection timed out" is a lost connection.
+    let refusal = REFUSALS.iter().find(|(words, _)| said.contains(words));
+    let lost = LOST_WORDS.iter().any(|words| said.contains(words));
+    match refusal {
+        Some((_, failure)) if !lost || said.contains("kex_exchange_identification") => *failure,
+        _ if lost => LOST,
+        Some(_) | None => {
+            Failure::running("the SSH connection ended, and `ssh` gave no reason vsd knows")
         }
     }
 }
 
-fn classify(diagnostics: &str) -> Failure {
-    SshFailure::of(diagnostics).into()
+/// Why a `vsd-server` started over SSH ended. The status says who failed;
+/// `sudo` and `vsd-server` both use 1 and start their lines with their name.
+fn server_ended(exit: Exit<'_>) -> Failure {
+    let said = exit.diagnostics;
+    let says = |program: &str| said.lines().any(|line| line.starts_with(program));
+    if let Some(failure) = ended_by_server(exit.status) {
+        return failure;
+    }
+    match exit.status {
+        None | Some(SSH_FAILED) => ssh_failed(said),
+        Some(127) if said.contains("sudo: ") => {
+            Failure::starting("sudo is not installed on the server")
+        }
+        Some(127) => MISSING,
+        Some(126) => Failure::starting("the server may not execute the profile's server.binary"),
+        Some(_) if says("vsd-server:") => {
+            Failure::running("vsd-server ended with an error of its own")
+        }
+        Some(_) if says("sudo:") && said.contains(": command not found") => MISSING,
+        Some(_) if says("sudo:") || says("Sorry, user") => Failure::starting(
+            "sudo did not start vsd-server: its rule is missing, asks for a password, or names \
+             another login, account or binary",
+        ),
+        Some(_) => Failure::running("vsd-server ended without a reason"),
+    }
+}
+const MISSING: Failure =
+    Failure::starting("the server has no executable vsd-server at the profile's server.binary");
+
+/// Why a shell command over SSH ended.
+fn shell_ended(exit: Exit<'_>) -> Failure {
+    match exit.status {
+        None | Some(SSH_FAILED) => ssh_failed(exit.diagnostics),
+        Some(_) => Failure::running("a command of the login user failed on the server"),
+    }
 }
 
 /// Quote one word for the remote POSIX shell that OpenSSH starts.
@@ -143,22 +169,28 @@ impl Ssh {
     pub fn new(settings: SshSettings, launch: Launch) -> Self {
         Self { settings, launch }
     }
-    pub fn settings(&self) -> &SshSettings {
-        &self.settings
-    }
-    pub fn launch(&self) -> &Launch {
-        &self.launch
-    }
 
     /// `ssh` arguments up to the destination: fixed safety options, then one
     /// option per field of the settings (transport.md, T1).
     pub(crate) fn args(&self) -> Vec<String> {
-        let settings = &self.settings;
         let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes"]
             .into_iter()
             .chain(["-o", "ConnectTimeout=10"])
+            // A silent connection ends after about a minute, as it does for
+            // the server (`vsdeploy_protocol::IDLE`): without this, `ssh`
+            // waits until TCP gives up.
+            .chain(["-o", "ServerAliveInterval=15"])
+            .chain(["-o", "ServerAliveCountMax=3"])
             .map(String::from)
             .collect();
+        args.extend(self.destination());
+        args
+    }
+
+    /// The options of the settings and the destination.
+    fn destination(&self) -> Vec<String> {
+        let settings = &self.settings;
+        let mut args = Vec::new();
         let path = |path: &Option<AbsolutePath>| path.as_ref().map(|path| path.as_str().to_owned());
         let options = [
             ("-F", path(&settings.ssh_config)),
@@ -175,6 +207,20 @@ impl Ssh {
         args
     }
 
+    /// The command a person runs to see what `ssh` itself says.
+    pub fn trial(&self) -> String {
+        let plain = |word: &String| {
+            word.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/._-:".contains(&c))
+        };
+        let words = self
+            .destination()
+            .into_iter()
+            .map(|word| if plain(&word) { word } else { quote(&word) });
+        let words: Vec<String> = words.collect();
+        format!("ssh -o BatchMode=yes {} true", words.join(" "))
+    }
+
     /// The remote command line of a launch; every word is quoted.
     pub(crate) fn command(&self, server_args: &[&str]) -> String {
         self.launch
@@ -188,10 +234,10 @@ impl Ssh {
     /// Run a shell command as the login user (installing the server binary
     /// only, D38); every value in it must already be quoted with [`quote`].
     pub fn open_shell(&self, command: &str) -> Result<Connection> {
-        self.spawn(command)
+        self.spawn(command, shell_ended)
     }
 
-    fn spawn(&self, command: &str) -> Result<Connection> {
+    fn spawn(&self, command: &str, classify: Classify) -> Result<Connection> {
         let child = Command::new("ssh")
             .args(self.args())
             .arg(command)
@@ -210,7 +256,7 @@ impl Ssh {
 }
 impl Transport for Ssh {
     fn open(&self, arguments: &[&str]) -> Result<Connection> {
-        self.spawn(&self.command(arguments))
+        self.spawn(&self.command(arguments), server_ended)
     }
 }
 
@@ -218,33 +264,156 @@ impl Transport for Ssh {
 mod tests {
     use super::*;
 
+    use crate::transport::Stage;
+
+    /// An exit status, what was said, how far the connection came and a part
+    /// of the message. The words are those of OpenSSH 9.6 and sudo 1.9.
+    const ENDS: &[(i32, &str, Stage, &str)] = &[
+        (
+            255,
+            "Host key verification failed.",
+            Stage::Connecting,
+            "host key",
+        ),
+        (
+            255,
+            "h: Permission denied (publickey,password).",
+            Stage::Connecting,
+            "refused the login",
+        ),
+        (
+            255,
+            "ssh: Could not resolve hostname x: Name or service not known",
+            Stage::Connecting,
+            "resolved",
+        ),
+        (
+            255,
+            "ssh: connect to host x port 22: Connection refused",
+            Stage::Connecting,
+            "was refused",
+        ),
+        (
+            255,
+            "ssh: connect to host x port 22: Connection timed out",
+            Stage::Connecting,
+            "timed out",
+        ),
+        (
+            255,
+            "Connection timed out during banner exchange",
+            Stage::Connecting,
+            "timed out",
+        ),
+        (
+            255,
+            "kex_exchange_identification: Connection closed by remote host",
+            Stage::Connecting,
+            "before the login",
+        ),
+        (
+            255,
+            "Timeout, server x not responding.",
+            Stage::Running,
+            "lost",
+        ),
+        (
+            255,
+            "Read from remote host x: Connection timed out",
+            Stage::Running,
+            "lost",
+        ),
+        (
+            255,
+            "Connection to x closed by remote host.",
+            Stage::Running,
+            "lost",
+        ),
+        (255, "secret private detail", Stage::Running, "no reason"),
+        (
+            127,
+            "bash: line 1: /usr/local/bin/vsd-server: No such file or directory",
+            Stage::Starting,
+            "has no executable vsd-server",
+        ),
+        (
+            127,
+            "bash: line 1: sudo: command not found",
+            Stage::Starting,
+            "sudo is not installed",
+        ),
+        (
+            126,
+            "bash: line 1: /usr/local/bin/vsd-server: Permission denied",
+            Stage::Starting,
+            "may not execute",
+        ),
+        (
+            1,
+            "sudo: a password is required",
+            Stage::Starting,
+            "its rule",
+        ),
+        (1, "sudo: требуется пароль", Stage::Starting, "its rule"),
+        (
+            1,
+            "sudo: /usr/local/bin/vsd-server: command not found",
+            Stage::Starting,
+            "has no executable vsd-server",
+        ),
+        (
+            1,
+            "sudo: unable to resolve host x\nvsd-server: Permission denied (os error 13)",
+            Stage::Running,
+            "error of its own",
+        ),
+        (
+            101,
+            "thread 'main' panicked",
+            Stage::Running,
+            "without a reason",
+        ),
+    ];
+
     #[test]
-    fn ssh_failures_are_classified_without_exposing_stderr() {
-        for (stderr, expected) in [
-            ("Host key verification failed.", "host key"),
-            ("user@host: Permission denied (publickey).", "refused"),
-            ("sudo: a password is required", "refused"),
-            ("ssh: Could not resolve hostname x", "resolved"),
-            (
-                "connect to host x port 22: Connection refused",
-                "was refused",
-            ),
-            (
-                "connect to host x port 22: Connection timed out",
-                "timed out",
-            ),
-            ("secret private detail", "verify the Remote"),
-        ] {
-            let failure = classify(stderr);
-            assert!(
-                failure.message.contains(expected),
-                "{stderr}: {}",
-                failure.message
-            );
-            assert!(!failure.message.contains("secret"));
-            let started = SshFailure::of(stderr) == SshFailure::Other;
-            assert_eq!(failure.before_command, !started, "{stderr}");
+    fn the_end_of_a_connection_names_who_failed() {
+        for &(status, said, stage, message) in ENDS {
+            let failure = server_ended(Exit {
+                status: Some(status),
+                diagnostics: said,
+            });
+            assert_eq!(failure.stage, stage, "{said}: {failure}");
+            assert!(failure.message.contains(message), "{said}: {failure}");
+            assert!(!failure.message.contains("secret"), "{failure}");
+            assert!(!failure.message.contains("/usr/local/bin"), "{failure}");
         }
+    }
+
+    /// The server's own reasons reach the person through its exit status.
+    #[test]
+    fn a_session_the_server_ended_says_why() {
+        for (end, message) in [
+            (vsdeploy_protocol::SessionEnd::Idle, "heard nothing"),
+            (vsdeploy_protocol::SessionEnd::Violation, "does not allow"),
+        ] {
+            let failure = server_ended(Exit {
+                status: Some(i32::from(end.status())),
+                diagnostics: "vsd-server: any words",
+            });
+            assert!(failure.message.contains(message), "{failure}");
+        }
+    }
+
+    /// Words of a remote command are none of `ssh`: its own refusal of a
+    /// file does not mean that nothing reached the server.
+    #[test]
+    fn a_failed_shell_command_is_no_refused_login() {
+        let failure = shell_ended(Exit {
+            status: Some(1),
+            diagnostics: "mkdir: cannot create directory: Permission denied",
+        });
+        assert_eq!(failure.stage, Stage::Running);
+        assert!(!failure.message.contains("SSH"), "{failure}");
     }
 
     /// The transport of `settings` with the server started through sudo.
@@ -311,9 +480,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            ssh.settings().destination(),
-            "operator@example.invalid:2222"
+            ssh.trial(),
+            "ssh -o BatchMode=yes -F /home/operator/.ssh/vsdeploy_config -i \
+             /home/operator/.ssh/id_ed25519 -l operator -p 2222 -- example.invalid true"
         );
+        assert_eq!(ssh.settings.destination(), "operator@example.invalid:2222");
     }
 
     #[test]

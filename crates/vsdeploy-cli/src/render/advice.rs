@@ -2,13 +2,15 @@
 //! into commands. They are written out in full, with `-t` and `-i`: a bare
 //! command would take its Target and Installation from the context or the
 //! environment, which may name others.
+use super::unfinished::Unfinished;
 use crate::error::CliError;
 use vsdeploy_domain::operation::{
     ControlPhase, OperationKind, OperationState, Phase, PromotePhase,
 };
-use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, PlanView};
+use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView};
 use vsdeploy_workspace::{
-    WorkspaceError,
+    Stage, WorkspaceError,
+    deploy::Chain,
     operations::OperationAnswer,
     remote::RemoteError,
     target::{InstallationOn, Target},
@@ -20,22 +22,66 @@ pub(crate) fn scope(on: &InstallationOn) -> String {
     format!("-t {} -i {}", on.target, on.name)
 }
 
-/// The `try` and `or` lines of an error, and what an interrupted chain
-/// leaves.
+/// The `try`, `then` and `or` lines of an error, and what a command leaves
+/// that ended early.
 pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
     if let CliError::Project(vsdeploy_project::ProjectError::Configuration(_)) = error {
         let remedy = "complete deploy/project.toml, then vsd project check";
         return vec![("try", remedy.to_owned())];
     }
-    error
-        .cause()
-        .map_or_else(Vec::new, |(cause, steps)| after(cause, steps))
+    error.cause().map_or_else(Vec::new, |(cause, steps)| {
+        after(cause, error.chain(), steps)
+    })
 }
 
-fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str, String)> {
-    let follow = |operation: &dyn std::fmt::Display| {
-        vec![("try", format!("vsd operation show {operation} --wait"))]
+/// The advice for a command that ended before its operation did, by Ctrl-C or
+/// a lost connection.
+fn ended_early(
+    cause: &WorkspaceError,
+    chain: Option<Chain>,
+    steps: &[OperationAnswer],
+) -> Vec<(&'static str, String)> {
+    let Some(target) = cause.target() else {
+        return Vec::new();
     };
+    let ended = Unfinished {
+        target,
+        chain,
+        steps,
+    };
+    if let WorkspaceError::WaitLost { operation, .. }
+    | WorkspaceError::Detached {
+        last: Some(operation),
+        ..
+    } = cause
+    {
+        ended.accepted(operation)
+    } else if let WorkspaceError::SubmissionUnknown { sent, .. }
+    | WorkspaceError::SubmissionInterrupted(sent) = cause
+    {
+        ended.unknown(sent)
+    } else if let WorkspaceError::SubmissionNotSent { .. } = cause {
+        ended.not_sent()
+    } else if let WorkspaceError::Detached { id, .. } = cause {
+        vec![("try", format!("vsd operation show {id} --wait"))]
+    } else {
+        ended.left()
+    }
+}
+
+fn unreachable(stage: Stage, trial: &str) -> Vec<(&'static str, String)> {
+    let remedy = match stage {
+        Stage::Connecting | Stage::Running => trial.to_owned(),
+        Stage::Starting => "vsd doctor -t REMOTE/STORE".to_owned(),
+    };
+    vec![("try", remedy)]
+}
+
+fn after(
+    cause: &WorkspaceError,
+    chain: Option<Chain>,
+    steps: &[OperationAnswer],
+) -> Vec<(&'static str, String)> {
     match cause {
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
             refused(*code)
@@ -62,11 +108,13 @@ fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str
             vec![("try", format!("vsd operation show {operation}"))]
         }
         WorkspaceError::Copy(copy) => about_copy(copy),
-        WorkspaceError::WaitLost { operation, .. } => follow(&operation.operation),
-        WorkspaceError::SubmissionUnknown { id, .. }
-        | WorkspaceError::SubmissionInterrupted { id }
-        | WorkspaceError::Detached { id, .. } => follow(id),
-        WorkspaceError::Interrupted { target } => left(target, steps),
+        WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
+        WorkspaceError::WaitLost { .. }
+        | WorkspaceError::SubmissionNotSent { .. }
+        | WorkspaceError::SubmissionUnknown { .. }
+        | WorkspaceError::SubmissionInterrupted(_)
+        | WorkspaceError::Detached { .. }
+        | WorkspaceError::Interrupted { .. } => ended_early(cause, chain, steps),
         WorkspaceError::OperationFailed { operation, target } => {
             way_on(operation, target, Before::of(steps))
         }
@@ -89,6 +137,7 @@ fn after(cause: &WorkspaceError, steps: &[OperationAnswer]) -> Vec<(&'static str
         | WorkspaceError::InvalidValue(_)
         | WorkspaceError::Input(_)
         | WorkspaceError::Transport(_)
+        | WorkspaceError::Lost(_)
         | WorkspaceError::UploadInterrupted
         | WorkspaceError::ChainStopped { .. }
         | WorkspaceError::ForeignSubmission { .. }
@@ -148,53 +197,6 @@ fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
         ),
         ("or", format!("vsd config init {on}, if it has none yet")),
     ]
-}
-
-/// What the finished steps of a chain leave when it was interrupted at its
-/// question.
-fn left(target: &Target, steps: &[OperationAnswer]) -> Vec<(&'static str, String)> {
-    let prepared = steps.iter().find_map(|step| {
-        let view = &step.operation;
-        let Some(OperationDetail::Prepared(plan)) = view.detail.as_deref() else {
-            return None;
-        };
-        let on = InstallationOn {
-            target: target.clone(),
-            name: view.installation_name.clone()?,
-        };
-        Some((plan, on))
-    });
-    let copied = steps
-        .iter()
-        .any(|step| step.operation.kind == OperationKind::RevisionCopy);
-    prepared
-        .map(|(plan, on)| ("left", not_promoted(plan, &on, copied)))
-        .into_iter()
-        .collect()
-}
-
-/// What a chain leaves that ends before its Promote. What runs is as it
-/// was, but the steps before are done: a Plan is prepared and checked, and
-/// a rollback has made its copy (`copied`) the newest Revision, which a
-/// plain `vsd deploy` would take. The prepared Revision cannot be removed,
-/// so the copy goes only once a Prepare of another Revision replaced its
-/// Plan.
-pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn, copied: bool) -> String {
-    let (number, on) = (plan.revision_number, scope(on));
-    let head = "the Promote was not run and nothing runs differently";
-    if copied {
-        format!(
-            "{head}; Revision {number}, the copy, is now the newest Revision and its Plan stays \
-             prepared and checked: `vsd promote {on}` runs it. To drop the copy instead, prepare \
-             another Revision (`vsd prepare {on} --revision N`), then `vsd revision rm {} {on}`",
-            number.get()
-        )
-    } else {
-        format!(
-            "{head}; the Plan of Revision {number} stays prepared and checked: \
-             `vsd promote {on}` runs it"
-        )
-    }
 }
 
 /// What an operation that did not finish left on its Installation, and how to
@@ -319,59 +321,15 @@ mod tests {
                 "vsd config pull -t box/main -i web, for its newest Revision".to_owned(),
             ),
             (
-                WorkspaceError::SubmissionInterrupted { id },
+                WorkspaceError::SubmissionInterrupted(vsdeploy_workspace::error::Sent {
+                    id,
+                    kind: OperationKind::Start,
+                    target: on().target,
+                }),
                 format!("vsd operation show {id} --wait"),
             ),
         ] {
             assert_eq!(of(&error.into())[0], ("try", wanted));
-        }
-    }
-
-    /// A Promote that a person declines leaves what the chain did before
-    /// the question; the message must say so instead of "nothing was
-    /// changed".
-    #[test]
-    fn a_declined_promote_says_what_the_chain_left() {
-        use vsdeploy_domain::{PlanId, ReleaseId, ReleaseSequence, RevisionId, Timestamp, Version};
-        let plan = PlanView {
-            plan: crate::render::fixed_id::<PlanId>(60),
-            revision: crate::render::fixed_id::<RevisionId>(61),
-            revision_number: vsdeploy_domain::RevisionNumber::new(4),
-            release: crate::render::fixed_id::<ReleaseId>(62),
-            release_sequence: ReleaseSequence::new(2),
-            release_version: Version::new("1.0.0").unwrap(),
-            prepared_against: None,
-            effects: std::collections::BTreeMap::new(),
-            published: Vec::new(),
-            networks: Vec::new(),
-            network_changes: Vec::new(),
-            neighbours: std::collections::BTreeMap::new(),
-            unattached: Vec::new(),
-            restart: std::collections::BTreeSet::new(),
-            created: Vec::new(),
-            created_at: Timestamp::from_unix_millis(0),
-        };
-        let on = on();
-        let deploy = not_promoted(&plan, &on, false);
-        assert_eq!(
-            deploy,
-            "the Promote was not run and nothing runs differently; the Plan of Revision #4 stays \
-             prepared and checked: `vsd promote -t box/main -i web` runs it"
-        );
-        let rollback = not_promoted(&plan, &on, true);
-        assert!(
-            rollback.contains("Revision #4, the copy, is now the newest Revision"),
-            "{rollback}"
-        );
-        assert!(
-            rollback.contains(
-                "prepare another Revision (`vsd prepare -t box/main -i web --revision N`), then \
-                 `vsd revision rm 4 -t box/main -i web`"
-            ),
-            "{rollback}"
-        );
-        for text in [deploy, rollback] {
-            assert!(!text.contains(crate::confirm::UNCHANGED), "{text}");
         }
     }
 }

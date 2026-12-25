@@ -30,15 +30,6 @@ pub struct Answer<T> {
     pub value: T,
 }
 
-/// A command's answer once its session is closed.
-#[derive(Debug)]
-pub struct Closed<T> {
-    pub answer: Answer<T>,
-    /// Why the session did not end cleanly, if it did not. Everything the
-    /// command asked had been answered by then.
-    pub unclean: Option<crate::WorkspaceError>,
-}
-
 /// One Store on one Remote, as its profile describes it: where a command
 /// acts and how the server is reached.
 #[derive(Clone, Debug)]
@@ -116,7 +107,9 @@ impl Link {
         tickets: Tickets,
     ) -> Result<Self> {
         let ssh = endpoint.remote().ssh();
-        let session = Session::open(&ssh, endpoint.target().store(), endpoint.store()).await?;
+        let session = Session::open(&ssh, endpoint.target().store(), endpoint.store())
+            .await
+            .map_err(|error| endpoint.remote().unreached(error))?;
         Ok(Self::over(session, endpoint, project, tickets))
     }
 
@@ -211,16 +204,21 @@ impl Link {
         Ok(self.session.ask(self.project, query).await?)
     }
 
-    /// End the command: name the Target with its answer and close the
-    /// session. The answer is the command's whatever the closing says: what
-    /// the server answered is known, and a session that did not end cleanly
-    /// afterwards is reported next to it, never instead of it.
-    pub async fn close<T>(self, value: T) -> Closed<T> {
-        let target = self.endpoint.target().clone();
-        let unclean = self.session.close().await.err().map(Into::into);
-        Closed {
-            answer: Answer { target, value },
-            unclean,
+    /// A command's answer with the Target it came from.
+    pub fn answer<T>(&self, value: T) -> Answer<T> {
+        Answer {
+            target: self.target().clone(),
+            value,
+        }
+    }
+
+    /// Close the session. What the server answered before is known and stays
+    /// so: an error here only says that the session did not end cleanly.
+    /// Someone who interrupts it does not want to wait for that.
+    pub async fn close(self) -> Result<()> {
+        match self.interrupt.or(self.session.close()).await {
+            Some(closed) => Ok(closed?),
+            None => Ok(()),
         }
     }
 }

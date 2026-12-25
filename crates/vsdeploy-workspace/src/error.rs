@@ -4,7 +4,7 @@
 use crate::{
     deploy::Chain,
     home::HomeError,
-    operations::{OperationAnswer, negative_check, outcome_text},
+    operations::{OperationAnswer, command_name, description, negative_check},
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
     target::{InstallationOn, InvalidTarget, Target},
     user::UserConfigError,
@@ -14,7 +14,8 @@ use crate::{
         copy::{CopyError, LocalChanges},
     },
 };
-use vsdeploy_domain::{IdPrefix, OperationId};
+use vsdeploy_client::transport::Failure;
+use vsdeploy_domain::{IdPrefix, OperationId, operation::OperationKind};
 use vsdeploy_protocol::{ErrorCode, OperationView, selector::Candidate};
 
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +82,18 @@ pub enum WorkspaceError {
     // What the server said.
     #[error("transport failure: {0}")]
     Transport(String),
+    /// No session or bootstrap command started on a Remote, or it ended
+    /// before it answered.
+    #[error("cannot reach the server on {destination}: {failure}")]
+    Unreachable {
+        destination: String,
+        failure: Failure,
+        /// The command that shows what the transport itself says.
+        trial: String,
+    },
+    /// The connection of an open session was lost.
+    #[error("{0}")]
+    Lost(Failure),
     /// The server refused or failed a request; `code` is the protocol's. An
     /// ambiguous prefix lists what it matched (D27a).
     #[error("{message}")]
@@ -101,15 +114,26 @@ pub enum WorkspaceError {
         target: Target,
         operation: Box<OperationView>,
     },
-    #[error("could not read the next status: {source}. Last observed: operation {} {}", .operation.operation, outcome_text(&.operation.state))]
+    #[error("the wait for {} was cut off: {source}", description(.operation, .target))]
     WaitLost {
+        target: Target,
+        /// As it was last seen: the server has it, and it goes on there.
         operation: Box<OperationView>,
         #[source]
         source: Box<Self>,
     },
-    #[error("submission of {id} has an unknown outcome: {source}")]
+    /// The submission did not leave this machine whole: the server does not
+    /// have it.
+    #[error("{sent} was not sent: {source}")]
+    SubmissionNotSent {
+        sent: Sent,
+        #[source]
+        source: Box<Self>,
+    },
+    /// The submission left, and no answer says whether it was accepted.
+    #[error("whether the server accepted {sent} is unknown: {source}")]
     SubmissionUnknown {
-        id: OperationId,
+        sent: Sent,
         #[source]
         source: Box<Self>,
     },
@@ -121,15 +145,16 @@ pub enum WorkspaceError {
     UploadInterrupted,
     /// Interrupted while the submission was being sent: the server may or
     /// may not have accepted it.
-    #[error("interrupted while submitting {id}; the server may not have received it")]
-    SubmissionInterrupted { id: OperationId },
+    #[error("interrupted while {0} was being sent; whether the server accepted it is unknown")]
+    SubmissionInterrupted(Sent),
     /// Interrupted where nothing was being sent or followed: before the
     /// next operation of a command, or at its question.
     #[error("interrupted; nothing else was submitted")]
     Interrupted { target: Target },
-    #[error("the local wait for operation {id} was interrupted")]
+    #[error("the wait for {} was interrupted", .last.as_ref().map_or_else(|| format!("operation {id}"), |view| description(view, .target)))]
     Detached {
         id: OperationId,
+        target: Target,
         last: Option<Box<OperationView>>,
     },
     #[error("{chain} stopped: {source}")]
@@ -184,6 +209,20 @@ pub enum WorkspaceError {
 
 pub type Result<T> = std::result::Result<T, WorkspaceError>;
 
+/// An operation this command wanted to send, as it is known without an
+/// answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub id: OperationId,
+    pub kind: OperationKind,
+    pub target: Target,
+}
+impl std::fmt::Display for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} on {}", command_name(self.kind), self.target)
+    }
+}
+
 /// What the session said, kind for kind: the workspace adds no meaning to
 /// an answer of the server.
 impl From<vsdeploy_client::ClientError> for WorkspaceError {
@@ -192,9 +231,7 @@ impl From<vsdeploy_client::ClientError> for WorkspaceError {
         match error {
             ClientError::Io(source) => Self::Io(source),
             ClientError::Transport(message) => Self::Transport(message),
-            ClientError::Lost(message) => {
-                Self::Transport(format!("the session was lost: {message}"))
-            }
+            ClientError::Lost(failure) => Self::Lost(failure),
             ClientError::Server {
                 code,
                 message,
@@ -204,7 +241,6 @@ impl From<vsdeploy_client::ClientError> for WorkspaceError {
                 message,
                 candidates,
             },
-            ClientError::NotAccepted { code, message } => Self::NotAccepted { code, message },
             ClientError::InvalidValue(error) => Self::InvalidValue(error),
         }
     }
@@ -224,19 +260,41 @@ impl From<crate::server_binary::ServerBinaryError> for WorkspaceError {
 }
 
 impl WorkspaceError {
-    pub(crate) fn wait_lost(view: OperationView, source: Self) -> Self {
-        Self::WaitLost {
-            operation: Box::new(view),
-            source: Box::new(source),
-        }
-    }
-
     /// The individual error and the ordered steps of a chain, if applicable.
     pub fn parts(&self) -> (&Self, &[OperationAnswer]) {
         if let Self::ChainStopped { steps, source, .. } = self {
             (source, steps)
         } else {
             (self, &[])
+        }
+    }
+
+    /// The chain this error stopped.
+    pub fn chain(&self) -> Option<Chain> {
+        if let Self::ChainStopped { chain, .. } = self {
+            Some(*chain)
+        } else {
+            None
+        }
+    }
+
+    /// The Target of a command that sent or followed operations, whatever is
+    /// known of their outcome.
+    pub fn target(&self) -> Option<&Target> {
+        let cause = self.parts().0;
+        if let Self::OperationFailed { target, .. }
+        | Self::WaitLost { target, .. }
+        | Self::Detached { target, .. }
+        | Self::Interrupted { target } = cause
+        {
+            Some(target)
+        } else if let Self::SubmissionNotSent { sent, .. }
+        | Self::SubmissionUnknown { sent, .. }
+        | Self::SubmissionInterrupted(sent) = cause
+        {
+            Some(&sent.target)
+        } else {
+            None
         }
     }
 
@@ -296,15 +354,16 @@ impl WorkspaceError {
             Self::InvalidId(_) => "invalid_id",
             Self::ServerBinary(_) => "server_binary",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
-            Self::Transport(_) => "transport",
+            Self::Transport(_) | Self::Unreachable { .. } | Self::Lost(_) => "transport",
             Self::Ticket { .. } => "ticket",
             Self::NotConfirmed(_) => "not_confirmed",
             Self::ForeignSubmission { .. } => "foreign_submission",
             Self::ChainStopped { source, .. } => source.code(),
             Self::WaitLost { .. } => "wait_lost",
+            Self::SubmissionNotSent { .. } => "submission_not_sent",
             Self::SubmissionUnknown { .. } => "submission_unknown",
             Self::UploadInterrupted => "upload_interrupted",
-            Self::SubmissionInterrupted { .. } => "submission_interrupted",
+            Self::SubmissionInterrupted(_) => "submission_interrupted",
             Self::Detached { .. } | Self::Interrupted { .. } => "wait_interrupted",
             Self::OperationFailed { operation, .. } if negative_check(&operation.state) => {
                 "check_failed"

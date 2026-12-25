@@ -133,7 +133,7 @@ what happens to each service and nothing runs differently yet. If you answer no:
 - what runs stays as it is;
 - the Plan stays prepared and checked, and `vsd promote` runs it later, with
   the `--restart` names you gave to `deploy`, and with `--allow-downgrade` after a
-  rollback to an older Release (the hint vsd prints leaves both out);
+  rollback; vsd prints the whole command;
 - after a rollback, the copy of the earlier Revision stays the newest
   Revision, so a plain `vsd deploy` would deploy it; `vsd revision rm N`
   removes it.

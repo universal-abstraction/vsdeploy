@@ -283,7 +283,7 @@ async fn consent(
         plan.revision_number,
         render::operations::planned(plan)
     );
-    let declined = render::advice::not_promoted(plan, on, copied);
+    let declined = render::unfinished::not_promoted(plan, on, copied);
     asking.ask_after(Some(&shown), &declined).await
 }
 

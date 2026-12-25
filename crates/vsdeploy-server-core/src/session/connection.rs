@@ -6,12 +6,12 @@ use serde::Serialize;
 use std::{
     io::{Read, Write},
     sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
-    time::Duration,
 };
-use vsdeploy_protocol::{Frame, FrameDecoder, RequestId, append_chunk, encode};
+use vsdeploy_protocol::{
+    CodecError, ErrorCode, ErrorReply, Frame, FrameDecoder, IDLE, MAX_FRAME, Reply, RequestId,
+    ServerMessage, append_chunk, encode,
+};
 
-/// A session without any input for this long ends; clients ping every 10 s.
-pub(super) const IDLE: Duration = Duration::from_mins(1);
 /// Bytes read from the input at a time.
 const READ_SIZE: usize = 64 * 1024;
 /// Read buffers waiting for the session; the reader stops reading when full.
@@ -63,6 +63,21 @@ impl<W: Write> Connection<W> {
         Ok(())
     }
 
+    /// Answer a request. An answer larger than a message ends the request with
+    /// an error, not the session.
+    pub(super) fn reply(&mut self, id: RequestId, body: Reply) -> Result<(), SessionError> {
+        match self.send(&ServerMessage::Reply { id, body }) {
+            Err(SessionError::Codec(CodecError::Length(size))) => {
+                let message = format!(
+                    "the answer has {size} bytes, more than the {MAX_FRAME} a message can carry"
+                );
+                let body = Reply::Error(ErrorReply::new(ErrorCode::Internal, message));
+                self.send(&ServerMessage::Reply { id, body })
+            }
+            sent => sent,
+        }
+    }
+
     /// Send one chunk of a request's stream (a download).
     pub(super) fn send_chunk(&mut self, id: RequestId, data: &[u8]) -> Result<(), SessionError> {
         let mut bytes = Vec::new();
@@ -70,5 +85,37 @@ impl<W: Write> Connection<W> {
         self.output.write_all(&bytes)?;
         self.output.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsdeploy_protocol::decode;
+
+    #[test]
+    fn an_answer_too_large_for_a_message_is_an_error_of_its_request() {
+        let mut output = Vec::new();
+        let id = RequestId::new(7);
+        let mut connection = Connection::new(std::io::empty(), &mut output);
+        let large = ErrorReply {
+            message: "x".repeat(MAX_FRAME),
+            ..ErrorReply::new(ErrorCode::Refused, "")
+        };
+        connection.reply(id, Reply::Error(large)).unwrap();
+        let mut decoder = FrameDecoder::default();
+        decoder.push(&output);
+        let Some(Frame::Message(body)) = decoder.next_frame().unwrap() else {
+            panic!("the request is answered");
+        };
+        let ServerMessage::Reply {
+            id: answered,
+            body: Reply::Error(error),
+        } = decode(&body).unwrap()
+        else {
+            panic!("the answer is an error");
+        };
+        assert_eq!((answered, error.code), (id, ErrorCode::Internal));
+        assert!(error.message.contains("more than"), "{}", error.message);
     }
 }
