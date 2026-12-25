@@ -1,5 +1,8 @@
 # Compatibility fixture rehearsal
 
+The recipe writes and checks the formats of the version it is built from. The
+fixtures of released versions, such as `0.8.0/`, keep the formats of their time.
+
 Run `sg kvm -c 'make vm-compatibility VSDEPLOY_VM_ACCEL=kvm'` on a host with
 the [frozen VM base and release build tools](../../docs/development.md#native-tests-disposable-qemu-vms).
 The [recipe](../../scripts/vm_suite_compatibility.py) uses a fresh clone and
@@ -9,12 +12,12 @@ web-sqlite template's base image. The runner reports commands and CLI JSON in
 
 | State or command | Expected result |
 | --- | --- |
-| `store show`, Remote profile | Store schema 11. The profile pins the Store ID returned by `store init`. The same profile opens the restored Store under the original name. |
+| `store show`, Remote profile | The [Store schema of this version](../../docs/contracts/store.md). The profile pins the Store ID returned by `store init`. The same profile opens the restored Store under the original name. |
 | `release list`, `revision list`, `installation show` | Release 1 and Release 2 exist. Revision #1 references Release 1 and stays active. Revision #2 references Release 2, derives from #1, and is latest. Both bind the same two owned volumes. Store, Installation, Release, Revision, Plan and resource identities survive restore. |
 | `deploy` of Revision #2 | Exit 3 with `check_failed` and `Checked.passed = false`. The chain has Prepare and Check. Revision #1 still serves the baseline response. |
 | `installation create compat` a second time | Exit 1 with `operation_failed`. The operation is recorded as Failed. The successful operations and negative Check also remain in history after restore. |
 | `context`, `project check`, `operation list --local` | Context selects the fixture Store and Installation. The scaffold's manifest validates. The local tickets reopen the negative Check and failed create by ID from outside the Project. |
-| Local configuration and CLI JSON | The local `settings.json` still contains `local-only edit`. Deploy exits 1 with `unpushed_changes` and names the file. A clean working directory can pull Revision #1's saved configuration. CLI captures include schema 12 result and error envelopes. |
+| Local configuration and CLI JSON | The local `settings.json` still contains `local-only edit`. Deploy exits 1 with `unpushed_changes` and names the file. A clean working directory can pull Revision #1's saved configuration. CLI captures include result and error envelopes with the schema of this version. |
 | HTTP endpoint and primary SQLite volume | The endpoint returns HTTP 200 with `compatibility baseline`. The primary database contains exactly `[1, "synthetic compatibility row"]`. |
 
 `vsd-server store backup` and SQLite's logical dump write separate private

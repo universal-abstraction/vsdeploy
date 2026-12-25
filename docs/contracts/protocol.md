@@ -1,6 +1,6 @@
 # Session protocol
 
-The session protocol, version 31 (30 in 0.8.0) (`crates/vsdeploy-protocol`). Application
+The session protocol, version 34 (30 in 0.8.0) (`crates/vsdeploy-protocol`). Application
 logs support polling after a backend cursor ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)). Background: [decision 7](../decisions.md#d7-operations-are-tickets) (tickets), [decision 13](../decisions.md#d13-configurable-session-authorization)
 (session authorization), [decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf) (Rust types, `postcard`, equal versions), [decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form) (UUID
 text form), the session rules in [architecture](../architecture.md#sessions).

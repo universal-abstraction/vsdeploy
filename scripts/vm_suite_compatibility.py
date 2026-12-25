@@ -2,13 +2,13 @@
 
 import hashlib
 import json
-import re
 import shlex
 import shutil
 import subprocess
 import tomllib
 from pathlib import Path
 
+import formats
 import local_vm
 from vm_experiment_a1 import require
 from vm_suite_features import Commands
@@ -124,7 +124,7 @@ def same_snapshot(before, after):
 def error(c, *command, code, status):
     out, _ = c.cli(*command, "--json", expected=status)
     answer = json.loads(out)
-    require(answer["schema"] == 13 and answer["error"]["code"] == code, f"{command}: {answer}")
+    require(answer["schema"] == formats.CLI_JSON and answer["error"]["code"] == code, f"{command}: {answer}")
     c.errors[f"error-{code.replace('_', '-')}"] = out
     return answer["error"]
 
@@ -147,7 +147,10 @@ def history(c, store, installation, first_release, first_revision):
     write_message(c.root, NAME, DIRTY)
     state = snapshot(c)
     releases = state["releases"]["releases"]
-    require(state["store"]["id"] == store and state["store"]["schema"] == 12, "Store identity or schema")
+    require(
+        state["store"]["id"] == store and state["store"]["schema"] == formats.STORE,
+        f"Store identity or schema: {state['store']}",
+    )
     require(state["installation"]["id"] == installation, "Installation identity")
     require(
         [(entry["id"], entry["sequence"]) for entry in releases] == [(second_release, 2), (first_release, 1)],
@@ -303,21 +306,16 @@ def capture(c, fixture):
     version = json.loads(files["cli/version.json"])["result"]
     store = json.loads(files["cli/store-show.json"])["result"]
     manifest = tomllib.loads(files["project/deploy/project.toml"].decode())
-    protocol = re.search(
-        r"pub const PROTOCOL: u32 = (\d+);",
-        (local_vm.ROOT / "crates/vsdeploy-protocol/src/lib.rs").read_text(),
-    )
     git = ("git", "-C", str(local_vm.ROOT))
     commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout
     dirty = subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
-    require(protocol, "protocol version not found")
     description = {
         "client_version": version["client_version"],
         "server_version": version["server"]["version"],
         "commit": commit.strip(),
         "clean_tree": not dirty.strip(),
         "formats": {
-            "protocol": int(protocol.group(1)),
+            "protocol": formats.PROTOCOL,
             "store": store["schema"],
             "cli_json": json.loads(files["cli/context-show.json"])["schema"],
             "manifest": manifest["schema"],

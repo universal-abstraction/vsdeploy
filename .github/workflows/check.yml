@@ -65,6 +65,11 @@ jobs:
               - ".github/workflows/check.yml"
             python:
               - "**/*.py"
+              # The format versions, and the documents that name them.
+              - "crates/vsdeploy-cli/src/output.rs"
+              - "crates/vsdeploy-protocol/src/lib.rs"
+              - "crates/vsdeploy-server-core/src/store/schema.rs"
+              - "docs/**"
               - "**/*.sh"
               - "pyproject.toml"
               - "uv.lock"
