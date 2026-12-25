@@ -210,7 +210,12 @@ fn publish_pair(
             .or_else(|| root.file_name().and_then(|x| x.to_str()).map(str::to_owned))
             .ok_or_else(|| initialization("Select an explicit valid Project name"))?
     };
-    ProjectName::new(chosen_name.as_str())?;
+    ProjectName::new(chosen_name.as_str()).map_err(|error| {
+        initialization(format!(
+            "the directory's name \"{}\" cannot name the Project: {error}; give a name with --name",
+            chosen_name.escape_debug()
+        ))
+    })?;
     let id = identity.unwrap_or_else(ProjectId::generate);
     let minimal = format!(
         "schema = 4\n\n[project]\nname = {}\n\n[sources]\ninclude = [\"deploy/**\"]\nexclude = []\n",
@@ -242,8 +247,8 @@ fn publish_pair(
         ));
     }
     anchor(&directory, &deploy)?;
-    deploy.0.sync_all()?;
-    directory.0.sync_all()?;
+    deploy.sync()?;
+    directory.sync()?;
     Ok(Initialization {
         project_id: actual_id,
         name: actual.manifest().sections().name().to_string(),
@@ -292,22 +297,39 @@ fn scaffold_sync(
     {
         return Err(initialization("Unsupported scaffold backend"));
     }
-    fs::create_dir(root)?;
+    let created = |error| ProjectError::File {
+        path: root.to_path_buf(),
+        error,
+    };
+    fs::create_dir(root).map_err(created)?;
+    write_template(root, template, &project, checks).map_err(|error| {
+        initialization(format!(
+            "{error}; {} is incomplete: remove it before you run scaffold again",
+            root.display()
+        ))
+    })
+}
+fn write_template(
+    root: &Path,
+    template: Template,
+    project: &Authoring,
+    checks: Checks,
+) -> Result<Initialization> {
     let parent = root
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    Directory::open(parent)?.0.sync_all()?;
+    Directory::open(parent)?.sync()?;
     let directory = Directory::open(root)?;
     for (path, text) in template.inputs {
         write_new(&directory, path, text)?;
     }
     let name = project.manifest().sections().name().as_str();
-    publish_pair(root, Some(name), Some(manifest), checks)
+    publish_pair(root, Some(name), Some(template.manifest.as_bytes()), checks)
 }
 /// Write one new file, creating its parent directories; never replace a file.
 fn write_new(root: &Directory, path: &str, text: &str) -> Result<()> {
-    let mut parent = Directory(root.0.try_clone()?);
+    let mut parent = root.try_clone()?;
     let mut components = path.split('/').peekable();
     while let Some(part) = components.next() {
         if components.peek().is_some() {

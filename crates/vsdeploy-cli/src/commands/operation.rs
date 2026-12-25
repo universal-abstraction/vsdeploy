@@ -1,8 +1,8 @@
 //! `vsd operation`: what the server recorded, and what this machine sent.
-//! An operation is found in a Project on the server of the command's
-//! Target, else among this machine's tickets of that Project and Target;
-//! outside a Project among every ticket of this machine, each followed
-//! through its own Target (D30).
+//! An operation this machine sent is found by its whole ID anywhere, through
+//! the Target its ticket names. A prefix is found in a Project on the server
+//! of the command's Target, else among this machine's tickets of that
+//! Project and Store; outside a Project among every ticket (D30).
 use super::at;
 use crate::{
     confirm::{Asking, Policy, Weight},
@@ -24,8 +24,8 @@ use vsdeploy_workspace::{
     link::{Answer, Endpoint, Link},
     operations::{self, OperationAnswer},
     references,
+    ticket::Ticket,
     user::Confirm,
-    workdir::context::Journal,
 };
 
 #[derive(Subcommand)]
@@ -211,10 +211,6 @@ struct Located {
     operation: OperationId,
     /// This machine holds its ticket.
     sent_here: bool,
-    /// The journal of the working copy the command runs in, if any: the
-    /// outcome a command learns is recorded in the entry the operation was
-    /// sent with (D31).
-    journal: Option<Journal>,
 }
 
 /// Whether the command runs outside a Project: no candidate is found from
@@ -226,10 +222,26 @@ fn outside(error: &CliError) -> bool {
     )
 }
 
+/// Find the operation a command names and reach the server that has it. A
+/// whole ID names one operation wherever it is: with a ticket of it on this
+/// machine and no `-t`, the ticket says where, so a printed `vsd operation
+/// show ID` works in any directory, whatever the context is.
 async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -> Result<Located> {
-    let site = match Site::find() {
+    let site = Site::find();
+    let whole = match operation {
+        Some(Written::Value(prefix)) if on.target.is_none() => prefix.exact(),
+        Some(_) | None => None,
+    };
+    if let Some(operation) = whole
+        && let Some(ticket) = Home::from_environment()?.tickets().of(operation)
+    {
+        return by_ticket(ui, &ticket, site.ok()).await;
+    }
+    let site = match site {
         Ok(site) => site,
-        Err(error) if outside(&error) => return by_ticket(ui, on, operation).await,
+        Err(error) if outside(&error) => {
+            return by_ticket(ui, &only_ticket(on, operation)?, None).await;
+        }
         Err(error) => return Err(error),
     };
     let on = on_target(on);
@@ -237,7 +249,6 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
     let place = site.place(&scope)?;
     let chosen = place.operation(operation, Unwritten::Context);
     let chosen = place.required(chosen, "operation")?;
-    let journal = site.journal.clone();
     let mut stage = Stage::at(ui, site, place).await?;
     let (operation, sent_here) = match operations::find(&mut stage.link, &chosen.value).await {
         Ok(found) => found,
@@ -247,59 +258,50 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
         link: stage.link,
         operation,
         sent_here,
-        journal: Some(journal),
     })
 }
 
-/// Outside a Project the operation is one this machine holds a ticket for,
-/// and the ticket says where it was sent.
-async fn by_ticket(
-    ui: &Ui,
-    on: &OnTarget,
-    operation: Option<&Written<IdPrefix>>,
-) -> Result<Located> {
+/// Outside a Project an operation is one this machine holds a ticket for.
+fn only_ticket(on: &OnTarget, operation: Option<&Written<IdPrefix>>) -> Result<Ticket> {
     let Some(Written::Value(prefix)) = operation else {
         return Err(CliError::Usage(
             "outside a Project there is no context: name the operation by its ID".into(),
         ));
     };
-    let home = Home::from_environment()?;
-    let ticket = home.tickets().select(prefix)?;
+    let ticket = Home::from_environment()?.tickets().select(prefix)?;
     match &on.target {
-        Some(Written::Value(target)) if *target != ticket.target => {
-            return Err(CliError::Usage(format!(
-                "the ticket names Target {}, but -t names {target}",
-                ticket.target
-            )));
-        }
-        Some(Written::At(_)) => {
-            return Err(CliError::Usage(
-                "outside a Project there is no context for an `@` form".into(),
-            ));
-        }
-        Some(Written::Value(_)) | None => {}
-    }
-    let endpoint = Endpoint::of(&home.remotes(), ticket.target.clone())?;
-    if endpoint.store() != ticket.store {
-        return Err(CliError::Usage(format!(
-            "the ticket was sent to another Store than the profile of {} names now",
+        Some(Written::Value(target)) if *target != ticket.target => Err(CliError::Usage(format!(
+            "the ticket names Target {}, but -t names {target}",
             ticket.target
-        )));
+        ))),
+        Some(Written::At(_)) => Err(CliError::Usage(
+            "outside a Project there is no context for an `@` form".into(),
+        )),
+        Some(Written::Value(_)) | None => Ok(ticket),
     }
+}
+
+/// Reach the server a ticket was sent to. In a working copy, `site`, its
+/// journal records what is learned.
+async fn by_ticket(ui: &Ui, ticket: &Ticket, site: Option<Site>) -> Result<Located> {
+    let home = Home::from_environment()?;
+    let endpoint = Endpoint::of_ticket(&home.remotes(), ticket)?;
     let link = Link::open(endpoint, ticket.project, home.tickets())
         .await?
-        .observed(ui.progress.clone());
+        .observed(ui.progress.clone())
+        .interruptible(ui.interrupt.clone());
     Ok(Located {
-        link,
+        link: match site {
+            Some(site) => link.recorded_in(site.journal),
+            None => link,
+        },
         operation: ticket.operation,
         sent_here: true,
-        journal: None,
     })
 }
 
 async fn show(mut located: Located, wait: bool, ui: &Ui) -> Result<()> {
     let answer = operations::show(&mut located.link, located.operation, wait).await?;
-    learned(&located, &answer.operation);
     let answer = closed(located.link, answer).await;
     let answer = if wait {
         let target = answer.target;
@@ -332,23 +334,13 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         target,
     };
     eprintln!("{}", asking.what);
-    asking.ask()?;
+    asking.ask().await?;
     let answer = operations::cancel(&mut located.link, located.operation).await?;
     let answer = closed(located.link, answer).await;
     output::result(
         &render::Operation::result(&answer, located.sent_here),
         ui.format,
     )
-}
-
-/// Whichever command learns an outcome records it in the context (D33):
-/// `operation show` and `operation log` alike.
-fn learned(located: &Located, view: &vsdeploy_protocol::OperationView) {
-    if let Some(journal) = &located.journal
-        && let Err(error) = journal.learned(view)
-    {
-        eprintln!("vsd: cannot record the context: {error}");
-    }
 }
 
 /// The text of an operation log and the operation's state, for `--json`.
@@ -381,7 +373,6 @@ async fn log(mut located: Located, follow: bool, json: bool) -> Result<()> {
     };
     let link = &mut located.link;
     let answer = history::operation_log(link, located.operation, follow, &mut sink).await?;
-    learned(&located, &answer.operation);
     let answer = closed(located.link, answer).await;
     if json {
         let view = LogView {

@@ -645,6 +645,14 @@ pushing chooses `--allow-stale` (D34).
   configuration, and the client's compare-and-set token, not a reference: a
   stale copy fails the push with the rule's message naming both numbers, and
   the operation stays in history as before (a live-state check, D27b).
+- A copy of an earlier Revision that this machine made (a rollback, D36) is
+  not somebody's push: the client looks at the Revisions since the copy's
+  base, and when all of them are copies whose tickets it holds, it names the
+  newest one and says so. The server's guard is the same. A Revision made
+  elsewhere, or one removed since, still refuses the push.
+- The push after an edit (`config edit --push`) is also refused when a pull
+  or another choice of a person changed the copy while the editor was open:
+  the base would then be the pulled one and the saved text the older one.
 - The command carries the number instead of a Revision ID. The Revision's
   provenance (`derived_from`, against which `revision list` shows changes) is
   the Revision that was newest when it was pushed, recorded by the server.
@@ -674,11 +682,15 @@ what runs. The client keeps only what is its own or short-lived:
 Consequences now: `installation ls` and `show` report what runs as the
 backend observes it, not the last requested intent; `operation show` and
 `cancel` find any operation of the Project on the server, a ticket of that
-Project and Target only when the server has no record (outside a Project,
-any ticket of the machine); a ticket the server confirms is marked so; `operation ls` lists the server's
+Project and Store only when the server has no record (outside a Project,
+any ticket of the machine); a whole ID without `-t` is first looked up
+  among the tickets, which say where it was sent; a ticket the server confirms is marked so; `operation ls` lists the server's
 operations and marks which this machine sent, with the tickets the server
 has not confirmed apart. A command that would act on stale local state
-says so before it acts (a deploy with unpushed local changes).
+says so before it acts (a deploy with unpushed local changes). Code is
+different: an edited directory is the normal state of work, so a deploy of
+the newest Revision only warns when the directory's archive is not the one
+its Release was published from, and never refuses.
 
 ## D31. The local context of a working copy
 
@@ -762,7 +774,7 @@ a created Installation, a pushed or copied Revision). The finish is recorded
 in the entry the operation was sent with, the one whose last operation it
 is, by whichever command learns the outcome (D33): the command that waited,
 or after `--no-wait` or Ctrl-C a later `vsd operation show` (whose default
-is that operation) or `vsd operation log` of it. A further operation of the same command (a chain, a
+is that operation), `vsd operation log` or `vsd operation list`. A further operation of the same command (a chain, a
 prune) stays with its entry and does not raise it again. A finish whose
 entry is no longer the top, because another terminal chose meanwhile, is
 recorded below the top and does not take that choice back. An operation that
@@ -907,7 +919,7 @@ profiles and stores are given to it.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `vsdeploy-client` | transports (D38), the session object, the protocol's commands and queries with full typed IDs, one batch `resolve` of a command's references (D27a, D35); it sends the submission it is given, once per call, and answers what the server said | protocol, domain |
-| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend, the Podman/Quadlet `Definitions` |
+| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend (the `Definitions` trait; `vsd` passes the implementation, D41) |
 | `vsdeploy-workspace` | all local state: `.vsd/` (configuration copies with their base, D29; the context journal, D31), tickets (D7, D27c), Remote profiles and Targets, the user's configuration; `operations`, the module that runs every mutation through the client and keeps that state in step with the answers; and the chains of operations (D11) | client, protocol, domain |
 | `vsdeploy-cli` (and a later TUI) | arguments, the context's syntax and policies, rendering, the editor | all of the above |
 
@@ -967,9 +979,19 @@ profiles and stores are given to it.
   session checks what it is answered: the handshake's protocol and Store
   also when the server did not refuse, and that `Accepted` names the
   operation, kind and Project that were submitted.
+- **The `Link` keeps the journal and hears the interrupt.** It is given the
+  working copy's journal and the context the command acts with, and records
+  what D31 says at the same places it writes tickets; a front end only
+  chooses the context. An interrupt is a signal it is given once: every
+  wait of the command (an upload, a submission, a poll, a question) ends on
+  it with an error that says how far the command got, so no front end keeps
+  a second account of what was sent.
 - **Chains** (`deploy`, `rollback`, the prunes; D11) live in the workspace
   and take one confirmation callback, so the CLI's question and a TUI's
-  dialog are the same step. The editor of `config edit` and the search for
+  dialog are the same step. A chain that stops carries the steps that ran.
+- **Errors name facts, not commands.** The workspace says which copy, on
+  which Target, which operation; the front end turns that into what to run
+  or press. The editor of `config edit` and the search for
   `vsd-server` next to the client are the front end's.
 
 Order, each step leaving `make check` green: `vsdeploy-project`; the
@@ -1097,9 +1119,9 @@ D9.
   removed.
 - **`vsd rollback [REVISION]`** is the chain copy, Prepare, Check, Promote
   (D11), by default to the Revision that ran before the active one.
-  Revisions only grow and the newest is what runs; a local copy based on the
-  abandoned Revision is refused by D29 until it is pulled or pushed with
-  `--allow-stale`. `vsd revision copy` is the first step alone.
+  Revisions only grow and the newest is what runs. The local copy keeps the
+  files of the abandoned Revision, and the command says so: a pull continues
+  from what runs, a push fixes forward (D29). `vsd revision copy` is the first step alone.
 - **The downgrade guard follows a deliberate downgrade.** A Promote refuses
   a Release older than the Installation's baseline unless it says so
   (`--allow-downgrade`; `rollback` says so by its name and asks as D31
@@ -1460,3 +1482,25 @@ Observation stays the exception: a fact Podman does not give in time is
 unknown, and the state, which comes from the service manager, is shown (D26).
 Cost: the reason of an unknown fact is not shown yet; that needs a field in the
 protocol.
+
+## D52. Rules of a publish are apart from the reader of manifests
+
+**Accepted**. Refines D20.
+
+The Store keeps the manifest of every Release and reads it again with the
+parser that `vsd project check` uses. A rule added to that parser would make
+Releases published before it unreadable, so useful refusals (a build context
+with no files, a memory limit below 6 MiB) had no place.
+
+- **The parser says what a manifest means.** It accepts whatever an earlier
+  vsd of the same schema published.
+- **`refusals` says what may be published.** `ProjectManifest::refusals` in the
+  domain answers every rule a manifest breaks. `vsd project check`, a bundle
+  and the server's intake call it; reading a stored Release does not.
+- **Both answer all problems at once**, each with its line, column and field,
+  so a person corrects a manifest in one pass.
+- **What an archive may hold has one place, too**: `source.rs` of the domain,
+  with its limits, the reserved paths and the rule that no path is a file and a
+  directory at once.
+
+The checks a backend adds stay behind the port's `Definitions` (D41).

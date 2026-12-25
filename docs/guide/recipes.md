@@ -172,15 +172,17 @@ the context holds for staging.
   exits 0 on a successful read. Add `--wait` to return the outcome's exit code.
 - Long-running phases appear on stderr after two seconds. A terminal animates
   the current phase. A pipe or `NO_COLOR` gives one line per phase. Ctrl-C
-  ends the local wait with exit 130. Use the printed `vsd operation show ID
-  --wait` from any directory to continue following the ticket (in the
-  working copy, `vsd operation show --wait` is enough). Two cases are
-  different:
+  ends the local wait with exit 130; a second one ends vsd at once. Use the
+  printed `vsd operation show ID --wait` from any directory to continue
+  following the ticket (in the working copy, `vsd operation show --wait` is
+  enough). Four cases are different:
 
   | Ctrl-C while… | Error | What happened | What to run |
   | --- | --- | --- | --- |
+  | the sources are captured or `[prepare]` runs | `interrupted` | nothing was published | the same command again |
   | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
-  | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID` |
+  | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID --wait` |
+  | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted | the same command again; after `deploy` or `rollback`, `vsd promote` runs the prepared Plan |
 
 - Useful paths (with `-o json`): the new Release of a publish,
   `.result.operation.state.Succeeded.result.Release`; the new Revision of a

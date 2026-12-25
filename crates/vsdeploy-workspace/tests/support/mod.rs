@@ -388,8 +388,28 @@ impl Lifecycle for FakeDeploy {
     }
 }
 
+/// The file in a server's home that keeps its workers from starting.
+const HOLD_FILE: &str = "hold-workers";
+
+/// Keep every operation accepted from here on unfinished until the answer
+/// is dropped.
+pub(crate) fn hold_workers(home: &Path) -> impl Drop + use<> {
+    struct Held(PathBuf);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = home.join(HOLD_FILE);
+    std::fs::write(&file, b"").unwrap();
+    Held(file)
+}
+
 /// Run an accepted operation as its worker process would.
 fn work(home: &Path, operation: OperationId) {
+    while home.join(HOLD_FILE).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let mut store = Store::open(&StoresDir::of_home(home), &store_name()).unwrap();
     let mode = deploy_mode(home);
     let root = store.root().clone();

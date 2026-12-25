@@ -8,28 +8,32 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-    use super::support::{create_store, serve, source_archive};
+    use super::support::{
+        CheckMode, create_store, deploy_with, hold_workers, serve, source_archive,
+    };
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},
     };
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
-        ConfigName, ProjectId, ProjectName, ReleaseId, RevisionNumber,
-        operation::{OperationResult, OperationState, command::Stop},
+        ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
+        operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
     };
     use vsdeploy_protocol::{ErrorCode, InstallationSelector, selector::Lookup};
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
+        deploy::{self, Deployable, PromoteOptions},
         history, installations,
+        interrupt::Interrupt,
         link::{Endpoint, Link},
         operations::{self, LocalNote, OperationObserver},
         pruning, references, releases,
         remote::Remotes,
         ticket::{TicketState, Tickets},
-        workdir::{WorkingCopy, copy::LocalCopy},
+        workdir::{WorkingCopy, context::Context, copy::LocalCopy},
     };
 
     /// A machine with a server and a working copy on it: a Store in `home`,
@@ -67,8 +71,7 @@ mod tests {
             Tickets::new(&self.directory.path().join("state"))
         }
         fn working_copy(&self) -> WorkingCopy {
-            let name = ProjectName::new("fixture").unwrap();
-            WorkingCopy::new(self.directory.path().join("project"), self.project, name).unwrap()
+            WorkingCopy::new(self.directory.path().join("project"), self.project).unwrap()
         }
 
         /// One command's link, with the thread that serves its session.
@@ -241,6 +244,19 @@ mod tests {
         }
     }
 
+    /// The Revision number a copy stands on.
+    fn pushed_number(copy: &LocalCopy) -> RevisionNumber {
+        copy.state().unwrap().base.unwrap().number
+    }
+
+    async fn newest_revision(link: &mut Link) -> vsdeploy_domain::RevisionId {
+        let installation = bound(link).await.id;
+        let detail = vsdeploy_workspace::installations::show(link, installation)
+            .await
+            .unwrap();
+        detail.latest_revision.unwrap().id
+    }
+
     async fn bound(link: &mut Link) -> references::BoundInstallation {
         let name = "main".parse().unwrap();
         let [found] = link
@@ -307,6 +323,103 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// D29: what an editor saved is not sent once a pull has replaced the
+    /// copy under it, for its text may be the one from before the pull.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_is_not_pushed_over_a_pull_made_meanwhile() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let edited = config::edit(&mut link, &copy, None).await.unwrap();
+        std::fs::write(&edited.path, "A=edited\n").unwrap();
+        let push = Push {
+            edited: Some(edited.opened),
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let (_, opened) = config::edit_settings(&copy).unwrap();
+        config::pull(&mut link, &copy, None, false).await.unwrap();
+        std::fs::write(&edited.path, "A=old text\n").unwrap();
+        for opened in [edited.opened, opened] {
+            let push = Push {
+                edited: Some(opened),
+                wait: true,
+                ..Push::default()
+            };
+            let refused = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap_err();
+            assert!(
+                refused.to_string().contains("nothing was pushed"),
+                "{refused}"
+            );
+        }
+        let newest = bound(&mut link).await.newest_number;
+        assert_eq!(newest, Some(RevisionNumber::FIRST));
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// D29, D36: a rollback of one's own does not make the copy stale,
+    /// since nobody pushed; another machine's does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_goes_on_over_a_copy_this_machine_made() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let notes = std::sync::Arc::new(Notes::default());
+        link = link.observed(notes.clone());
+        let (_, copy) = machine.installed(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let first = pushed_number(&copy);
+        for theirs in [false, true] {
+            let mut made = Vec::new();
+            for _ in 0..2 {
+                let source = deploy::CopyOf {
+                    revision: newest_revision(&mut link).await,
+                    newest: bound(&mut link).await.newest_number.unwrap(),
+                };
+                let copied = deploy::revision_copy(&mut link, installation.id, source, true)
+                    .await
+                    .unwrap();
+                made.push(copied.operation.operation);
+            }
+            if theirs {
+                let ticket = machine
+                    .tickets()
+                    .directory()
+                    .join(format!("{}.json", made[0]));
+                std::fs::remove_file(ticket).unwrap();
+            }
+            notes.taken();
+            let installation = bound(&mut link).await;
+            let answer = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap();
+            assert_eq!(operations::succeeded(&answer.operation.operation), !theirs);
+            let told = notes.taken();
+            assert_eq!(
+                told.iter()
+                    .any(|note| matches!(note, LocalNote::OverOwnCopy { .. })),
+                !theirs,
+                "{told:?}"
+            );
+        }
+        assert_eq!(pushed_number(&copy).get(), first.get() + 3);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
     /// D33: a push that was accepted but not waited for leaves its effect in
     /// the ticket; the command that learns the outcome later applies it, so
     /// the copy does not refuse its own next push.
@@ -337,8 +450,7 @@ mod tests {
         assert_eq!(base.number, RevisionNumber::FIRST);
         assert_eq!(machine.tickets().load(id).unwrap().effect, None);
         // The next push names the new base and is accepted.
-        copy.write(&ConfigName::new("app.env").unwrap(), b"TOKEN=2\n")
-            .unwrap();
+        write_config(&copy, "app.env", b"TOKEN=2\n");
         let installation = bound(&mut link).await;
         let again = config::push(&mut link, &copy, &installation, Push::default())
             .await
@@ -351,6 +463,288 @@ mod tests {
             copy.state().unwrap().base.unwrap().number,
             RevisionNumber::new(2)
         );
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// Write a config of the copy as an editor does.
+    fn write_config(copy: &LocalCopy, name: &str, bytes: &[u8]) {
+        std::fs::write(copy.path(&ConfigName::new(name).unwrap()), bytes).unwrap();
+    }
+
+    /// Raises a command's interrupt where a person might press Ctrl-C.
+    #[derive(Debug, Default)]
+    struct CtrlC {
+        interrupt: Interrupt,
+        at: Mutex<Option<At>>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum At {
+        Upload,
+        Submission,
+        /// While an accepted operation has not ended.
+        Wait,
+        /// Once an operation ended, before the next one.
+        End,
+    }
+    impl CtrlC {
+        fn press(&self, at: At) {
+            if *self.at.lock().unwrap() == Some(at) {
+                self.interrupt.raise();
+            }
+        }
+    }
+    impl OperationObserver for CtrlC {
+        fn uploading(&self, _: OperationId) {
+            self.press(At::Upload);
+        }
+        fn submitting(&self, _: OperationId) {
+            self.press(At::Submission);
+        }
+        fn updated(&self, view: &vsdeploy_protocol::OperationView) {
+            self.press(if view.finished_at.is_some() {
+                At::End
+            } else {
+                At::Wait
+            });
+        }
+    }
+    fn interrupted_at(link: Link, at: At) -> Link {
+        let person = CtrlC {
+            at: Mutex::new(Some(at)),
+            ..CtrlC::default()
+        };
+        let interrupt = person.interrupt.clone();
+        link.observed(Arc::new(person)).interruptible(interrupt)
+    }
+
+    /// An interrupted command says how far its operation got, from what
+    /// the command itself knows and not from what was drawn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_command_says_how_far_it_got() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+        let _held = hold_workers(&machine.home());
+        for at in [At::Upload, At::Submission, At::Wait] {
+            let before = machine.tickets().list(true).unwrap().tickets.len();
+            let (link, _thread) = machine.link().await;
+            let mut link = interrupted_at(link, at);
+            let push = Push {
+                wait: true,
+                ..Push::default()
+            };
+            let error = config::push(&mut link, &copy, &installation, push)
+                .await
+                .unwrap_err();
+            let sent = machine.tickets().list(true).unwrap().tickets.len() - before;
+            match (at, &error) {
+                (At::Upload, WorkspaceError::UploadInterrupted) => assert_eq!(sent, 0),
+                (At::Submission, WorkspaceError::SubmissionInterrupted { id }) => {
+                    assert!(machine.tickets().holds(*id));
+                }
+                (
+                    At::Wait,
+                    WorkspaceError::Detached {
+                        id,
+                        last: Some(last),
+                    },
+                ) => {
+                    assert_eq!(*id, last.operation);
+                }
+                _ => panic!("{at:?}: {error}"),
+            }
+        }
+    }
+
+    /// A chain interrupted at its question ends there with the steps that
+    /// ran, and a prune with what it removed; neither submits more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_chain_has_the_steps_that_ran() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        for _ in 0..2 {
+            machine.published(&mut link, None).await;
+        }
+        let installation = bound(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        deploy_with(&machine.home(), CheckMode::Pass);
+        let interrupt = Interrupt::default();
+        let mut link = link.interruptible(interrupt.clone());
+        let deployable = newest(&mut link, &copy).await.unwrap();
+        let unanswered = async |_: &vsdeploy_protocol::PlanView| {
+            interrupt.raise();
+            std::future::pending().await
+        };
+        let options = PromoteOptions::default();
+        let error = deploy::deploy(&mut link, &deployable, options, unanswered)
+            .await
+            .unwrap_err();
+        let (cause, steps) = error.parts();
+        assert!(
+            matches!(cause, WorkspaceError::Interrupted { .. }),
+            "{error}"
+        );
+        let kinds: Vec<_> = steps.iter().map(|step| step.operation.kind).collect();
+        assert_eq!(kinds, [OperationKind::Prepare, OperationKind::Check]);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+
+        let (link, _thread) = machine.link().await;
+        let mut link = interrupted_at(link, At::End);
+        let error = pruning::release_prune(&mut link, 0, async |_| Ok(true))
+            .await
+            .unwrap_err();
+        let (cause, steps) = error.parts();
+        assert!(
+            matches!(cause, WorkspaceError::Interrupted { .. }),
+            "{error}"
+        );
+        assert_eq!(steps.len(), 1, "one of two unused Releases is removed");
+        assert!(error.to_string().starts_with("prune stopped: "), "{error}");
+    }
+
+    /// D33: an outcome a list learns moves the context like one that was
+    /// waited for, and is not asked about again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_outcome_learned_by_a_list_moves_the_context() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let journal = machine.working_copy().journal().unwrap();
+        journal.create().unwrap();
+        let context = Context::of(link.target().clone(), link.endpoint().store());
+        let mut link = link.recorded_in(journal.clone());
+        link.record(context);
+        config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let top = || journal.read().unwrap().unwrap().top().unwrap().clone();
+        assert_eq!((top().revision, top().learned), (None, false));
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        assert_eq!(top().revision.unwrap().number, RevisionNumber::FIRST);
+        assert!(top().learned);
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    async fn newest(link: &mut Link, copy: &LocalCopy) -> Result<Deployable, WorkspaceError> {
+        let installation = bound(link).await;
+        Deployable::newest(link, &installation, Some(copy)).await
+    }
+
+    /// D30, D33: what a push or a publish that was not waited for changes
+    /// in the copy is learned before a command decides by the copy. While
+    /// it runs, the command stops and names it; once it has ended, the next
+    /// push stands on its Revision and a deploy sees the Release to push.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_learns_its_own_operations_before_it_decides_by_the_copy() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let held = hold_workers(&machine.home());
+        let first = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        let first = first.operation.operation.operation;
+        let again = config::push(&mut link, &copy, &installation, Push::default()).await;
+        let pulled = config::pull(&mut link, &copy, None, false).await;
+        for refused in [
+            again.unwrap_err(),
+            pulled.unwrap_err(),
+            newest(&mut link, &copy).await.unwrap_err(),
+        ] {
+            assert_eq!(refused.code(), "busy");
+            assert!(refused.to_string().contains(&first.to_string()));
+        }
+        drop(held);
+        machine.workers_done();
+        write_config(&copy, "app.env", b"TOKEN=2\n");
+        let waited = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let second = config::push(&mut link, &copy, &installation, waited)
+            .await
+            .unwrap();
+        assert!(operations::succeeded(&second.operation.operation));
+        assert_eq!(
+            copy.state().unwrap().base.unwrap().number,
+            RevisionNumber::new(2)
+        );
+        let deployable = newest(&mut link, &copy).await.unwrap();
+        assert_eq!(deployable.revision().label.number, RevisionNumber::new(2));
+
+        // A publish nobody waited for: its Release is not in Revision 2.
+        publish_unwaited(&machine, &mut link, &copy).await;
+        let refused = newest(&mut link, &copy).await.unwrap_err();
+        assert!(
+            matches!(&refused, WorkspaceError::UnpushedChanges { changed, .. } if changed.release),
+            "{refused}"
+        );
+        // Told to take it as it is, the newest Revision is taken.
+        Deployable::newest(&mut link, &installation, None)
+            .await
+            .unwrap();
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// An outcome that cannot be recorded in the copy is no "nothing
+    /// changed": the command stops instead of deciding by the old copy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_behind_an_outcome_is_not_decided_by() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let state = copy.directory().with_extension("toml");
+        std::fs::write(&state, "schema = ").unwrap();
+        let refused = newest(&mut link, &copy).await.unwrap_err();
+        assert!(
+            matches!(refused, WorkspaceError::CopyBehind { .. }),
+            "{refused}"
+        );
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// A file the Release does not declare is named before anything is
+    /// uploaded or submitted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_refuses_files_the_release_does_not_declare() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        write_config(&copy, ".app.env.swp", b"x");
+        let sent = machine.tickets().list(true).unwrap().tickets.len();
+        let refused = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "configuration_copy");
+        assert!(refused.to_string().contains(".app.env.swp"), "{refused}");
+        assert_eq!(machine.tickets().list(true).unwrap().tickets.len(), sent);
         assert!(link.close(()).await.unclean.is_none());
         thread.join().unwrap();
     }

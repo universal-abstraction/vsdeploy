@@ -10,7 +10,7 @@ publish.workspace = true
 vsdeploy-domain.workspace = true
 vsdeploy-backend.workspace = true
 regex.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 tar.workspace = true
 tempfile.workspace = true

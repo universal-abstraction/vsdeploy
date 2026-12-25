@@ -13,7 +13,6 @@ use crate::{
     scope::{Chosen, Origin, Place, Scope, Sources, Variables},
 };
 use std::path::Path;
-use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{ReleaseId, RevisionId};
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
@@ -26,11 +25,12 @@ use vsdeploy_workspace::{
     operations::{self, OperationAnswer},
     references::{self, BoundInstallation, BoundRelease, BoundRevision},
     releases,
+    target::InstallationOn,
     user::UserConfig,
     workdir::{
         WorkingCopy,
         context::{
-            Change, Context, Entries, Entry, InstallationAt, Journal, ReleaseAt, RevisionAt,
+            Change, Context, Entries, InstallationAt, Journal, ReleaseAt, RevisionAt, continued,
         },
         copy::LocalCopy,
     },
@@ -38,11 +38,11 @@ use vsdeploy_workspace::{
 
 /// The working copy of the Project the command runs in: the current
 /// directory or the nearest parent with one, after `-C` changed into its
-/// directory.
+/// directory. Its identity is enough: a manifest that is being edited does
+/// not stand in the way of a command that reads none of it.
 pub(crate) fn working_copy() -> Result<WorkingCopy> {
-    let found = project::discover(Path::new("."), false, manifest_definitions())?;
-    let name = found.name.parse()?;
-    Ok(WorkingCopy::new(found.root, found.project_id, name)?)
+    let found = project::locate(Path::new("."))?;
+    Ok(WorkingCopy::new(found.root, found.project_id)?)
 }
 
 /// What a command finds on this machine before it reaches a server: the
@@ -173,7 +173,9 @@ impl<'a> Stage<'a> {
         let place = place.on_store(endpoint.store(), site.entries())?;
         let link = Link::open(endpoint, site.copy.project(), site.home.tickets())
             .await?
-            .observed(ui.progress.clone());
+            .observed(ui.progress.clone())
+            .interruptible(ui.interrupt.clone())
+            .recorded_in(site.journal.clone());
         Ok(Self {
             ui,
             site,
@@ -299,42 +301,28 @@ impl<'a> Stage<'a> {
             .copy(target, installation.id, &installation.name)?)
     }
 
-    /// The journal entry the command continues, if it is one of the Store
-    /// the command acts on and, for a command of one Installation, of that
-    /// Installation: the entry the command took its values from, else the
-    /// newest that fits (switching takes what the journal last held there).
-    fn continued(&self, installation: Option<&BoundInstallation>) -> Option<&Entry> {
-        let store = self.link.endpoint().store();
-        let fits = |entry: &Entry| {
-            entry.store == store
-                && installation.is_none_or(|bound| {
-                    entry
-                        .installation
-                        .as_ref()
-                        .is_some_and(|at| at.id == bound.id)
-                })
-        };
-        let lineage = self.place.lineage().filter(|entry| fits(entry));
-        lineage.or_else(|| self.site.entries().and_then(|entries| entries.newest(fits)))
+    /// The Installation as an error or a hint about it names it.
+    pub(crate) fn on(&self, installation: &BoundInstallation) -> InstallationOn {
+        InstallationOn {
+            target: self.link.target().clone(),
+            name: installation.name.clone(),
+        }
     }
 
-    /// The context the command's operations are recorded with: where it
-    /// acts, and under that what the journal held there. The caller puts
-    /// the object the command names.
+    /// The context the command's operations are recorded with; the caller
+    /// puts the object the command names.
     pub(crate) fn context(&self, installation: Option<&BoundInstallation>) -> Context {
-        let target = self.link.target().clone();
-        let store = self.link.endpoint().store();
-        let mut context = self
-            .continued(installation)
-            .map_or_else(|| Context::of(target.clone(), store), Entry::context);
-        context.target = target;
-        if let Some(bound) = installation {
-            context.installation = Some(InstallationAt {
+        let endpoint = self.link.endpoint();
+        continued(
+            self.site.entries(),
+            self.place.lineage(),
+            endpoint.target().clone(),
+            endpoint.store(),
+            installation.map(|bound| InstallationAt {
                 id: bound.id,
                 name: bound.name.clone(),
-            });
-        }
-        context
+            }),
+        )
     }
 
     /// The line a mutating command prints before it changes anything: what
@@ -376,12 +364,6 @@ impl<'a> Stage<'a> {
         }
     }
 
-    /// Record the operations the command sends from here on with
-    /// `context` (D31).
-    pub(crate) fn record(&self, context: Context) {
-        self.ui.progress.record(self.site.journal.clone(), context);
-    }
-
     /// Make `context` the current one without an operation: what `config
     /// init` and `config pull` do, which choose what the local copy holds.
     /// A journal that cannot be written warns and fails nothing.
@@ -397,10 +379,10 @@ impl<'a> Stage<'a> {
 
     /// Before a mutating command changes anything: say what it acts on,
     /// ask if its policy says so, and record its operations with `context`.
-    pub(crate) fn begin(&self, action: &Action<'_>, context: Context) -> Result<()> {
+    pub(crate) async fn begin(&mut self, action: &Action<'_>, context: Context) -> Result<()> {
         eprintln!("{}", self.acting(action));
-        self.asking(action).ask()?;
-        self.record(context);
+        self.asking(action).ask().await?;
+        self.link.record(context);
         Ok(())
     }
 

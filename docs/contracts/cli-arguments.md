@@ -78,8 +78,8 @@ the Target's profile names now is not used.
 | `installation show [INSTALLATION]` | context | | context |
 | `installation remove INSTALLATION` | context | | required |
 | `operation list` | context | never (a filter) | |
-| `operation show [OPERATION]`, `operation log [OPERATION]` | context, or the ticket's outside a Project | | context (its last operation) |
-| `operation cancel OPERATION` | context, or the ticket's | | required |
+| `operation show [OPERATION]`, `operation log [OPERATION]` | the ticket's for a whole ID this machine sent, else context | | context (its last operation) |
+| `operation cancel OPERATION` | the same | | required |
 | `store show` | context | | |
 | `version` | context; without one only the client's version is shown | | |
 | `doctor` | context | | |
@@ -89,7 +89,10 @@ the Target's profile names now is not used.
 | `context use [REMOTE/STORE \| @N \| -]` | written, an entry (`@N`), the entry before (`-`), else the current Target | `-i`: written; looked up on the server | |
 
 `operation list -i` is a filter: it is written or an `@` form, and neither
-the variable nor the top supplies it. Outside a Project there is no context:
+the variable nor the top supplies it. A whole operation ID says where it is
+when this machine sent it: without a written `-t` its ticket's Target is
+used, in any directory, so the command a stopped wait prints works as it
+stands. Outside a Project there is no context:
 `operation show|log|cancel OPERATION` find the operation among this
 machine's tickets and act on the ticket's Target, which a written `-t` must
 equal; `store show` and `version` take `-t` or `VSD_TARGET`.

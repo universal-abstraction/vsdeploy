@@ -6,17 +6,23 @@
 //! [`ProjectDefinition`] a Release keeps. Services are typed fields (D20); the
 //! optional backend section holds only that backend's extra native keys, is
 //! opaque here and is parsed by its backend crate.
+mod admission;
 mod document;
 mod identity;
 mod patterns;
+mod problems;
 mod service;
 
 pub use identity::{IDENTITY_FILE_LEN, InvalidIdentityFile, identity_file, parse_identity_file};
 pub use patterns::{SourcePattern, SourcePatterns};
+pub use problems::ManifestProblem;
 pub use service::{Capability, CheckSpec, HealthCheck, Limits, OnChange, Service};
 
 use crate::value::{Argv, ConfigName, LogicalName, ProjectName, RelativePath, ValueError, Version};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 /// Path of the identity file inside a Project directory.
 pub const IDENTITY_PATH: &str = "deploy/.project-id";
@@ -30,100 +36,6 @@ pub const RESERVED_MANIFEST_DIRECTORY: &str = "deploy/project.d";
 pub const MANIFEST_MAX_BYTES: usize = 1024 * 1024;
 const SCHEMA: u32 = 4;
 
-/// A TOML error of the manifest where a person finds it, with the field it
-/// is about: "deploy/project.toml:12:5: services.web.limits: missing field
-/// `memory`".
-fn located(text: &str, error: &toml::de::Error) -> String {
-    let message = plain(error.message());
-    let Some(start) = error.span().map(|span| span.start.min(text.len())) else {
-        return format!("{MANIFEST_PATH}: {message}");
-    };
-    let before = &text[..start];
-    let line = before.matches('\n').count() + 1;
-    let column = before.len() - before.rfind('\n').map_or(0, |newline| newline + 1) + 1;
-    match field_at(text, start) {
-        Some(field) => format!("{MANIFEST_PATH}:{line}:{column}: {field}: {message}"),
-        None => format!("{MANIFEST_PATH}:{line}:{column}: {message}"),
-    }
-}
-
-/// The field of the manifest at byte `offset`, as the other errors name
-/// fields (`services.web.limits.memory`, `checks[0].command`): the deepest
-/// key whose name or value covers it. `None` for text TOML cannot parse.
-fn field_at(text: &str, offset: usize) -> Option<String> {
-    fn visit(table: &toml::de::DeTable<'_>, path: &str, offset: usize, best: &mut Option<String>) {
-        for (key, value) in table {
-            let field = if path.is_empty() {
-                key.get_ref().to_string()
-            } else {
-                format!("{path}.{}", key.get_ref())
-            };
-            visit_value(value, &field, offset, best);
-            if key.span().contains(&offset) || value.span().contains(&offset) {
-                keep(best, field);
-            }
-        }
-    }
-    fn visit_value(
-        value: &toml::Spanned<toml::de::DeValue<'_>>,
-        field: &str,
-        offset: usize,
-        best: &mut Option<String>,
-    ) {
-        match value.get_ref() {
-            toml::de::DeValue::Table(table) => visit(table, field, offset, best),
-            toml::de::DeValue::Array(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    let entry = format!("{field}[{index}]");
-                    visit_value(item, &entry, offset, best);
-                    if item.span().contains(&offset) {
-                        keep(best, entry);
-                    }
-                }
-            }
-            toml::de::DeValue::String(_)
-            | toml::de::DeValue::Integer(_)
-            | toml::de::DeValue::Float(_)
-            | toml::de::DeValue::Boolean(_)
-            | toml::de::DeValue::Datetime(_) => {}
-        }
-    }
-    /// The deeper of two fields that cover the offset.
-    fn keep(best: &mut Option<String>, field: String) {
-        let depth = |field: &str| field.matches(['.', '[']).count();
-        if best
-            .as_deref()
-            .is_none_or(|kept| depth(&field) > depth(kept))
-        {
-            *best = Some(field);
-        }
-    }
-    let document = toml::de::DeTable::parse(text).ok()?;
-    let mut best = None;
-    visit(document.get_ref(), "", offset, &mut best);
-    best
-}
-
-/// Serde's names of Rust types in a message, in the words of TOML.
-fn plain(message: &str) -> String {
-    [
-        ("expected f64", "expected a number"),
-        ("expected f32", "expected a number"),
-        ("expected u64", "expected a whole number"),
-        ("expected u32", "expected a whole number"),
-        ("expected u16", "expected a whole number"),
-        ("expected u8", "expected a whole number"),
-        ("expected i64", "expected a whole number"),
-        ("expected usize", "expected a whole number"),
-        ("expected a sequence", "expected an array"),
-        ("expected a map", "expected a table"),
-    ]
-    .iter()
-    .fold(message.to_owned(), |text, (rust, words)| {
-        text.replace(rust, words)
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
     #[error("Project manifest must be UTF-8")]
@@ -134,12 +46,42 @@ pub enum ManifestError {
     Schema,
     #[error("{field}: {reason}")]
     Invalid { field: String, reason: String },
+    #[error("{}missing field `{field}`; add {example}", within(.table))]
+    Missing {
+        /// The table that must have it, empty for the document.
+        table: String,
+        field: &'static str,
+        example: &'static str,
+    },
     #[error("{field}: managed resources are not supported yet")]
     ManagedResources { field: String },
     #[error("deployments.{0}: unsupported deployment backend")]
     UnsupportedBackend(String),
     #[error("incomplete Project: {}", .0.join(", "))]
     Incomplete(Vec<String>),
+}
+
+impl ManifestError {
+    /// The field it is about, or the table that misses one.
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::NotUtf8 | Self::Syntax(_) | Self::Incomplete(_) => None,
+            Self::Schema => Some("schema"),
+            Self::UnsupportedBackend(_) => Some("deployments"),
+            Self::Invalid { field, .. } | Self::ManagedResources { field } => Some(field),
+            Self::Missing { table, .. } => Some(table)
+                .filter(|table| !table.is_empty())
+                .map(String::as_str),
+        }
+    }
+}
+
+fn within(table: &str) -> String {
+    if table.is_empty() {
+        String::new()
+    } else {
+        format!("{table}: ")
+    }
 }
 
 fn invalid(field: impl Into<String>, reason: impl std::fmt::Display) -> ManifestError {
@@ -198,13 +140,24 @@ impl MemoryLimit {
         {
             return Err(ValueError::new(
                 "memory limit",
-                "expected digits followed by m, M, g or G",
+                "expected digits followed by m or g, such as \"512m\" or \"2g\"",
             ));
         }
         Ok(Self(value.to_owned()))
     }
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+    /// The limit in bytes; `None` when a host cannot count that far.
+    pub fn bytes(&self) -> Option<u64> {
+        let (digits, unit) = self.0.split_at(self.0.len() - 1);
+        let shift = if unit.eq_ignore_ascii_case("g") {
+            30
+        } else {
+            20
+        };
+        let bytes = digits.parse::<i64>().ok()?.checked_mul(1 << shift)?;
+        u64::try_from(bytes).ok()
     }
 }
 
@@ -395,8 +348,8 @@ impl BackendDeployment {
         struct Whole<T> {
             deployments: BTreeMap<String, T>,
         }
-        let whole: Whole<T> =
-            toml::from_str(&self.manifest).map_err(|error| located(&self.manifest, &error))?;
+        let whole: Whole<T> = toml::from_str(&self.manifest)
+            .map_err(|error| problems::located(&self.manifest, &error))?;
         whole
             .deployments
             .into_iter()
@@ -453,15 +406,27 @@ impl ProjectSections {
     }
     /// Advice that does not refuse the manifest, for `vsd project check`.
     pub fn warnings(&self) -> Vec<String> {
-        self.services
+        let unready = self
+            .services
             .iter()
             .filter(|(_, service)| !service.ports().is_empty() && service.healthcheck().is_none())
             .map(|(name, _)| {
                 format!(
                     "services.{name} has ports but no healthcheck: Promote only learns that it did not stop within 10 s"
                 )
-            })
-            .collect()
+            });
+        let used: BTreeSet<&LogicalName> = self.services.values().map(Service::artifact).collect();
+        // Without services the manifest is only begun.
+        let unused = self
+            .artifacts
+            .keys()
+            .filter(|name| !self.services.is_empty() && !used.contains(name))
+            .map(|name| {
+                format!(
+                    "artifacts.{name} is used by no service: every publish still builds or pulls it"
+                )
+            });
+        unready.chain(unused).collect()
     }
     /// Files every source snapshot must contain, apart from backend inputs.
     pub fn required_inputs(&self) -> Vec<RelativePath> {
@@ -494,13 +459,28 @@ impl ProjectManifest {
     pub fn sections(&self) -> &ProjectSections {
         &self.sections
     }
+    /// Read a manifest, or name every problem in it that can be found
+    /// without the others being corrected first.
+    pub fn read(data: &[u8]) -> Result<Self, Vec<ManifestProblem>> {
+        let text = std::str::from_utf8(data)
+            .map_err(|_| problems::placed("", vec![ManifestError::NotUtf8]))?;
+        let mut problems = problems::Problems::new(text);
+        let manifest = document::Document::read(text, &mut problems)
+            .and_then(|document| parse::manifest(document, text, &mut problems));
+        match manifest {
+            Some(manifest) if problems.is_empty() => Ok(manifest),
+            Some(_) | None => Err(problems.found()),
+        }
+    }
+    /// [`Self::read`] with the first problem only, for a manifest that was
+    /// read before: a Release's own, or one the client already checked.
     pub fn parse(data: &[u8]) -> Result<Self, ManifestError> {
-        let text = std::str::from_utf8(data).map_err(|_| ManifestError::NotUtf8)?;
-        let document: document::Document =
-            toml::from_str(text).map_err(|error| ManifestError::Syntax(located(text, &error)))?;
-        let mut manifest = parse::manifest(document, text)?;
-        manifest.bytes = data.to_vec();
-        Ok(manifest)
+        Self::read(data).map_err(|problems| {
+            problems
+                .into_iter()
+                .next()
+                .map_or(ManifestError::Schema, ManifestProblem::into_error)
+        })
     }
     pub fn version(&self) -> Option<&Version> {
         self.version.as_ref()

@@ -1,6 +1,7 @@
 //! What each answer prints in each format (docs/contracts/cli-output.md).
 //! Every format consumes the same typed answer; this module only selects
 //! and spells.
+pub(crate) mod advice;
 mod context;
 mod details;
 pub(crate) use context::version;

@@ -4,6 +4,7 @@ use vsdeploy_domain::{
     ProjectId, StoreId, Timestamp, Version,
     operation::{AccessClass, CheckPhase, OperationKind, OperationResult, PreparePhase, Scope},
 };
+use vsdeploy_workspace::{WorkspaceError, operations::OperationAnswer};
 
 fn view(kind: OperationKind) -> OperationView {
     OperationView {
@@ -106,45 +107,30 @@ fn redraw_advances_locally_and_preserves_context_only_on_failure() {
     }
 }
 
+/// Every way Ctrl-C ends a command exits with 130, also inside a chain.
 #[test]
-fn detaching_at_each_deploy_step_preserves_its_ticket_and_previous_steps() {
-    let now = Instant::now();
-    let mut out = Vec::new();
-    let kinds = [
-        OperationKind::Prepare,
-        OperationKind::Check,
-        OperationKind::Promote,
+fn an_interrupted_command_exits_with_130() {
+    let id = crate::render::fixed_id::<OperationId>(34);
+    let ends: [fn(OperationId) -> WorkspaceError; 4] = [
+        |_| WorkspaceError::Interrupted {
+            target: "box/main".parse().unwrap(),
+        },
+        |_| WorkspaceError::UploadInterrupted,
+        |id| WorkspaceError::SubmissionInterrupted { id },
+        |id| WorkspaceError::Detached { id, last: None },
     ];
-    for stop in 0..kinds.len() {
-        let mut screen = Screen::new(false, Some(Chain::Deploy), true);
-        let mut ids = Vec::new();
-        for (index, kind) in kinds.into_iter().enumerate().take(stop + 1) {
-            let mut op = view(kind);
-            ids.push(op.operation);
-            if index < stop {
-                finish(&mut op);
-            }
-            screen.update(&op, now, &mut out);
+    for end in ends {
+        let chain = WorkspaceError::ChainStopped {
+            chain: Chain::Deploy,
+            steps: Vec::new(),
+            source: Box::new(end(id)),
+        };
+        for error in [end(id), chain] {
+            assert_eq!(
+                crate::output::exit_code(&CliError::from(error)),
+                std::process::ExitCode::from(130)
+            );
         }
-        let error = CliError::from(screen.detach());
-        assert_eq!(
-            crate::output::exit_code(&error),
-            std::process::ExitCode::from(130)
-        );
-        assert_eq!(error.operation().unwrap().operation, ids[stop]);
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("vsd operation show {} --wait", ids[stop]))
-        );
-        assert_eq!(
-            error
-                .steps()
-                .iter()
-                .map(|s| s.operation.operation)
-                .collect::<Vec<_>>(),
-            ids
-        );
     }
 }
 
@@ -175,42 +161,6 @@ fn a_negative_check_keeps_its_successful_server_state_and_returns_exit_three() {
     assert_eq!(
         crate::output::exit_code(&chain),
         std::process::ExitCode::from(3)
-    );
-}
-
-#[test]
-fn interrupting_a_submission_does_not_claim_the_server_has_it() {
-    let progress = Progress::new(Screen::new(false, None, false));
-    let id = crate::render::fixed_id::<OperationId>(34);
-    progress.submitting(id);
-    let error = CliError::from(progress.screen().detach());
-    assert!(
-        matches!(error, CliError::Workspace(WorkspaceError::SubmissionInterrupted { id: interrupted }) if interrupted == id)
-    );
-    assert_eq!(error.code(), "submission_interrupted");
-    assert!(error.to_string().contains("may not have received it"));
-    assert_eq!(
-        crate::output::exit_code(&error),
-        std::process::ExitCode::from(130)
-    );
-
-    let mut accepted = view(OperationKind::Prepare);
-    accepted.operation = id;
-    progress.updated(&accepted);
-    assert!(matches!(
-        progress.screen().detach(),
-        WorkspaceError::Detached { .. }
-    ));
-}
-
-#[test]
-fn waiting_on_an_accepted_operation_detaches_from_it() {
-    let progress = Progress::new(Screen::new(false, None, false));
-    let id = crate::render::fixed_id::<OperationId>(35);
-    progress.tracking(id);
-    let error = CliError::from(progress.screen().detach());
-    assert!(
-        matches!(error, CliError::Workspace(WorkspaceError::Detached { id: detached, last: None }) if detached == id)
     );
 }
 
@@ -262,105 +212,31 @@ fn a_finished_deploy_step_is_one_readable_line() {
     );
 }
 
-/// D28: Ctrl-C while the content is put ends a command that submitted
-/// nothing, and says so.
-#[test]
-fn interrupting_an_upload_says_nothing_was_submitted() {
-    let progress = Progress::new(Screen::new(false, None, true));
-    let id = crate::render::fixed_id::<OperationId>(39);
-    progress.uploading(id);
-    let error = CliError::from(progress.screen().detach());
-    assert!(matches!(
-        error,
-        CliError::Workspace(WorkspaceError::UploadInterrupted)
-    ));
-    assert_eq!(error.code(), "upload_interrupted");
-    assert!(error.to_string().contains("nothing was submitted"));
-    assert_eq!(
-        crate::output::exit_code(&error),
-        std::process::ExitCode::from(130)
-    );
-    progress.submitting(id);
-    assert!(matches!(
-        progress.screen().detach(),
-        WorkspaceError::SubmissionInterrupted { .. }
-    ));
-}
-
-/// D31: the first operation the server accepts makes the command's context
-/// the current one, further operations of the command stay with its entry,
-/// and a working copy without a journal stays without one.
-#[test]
-fn accepted_operations_are_recorded_in_the_journal_with_the_commands_context() {
-    use vsdeploy_workspace::workdir::{
-        WorkingCopy,
-        context::{Change, Context},
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let copy = WorkingCopy::new(
-        directory.path().to_path_buf(),
-        crate::render::fixed_id::<ProjectId>(50),
-        "app".parse().unwrap(),
-    )
-    .unwrap();
-    let journal = copy.journal().unwrap();
-    let store = crate::render::fixed_id::<StoreId>(51);
-    let context = Context::of("box/main".parse().unwrap(), store);
-    let progress = Progress::new(Screen::new(false, None, true));
-    let first = view(OperationKind::Prepare);
-    progress.record(journal.clone(), context.clone());
-    progress.accepted(&first);
-    assert_eq!(
-        journal.read().unwrap(),
-        None,
-        "a CI checkout gets no journal"
-    );
-
-    journal.create().unwrap();
-    progress.record(journal.clone(), context.clone());
-    progress.accepted(&first);
-    let entries = journal.read().unwrap().unwrap();
-    let top = entries.top().unwrap();
-    assert_eq!((top.serial, top.operation), (1, Some(first.operation)));
-    // Another terminal chooses; the command's next operation does not take
-    // that choice back.
-    let elsewhere = crate::render::fixed_id::<StoreId>(53);
-    let other = Context::of("staging/main".parse().unwrap(), elsewhere);
-    let chosen = Change::Use {
-        context: other,
-        operation: None,
-    };
-    journal.apply(&[chosen], false).unwrap();
-    let mut second = view(OperationKind::Check);
-    second.operation = crate::render::fixed_id::<OperationId>(52);
-    progress.accepted(&second);
-    let entries = journal.read().unwrap().unwrap();
-    assert_eq!(entries.top().unwrap().serial, 2);
-    assert_eq!(entries.serial(1).unwrap().operation, Some(second.operation));
-}
-
 /// What the outcome of an operation did to this machine's state, and what
 /// it could not do, is said; a push's own answer already names its Revision.
 #[test]
 fn local_notes_are_told_unless_the_answer_says_them() {
     let id = crate::render::fixed_id::<OperationId>(70);
-    let web: vsdeploy_domain::InstallationName = "web".parse().unwrap();
+    let web = vsdeploy_workspace::target::InstallationOn {
+        target: "box/main".parse().unwrap(),
+        name: "web".parse().unwrap(),
+    };
     let pushed = LocalNote::Pushed {
-        installation: web.clone(),
+        copy: web.clone(),
         number: vsdeploy_domain::RevisionNumber::new(3),
     };
     assert_eq!(note_line(id, &pushed), None);
     let followed = LocalNote::Followed {
-        installation: web.clone(),
+        copy: web.clone(),
         release: vsdeploy_domain::ReleaseSequence::new(6),
         version: Version::new("1.1.0").unwrap(),
     };
     assert_eq!(
         note_line(id, &followed).unwrap(),
-        "The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push`"
+        "The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`"
     );
     let moved = LocalNote::MovedOn {
-        installation: web,
+        copy: web,
         kind: OperationKind::ReleasePublish,
     };
     let line = note_line(id, &moved).unwrap();

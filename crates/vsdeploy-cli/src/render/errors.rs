@@ -42,6 +42,9 @@ pub(crate) fn human(error: &CliError) -> String {
         (CliError::Project(ProjectError::Configuration(report)), _) => {
             format!("the Project's manifest is {}", report.status)
         }
+        (CliError::Project(project), _) if !project.problems().is_empty() => {
+            "the Project cannot be published as it is".to_owned()
+        }
         (_, Some((cause, _))) => format!("{stopped}{cause}"),
         (_, None) => error.to_string(),
     };
@@ -122,19 +125,14 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
                 .map(|problem| ("problem", problem.clone())),
         );
     }
+    if let CliError::Project(project) = error {
+        let problems = project.problems().iter();
+        details.extend(problems.map(|problem| ("problem", problem.clone())));
+    }
     // A value of the context may be stale: say which values came from
     // where, next to the server's own error (D31).
     details.extend(error.taken().iter().map(|taken| ("taken", taken.clone())));
-    let remedy = match error.code() {
-        "version_mismatch" => Some("vsd server upgrade REMOTE"),
-        "busy" => Some("vsd operation list, then wait or cancel it"),
-        "store_unknown" => Some(
-            "vsd store show -t REMOTE/STORE for a Store that exists, vsd store init REMOTE/STORE for a new one",
-        ),
-        "project_configuration" => Some("complete deploy/project.toml, then vsd project check"),
-        _ => None,
-    };
-    details.extend(remedy.map(|remedy| ("try", remedy.to_owned())));
+    details.extend(super::advice::of(error));
     details
 }
 

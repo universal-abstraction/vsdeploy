@@ -70,11 +70,19 @@ everywhere, `--version` on `vsd` itself.
 - What an operation's outcome did to this machine's state is said when the
   outcome is learned, by the command that waited or a later `operation
   show` or `operation list`: `The configuration copy of web now
-  follows Release 6 (1.1.0); send it with vsd config push`; `vsd: the
-  configuration copy of web moved on since … was sent; its outcome changed
+  follows Release 6 (1.1.0); send it with vsd config push -t box/main -i
+  web`; `vsd: the configuration copy of web on box/main moved on since … was sent; its outcome changed
   nothing in the copy`; `vsd: what operation ID changes on this machine
   could not be applied: …; vsd operation show ID tries again`; `vsd: the
-  ticket of operation ID could not be updated: …`. None of them changes the
+  ticket of operation ID could not be updated: …`. A publish that no
+  configuration copy follows while the working copy has some says so and
+  gives the push for them (`No configuration copy follows the new Release:
+  … vsd config push -t box/main -i web --release 6`). A rollback and a
+  `revision copy` say that the local copy keeps its own files, and a push
+  over a Revision this machine copied says that too. A `deploy` of the
+  newest Revision warns when the directory has other code than the Release
+  it deploys (`vsd: the code in … is not the code of Release 5 (1.0.1),
+  which this deploys; …`). None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
@@ -125,7 +133,7 @@ everywhere, `--version` on `vsd` itself.
 | 1 | it did not: an error, a refusal, a failed operation, an unreachable server |
 | 2 | the command line is invalid (clap's usage errors) |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
-| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`) |
+| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted. A second Ctrl-C ends vsd at once |
 
 `json` documents carry the same outcome; the exit code never contradicts them.
 
@@ -152,20 +160,35 @@ Error [operation_failed]: prepare of staging on box/main failed while rendering 
 Error [project_configuration]: the Project's manifest is incomplete
   missing    project.version
   try        complete deploy/project.toml, then vsd project check
+Error [project_source]: the Project cannot be published as it is
+  problem    config/.env cannot be published: an .env file is private unless it ends with .example; list it in [sources] allow if it is meant to be published; exclude it in [sources] of deploy/project.toml
+  problem    web is a directory; to publish its files, write "web/**" in [sources].include
 Error [busy]: another operation runs on staging
   try        vsd operation list, then wait or cancel it
+Error [unpushed_changes]: the local copy of web on box/main has changes that were not pushed (app.env); the newest Revision does not have them
+  try        vsd config push -t box/main -i web
+  or         --allow-unpushed, which takes the newest Revision without them
 Error [not_found]: no Revision 3f9c2a1b in this Installation
   taken      the Installation from the context (@7)
 ```
+
+Problems of the manifest or of the sources that are found together get a
+`problem` line each; the JSON `message` joins them with `; `. A result that
+shows a complete manifest names its advice `warning`; in JSON both are
+`diagnostics`, and the `status` tells them apart.
 
 An operation is named by its command, Installation and Target, and by the
 phase it failed in when one had started (a refusal before any phase, such as
 a taken host port, has none); an
 interrupted one or one with an unknown outcome says what that means. `try`
-lines come from one table of error codes in the CLI (`version_mismatch`,
-`busy`, `store_unknown`, `project_configuration`); a message that already
-names its remedy (no Target, a stale push, a `confirm` service, an
-interrupted wait) needs none. `taken` lines, and `taken` in the JSON error,
+says what to run next and `or` another way; both come from one place in the
+CLI (`render/advice.rs`), by what the error is and not by its text. A
+command there is whole: it has `-t` and `-i`, or a whole ID, so it acts on
+what the error is about whatever the context is. A lost or interrupted wait
+gives the command that goes on waiting; a chain interrupted at its question
+says in a `left` line what its steps left. A message that already
+names its remedy (no Target, a stale push, a `confirm` service) has no
+`try`. `taken` lines, and `taken` in the JSON error,
 say which values of a command came from the context or the environment when
 the server did not find what the command names (`not_found`,
 `ambiguous_prefix`): one of them may be stale. Where a command acts is
@@ -200,7 +223,7 @@ phases. A disconnect reports the last known state and ID.
 copy of the Revision first ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)). Each accepted step has its own ID and
 ticket and appears in the result even if a later step fails. After a negative Check the chain ends with two accepted steps. Ctrl-C
 detaches from the current accepted step and ends the client-side chain.
-The recovery hint uses `vsd operation show FULL_ID --wait` with the ticket,
+The `try` line gives `vsd operation show FULL_ID --wait` with the ticket,
 which also works outside the Project.
 
 ```text

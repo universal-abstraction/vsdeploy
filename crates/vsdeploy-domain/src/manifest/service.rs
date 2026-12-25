@@ -1,6 +1,10 @@
 //! Services of manifest schema 4 (D20, docs/contracts/project.md): how each
 //! process runs, as typed fields the backend turns into its native files.
-use super::{CpuLimit, ManifestError, MemoryLimit, document, invalid, value};
+use super::{
+    CpuLimit, ManifestError, MemoryLimit, document, invalid,
+    parse::{Declared, all, optional},
+    problems::Problems,
+};
 use crate::check::{CheckName, DECLARED_CHECK_NAME_MAX};
 use crate::value::{
     Argv, ConfigName, ContainerUser, EnvName, LogicalName, MountPath, parse_duration,
@@ -280,242 +284,311 @@ fn spelled(duration: Duration) -> String {
 
 const SECONDS: fn(u64) -> Duration = Duration::from_secs;
 
-pub(super) fn service(field: &str, raw: document::Service) -> Result<Service, ManifestError> {
-    let on_change = match raw.on_change.as_deref() {
-        None | Some("restart") => OnChange::Restart,
-        Some("confirm") => OnChange::Confirm,
-        Some(_) => {
-            return Err(invalid(
-                format!("{field}.on_change"),
-                "expected restart or confirm",
-            ));
-        }
-    };
+pub(super) fn service(
+    field: &str,
+    raw: document::Service,
+    declared: &Declared,
+    problems: &mut Problems<'_>,
+) -> Option<Service> {
+    declared.references(field, &raw, problems);
+    let on_change = on_change(field, raw.on_change.as_deref(), problems);
+    let artifact = artifact(field, raw.artifact, declared, problems);
+    let command = optional(raw.command, |words| {
+        problems.value(format!("{field}.command"), Argv::new(words))
+    });
+    let user = optional(raw.user, |user| {
+        problems.value(format!("{field}.user"), ContainerUser::new(user))
+    });
+    let environment = environment(field, raw.environment, problems);
+    let env_file = names(field, "env_file", raw.env_file, ConfigName::new, problems);
+    let configs = mounts(field, "configs", raw.configs, ConfigName::new, problems);
+    let volumes = mounts(field, "volumes", raw.volumes, LogicalName::new, problems);
+    let tmpfs = tmpfs(field, raw.tmpfs, problems);
+    let cap_add = capabilities(field, &raw.cap_add, problems);
+    let ports = ports(field, raw.ports, problems);
+    let depends_on = names(
+        field,
+        "depends_on",
+        raw.depends_on,
+        LogicalName::new,
+        problems,
+    );
+    let healthcheck = optional(raw.healthcheck, |raw| healthcheck(field, raw, problems));
+    let stop_grace_period = stop_grace_period(field, raw.stop_grace_period.as_deref(), problems);
+    let limits = limits(field, raw.limits, problems);
     let service = Service {
-        on_change,
-        artifact: value(format!("{field}.artifact"), LogicalName::new(raw.artifact))?,
-        command: raw
-            .command
-            .map(|words| value(format!("{field}.command"), Argv::new(words)))
-            .transpose()?,
-        user: raw
-            .user
-            .map(|user| value(format!("{field}.user"), ContainerUser::new(user)))
-            .transpose()?,
-        environment: environment(field, raw.environment)?,
-        env_file: names(&format!("{field}.env_file"), raw.env_file, ConfigName::new)?,
-        configs: mounts(&format!("{field}.configs"), raw.configs, ConfigName::new)?,
-        volumes: mounts(&format!("{field}.volumes"), raw.volumes, LogicalName::new)?,
-        tmpfs: tmpfs(field, raw.tmpfs)?,
+        on_change: on_change?,
+        artifact: artifact?,
+        command: command?,
+        user: user?,
+        environment: environment?,
+        env_file: env_file?,
+        configs: configs?,
+        volumes: volumes?,
+        tmpfs: tmpfs?,
         read_only: raw.read_only.unwrap_or(true),
-        cap_add: capabilities(field, &raw.cap_add)?,
-        ports: ports(field, raw.ports)?,
-        depends_on: names(
-            &format!("{field}.depends_on"),
-            raw.depends_on,
-            LogicalName::new,
-        )?
-        .into_iter()
-        .collect(),
-        healthcheck: raw
-            .healthcheck
-            .map(|check| healthcheck(&format!("{field}.healthcheck"), check))
-            .transpose()?,
-        stop_grace_period: duration(
-            &format!("{field}.stop_grace_period"),
-            raw.stop_grace_period.as_deref(),
-            SECONDS(10),
-            (SECONDS(1), SECONDS(300)),
-        )?,
-        limits: limits(&format!("{field}.limits"), &raw.limits)?,
+        cap_add: cap_add?,
+        ports: ports?,
+        depends_on: depends_on?.into_iter().collect(),
+        healthcheck: healthcheck?,
+        stop_grace_period: stop_grace_period?,
+        limits: limits?,
     };
-    unique_mounts(field, &service)?;
-    Ok(service)
+    unique_mounts(field, &service, problems);
+    Some(service)
+}
+
+fn artifact(
+    field: &str,
+    raw: Option<String>,
+    declared: &Declared,
+    problems: &mut Problems<'_>,
+) -> Option<LogicalName> {
+    let example = "artifact = \"NAME\" of an [artifacts.NAME]";
+    let name = problems.required(field, "artifact", raw, example)?;
+    let field = format!("{field}.artifact");
+    let name = problems.value(&field, LogicalName::new(name))?;
+    if !declared.artifacts.contains(name.as_str()) {
+        problems.invalid(
+            field,
+            format!("{name} is not a declared artifact; add [artifacts.{name}]"),
+        );
+    }
+    Some(name)
+}
+
+fn stop_grace_period(
+    field: &str,
+    raw: Option<&str>,
+    problems: &mut Problems<'_>,
+) -> Option<Duration> {
+    let field = format!("{field}.stop_grace_period");
+    let range = (SECONDS(1), SECONDS(300));
+    problems.keep(duration(&field, raw, SECONDS(10), range))
+}
+
+fn on_change(field: &str, raw: Option<&str>, problems: &mut Problems<'_>) -> Option<OnChange> {
+    match raw {
+        None | Some("restart") => Some(OnChange::Restart),
+        Some("confirm") => Some(OnChange::Confirm),
+        Some(_) => {
+            problems.invalid(format!("{field}.on_change"), "expected restart or confirm");
+            None
+        }
+    }
 }
 
 fn environment(
     field: &str,
     raw: BTreeMap<String, String>,
-) -> Result<BTreeMap<EnvName, String>, ManifestError> {
-    raw.into_iter()
-        .map(|(key, text)| {
-            let field = format!("{field}.environment.{key}");
-            if text.chars().any(char::is_control) || text.len() > 4096 {
-                return Err(invalid(
-                    field,
-                    "expected at most 4096 bytes without control characters",
-                ));
-            }
-            Ok((value(field, EnvName::new(key))?, text))
-        })
-        .collect()
+    problems: &mut Problems<'_>,
+) -> Option<BTreeMap<EnvName, String>> {
+    all(raw.into_iter().map(|(key, text)| {
+        let field = format!("{field}.environment.{key}");
+        let name = problems.value(&field, EnvName::new(key));
+        if text.chars().any(char::is_control) || text.len() > 4096 {
+            problems.invalid(
+                field,
+                "expected at most 4096 bytes without control characters",
+            );
+            return None;
+        }
+        Some((name?, text))
+    }))
 }
 
-fn names<T: Ord>(
-    field: &str,
+fn names<T: PartialEq>(
+    service: &str,
+    key: &str,
     raw: Vec<String>,
     parse: fn(String) -> Result<T, crate::value::ValueError>,
-) -> Result<Vec<T>, ManifestError> {
-    let mut seen = Vec::new();
-    for name in raw {
-        let name = value(field, parse(name))?;
-        if seen.contains(&name) {
-            return Err(invalid(field, "names an entry twice"));
-        }
-        seen.push(name);
+    problems: &mut Problems<'_>,
+) -> Option<Vec<T>> {
+    let field = format!("{service}.{key}");
+    let names: Vec<T> = all(raw
+        .into_iter()
+        .map(|name| problems.value(&field, parse(name))))?;
+    if names
+        .iter()
+        .enumerate()
+        .any(|(index, name)| names[..index].contains(name))
+    {
+        problems.invalid(field, "names an entry twice");
     }
-    Ok(seen)
+    Some(names)
 }
 
 fn mounts<T: Ord>(
-    field: &str,
+    service: &str,
+    section: &str,
     raw: BTreeMap<String, String>,
     parse: fn(String) -> Result<T, crate::value::ValueError>,
-) -> Result<BTreeMap<T, MountPath>, ManifestError> {
-    raw.into_iter()
-        .map(|(key, path)| {
-            let field = format!("{field}.{key}");
-            Ok((
-                value(&field, parse(key))?,
-                value(field, MountPath::new(path))?,
-            ))
-        })
-        .collect()
+    problems: &mut Problems<'_>,
+) -> Option<BTreeMap<T, MountPath>> {
+    all(raw.into_iter().map(|(key, path)| {
+        let field = format!("{service}.{section}.{key}");
+        let name = problems.value(&field, parse(key));
+        let path = problems.value(field, MountPath::new(path));
+        Some((name?, path?))
+    }))
 }
 
 fn tmpfs(
     field: &str,
     raw: BTreeMap<String, String>,
-) -> Result<BTreeMap<MountPath, MemoryLimit>, ManifestError> {
-    raw.into_iter()
-        .map(|(path, size)| {
-            let field = format!("{field}.tmpfs.{path}");
-            Ok((
-                value(&field, MountPath::new(path))?,
-                value(field, MemoryLimit::new(&size))?,
-            ))
-        })
-        .collect()
+    problems: &mut Problems<'_>,
+) -> Option<BTreeMap<MountPath, MemoryLimit>> {
+    all(raw.into_iter().map(|(path, size)| {
+        let field = format!("{field}.tmpfs.{path}");
+        let path = problems.value(&field, MountPath::new(path));
+        let size = problems.value(field, MemoryLimit::new(&size));
+        Some((path?, size?))
+    }))
 }
 
-fn capabilities(field: &str, raw: &[String]) -> Result<BTreeSet<Capability>, ManifestError> {
-    raw.iter()
-        .map(|name| {
-            Capability::parse(name).ok_or_else(|| {
-                invalid(
-                    format!("{field}.cap_add"),
-                    format!("{name} is not a capability a service may add"),
-                )
-            })
-        })
-        .collect()
+fn capabilities(
+    field: &str,
+    raw: &[String],
+    problems: &mut Problems<'_>,
+) -> Option<BTreeSet<Capability>> {
+    all(raw.iter().map(|name| {
+        let capability = Capability::parse(name);
+        if capability.is_none() {
+            problems.invalid(
+                format!("{field}.cap_add"),
+                format!("{name} is not a capability a service may add"),
+            );
+        }
+        capability
+    }))
 }
 
 fn ports(
     field: &str,
     raw: BTreeMap<String, u16>,
-) -> Result<BTreeMap<LogicalName, u16>, ManifestError> {
-    raw.into_iter()
-        .map(|(key, port)| {
-            let field = format!("{field}.ports.{key}");
-            if port == 0 {
-                return Err(invalid(field, "expected a port from 1 to 65535"));
-            }
-            Ok((value(field, LogicalName::new(key))?, port))
-        })
-        .collect()
+    problems: &mut Problems<'_>,
+) -> Option<BTreeMap<LogicalName, u16>> {
+    all(raw.into_iter().map(|(key, port)| {
+        let field = format!("{field}.ports.{key}");
+        let name = problems.value(&field, LogicalName::new(key));
+        if port == 0 {
+            problems.invalid(field, "expected a port from 1 to 65535");
+        }
+        Some((name?, port))
+    }))
 }
 
-fn healthcheck(field: &str, raw: document::HealthCheck) -> Result<HealthCheck, ManifestError> {
+fn healthcheck(
+    field: &str,
+    raw: document::HealthCheck,
+    problems: &mut Problems<'_>,
+) -> Option<HealthCheck> {
+    let field = &format!("{field}.healthcheck");
+    let example = "test = [\"PROGRAM\", \"ARGUMENT\"], run inside the container";
+    let test = problems
+        .required(field, "test", raw.test, example)
+        .and_then(|words| problems.value(format!("{field}.test"), Argv::new(words)));
     let retries = raw.retries.unwrap_or(3);
     if !(1..=10).contains(&retries) {
-        return Err(invalid(format!("{field}.retries"), "expected 1 to 10"));
+        problems.invalid(format!("{field}.retries"), "expected 1 to 10");
     }
     let bounds = (SECONDS(1), SECONDS(300));
-    Ok(HealthCheck {
-        test: value(format!("{field}.test"), Argv::new(raw.test))?,
-        interval: duration(
-            &format!("{field}.interval"),
-            raw.interval.as_deref(),
-            SECONDS(10),
-            bounds,
-        )?,
-        timeout: duration(
-            &format!("{field}.timeout"),
-            raw.timeout.as_deref(),
-            SECONDS(5),
-            bounds,
-        )?,
+    let interval = problems.keep(duration(
+        &format!("{field}.interval"),
+        raw.interval.as_deref(),
+        SECONDS(10),
+        bounds,
+    ));
+    let timeout = problems.keep(duration(
+        &format!("{field}.timeout"),
+        raw.timeout.as_deref(),
+        SECONDS(5),
+        bounds,
+    ));
+    let start_period = problems.keep(duration(
+        &format!("{field}.start_period"),
+        raw.start_period.as_deref(),
+        SECONDS(0),
+        (SECONDS(0), SECONDS(600)),
+    ));
+    Some(HealthCheck {
+        test: test?,
+        interval: interval?,
+        timeout: timeout?,
         retries,
-        start_period: duration(
-            &format!("{field}.start_period"),
-            raw.start_period.as_deref(),
-            SECONDS(0),
-            (SECONDS(0), SECONDS(600)),
-        )?,
+        start_period: start_period?,
     })
 }
 
-fn limits(field: &str, raw: &document::Limits) -> Result<Limits, ManifestError> {
+fn limits(
+    field: &str,
+    raw: Option<document::Limits>,
+    problems: &mut Problems<'_>,
+) -> Option<Limits> {
+    let raw = problems.required(field, "limits", raw, "limits = { memory = \"256m\" }")?;
+    let field = &format!("{field}.limits");
+    let memory = problems
+        .required(field, "memory", raw.memory, "memory = \"256m\"")
+        .and_then(|text| problems.value(format!("{field}.memory"), MemoryLimit::new(&text)));
+    let cpus = optional(raw.cpus, |cpus| {
+        problems.value(format!("{field}.cpus"), CpuLimit::new(cpus))
+    });
     let pids = raw.pids.unwrap_or(512);
     if !(16..=65_536).contains(&pids) {
-        return Err(invalid(format!("{field}.pids"), "expected 16 to 65536"));
+        problems.invalid(format!("{field}.pids"), "expected 16 to 65536");
     }
-    Ok(Limits {
-        memory: value(format!("{field}.memory"), MemoryLimit::new(&raw.memory))?,
-        cpus: raw
-            .cpus
-            .map(|cpus| value(format!("{field}.cpus"), CpuLimit::new(cpus)))
-            .transpose()?,
+    Some(Limits {
+        memory: memory?,
+        cpus: cpus?,
         pids,
     })
 }
 
-fn unique_mounts(field: &str, service: &Service) -> Result<(), ManifestError> {
+fn unique_mounts(field: &str, service: &Service, problems: &mut Problems<'_>) {
     let paths: Vec<&MountPath> = service.mount_paths().collect();
     for (index, path) in paths.iter().enumerate() {
-        if let Some(other) = paths[index + 1..].iter().find(|other| path.overlaps(other)) {
-            return Err(invalid(
-                field,
-                format!("mounts at {path} and {other} overlap"),
-            ));
+        for other in paths[index + 1..]
+            .iter()
+            .filter(|other| path.overlaps(other))
+        {
+            problems.invalid(field, format!("mounts at {path} and {other} overlap"));
         }
     }
-    Ok(())
 }
 
 /// The checks in their order, each with its name (D40): the one the
 /// manifest gives, 1 to 32 lowercase letters, digits and `-`, or the default
-/// after its service; unique within the manifest.
-pub(super) fn checks(raw: Vec<document::Check>) -> Result<Vec<CheckSpec>, ManifestError> {
-    let mut checks = Vec::with_capacity(raw.len());
-    let mut given = Vec::with_capacity(raw.len());
-    for (index, raw) in raw.into_iter().enumerate() {
-        let field = format!("checks[{index}].name");
-        let name = raw
-            .name
-            .as_deref()
-            .map(|text| declared_name(&field, text))
-            .transpose()?;
-        given.push(name);
-        checks.push(check(index, raw)?);
-    }
-    for (index, name) in given.iter().enumerate() {
-        let Some(name) = name else {
-            continue;
+/// after its service; unique within the manifest. `services` are the
+/// declared ones.
+pub(super) fn checks(
+    raw: Vec<Option<document::Check>>,
+    services: &BTreeSet<String>,
+    problems: &mut Problems<'_>,
+) -> Option<Vec<CheckSpec>> {
+    let mut given: Vec<Option<CheckName>> = Vec::with_capacity(raw.len());
+    let checks: Option<Vec<CheckSpec>> = all(raw.into_iter().enumerate().map(|(index, raw)| {
+        let Some(raw) = raw else {
+            given.push(None);
+            return None;
         };
-        if let Some(earlier) = given[..index]
-            .iter()
-            .position(|other| other == &Some(*name))
+        let field = format!("checks[{index}].name");
+        let name = optional(raw.name.as_deref(), |text| {
+            problems.keep(declared_name(&field, text))
+        });
+        if let Some(Some(name)) = name
+            && let Some(earlier) = given.iter().position(|other| other == &Some(name))
         {
-            return Err(invalid(
-                format!("checks[{index}].name"),
+            problems.invalid(
+                field,
                 format!(
                     "the check name {name} is also the name of checks[{earlier}]; give one of them another name"
                 ),
-            ));
+            );
         }
-    }
+        given.push(name.flatten());
+        check(index, raw, services, problems)
+    }));
+    let mut checks = checks?;
     let named = crate::check::names(
         &given,
         checks.iter().map(|check: &CheckSpec| &check.service),
@@ -523,7 +596,7 @@ pub(super) fn checks(raw: Vec<document::Check>) -> Result<Vec<CheckSpec>, Manife
     for (check, name) in checks.iter_mut().zip(named) {
         check.name = name;
     }
-    Ok(checks)
+    Some(checks)
 }
 
 fn declared_name(field: &str, text: &str) -> Result<CheckName, ManifestError> {
@@ -535,18 +608,42 @@ fn declared_name(field: &str, text: &str) -> Result<CheckName, ManifestError> {
     CheckName::new(text).map_err(|_| invalid(field, rule))
 }
 
-fn check(index: usize, raw: document::Check) -> Result<CheckSpec, ManifestError> {
-    let field = format!("checks[{index}]");
-    let service = value(format!("{field}.service"), LogicalName::new(raw.service))?;
-    Ok(CheckSpec {
+fn check(
+    index: usize,
+    raw: document::Check,
+    services: &BTreeSet<String>,
+    problems: &mut Problems<'_>,
+) -> Option<CheckSpec> {
+    let table = format!("checks[{index}]");
+    let field = format!("{table}.service");
+    let service = problems
+        .required(
+            &table,
+            "service",
+            raw.service,
+            "service = \"NAME\" of a [services.NAME]",
+        )
+        .and_then(|name| problems.value(&field, LogicalName::new(name)));
+    if let Some(service) = &service
+        && !services.contains(service.as_str())
+    {
+        problems.invalid(field, format!("{service} is not a declared service"));
+    }
+    let example = "command = [\"PROGRAM\", \"ARGUMENT\"]";
+    let command = problems
+        .required(&table, "command", raw.command, example)
+        .and_then(|words| problems.value(format!("{table}.command"), Argv::new(words)));
+    let timeout = problems.keep(duration(
+        &format!("{table}.timeout"),
+        raw.timeout.as_deref(),
+        SECONDS(30),
+        (SECONDS(1), SECONDS(300)),
+    ));
+    let service = service?;
+    Some(CheckSpec {
         name: CheckName::default_for(&service, 1),
         service,
-        command: value(format!("{field}.command"), Argv::new(raw.command))?,
-        timeout: duration(
-            &format!("{field}.timeout"),
-            raw.timeout.as_deref(),
-            SECONDS(30),
-            (SECONDS(1), SECONDS(300)),
-        )?,
+        command: command?,
+        timeout: timeout?,
     })
 }

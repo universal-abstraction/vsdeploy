@@ -7,13 +7,19 @@ use vsdeploy_domain::{Digest, manifest::PullPolicy};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub(crate) struct ContainerfileError(&'static str);
+pub(crate) struct ContainerfileError(String);
 
-fn require(condition: bool, reason: &'static str) -> Result<(), ContainerfileError> {
+impl From<&str> for ContainerfileError {
+    fn from(reason: &str) -> Self {
+        Self(reason.to_owned())
+    }
+}
+
+fn require(condition: bool, reason: &str) -> Result<(), ContainerfileError> {
     if condition {
         Ok(())
     } else {
-        Err(ContainerfileError(reason))
+        Err(reason.into())
     }
 }
 
@@ -86,7 +92,7 @@ impl<'a> Reader<'a> {
                 self.escape = match value {
                     "\\" => '\\',
                     "`" => '`',
-                    _ => return Err(ContainerfileError("invalid escape directive")),
+                    _ => return Err("invalid escape directive".into()),
                 };
                 seen_escape = true;
             }
@@ -118,9 +124,10 @@ impl<'a> Reader<'a> {
             {
                 self.index += 1;
             }
-            line = self.lines.get(self.index).ok_or(ContainerfileError(
-                "unterminated Containerfile continuation",
-            ))?;
+            line = self
+                .lines
+                .get(self.index)
+                .ok_or("unterminated Containerfile continuation")?;
         }
     }
 
@@ -148,7 +155,7 @@ impl<'a> Reader<'a> {
                 let body = self
                     .lines
                     .get(self.index)
-                    .ok_or(ContainerfileError("unterminated Containerfile heredoc"))?;
+                    .ok_or("unterminated Containerfile heredoc")?;
                 self.index += 1;
                 let body = without_newline(body);
                 let body = if strip_tabs {
@@ -241,7 +248,9 @@ pub(crate) fn base_images(text: &str, pull: PullPolicy) -> Result<Vec<String>, C
             continue;
         };
         if command.eq_ignore_ascii_case("FROM") {
-            from(&words, pull, &mut stages, &mut images)?;
+            from(&words, pull, &mut stages, &mut images).map_err(|error| {
+                ContainerfileError(format!("line {}: {error}", instruction.start + 1))
+            })?;
             count += 1;
         } else if command.eq_ignore_ascii_case("COPY") {
             for origin in words.iter().filter_map(|w| w.strip_prefix("--from=")) {
@@ -279,21 +288,31 @@ fn from(
 ) -> Result<(), ContainerfileError> {
     require(
         words.len() == 2 || words.len() == 4 && words[2].eq_ignore_ascii_case("AS"),
-        "use a literal FROM IMAGE [AS STAGE]; no build arguments or platform",
+        "write FROM IMAGE or FROM IMAGE AS STAGE; --platform and other options are not supported",
     )?;
     let image = words[1];
     let lower = image.to_ascii_lowercase();
     if !stages.contains(&lower) && lower != "scratch" {
-        require(
-            image.contains('/') && !image.contains(['$', '"', '\'', '`', '\\']),
-            "use fully qualified literal base images",
-        )?;
+        if image.contains(['$', '"', '\'', '`', '\\']) {
+            return Err(ContainerfileError(format!(
+                "{image} is not a literal image: build arguments and quotes are not read in \
+                 FROM; write the image itself"
+            )));
+        }
+        if !image.contains('/') {
+            return Err(ContainerfileError(format!(
+                "{image} names no registry; write docker.io/library/{image} for the image of \
+                 Docker Hub"
+            )));
+        }
         match pull {
-            PullPolicy::Pinned => require(
-                is_pinned(image),
-                "the pinned pull policy needs every external FROM by @sha256: digest",
-            )?,
-            PullPolicy::Refresh => {}
+            PullPolicy::Pinned if !is_pinned(image) => {
+                return Err(ContainerfileError(format!(
+                    "{image} is not pinned by digest, which pull = \"pinned\" needs; write \
+                     {image}@sha256:DIGEST or use pull = \"refresh\""
+                )));
+            }
+            PullPolicy::Pinned | PullPolicy::Refresh => {}
         }
         if !images.iter().any(|known| known == image) {
             images.push(image.to_owned());
@@ -379,6 +398,24 @@ mod tests {
         }
         let refresh = base_images("FROM docker.io/library/debian:13\n", PullPolicy::Refresh);
         assert_eq!(refresh.unwrap(), ["docker.io/library/debian:13"]);
+    }
+
+    #[test]
+    fn a_refused_base_is_named_with_what_to_write() {
+        let refused = |text, pull| base_images(text, pull).unwrap_err().to_string();
+        let text = refused("# base\nFROM node:22-alpine\n", PullPolicy::Refresh);
+        assert_eq!(
+            text,
+            "line 2: node:22-alpine names no registry; write \
+             docker.io/library/node:22-alpine for the image of Docker Hub"
+        );
+        let text = refused("FROM ghcr.io/a/b:1\n", PullPolicy::Pinned);
+        assert!(text.contains("write ghcr.io/a/b:1@sha256:DIGEST"), "{text}");
+        let text = refused("ARG V=1\nFROM a/b:$V\n", PullPolicy::Refresh);
+        assert!(
+            text.starts_with("line 2: a/b:$V is not a literal image"),
+            "{text}"
+        );
     }
 
     #[test]

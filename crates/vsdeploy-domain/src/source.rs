@@ -3,11 +3,15 @@
 //! member. The client builds it; the server intake decodes and re-checks it.
 use crate::{
     id::ProjectId,
+    manifest::RESERVED_MANIFEST_DIRECTORY,
     release::{GitCommit, SourceProvenance},
     value::{Digest, RelativePath},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound,
+};
 
 /// Upper bound of an archive and of all its member bytes.
 pub const ARCHIVE_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -21,8 +25,19 @@ const SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InventoryError {
-    #[error("the source archive exceeds its limits")]
-    Limits,
+    #[error("the sources hold {0} bytes; an archive holds at most {ARCHIVE_MAX_BYTES} (128 MiB)")]
+    TooLarge(u64),
+    #[error("more than {MEMBERS_MAX} source files are selected")]
+    TooMany,
+    #[error(
+        "the list of {files} source files takes {bytes} bytes; it may take at most \
+         {INVENTORY_MAX_BYTES} (1 MiB), which is about 6800 files with paths of 50 characters"
+    )]
+    ListTooLarge { files: usize, bytes: usize },
+    #[error("{RESERVED_MANIFEST_DIRECTORY}/ is reserved: the source {0} cannot be published")]
+    ReservedDirectory(String),
+    #[error("{0} is both a source file and a directory with {1} in it")]
+    FileAndDirectory(String, String),
     #[error("{0} is reserved for the source inventory")]
     ReservedPath(String),
     #[error("generated path {0} is not an archive member")]
@@ -97,9 +112,18 @@ impl SourceInventory {
     ) -> Result<Self, InventoryError> {
         let total = files
             .values()
-            .try_fold(0_u64, |sum, e| sum.checked_add(e.size));
-        if files.len() > MEMBERS_MAX || total.is_none_or(|total| total > ARCHIVE_MAX_BYTES) {
-            return Err(InventoryError::Limits);
+            .fold(0_u64, |sum, entry| sum.saturating_add(entry.size));
+        if total > ARCHIVE_MAX_BYTES {
+            return Err(InventoryError::TooLarge(total));
+        }
+        if files.len() > MEMBERS_MAX {
+            return Err(InventoryError::TooMany);
+        }
+        if let Some(path) = files.keys().find(|path| reserved(path.as_str())) {
+            return Err(InventoryError::ReservedDirectory(path.to_string()));
+        }
+        for path in files.keys() {
+            file_or_directory(&files, path)?;
         }
         if let Some(path) = files.keys().find(|path| path.as_str() == INVENTORY_PATH) {
             return Err(InventoryError::ReservedPath(path.to_string()));
@@ -132,18 +156,55 @@ impl SourceInventory {
         let bytes = serde_json::to_vec(&document)
             .map_err(|error| InventoryError::Format(error.to_string()))?;
         if bytes.len() > INVENTORY_MAX_BYTES {
-            return Err(InventoryError::Limits);
+            return Err(InventoryError::ListTooLarge {
+                files: self.files.len(),
+                bytes: bytes.len(),
+            });
         }
         Ok(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, InventoryError> {
         if bytes.len() > INVENTORY_MAX_BYTES {
-            return Err(InventoryError::Limits);
+            return Err(InventoryError::Format(format!(
+                "it is larger than {INVENTORY_MAX_BYTES} bytes"
+            )));
         }
         let document: Document = serde_json::from_slice(bytes)
             .map_err(|error| InventoryError::Format(error.to_string()))?;
         document.try_into()
+    }
+}
+
+/// Whether `path` is the reserved manifest directory or lies in it.
+pub fn reserved(path: &str) -> bool {
+    path.strip_prefix(RESERVED_MANIFEST_DIRECTORY)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// No path is a file and a directory at once: refuse `path` when one of
+/// `files` would have to be a directory for it, or lies in it.
+pub fn file_or_directory<T>(
+    files: &BTreeMap<RelativePath, T>,
+    path: &RelativePath,
+) -> Result<(), InventoryError> {
+    let refused = |file: &str, inside: &str| {
+        Err(InventoryError::FileAndDirectory(
+            file.to_owned(),
+            inside.to_owned(),
+        ))
+    };
+    let path = path.as_str();
+    for (end, _) in path.match_indices('/') {
+        if files.contains_key(&path[..end]) {
+            return refused(&path[..end], path);
+        }
+    }
+    let below = format!("{path}/");
+    let from = (Bound::Included(below.as_str()), Bound::Unbounded);
+    match files.range::<str, _>(from).next() {
+        Some((inside, _)) if inside.as_str().starts_with(&below) => refused(path, inside.as_str()),
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -328,12 +389,34 @@ mod tests {
         };
         assert_eq!(
             new(vec![(path("a"), huge)], vec![]).unwrap_err(),
-            InventoryError::Limits
+            InventoryError::TooLarge(ARCHIVE_MAX_BYTES + 1)
         );
         let many = (0..=MEMBERS_MAX)
             .map(|i| (path(&format!("f{i}")), entry))
             .collect();
-        assert_eq!(new(many, vec![]).unwrap_err(), InventoryError::Limits);
+        assert_eq!(new(many, vec![]).unwrap_err(), InventoryError::TooMany);
+        let long = |i: usize| path(&format!("{i:05}{}", "x".repeat(200)));
+        let listed = (0..5000).map(|i| (long(i), entry)).collect();
+        let refused = new(listed, vec![]).unwrap().encode().unwrap_err();
+        assert!(
+            matches!(refused, InventoryError::ListTooLarge { files: 5000, .. }),
+            "{refused:?}"
+        );
+        let file_and_directory = vec![
+            (path("a"), entry),
+            (path("a.b"), entry),
+            (path("a/b/c"), entry),
+        ];
+        assert_eq!(
+            new(file_and_directory, vec![]).unwrap_err(),
+            InventoryError::FileAndDirectory("a".into(), "a/b/c".into())
+        );
+        let split = "deploy/project.d/web.toml";
+        assert_eq!(
+            new(vec![(path(split), entry)], vec![]).unwrap_err(),
+            InventoryError::ReservedDirectory(split.into())
+        );
+        assert!(new(vec![(path("deploy/project.dx"), entry)], vec![]).is_ok());
         assert_eq!(FileMode::from_bits(0o700), FileMode::Executable);
         assert_eq!(FileMode::from_bits(0o600), FileMode::Regular);
     }

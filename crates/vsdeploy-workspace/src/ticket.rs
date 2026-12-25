@@ -11,14 +11,12 @@
 //! so a wrong mark can be corrected.
 use crate::{
     error::{Result, WorkspaceError},
+    private_files,
     target::Target,
+    workdir::copy::LocalCopy,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
     Digest, IdPrefix, InstallationId, InstallationName, OperationId, ProjectId, Reference, StoreId,
     Timestamp,
@@ -162,6 +160,22 @@ impl Ticket {
         pending
     }
 
+    /// The configuration copy the operation changes once it succeeds,
+    /// while that is not applied: the copy under the Target it was sent
+    /// through, also when a link reaches the Store by another name.
+    pub(crate) fn changes(&self) -> Option<LocalCopy> {
+        let (root, installation, name) = match self.effect.as_ref()? {
+            LocalEffect::Pushed { root, name, .. } => (root, self.installation?, name),
+            LocalEffect::Published {
+                root,
+                installation,
+                name,
+                ..
+            } => (root, *installation, name),
+        };
+        Some(LocalCopy::in_root(root, &self.target, installation, name))
+    }
+
     pub fn is_refused(&self) -> bool {
         matches!(self.state, TicketState::Refused { .. })
     }
@@ -231,53 +245,27 @@ impl Tickets {
 
     /// Hold the lock of the ticket directory until the answer is dropped.
     fn lock(&self) -> Result<std::fs::File> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.directory)?;
+        private_files::create_dir(&self.directory)?;
         let path = self.directory.join(".lock");
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|source| WorkspaceError::LocalIo {
-                operation: "lock the tickets",
-                path: path.clone(),
-                source,
-            })?;
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
-            WorkspaceError::LocalIo {
-                operation: "lock the tickets",
-                path,
-                source: error.into(),
-            }
-        })?;
-        Ok(lock)
+        private_files::lock(&path).map_err(|source| WorkspaceError::LocalIo {
+            operation: "lock the tickets",
+            path,
+            source,
+        })
     }
 
+    /// The unfinished file lies in the directory itself: only files named
+    /// after an operation are tickets.
     fn write(&self, ticket: &Ticket, replace: bool) -> Result<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.directory)?;
+        private_files::create_dir(&self.directory)?;
         let path = self.path(ticket.operation);
         let text =
             serde_json::to_vec_pretty(ticket).map_err(|error| Self::invalid(&path, &error))?;
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.write_all(&text)?;
-        file.as_file().sync_all()?;
         if replace {
-            file.persist(&path)
-                .map_err(|error| WorkspaceError::Io(error.error))?;
-        } else {
-            file.persist_noclobber(&path)
-                .map_err(|error| WorkspaceError::Io(error.error))?;
+            private_files::replace(&self.directory, &path, &text)?;
+        } else if !private_files::create(&self.directory, &path, &text)? {
+            return Err(WorkspaceError::Io(std::io::ErrorKind::AlreadyExists.into()));
         }
-        std::fs::File::open(&self.directory)?.sync_all()?;
         Ok(())
     }
 
@@ -320,17 +308,18 @@ impl Tickets {
         self.transact(operation, Ticket::accept)
     }
 
-    /// The one ticket of `project` on `target` whose operation starts with
-    /// `prefix`, or none.
+    /// The one ticket of `project` in `store` whose operation starts with
+    /// `prefix`, or none. The Store counts, not the Target: two Remotes may
+    /// name one Store.
     pub fn find_in(
         &self,
         prefix: &IdPrefix,
         project: ProjectId,
-        target: &Target,
+        store: StoreId,
     ) -> Result<Option<Ticket>> {
-        // Ambiguity counts only the tickets of this Project and Target.
+        // Ambiguity counts only the tickets of this Project and Store.
         self.find_where(prefix, |ticket| {
-            ticket.project == project && &ticket.target == target
+            (ticket.store, ticket.project) == (store, project)
         })
     }
 
@@ -421,6 +410,7 @@ impl Tickets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     fn ticket(at: u64) -> Ticket {
         let submission = vsdeploy_protocol::Submission {
@@ -559,9 +549,7 @@ mod tests {
             tickets.find(&prefix).unwrap_err().code(),
             "ambiguous_prefix"
         );
-        let found = tickets
-            .find_in(&prefix, mine.project, &mine.target)
-            .unwrap();
+        let found = tickets.find_in(&prefix, mine.project, mine.store).unwrap();
         assert_eq!(
             found,
             Some(mine),

@@ -10,7 +10,7 @@ use vsdeploy_domain::{
     RelativePath,
     manifest::{IDENTITY_PATH, MANIFEST_PATH, RESERVED_MANIFEST_DIRECTORY, parse_identity_file},
     release::SourceProvenance,
-    source::{ARCHIVE_MAX_BYTES, FileMode, MEMBERS_MAX},
+    source::{ARCHIVE_MAX_BYTES, FileMode, InventoryError, MEMBERS_MAX},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -32,6 +32,9 @@ pub(super) struct Capture {
     pub(super) project_id: ProjectId,
     pub(super) files: Files,
     pub(super) source: SourceProvenance,
+    /// Links to directories that no pattern selects, though one could select
+    /// what lies below: nothing there is captured.
+    pub(super) linked_directories: Vec<String>,
 }
 
 pub(crate) fn capture(root: &Path, options: &SourceOptions, checks: Checks) -> Result<Capture> {
@@ -52,6 +55,11 @@ fn reserved() -> crate::ProjectError {
     ))
 }
 
+/// The refusal of a directory that `include` names as if it were a file.
+fn directory_named_as_file(path: &str) -> String {
+    format!("{path} is a directory; to publish its files, write \"{path}/**\" in [sources].include")
+}
+
 /// Byte and member limits shared by all members of one archive.
 #[derive(Default)]
 pub(super) struct Budget {
@@ -62,21 +70,23 @@ impl Budget {
     /// The budget already used by `files`.
     pub(super) fn of(files: &Files) -> Result<Self> {
         let mut budget = Self::default();
-        for file in files.values() {
-            budget.admit(file.bytes.len() as u64)?;
+        for (path, file) in files {
+            budget.admit(path.as_str(), file.bytes.len() as u64)?;
         }
         Ok(budget)
     }
-    pub(super) fn remaining(&self) -> u64 {
-        ARCHIVE_MAX_BYTES.saturating_sub(self.bytes)
-    }
-    pub(super) fn admit(&mut self, size: u64) -> Result<()> {
+    /// Count `path` in, before its bytes are read.
+    pub(super) fn admit(&mut self, path: &str, size: u64) -> Result<()> {
         self.bytes = self.bytes.saturating_add(size);
         self.members += 1;
-        if self.bytes > ARCHIVE_MAX_BYTES || self.members > MEMBERS_MAX {
-            return Err(source("Source transfer limit exceeded"));
-        }
-        Ok(())
+        let error = if self.bytes > ARCHIVE_MAX_BYTES {
+            InventoryError::TooLarge(self.bytes)
+        } else if self.members > MEMBERS_MAX {
+            InventoryError::TooMany
+        } else {
+            return Ok(());
+        };
+        Err(source(format!("with {path} ({size} bytes), {error}")))
     }
 }
 
