@@ -244,7 +244,7 @@ unchanged.
 
 Rules: a field enters the schema only for a concrete need ("what breaks without
 it"); a backend's own section holds an allowlist of extra
-native keys per service, passed through as written, as the way out for rare
+native keys per service, each value literal (D50), as the way out for rare
 options; the generated native files stay readable, so a Plan can be shown and
 used without vsd. Cost: a schema users learn instead of a standard, and every
 field implemented by every backend or refused
@@ -867,7 +867,8 @@ lines that match, and the 1 MiB bound holds lines the person asked for.
 - **Sources.** `Application` is the application's output and the
   backend's reports that something went wrong with a service (a failed
   exit, a kill, an out-of-memory kill, a timeout, an unhealthy health
-  check), so the reason of a crash is never filtered out; `Failures` is
+  check, the message of a container that could not start), so the reason of a
+  crash is never filtered out; `Failures` is
   those reports alone. `Events` adds
   every start, stop, restart and health change; `Raw` is every line the
   backend has for the services, as it has it.
@@ -1403,3 +1404,59 @@ next operation ran beside it (invariant 10).
 - **A waiting client is a reason to look.** Asking for the state of an unfinished
   operation runs the recovery too, at most every 10 seconds. Before, a client
   waited without end for a worker that had died until another session started.
+
+## D50. A value of the manifest is literal
+
+**Accepted**. Refines D20.
+
+A generated unit is read three times: Quadlet copies most values into a
+command line, systemd expands `%` and `${NAME}` in it, and Podman splits some of
+them again. Values were escaped where somebody had thought of it, so a command
+with `$HOME` got the variable of the user manager, a path with `${NAME}` mounted
+another directory than the manifest names, and a line break in an argument
+added lines to the unit.
+
+- **One place writes values.** A unit takes only `UnitValue`, whose
+  constructors escape for all three readers. A value that would still end or
+  join its line fails the render.
+- **Nothing is expanded**, in the extra keys of a backend's section neither. A
+  value that differs between Installations belongs in a config.
+- **What can only be a mistake is refused early.** `$` in a mount path, a
+  health check that starts with Compose's `CMD`, `CMD-SHELL` or `NONE`, or that
+  is one word with spaces, is refused by `vsd project check` and at publish,
+  with the text to write instead. A health check of one word is a program.
+- **A published Release stays usable.** These refusals are in the backend's
+  intake (`Definitions`), not in the parser or the renderer, so an older Release
+  can still be prepared and rolled back to.
+
+Considered: expanding variables of the manifest (the same Release would mean
+different things on different hosts); accepting `CMD-SHELL` as
+Compose does (two ways to write one thing, and the exec form says it already).
+Cost: a unit with `$` in a value, or with a health check of one word, changes
+once, so its service restarts at the first deploy after the upgrade.
+
+## D51. An answer that failed is not an empty answer
+
+**Accepted**. Refines D25 and D26.
+
+A command that fails, is cut short or runs out of time says nothing about what
+it was asked. Reading it as "there is none" made vsd tell people to publish a
+Release again while Podman's storage was locked, and it hid the reason from the
+error.
+
+- **Absence is confirmed by a list that succeeded**; every other end of a
+  command is a failure.
+- **An incomplete output is a failure** (`OutputIncomplete`), whatever the exit
+  code.
+- **The failure carries its reason.** A failed command ends its error with the
+  last line it printed. The port no longer points to the operation log, for a
+  read has none; the pipeline adds that for an operation.
+- **A failed deploy says why.** The error of a start or of readiness ends with
+  what the application, Podman and the health check said since the service was
+  last stopped. The service manager's own lines, which only say that it failed,
+  come when there is nothing else.
+
+Observation stays the exception: a fact Podman does not give in time is
+unknown, and the state, which comes from the service manager, is shown (D26).
+Cost: the reason of an unknown fact is not shown yet; that needs a field in the
+protocol.

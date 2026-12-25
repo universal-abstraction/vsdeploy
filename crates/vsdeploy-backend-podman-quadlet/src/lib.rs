@@ -5,6 +5,7 @@ mod containerfile;
 mod document;
 mod images;
 mod inspect;
+mod intake;
 mod journal;
 mod launcher;
 mod leftovers;
@@ -71,9 +72,9 @@ impl Definitions for PodmanQuadlet {
         deployment: Option<&BackendDeployment>,
         sections: &ProjectSections,
     ) -> Result<(), BackendError> {
-        PodmanQuadletDeployment::parse(deployment, sections)
-            .map(|_| ())
-            .map_err(BackendError::refused)
+        let native =
+            PodmanQuadletDeployment::parse(deployment, sections).map_err(BackendError::refused)?;
+        intake::check(sections, &native)
     }
     fn check(
         &self,

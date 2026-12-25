@@ -20,5 +20,5 @@ these capabilities are in [extensions](../extensions.md).
 | a secret vault | planned ([roadmap](../../ROADMAP.md#smaller-features)) | config files, private on both sides ([configuration](configuration.md#secrets)) |
 | shared blocks or variables in the manifest | planned: service defaults or `extends` ([roadmap](../../ROADMAP.md#smaller-features)) | write the fields per service |
 | a view over several servers | planned: several machines ([after 1.0](../../ROADMAP.md#after-10)) | one Target per command |
-| hosts without systemd, Docker | planned: Docker ([0.12](../../ROADMAP.md#012)), hosts without systemd ([after 1.0](../../ROADMAP.md#after-10)) | Linux with systemd and Podman 5 |
+| hosts without systemd, Docker | planned: Docker ([0.12](../../ROADMAP.md#012)), hosts without systemd ([after 1.0](../../ROADMAP.md#after-10)) | Linux with systemd and Podman 5.2 or later |
 | macOS or Windows clients | planned: more backends and places ([after 1.0](../../ROADMAP.md#after-10)) | a Linux client, for example in a VM |

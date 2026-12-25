@@ -35,9 +35,8 @@ impl From<BackendError> for StepError {
     fn from(error: BackendError) -> Self {
         match error {
             BackendError::Refused { reason } => Self::Refused(reason),
-            BackendError::Failed { .. } | BackendError::NotReady { .. } => {
-                Self::Failed(error.to_string())
-            }
+            BackendError::Failed { .. } => Self::Failed(format!("{error}; see the operation log")),
+            BackendError::NotReady { reason } => Self::Failed(reason),
             BackendError::Cancelled => Self::Cancelled,
         }
     }

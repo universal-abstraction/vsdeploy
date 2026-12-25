@@ -134,6 +134,8 @@ gains that account's authority (a container escape, a compromised process with
 access to its home) controls every Installation and every Store of that account
 ([store](contracts/store.md)). Isolation between applications is limited to
 rootless containers; separate trust domains need separate runtime accounts.
+Whoever may publish a Project runs its code on the server: its Containerfile
+builds there and its services start there, with what that account may do.
 
 Data across updates is protected only against an accidental downgrade (the
 Installation's baseline, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); more protection is planned.

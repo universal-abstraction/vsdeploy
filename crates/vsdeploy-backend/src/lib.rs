@@ -31,9 +31,12 @@ pub enum BackendError {
     /// The input is invalid for this backend; nothing changed.
     #[error("{reason}")]
     Refused { reason: String },
-    /// A native step failed; its details are in the operation log.
-    #[error("{action} failed; see the operation log")]
-    Failed { action: String },
+    /// A native step failed; `detail` is why, when the step told.
+    #[error("{action} failed{}", detail.as_ref().map_or_default(|detail| format!(": {detail}")))]
+    Failed {
+        action: String,
+        detail: Option<String>,
+    },
     /// The application did not start or become ready: the native steps ran,
     /// and the reason, with the services it names, is the application's.
     #[error("{reason}")]
@@ -51,6 +54,25 @@ impl BackendError {
     pub fn failed(action: impl Into<String>) -> Self {
         Self::Failed {
             action: action.into(),
+            detail: None,
+        }
+    }
+    /// A native step that failed for the reason `detail`.
+    pub fn failed_with(action: impl Into<String>, detail: impl std::fmt::Display) -> Self {
+        Self::Failed {
+            action: action.into(),
+            detail: Some(detail.to_string()),
+        }
+    }
+    /// The command of `action` did not run to its end: a cancellation stays
+    /// a cancellation, anything else fails the step.
+    pub fn unfinished(action: impl Into<String>, error: &RunError) -> Self {
+        match error {
+            RunError::Cancelled => Self::Cancelled,
+            RunError::TimedOut
+            | RunError::Start(_)
+            | RunError::OutputTooLarge
+            | RunError::OutputIncomplete => Self::failed_with(action, error),
         }
     }
     pub fn not_ready(reason: impl Into<String>) -> Self {

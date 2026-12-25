@@ -85,9 +85,10 @@ string of whole hours, minutes and seconds, largest first (`"30s"`, `"2m"`,
   additive field of schema 4: a manifest without it reads as before, and one
   that uses it needs vsd 0.9.0 or later ([decision 40](../decisions.md#d40-a-check-is-named-recorded-as-it-ends-and-shown-when-it-fails)).
 - **Backend.** Optional, at most one. `[deployments.podman-quadlet]` (schema 2): per service an
-  allowlist of extra `[Container]` keys passed through as written
+  allowlist of extra `[Container]` keys, each value literal
   (`services.NAME.container = { ShmSize = "256m" }`): `ShmSize`, `Ulimit`,
-  `RunInit`, `Entrypoint`, `WorkingDir`, `StopSignal`; one line of text each.
+  `RunInit`, `Entrypoint`, `WorkingDir`, `StopSignal`; one line of text each, not
+  ending in a backslash.
   Keys vsd's guarantees rest on (`Image`, `Pull`, `Volume`, `Mount`, `Network`,
   `PublishPort`, `UserNS`, `Label`, `ContainerName`, `PodmanArgs`, `AddDevice`,
   `Secret`) are never on it.
@@ -103,7 +104,7 @@ the meaning matches):
 | `command` | argument list; default the image's CMD |
 | `user` | `"UID[:GID]"`, root allowed; default the image's USER |
 | `environment` | table of literal values, not for secrets |
-| `env_file` | list of config names; lines `KEY=VALUE`, read by systemd for the service and by Podman for a check, so leave values unquoted |
+| `env_file` | list of config names; lines `KEY=VALUE`, read by Podman, which keeps quotes as part of the value, so leave values unquoted |
 | `configs` | config name → absolute path, mounted read-only; a service sees only the configs it lists |
 | `volumes` | resource name → absolute path |
 | `tmpfs` | absolute path → size (`{ "/tmp" = "64m" }`) |
@@ -111,9 +112,14 @@ the meaning matches):
 | `cap_add` | only these capabilities may be added (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`); default none, all others dropped |
 | `ports` | name → container port, TCP; the host side is a setting of each Installation's Revision |
 | `depends_on` | list of services; a start waits until each is healthy, or started if it has no `healthcheck`, at every start (a reboot included) |
-| `healthcheck` | `test` (exec form), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |
+| `healthcheck` | `test` (exec form: the program and its arguments, without the `CMD` or `CMD-SHELL` of Compose; for a shell write `["sh", "-c", "…"]`), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |
 | `stop_grace_period` | default 10 s, at most 300 s |
 | `limits` | `memory` required; `cpus` optional; `pids` default 512 |
+
+Nothing in a manifest is expanded: `$NAME`, `${NAME}` and `%` reach the container as written. A
+`$` in a path of `volumes`, `configs` or `tmpfs` is therefore refused at the check
+and at publish, as is a `test` that starts with `CMD`, `CMD-SHELL` or `NONE` or is one
+word with spaces ([decision 50](../decisions.md#d50-a-value-of-the-manifest-is-literal)).
 
 Rules: `depends_on` names declared services and has no cycles; paths are absolute and do not overlap; `env_file`
 and `configs` name declared configs and `volumes` declared resources. A service

@@ -8,15 +8,19 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use vsdeploy_backend::{CAPTURE_MAX_BYTES, Capture, RunError};
+use vsdeploy_backend::{Capture, NativeCommand, RunError};
 
-/// How long the supervisor sleeps between looks at the child.
+/// How long the supervisor writes the log between looks at the child.
 const TICK: Duration = Duration::from_millis(50);
+/// How soon the supervisor looks again at a child that closed its output.
+const ENDING: Duration = Duration::from_millis(5);
+/// Lines that wait for the log; a command that prints faster waits as well.
+const QUEUE_LINES: usize = 256;
 /// A line of output longer than this is split.
 const LINE_MAX: usize = 64 * 1024;
 /// How long output pipes may stay open after the group was killed: only a
@@ -47,15 +51,28 @@ impl Stop {
     }
 }
 
+/// How a command ended and what it wrote.
+pub(super) struct Finished {
+    /// `None` after a signal.
+    pub(super) code: Option<i32>,
+    pub(super) output: Result<Vec<u8>, RunError>,
+    /// Captured bytes were dropped ([`Capture::Tail`], [`Capture::Head`]).
+    pub(super) truncated: bool,
+    /// The newest logged lines kept for the caller.
+    pub(super) log_tail: String,
+    /// Earlier lines of `log_tail` were dropped.
+    pub(super) log_tail_cut: bool,
+}
+
 pub(super) struct Running {
     child: Child,
     group: Pid,
     lines: Receiver<String>,
     readers: Vec<JoinHandle<()>>,
     capture: Option<JoinHandle<Vec<u8>>>,
+    /// The command wrote more than its capture limit.
     overflow: Arc<AtomicBool>,
-    /// Captured bytes were dropped ([`Capture::Tail`], [`Capture::Head`]).
-    dropped: Arc<AtomicBool>,
+    capture_mode: Capture,
     kill_at: Option<Instant>,
     /// The newest logged lines, at most `keep` bytes.
     tail: String,
@@ -64,32 +81,27 @@ pub(super) struct Running {
     cut: bool,
 }
 impl Running {
-    pub(super) fn start(mut child: Child, capture: Capture, keep: usize) -> Result<Self, RunError> {
+    pub(super) fn start(mut child: Child, command: &NativeCommand) -> Result<Self, RunError> {
         let group = Pid::from_child(&child);
-        let (sender, lines) = channel();
+        let (sender, lines) = sync_channel(QUEUE_LINES);
         let overflow = Arc::new(AtomicBool::new(false));
-        let dropped = Arc::new(AtomicBool::new(false));
         let missing = || RunError::Start("the child has no output pipes".to_owned());
         let stdout = child.stdout.take().ok_or_else(missing)?;
         let stderr = child.stderr.take().ok_or_else(missing)?;
         let mut readers = vec![forward(stderr, sender.clone())];
-        let capture = match capture {
+        let limit = command.capture_limit_bytes();
+        let beyond = Arc::clone(&overflow);
+        let capture = match command.capture() {
             Capture::Log => {
                 readers.push(forward(stdout, sender));
                 None
             }
-            Capture::All => {
-                let overflow = Arc::clone(&overflow);
-                Some(std::thread::spawn(move || collect(stdout, &overflow)))
-            }
-            Capture::Tail => {
-                let dropped = Arc::clone(&dropped);
-                Some(std::thread::spawn(move || collect_tail(stdout, &dropped)))
-            }
-            Capture::Head => {
-                let dropped = Arc::clone(&dropped);
-                Some(std::thread::spawn(move || collect_head(stdout, &dropped)))
-            }
+            Capture::All | Capture::Head => Some(std::thread::spawn(move || {
+                collect_head(stdout, limit, &beyond)
+            })),
+            Capture::Tail => Some(std::thread::spawn(move || {
+                collect_tail(stdout, limit, &beyond)
+            })),
         };
         Ok(Self {
             child,
@@ -98,17 +110,12 @@ impl Running {
             readers,
             capture,
             overflow,
-            dropped,
+            capture_mode: command.capture(),
             kill_at: None,
             tail: String::new(),
-            keep,
+            keep: command.log_tail_bytes(),
             cut: false,
         })
-    }
-
-    /// Whether [`Capture::Tail`] or [`Capture::Head`] dropped bytes.
-    pub(super) fn dropped(&self) -> bool {
-        self.dropped.load(Ordering::Relaxed)
     }
 
     /// Whether the group leader has exited; it is not reaped yet, so its
@@ -118,32 +125,49 @@ impl Running {
         !matches!(waitid(WaitId::Pid(self.group), options), Ok(None))
     }
 
+    /// Whether the command wrote more than it may; keeping only the newest or
+    /// the first bytes is what [`Capture::Tail`] and [`Capture::Head`] ask for.
     pub(super) fn overflowed(&self) -> bool {
-        self.overflow.load(Ordering::Relaxed)
+        self.capture_mode == Capture::All && self.overflow.load(Ordering::Relaxed)
     }
 
-    pub(super) fn drain(&mut self, log: &mut OperationLog) {
-        while let Ok(line) = self.lines.try_recv() {
-            log.line(&format!("| {line}"));
-            if self.keep > 0 {
-                self.tail.push_str(&line);
-                self.tail.push('\n');
-                if self.tail.len() > self.keep {
-                    let mut cut = self.tail.len() - self.keep;
-                    while !self.tail.is_char_boundary(cut) {
-                        cut += 1;
-                    }
-                    self.tail.drain(..cut);
-                    self.cut = true;
+    /// Write what the command prints to the log for one [`TICK`]. It ends on
+    /// time however fast the lines come, so a command that never stops
+    /// printing still meets its time limit and a cancel.
+    pub(super) fn pump(&mut self, log: &mut OperationLog) {
+        let until = Instant::now() + TICK;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            match self.lines.recv_timeout(left) {
+                Ok(line) => self.write(&line, log),
+                Err(RecvTimeoutError::Timeout) => return,
+                // The streams are closed, so the child is most likely ending.
+                Err(RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(left.min(ENDING));
+                    return;
                 }
             }
         }
     }
 
-    /// The newest logged lines kept for the caller, and whether earlier
-    /// ones were dropped.
-    pub(super) fn take_tail(&mut self) -> (String, bool) {
-        (std::mem::take(&mut self.tail), self.cut)
+    fn write(&mut self, line: &str, log: &mut OperationLog) {
+        log.line(&format!("| {line}"));
+        if self.keep == 0 {
+            return;
+        }
+        self.tail.push_str(line);
+        self.tail.push('\n');
+        if self.tail.len() > self.keep {
+            let mut cut = self.tail.len() - self.keep;
+            while !self.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.tail.drain(..cut);
+            self.cut = true;
+        }
     }
 
     /// Ask the group to stop; it is killed after `grace`.
@@ -152,12 +176,12 @@ impl Running {
         self.kill_at = Some(Instant::now() + grace);
     }
 
-    pub(super) fn tick(&mut self) {
+    /// Kill the group once the grace [`Running::terminate`] gave it is over.
+    pub(super) fn kill_when_due(&mut self) {
         if self.kill_at.is_some_and(|at| Instant::now() >= at) {
             self.kill_at = None;
             self.kill_group();
         }
-        std::thread::sleep(TICK);
     }
 
     /// Kill every process left in the group; "no such process" is fine.
@@ -165,44 +189,56 @@ impl Running {
         let _ = kill_process_group(self.group, Signal::KILL);
     }
 
-    /// Reap the leader, collect the rest of the output; returns the exit code
-    /// (`None` after a signal), the captured output and the log tail with
-    /// whether it was cut.
-    pub(super) fn finish(mut self, log: &mut OperationLog) -> (Option<i32>, Vec<u8>, String, bool) {
+    /// Reap the leader and collect the rest of the output. Captured output
+    /// that a process outside the group still holds open, or that is over its
+    /// limit, is an error: an answer cut short must not read as a whole one.
+    pub(super) fn finish(mut self, log: &mut OperationLog) -> Finished {
         let code = self.child.wait().ok().and_then(|status| status.code());
         let deadline = Instant::now() + PIPE_GRACE;
-        let open = |s: &Self| {
-            s.readers.iter().any(|reader| !reader.is_finished())
-                || s.capture
-                    .as_ref()
-                    .is_some_and(|capture| !capture.is_finished())
-        };
-        while open(&self) && Instant::now() < deadline {
-            self.drain(log);
-            std::thread::sleep(TICK);
+        while self.reading() && Instant::now() < deadline {
+            self.pump(log);
         }
-        if open(&self) {
+        if self.reading() {
             log.line("output is still held open by a process outside the command's group; not waiting for it");
         }
-        for reader in std::mem::take(&mut self.readers) {
-            if reader.is_finished() {
-                let _ = reader.join();
-            }
+        // What was queued when the last look ended, never more: a process
+        // that holds the pipe may go on printing.
+        for line in self.lines.try_iter().take(QUEUE_LINES).collect::<Vec<_>>() {
+            self.write(&line, log);
         }
-        self.drain(log);
-        let output = self
-            .capture
-            .take()
-            .filter(JoinHandle::is_finished)
-            .and_then(|capture| capture.join().ok())
-            .unwrap_or_default();
-        let (tail, cut) = self.take_tail();
-        (code, output, tail, cut)
+        let output = match self.capture.take() {
+            None => Ok(Vec::new()),
+            Some(capture) if capture.is_finished() => {
+                capture.join().map_err(|_| RunError::OutputIncomplete)
+            }
+            Some(_) => Err(RunError::OutputIncomplete),
+        };
+        let output = if self.overflowed() {
+            Err(RunError::OutputTooLarge)
+        } else {
+            output
+        };
+        Finished {
+            code,
+            output,
+            truncated: self.overflow.load(Ordering::Relaxed),
+            log_tail: self.tail,
+            log_tail_cut: self.cut,
+        }
+    }
+
+    /// Whether a thread still reads the command's output.
+    fn reading(&self) -> bool {
+        self.readers.iter().any(|reader| !reader.is_finished())
+            || self
+                .capture
+                .as_ref()
+                .is_some_and(|capture| !capture.is_finished())
     }
 }
 
 /// Send the output as lines; long lines are split, invalid UTF-8 replaced.
-fn forward(mut stream: impl Read + Send + 'static, lines: Sender<String>) -> JoinHandle<()> {
+fn forward(mut stream: impl Read + Send + 'static, lines: SyncSender<String>) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut pending = Vec::new();
         let mut buffer = [0; 8192];
@@ -226,45 +262,26 @@ fn forward(mut stream: impl Read + Send + 'static, lines: Sender<String>) -> Joi
     })
 }
 
-/// Keep at most [`CAPTURE_MAX_BYTES`]; beyond that raise `overflow` and keep
-/// reading so the writer never blocks.
-fn collect(mut stream: impl Read, overflow: &AtomicBool) -> Vec<u8> {
+/// Keep the first `limit` bytes, raising `overflow` when later ones go; the
+/// rest is read to its end, so the command never blocks on a full pipe.
+fn collect_head(mut stream: impl Read, limit: usize, overflow: &AtomicBool) -> Vec<u8> {
     let mut output = Vec::new();
     let mut buffer = [0; 8192];
     while let Ok(read) = stream.read(&mut buffer) {
         if read == 0 {
             break;
         }
-        if output.len() + read > CAPTURE_MAX_BYTES {
-            overflow.store(true, Ordering::Relaxed);
-        } else {
-            output.extend_from_slice(&buffer[..read]);
-        }
-    }
-    output
-}
-
-/// Keep the first [`CAPTURE_MAX_BYTES`], raising `dropped` when later bytes
-/// go; the rest is read to its end, so the command never blocks on a full
-/// pipe.
-fn collect_head(mut stream: impl Read, dropped: &AtomicBool) -> Vec<u8> {
-    let mut output = Vec::new();
-    let mut buffer = [0; 8192];
-    while let Ok(read) = stream.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
-        let room = CAPTURE_MAX_BYTES.saturating_sub(output.len());
+        let room = limit.saturating_sub(output.len());
         output.extend_from_slice(&buffer[..read.min(room)]);
         if read > room {
-            dropped.store(true, Ordering::Relaxed);
+            overflow.store(true, Ordering::Relaxed);
         }
     }
     output
 }
 
-/// Keep the newest [`CAPTURE_MAX_BYTES`], raising `dropped` when older bytes go.
-fn collect_tail(mut stream: impl Read, dropped: &AtomicBool) -> Vec<u8> {
+/// Keep the newest `limit` bytes, raising `overflow` when older ones go.
+fn collect_tail(mut stream: impl Read, limit: usize, overflow: &AtomicBool) -> Vec<u8> {
     let mut output = std::collections::VecDeque::new();
     let mut buffer = [0; 8192];
     while let Ok(read) = stream.read(&mut buffer) {
@@ -272,10 +289,10 @@ fn collect_tail(mut stream: impl Read, dropped: &AtomicBool) -> Vec<u8> {
             break;
         }
         output.extend(&buffer[..read]);
-        let excess = output.len().saturating_sub(CAPTURE_MAX_BYTES);
+        let excess = output.len().saturating_sub(limit);
         if excess > 0 {
             output.drain(..excess);
-            dropped.store(true, Ordering::Relaxed);
+            overflow.store(true, Ordering::Relaxed);
         }
     }
     output.into()
@@ -285,23 +302,25 @@ fn collect_tail(mut stream: impl Read, dropped: &AtomicBool) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    const LIMIT: usize = 100_000;
+
     /// The head keeps the first bytes and the tail the last, each saying
     /// when it dropped any.
     #[test]
     fn a_head_keeps_the_first_bytes_and_a_tail_the_last() {
-        let stream: Vec<u8> = (0..CAPTURE_MAX_BYTES + 10)
+        let stream: Vec<u8> = (0..LIMIT + 10)
             .map(|index| u8::try_from(index % 251).unwrap())
             .collect();
         let dropped = AtomicBool::new(false);
-        let head = collect_head(stream.as_slice(), &dropped);
-        assert_eq!(head, stream[..CAPTURE_MAX_BYTES]);
+        let head = collect_head(stream.as_slice(), LIMIT, &dropped);
+        assert_eq!(head, stream[..LIMIT]);
         assert!(dropped.load(Ordering::Relaxed));
         let dropped = AtomicBool::new(false);
-        let tail = collect_tail(stream.as_slice(), &dropped);
+        let tail = collect_tail(stream.as_slice(), LIMIT, &dropped);
         assert_eq!(tail, stream[10..]);
         assert!(dropped.load(Ordering::Relaxed));
         let dropped = AtomicBool::new(false);
-        assert_eq!(collect_head(&b"short"[..], &dropped), b"short");
+        assert_eq!(collect_head(&b"short"[..], LIMIT, &dropped), b"short");
         assert!(!dropped.load(Ordering::Relaxed));
     }
 }

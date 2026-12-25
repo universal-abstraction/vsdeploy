@@ -123,6 +123,49 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    /// A command that is done before anyone looks at it is held to the same
+    /// limit: a list cut short must not read as a whole one.
+    #[test]
+    fn a_quick_command_that_prints_too_much_fails_as_well() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let quick = shell("head -c 3000000 /dev/zero").capture_output();
+        assert_eq!(work.run(&quick).unwrap_err(), RunError::OutputTooLarge);
+        let within = shell("head -c 3000000 /dev/zero")
+            .capture_output()
+            .capture_limit(3_000_000);
+        assert_eq!(work.run(&within).unwrap().output.len(), 3_000_000);
+    }
+
+    /// What was read is not known to be everything while a process that left
+    /// the group holds the pipe; an empty answer would read as "nothing".
+    #[test]
+    fn captured_output_held_open_from_outside_the_group_is_an_error() {
+        let setup = Setup::new();
+        let mut work = setup.work(&NeverCancelled);
+        let held = shell("setsid sleep 8 & sleep 0.3; echo hello");
+        let started = Instant::now();
+        let error = work.run(&held.clone().capture_output()).unwrap_err();
+        assert_eq!(error, RunError::OutputIncomplete);
+        assert!(started.elapsed() < Duration::from_secs(8));
+        // Logged output answers nothing, so the command still completes.
+        assert!(work.run(&held).unwrap().success());
+    }
+
+    #[test]
+    fn a_command_that_never_stops_printing_meets_its_limit_and_a_cancel() {
+        let setup = Setup::new();
+        let endless = NativeCommand::new("yes").timeout(Duration::from_millis(500));
+        let started = Instant::now();
+        let mut work = setup.work(&NeverCancelled);
+        assert_eq!(work.run(&endless).unwrap_err(), RunError::TimedOut);
+        let cancel = Flag(Cell::new(true));
+        let mut work = setup.work(&cancel);
+        let endless = endless.timeout(Duration::from_mins(1));
+        assert_eq!(work.run(&endless).unwrap_err(), RunError::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
     #[test]
     fn commands_see_only_the_minimal_environment_and_the_backends_variables() {
         let setup = Setup::new();

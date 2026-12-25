@@ -2,15 +2,18 @@
 //! and bounded logs. Log bytes are captured, never written to a log.
 use crate::{
     journal, leftovers,
-    native::{DIGEST_LABEL, Native, STORE_LABEL},
+    native::{Native, STORE_LABEL},
     render::{NativeCheck, NativePlan, NativeService},
     runtime::{run, write_configs},
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use vsdeploy_backend::{
-    BackendError, CheckProgress, CheckRequest, InstanceStatus, LogRequest, LogText, NativeCommand,
-    Observed, RunError, Work,
+    BackendError, CAPTURE_MAX_BYTES, Capture, CheckProgress, CheckRequest, InstanceStatus,
+    LogRequest, LogText, NativeCommand, Observed, RunError, Work,
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId, PlanId, Timestamp,
@@ -63,14 +66,17 @@ pub(crate) fn check(
                 elapsed: Duration::from_secs(check.timeout),
                 ..vsdeploy_backend::Completed::new(None, Vec::new())
             },
-            Err(RunError::Cancelled) => return Err(BackendError::Cancelled),
-            Err(other) => return Err(BackendError::failed(format!("podman run: {other}"))),
+            Err(other) => return Err(BackendError::unfinished("podman run", &other)),
         };
         let outcome = match completed.code {
             _ if completed.timed_out => CheckRunOutcome::TimedOut,
             Some(0) => CheckRunOutcome::Passed,
             Some(PODMAN_ERROR) => {
-                return Err(BackendError::failed("podman run of a check"));
+                // Podman's own words: the check did not run.
+                return Err(crate::runtime::unsuccessful(
+                    "podman run of a check",
+                    &completed,
+                ));
             }
             Some(code) => CheckRunOutcome::Exited { code },
             None => CheckRunOutcome::Signalled,
@@ -128,8 +134,8 @@ fn state_of(load: &str, active: &str) -> RunState {
 /// Every Plan's instance in one look (D26): one
 /// `systemctl --user show` of all their service units and targets
 /// (`UnitFileState` of a target is its autostart), one `podman ps` of the
-/// Store's containers and one `podman container inspect` of them, matched
-/// by container name. Only structured sources: JSON and unit properties.
+/// Store's containers and a `podman container inspect` of the Plans' own,
+/// matched by container name. Only structured sources: JSON and unit properties.
 pub(crate) fn observe(
     native: &Native,
     plans: &[&Plan],
@@ -147,10 +153,15 @@ pub(crate) fn observe(
         return Ok(BTreeMap::new());
     }
     let shown = crate::runtime::show(native, &units, UNIT_PROPERTIES, work)?;
-    let containers = containers(native, work);
+    let wanted = rendered
+        .iter()
+        .flat_map(|(_, native_plan)| native_plan.services.values())
+        .map(|service| service.container.as_str())
+        .collect();
+    let containers = containers(native, &wanted, work);
     let mut shown = shown.iter();
     let mut observed = BTreeMap::new();
-    for (plan, native_plan) in rendered {
+    for (plan, native_plan) in &rendered {
         let mut services = BTreeMap::new();
         for (name, service) in &native_plan.services {
             let unit = shown
@@ -238,19 +249,14 @@ struct Container {
 }
 
 #[derive(Deserialize)]
-struct Listed {
-    #[serde(rename = "Names", default)]
-    names: Vec<String>,
-}
-
-#[derive(Deserialize)]
 struct Inspected {
     #[serde(rename = "Name", default)]
     name: String,
     #[serde(rename = "State", default)]
     state: InspectedState,
-    #[serde(rename = "Config", default)]
-    config: InspectedConfig,
+    /// The label of the definition digest.
+    #[serde(rename = "Digest", default)]
+    digest: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -261,8 +267,7 @@ struct InspectedState {
     started_at: String,
     #[serde(rename = "OOMKilled", default)]
     oom_killed: bool,
-    /// `Healthcheck` in Podman before 5.
-    #[serde(rename = "Health", alias = "Healthcheck", default)]
+    #[serde(rename = "Health", default)]
     health: Option<InspectedHealth>,
 }
 
@@ -286,58 +291,67 @@ struct InspectedCheck {
     output: String,
 }
 
-#[derive(Default, Deserialize)]
-struct InspectedConfig {
-    #[serde(rename = "Labels", default)]
-    labels: Option<BTreeMap<String, String>>,
-}
+/// How many containers one `podman container inspect` reads.
+const INSPECTED_AT_ONCE: usize = 100;
 
-/// The containers of the Store by name: `podman ps -a` names them, one
-/// `podman container inspect` reads them; empty when Podman does not
-/// answer in time.
-fn containers(native: &Native, work: &mut dyn Work) -> BTreeMap<String, Container> {
+/// The fields of a container observation reads, one JSON line each: the whole
+/// answer is some 15 KB per container and would outgrow a capture on a Store
+/// with many.
+const CONTAINER_FORMAT: &str = concat!(
+    r#"--format={"Name":{{json .Name}},"State":{"Running":{{json .State.Running}},"#,
+    r#""StartedAt":{{json .State.StartedAt}},"OOMKilled":{{json .State.OOMKilled}},"#,
+    r#""Health":{{json .State.Health}}},"#,
+    r#""Digest":{{json (index .Config.Labels "io.vsdeploy.digest")}}}"#,
+);
+
+/// Those of the containers `wanted` that exist, by name: `podman ps -a` tells
+/// which do, `podman container inspect` reads them. What Podman does not
+/// answer in time is left out.
+fn containers(
+    native: &Native,
+    wanted: &BTreeSet<&str>,
+    work: &mut dyn Work,
+) -> BTreeMap<String, Container> {
     let list = native
         .podman()
-        .args(["ps", "--all", "--format", "json"])
+        .args(["ps", "--all", "--format={{.Names}}"])
         .arg(format!("--filter=label={STORE_LABEL}={}", native.store))
         .timeout(PODMAN_PATIENCE)
         .capture_output();
     let Ok(listed) = work.run(&list) else {
         return BTreeMap::new();
     };
-    let listed: Vec<Listed> = serde_json::from_slice(&listed.output).unwrap_or_default();
-    let names: Vec<String> = listed
-        .into_iter()
-        .filter_map(|item| item.names.into_iter().next())
+    let listed = String::from_utf8_lossy(&listed.output);
+    let names: Vec<&str> = listed
+        .lines()
+        .filter(|name| wanted.contains(name))
         .collect();
-    if names.is_empty() {
-        return BTreeMap::new();
+    let mut found = BTreeMap::new();
+    for names in names.chunks(INSPECTED_AT_ONCE) {
+        let inspect = native
+            .podman()
+            .args(["container", "inspect", CONTAINER_FORMAT])
+            .args(names.iter().copied())
+            .timeout(PODMAN_PATIENCE)
+            .capture_output();
+        // One that went away meanwhile fails the command, not the others.
+        let Ok(completed) = work.run(&inspect) else {
+            break;
+        };
+        found.extend(inspected(&completed.output));
     }
-    let inspect = native
-        .podman()
-        .args(["container", "inspect"])
-        .args(names)
-        .timeout(PODMAN_PATIENCE)
-        .capture_output();
-    match work.run(&inspect) {
-        Ok(completed) => inspected(&completed.output),
-        Err(_) => BTreeMap::new(),
-    }
+    found
 }
 
-/// `podman container inspect`'s JSON, by container name.
-fn inspected(output: &[u8]) -> BTreeMap<String, Container> {
-    let found: Vec<Inspected> = serde_json::from_slice(output).unwrap_or_default();
-    found
-        .into_iter()
+/// The lines of [`CONTAINER_FORMAT`], by container name.
+fn inspected(output: &[u8]) -> impl Iterator<Item = (String, Container)> {
+    output
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Inspected>(line).ok())
         .map(|item| {
             let health = item.state.health.as_ref();
             let container = Container {
-                digest: item
-                    .config
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get(DIGEST_LABEL)?.parse().ok()),
+                digest: item.digest.and_then(|digest| digest.parse().ok()),
                 health: health.and_then(|health| match health.status.as_str() {
                     "healthy" => Some(Health::Healthy),
                     "unhealthy" => Some(Health::Unhealthy),
@@ -359,7 +373,6 @@ fn inspected(output: &[u8]) -> BTreeMap<String, Container> {
             };
             (item.name.trim_start_matches('/').to_owned(), container)
         })
-        .collect()
 }
 
 /// A time as Podman's JSON writes it (Go's RFC 3339 with nanoseconds and a
@@ -390,6 +403,10 @@ fn podman_time(text: &str) -> Option<Timestamp> {
     Some(Timestamp::from_unix_millis(u64::try_from(utc).ok()?))
 }
 
+/// The most of journalctl's JSON one read takes: an entry is several times
+/// the line it becomes, and the 1 MiB of [`LogText`] bounds the lines.
+const JOURNAL_MAX_BYTES: usize = 16 * CAPTURE_MAX_BYTES;
+
 /// The newest bytes of journalctl's standard error kept for an error.
 const JOURNALCTL_ERRORS: usize = 1024;
 
@@ -419,7 +436,7 @@ fn unsuccessful(
                 "journalctl refused the pattern '{pattern}': {first}"
             )))
         }
-        Some(_) | None => Err(BackendError::failed("journalctl")),
+        Some(_) | None => Err(crate::runtime::unsuccessful("journalctl", completed)),
     }
 }
 
@@ -429,8 +446,7 @@ pub(crate) fn logs(
     request: &LogRequest<'_>,
     work: &mut dyn Work,
 ) -> Result<LogText, BackendError> {
-    let probe = NativeCommand::new("test").args(["-d", "/var/log/journal"]);
-    if !run(work, &probe, "test")?.success() {
+    if !native.journal.is_dir() {
         return Err(BackendError::refused(
             "this host keeps no persistent journal, so the runtime account cannot read its logs; \
              an administrator creates /var/log/journal (or sets Storage=persistent) and restarts \
@@ -534,8 +550,8 @@ enum Start<'c> {
     Oldest,
 }
 
-/// One journalctl read of `services`, from `start`, oldest line first.
-/// `None` when journalctl refused the cursor.
+/// One read of `services`, from `start`, oldest line first. `None` when
+/// journalctl refused the cursor.
 fn read_journal(
     native: &Native,
     services: &BTreeMap<&LogicalName, &NativeService>,
@@ -543,72 +559,123 @@ fn read_journal(
     start: Start<'_>,
     work: &mut dyn Work,
 ) -> Result<Option<LogText>, BackendError> {
+    let after = match start {
+        Start::After(cursor) => Some(cursor),
+        Start::Newest | Start::Oldest => None,
+    };
+    let raw = matches!(request.filter.sources, LogSources::Raw);
+    let wanted = usize::try_from(request.lines).unwrap_or(usize::MAX);
+    let mut entries = request.lines;
+    let (completed, ordered, mut lines) = loop {
+        let command = journal_command(native, services, request, start, entries);
+        let completed = run(work, &command, "journalctl")?;
+        if !completed.success() {
+            return failed_read(request, after, &completed);
+        }
+        let ordered = if command.capture() == Capture::Head {
+            journal::chronological(&completed.output)
+        } else {
+            completed.output.clone()
+        };
+        let lines = journal::lines(&ordered, services, raw);
+        // The journal counts entries, the person the lines shown: container
+        // IDs are entries `lines` leaves out, so older ones make up for them.
+        let missing = wanted.saturating_sub(lines.len());
+        let found = ordered
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count();
+        let more = found >= usize::try_from(entries).unwrap_or(usize::MAX);
+        if !matches!(start, Start::Newest) || missing == 0 || !more {
+            break (completed, ordered, lines);
+        }
+        entries = entries.saturating_add(u32::try_from(missing * 2).unwrap_or(u32::MAX));
+    };
+    let (first, newest) = journal::cursors(&ordered);
+    let mut gap = false;
+    if let Some(cursor) = after {
+        if first.as_deref() == Some(cursor.as_str()) {
+            // The entry the earlier answer ended with: not again.
+            let rest = ordered
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(&[][..], |end| &ordered[end + 1..]);
+            lines = journal::lines(rest, services, raw);
+        } else {
+            // Its entry is gone: what follows starts at the oldest line left.
+            gap = !ordered.is_empty() && !completed.truncated;
+        }
+    } else if matches!(start, Start::Newest) {
+        lines.drain(..lines.len().saturating_sub(wanted));
+    }
+    let cursor = newest
+        .and_then(|text| LogCursor::new(text).ok())
+        .or_else(|| after.cloned());
+    let (text, cut) = newest_text(&lines);
+    Ok(Some(LogText {
+        text,
+        truncated: completed.truncated || cut,
+        cursor,
+        lost: gap,
+    }))
+}
+
+/// The journalctl command of one read, of at most `entries` entries unless it
+/// starts after a cursor.
+fn journal_command(
+    native: &Native,
+    services: &BTreeMap<&LogicalName, &NativeService>,
+    request: &LogRequest<'_>,
+    start: Start<'_>,
+    entries: u32,
+) -> NativeCommand {
     // `--cursor` starts at the entry itself, so the answer shows whether it
     // is still there; `--lines` bounds the other reads, `+` from the head.
-    let (bound, after) = match start {
-        Start::Newest => (format!("--lines={}", request.lines), None),
-        Start::After(cursor) => (format!("--cursor={}", cursor.as_str()), Some(cursor)),
-        Start::Oldest => (format!("--lines=+{}", request.lines), None),
-    };
     // journalctl takes only one of `--since` and `--cursor`; the cursor is
     // past the start anyway.
+    let (bound, since) = match start {
+        Start::Newest => (format!("--lines={entries}"), request.filter.since),
+        Start::After(cursor) => (format!("--cursor={}", cursor.as_str()), None),
+        Start::Oldest => (format!("--lines=+{entries}"), request.filter.since),
+    };
     let filter = LogFilter {
-        since: request.filter.since.filter(|_| after.is_none()),
+        since,
         ..request.filter.clone()
     };
+    let command = journal::selection(services, &filter)
+        .into_iter()
+        .chain(journal::format())
+        .fold(native.journalctl(), NativeCommand::arg)
+        .arg(bound)
+        .timeout(Duration::from_secs(30))
+        .capture_limit(JOURNAL_MAX_BYTES)
+        .keep_log_tail(JOURNALCTL_ERRORS);
     // With `--grep`, `--lines=N` makes journalctl walk back from the tail
     // and print the newest matches newest first (systemd v257,
     // journalctl.c: `arg_reverse = true`); every other read is in order.
     // The newest are kept either way: the head of a newest-first answer,
     // the tail of one in order.
-    let reversed = matches!(start, Start::Newest) && request.filter.grep.is_some();
-    let command = journal::selection(services, &filter)
-        .into_iter()
-        .fold(native.journalctl(), NativeCommand::arg)
-        // `--all`: without it journalctl's JSON gives fields over 4096 bytes
-        // as null, and a long line would lose its message.
-        .args(["--output=json", "--all", &bound])
-        .timeout(Duration::from_secs(30));
-    let command = if reversed {
+    if matches!(start, Start::Newest) && request.filter.grep.is_some() {
         command.capture_head()
     } else {
         command.capture_tail()
     }
-    .keep_log_tail(JOURNALCTL_ERRORS);
-    let completed = run(work, &command, "journalctl")?;
-    if !completed.success() {
-        return failed_read(request, after, &completed);
-    }
-    let raw = matches!(request.filter.sources, LogSources::Raw);
-    let ordered = if reversed {
-        journal::chronological(&completed.output)
-    } else {
-        completed.output.clone()
-    };
-    let (first, newest) = journal::cursors(&ordered);
-    let mut output = ordered.as_slice();
-    let mut gap = false;
-    if let Some(cursor) = after {
-        if first.as_deref() == Some(cursor.as_str()) {
-            // The line the earlier answer ended with: not again.
-            output = output
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(&[][..], |end| &output[end + 1..]);
-        } else {
-            // Its entry is gone: what follows starts at the oldest line left.
-            gap = !ordered.is_empty() && !completed.truncated;
-        }
-    }
-    let cursor = newest
-        .and_then(|text| LogCursor::new(text).ok())
-        .or_else(|| after.cloned());
-    Ok(Some(LogText {
-        text: journal::lines(output, services, raw),
-        truncated: completed.truncated,
-        cursor,
-        lost: gap,
-    }))
+}
+
+/// The newest `lines` that fit into the bound of [`LogText`], and whether
+/// older ones were dropped.
+fn newest_text(lines: &[String]) -> (Vec<u8>, bool) {
+    let mut size = 0;
+    let kept = lines
+        .iter()
+        .rev()
+        .take_while(|line| {
+            size += line.len();
+            size <= CAPTURE_MAX_BYTES
+        })
+        .count();
+    let text = lines[lines.len() - kept..].concat().into_bytes();
+    (text, kept < lines.len())
 }
 
 #[cfg(test)]
