@@ -91,40 +91,44 @@ fn name(text: &str, field: &str) -> Result<LogicalName, String> {
 }
 
 fn host(value: &toml::Value, field: &str) -> Result<Option<HostBinding>, String> {
-    let text = match value {
-        toml::Value::Boolean(false) => return Ok(None),
-        toml::Value::Integer(port) => port.to_string(),
-        toml::Value::String(text) => text.clone(),
-        _ => return Err(format!("{field}: expected 3456, \"0.0.0.0:3456\" or false")),
-    };
+    if is_false(value) {
+        return Ok(None);
+    }
+    let port = value.as_integer().map(|port| port.to_string());
+    let text = port
+        .or_else(|| value.as_str().map(str::to_owned))
+        .ok_or_else(|| format!("{field}: expected 3456, \"0.0.0.0:3456\" or false"))?;
     text.parse()
         .map(Some)
         .map_err(|error| format!("{field}: {error}"))
 }
 
 fn connection(value: &toml::Value, field: &str) -> Result<Connection, String> {
-    match value {
-        toml::Value::Boolean(false) => Ok(Connection::Out),
-        toml::Value::String(network) => NetworkName::new(network)
-            .map(Connection::Network)
-            .map_err(|error| format!("{field}: {error}")),
-        _ => Err(format!(
-            "{field}: expected the name of a network of the server, or false"
-        )),
+    if is_false(value) {
+        return Ok(Connection::Out);
     }
+    let network = value.as_str().ok_or_else(|| {
+        format!("{field}: expected the name of a network of the server, or false")
+    })?;
+    NetworkName::new(network)
+        .map(Connection::Network)
+        .map_err(|error| format!("{field}: {error}"))
 }
 
 fn names(value: &toml::Value, field: &str) -> Result<Option<BTreeSet<LogicalName>>, String> {
     let expected = || format!("{field}: expected names, as [\"shop\"], or false");
-    match value {
-        toml::Value::Boolean(false) => Ok(None),
-        toml::Value::Array(names) => names
-            .iter()
-            .map(|value| name(value.as_str().ok_or_else(expected)?, field))
-            .collect::<Result<_, _>>()
-            .map(Some),
-        _ => Err(expected()),
+    if is_false(value) {
+        return Ok(None);
     }
+    let names = value.as_array().ok_or_else(expected)?.iter();
+    names
+        .map(|value| name(value.as_str().ok_or_else(expected)?, field))
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+fn is_false(value: &toml::Value) -> bool {
+    value.as_bool() == Some(false)
 }
 
 /// Every value there is to settle, as the server has it: a port that is not

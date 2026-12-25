@@ -125,7 +125,7 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             let editing = Editing {
                 config,
                 push,
-                yes: agreed.yes,
+                agreed,
             };
             edit(&on, editing, ui).await
         }
@@ -151,7 +151,7 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
                 change,
                 edited: None,
                 wait: !waiting.no_wait,
-                yes: agreed.yes,
+                agreed,
             };
             let wait = sending.wait;
             let view = send(&mut stage, &copy, &installation, sending).await?;
@@ -230,7 +230,7 @@ struct Sending {
     change: SettingsChange,
     edited: Option<Opened>,
     wait: bool,
-    yes: bool,
+    agreed: Agreed,
 }
 
 /// Say what a push acts on, ask if the Target is protected, and send the
@@ -249,7 +249,7 @@ async fn send(
             value: release_label(&release.value.label),
             origin: release.origin,
         }),
-        yes: sending.yes,
+        yes: sending.agreed.yes,
     };
     let mut context = stage.context(Some(installation));
     if let Some(release) = &sending.release {
@@ -271,7 +271,7 @@ async fn send(
 struct Editing {
     config: Option<ConfigName>,
     push: bool,
-    yes: bool,
+    agreed: Agreed,
 }
 
 /// What `config edit` did.
@@ -301,7 +301,7 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
             change: SettingsChange::default(),
             edited: Some(opened),
             wait: true,
-            yes: editing.yes,
+            agreed: editing.agreed,
         })
     };
     let edited = config::edit(&mut stage.link, &copy, editing.config).await?;

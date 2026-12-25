@@ -578,6 +578,33 @@ mod tests {
         port.into_iter().collect::<SettingsChange>().into()
     }
 
+    fn next(release: Option<ReleaseId>, port: &str, then: Then) -> NextRevision {
+        NextRevision {
+            release,
+            settings: settings(Some(port)),
+            then,
+            options: PromoteOptions::default(),
+        }
+    }
+
+    /// Make the Revision and answer the question before its Promote.
+    async fn offered(
+        link: &mut Link,
+        copy: Option<&LocalCopy>,
+        next: NextRevision,
+        agree: bool,
+    ) -> vsdeploy_workspace::Result<deploy::DeployView> {
+        let installation = bound(link).await;
+        let answer = async |_: &vsdeploy_protocol::PlanView| {
+            if agree {
+                Ok(())
+            } else {
+                Err(WorkspaceError::NotConfirmed("no".into()))
+            }
+        };
+        deploy::configure(link, (&installation, copy), next, answer).await
+    }
+
     /// A Release and a port deployed without the copy: "no" leaves nothing
     /// of them, neither at the server nor in the copy; "yes" takes the copy
     /// along, so the next push goes on from it.
@@ -598,23 +625,10 @@ mod tests {
         deploy_with(&machine.home(), CheckMode::Pass);
         let before = copy.state().unwrap();
         for agree in [false, true] {
-            let next = NextRevision {
-                release: Some(second),
-                settings: settings(Some("8080")),
-                allow_rolled_back: false,
-            };
-            let installation = bound(&mut link).await;
-            let answer = async |_: &vsdeploy_protocol::PlanView| {
-                if agree {
-                    Ok(())
-                } else {
-                    Err(WorkspaceError::NotConfirmed("no".into()))
-                }
-            };
-            let on = (&installation, Some(&copy));
-            let options = PromoteOptions::default();
-            let done = deploy::configure(&mut link, on, next, Then::Deploy, options, answer).await;
-            let detail = vsdeploy_workspace::settings::of(&mut link, installation.id)
+            let next = next(Some(second), "8080", Then::Deploy);
+            let done = offered(&mut link, Some(&copy), next, agree).await;
+            let id = bound(&mut link).await.id;
+            let detail = vsdeploy_workspace::settings::of(&mut link, id)
                 .await
                 .unwrap();
             let newest = detail.latest_revision.unwrap();
@@ -634,18 +648,8 @@ mod tests {
             }
         }
         // Another port, and nobody has to pull before the next push.
-        let next = NextRevision {
-            release: None,
-            settings: settings(Some("8081")),
-            allow_rolled_back: false,
-        };
-        let installation = bound(&mut link).await;
-        let options = PromoteOptions::default();
-        let agreed = async |_: &vsdeploy_protocol::PlanView| Ok(());
-        let on = (&installation, None);
-        deploy::configure(&mut link, on, next, Then::DeployChange, options, agreed)
-            .await
-            .unwrap();
+        let next = next(None, "8081", Then::DeployChange);
+        offered(&mut link, None, next, true).await.unwrap();
         let installation = bound(&mut link).await;
         config::push(&mut link, &copy, &installation, push)
             .await

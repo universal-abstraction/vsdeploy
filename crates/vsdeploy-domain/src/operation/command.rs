@@ -377,6 +377,7 @@ mod tests {
     }
 
     /// One command of each kind with a fresh ID in every ID field.
+    #[allow(clippy::too_many_lines, reason = "one arm per command")]
     fn sample(kind: OperationKind) -> OperationRequest {
         let installation = InstallationId::generate();
         let operation = OperationId::generate();

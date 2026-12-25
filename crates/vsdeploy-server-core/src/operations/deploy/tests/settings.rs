@@ -249,7 +249,10 @@ fn the_settings_of_the_start_wait_for_the_first_push() {
         panic!("the settings now");
     };
     assert_eq!(view.values, [port("8081")].into_iter().collect());
-    assert_eq!(view.release.map(|release| release.get()), Some(1));
+    assert_eq!(
+        view.release.map(vsdeploy_domain::ReleaseSequence::get),
+        Some(1)
+    );
     // The config file it needs is still missing.
     let early = deploying.configure(id, Some(release), SettingsInput::default());
     assert!(refusal(&early).contains("settings.json is missing"));

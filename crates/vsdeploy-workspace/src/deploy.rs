@@ -29,7 +29,8 @@ use vsdeploy_domain::{
     settings::SettingsInput,
 };
 use vsdeploy_protocol::{
-    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanView,
+    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanShow,
+    PlanView,
     selector::{Lookup, RevisionLookup},
 };
 
@@ -146,6 +147,12 @@ pub async fn nothing_unpushed(
         copy: Box::new(copy.of_installation()),
         changed,
     })
+}
+
+/// What a Promote of the Installation's prepared Plan does.
+pub async fn plan(link: &mut Link, installation: InstallationId, plan: PlanId) -> Result<PlanView> {
+    let (view, _) = link.ask(PlanShow { installation, plan }).await?;
+    Ok(*view)
 }
 
 /// Asked once the Plan is prepared and checked and nothing runs differently
@@ -295,7 +302,8 @@ pub async fn deploy(
 pub struct NextRevision {
     pub release: Option<ReleaseId>,
     pub settings: SettingsInput,
-    pub allow_rolled_back: bool,
+    pub then: Then,
+    pub options: PromoteOptions,
 }
 
 /// What a chain does with the Revision it made.
@@ -316,11 +324,9 @@ pub async fn configure(
     link: &mut Link,
     (installation, copy): (&BoundInstallation, Option<&LocalCopy>),
     next: NextRevision,
-    then: Then,
-    options: PromoteOptions,
     consent: impl Consent,
 ) -> Result<DeployView> {
-    let chain = match then {
+    let chain = match next.then {
         Then::Deploy => Chain::Deploy,
         Then::DeployChange | Then::Keep => Chain::Configure,
     };
@@ -329,7 +335,7 @@ pub async fn configure(
         steps: Vec::new(),
     };
     let result = view
-        .make_and_run(link, (installation, copy), next, then, options, consent)
+        .make_and_run(link, (installation, copy), next, consent)
         .await;
     view.finish(chain, result)
 }
@@ -337,8 +343,8 @@ pub async fn configure(
 /// Go back to an earlier Revision (D36): it is copied as the Installation's
 /// newest Revision and the copy is prepared, checked and promoted, so what
 /// runs afterwards is the newest Revision and a plain `deploy` continues
-/// from it. A copy that `consent` declines is removed again. The Promote allows a downgrade: going back is what was asked
-/// for.
+/// from it. A copy that `consent` declines is removed again.
+/// The Promote allows a downgrade: going back is what was asked for.
 pub async fn rollback(
     link: &mut Link,
     installation: InstallationId,
@@ -410,8 +416,6 @@ impl DeployView {
         link: &mut Link,
         (installation, copy): (&BoundInstallation, Option<&LocalCopy>),
         next: NextRevision,
-        then: Then,
-        options: PromoteOptions,
         consent: impl Consent,
     ) -> Result<()> {
         let along = match copy {
@@ -423,7 +427,7 @@ impl DeployView {
             installation: installation.id,
             release: next.release,
             settings: next.settings,
-            allow_rolled_back: next.allow_rolled_back,
+            allow_rolled_back: next.options.allow_rolled_back,
         };
         let mutation = Mutation {
             request: request.into(),
@@ -443,7 +447,7 @@ impl DeployView {
             Some(OperationDetail::RevisionCreated(entry)) => Some(entry.revision.number),
             Some(_) | None => None,
         };
-        let revision = match (configured.revision, then) {
+        let revision = match (configured.revision, next.then) {
             (_, Then::Keep) => return Ok(()),
             (Some(made), Then::Deploy | Then::DeployChange) => made,
             (None, Then::Deploy) => Deployable::latest(link, installation).await?.0.id,
@@ -457,7 +461,7 @@ impl DeployView {
             }
         };
         let made = configured.revision.is_some();
-        let run = self.run(link, revision, options, consent).await;
+        let run = self.run(link, revision, next.options, consent).await;
         if !made {
             return run;
         }

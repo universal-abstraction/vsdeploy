@@ -265,6 +265,7 @@ fn a_value_is_completed_as_a_file_only_where_its_type_is_a_path() {
         ("directory", Completes::Directories),
         ("file", Completes::Files),
         ("server_binary", Completes::Files),
+        ("settings", Completes::Files),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()

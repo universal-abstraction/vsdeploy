@@ -10,7 +10,7 @@ use vsdeploy_domain::{
         AccessClass, OperationKind, OperationResult, OperationState, RemovedInstallation, Scope,
     },
     plan::PublishedPort,
-    settings::InstallationSettings,
+    settings::{Connection, InstallationSettings, Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
     NetworkDetail, NetworkMember, OperationDetail, OperationView, PlanView, RevisionEntry,
@@ -73,7 +73,7 @@ fn both(value: &impl Render) -> (String, String) {
 }
 
 /// The entry of Revision #3 as its creating operation shows it.
-fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry {
+pub(super) fn created_revision(operation: OperationId, revision: RevisionId) -> RevisionEntry {
     RevisionEntry {
         revision: RevisionSummary {
             id: revision,
@@ -88,7 +88,7 @@ fn created_revision(view: &OperationView, revision: RevisionId) -> RevisionEntry
             derived_from: None,
             copied_from: None,
             created_at: Timestamp::from_unix_millis(0),
-            created_by: view.operation,
+            created_by: operation,
         },
         release_sequence: ReleaseSequence::new(5),
         release_version: Version::new("1.0.1").unwrap(),
@@ -107,7 +107,7 @@ fn a_push_names_its_revision_by_number_and_wide_adds_the_id() {
         OperationKind::RevisionCreate,
         OperationResult::Revision(revision),
     );
-    let entry = created_revision(&view, revision);
+    let entry = created_revision(view.operation, revision);
     view.detail = Some(Box::new(OperationDetail::RevisionCreated(entry)));
     let (text, wide) = both(&answer(view));
     assert_eq!(
@@ -132,7 +132,7 @@ fn a_copy_names_the_revision_it_repeats() {
         OperationKind::RevisionCopy,
         OperationResult::Revision(revision),
     );
-    let mut entry = created_revision(&view, revision);
+    let mut entry = created_revision(view.operation, revision);
     entry.revision.copied_from = Some(CopiedFrom {
         revision: fixed_id::<RevisionId>(9),
         number: RevisionNumber::new(1),
@@ -349,6 +349,91 @@ fn healthy_service() -> vsdeploy_protocol::ServiceView {
     }
 }
 
+/// A Release with two ports and two networks, and the values of some.
+fn settings_view() -> vsdeploy_protocol::SettingsView {
+    let mut declared = vsdeploy_domain::settings::DeclaredSettings::default();
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    let ports = [(name("http"), 80), (name("admin"), 9000)];
+    declared.ports.insert(name("api"), ports.into());
+    let networks = [
+        (name("edge"), aliases(&["shop"])),
+        (name("mon"), aliases(&[])),
+    ];
+    declared.networks.insert(name("api"), networks.into());
+    vsdeploy_protocol::SettingsView {
+        values: [
+            setting(name("http"), Some("3456")),
+            Setting::Network {
+                network: name("edge"),
+                connection: Connection::Network("proxy".parse().unwrap()),
+            },
+        ]
+        .into_iter()
+        .collect(),
+        declared,
+        release: Some(ReleaseSequence::new(5)),
+        delivered: None,
+    }
+}
+
+fn setting(port: LogicalName, host: Option<&str>) -> Setting {
+    Setting::Port {
+        service: LogicalName::new("api").unwrap(),
+        port,
+        host: host.map(|host| host.parse().unwrap()),
+    }
+}
+
+/// The values a Release leaves open are said too: somebody has to answer.
+#[test]
+fn the_config_of_an_installation_names_every_port_and_network() {
+    assert_eq!(
+        details::settings(&settings_view()),
+        [
+            "port api.admin: closed",
+            "port api.http: 127.0.0.1:3456",
+            "network edge: proxy",
+            "network mon: not answered",
+        ]
+    );
+}
+
+/// A change of the installation config names what it changed, not the
+/// configs that go along.
+#[test]
+fn a_change_of_the_installation_config_shows_the_values_before_and_after() {
+    let revision = fixed_id::<RevisionId>(4);
+    let mut view = succeeded(
+        OperationKind::InstallationConfigure,
+        OperationResult::Configured(vsdeploy_domain::operation::Configured {
+            revision: Some(revision),
+            kept: Vec::new(),
+            unknown: Vec::new(),
+        }),
+    );
+    let mut entry = created_revision(view.operation, revision);
+    let http = LogicalName::new("http").unwrap();
+    let after = setting(http, Some("0.0.0.0:80"));
+    entry.changes = Some(vsdeploy_protocol::ConfigChanges {
+        settings: vec![SettingDifference {
+            key: after.key(),
+            before: None,
+            after: Some(after),
+        }],
+        base: fixed_id::<RevisionId>(9),
+        release_changed: false,
+        added: Vec::new(),
+        changed: Vec::new(),
+        removed: Vec::new(),
+    });
+    view.detail = Some(Box::new(OperationDetail::RevisionCreated(entry)));
+    let (text, _) = both(&answer(view));
+    assert_eq!(
+        text,
+        "Revision #3 made for staging · Release 5 (1.0.1) · port api.http: - → 0.0.0.0:80"
+    );
+}
+
 #[test]
 fn an_installation_shows_what_runs_and_its_services() {
     use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
@@ -376,6 +461,7 @@ fn an_installation_shows_what_runs_and_its_services() {
             baseline: Some(ReleaseSequence::new(5)),
         },
         resources: BTreeMap::new(),
+        settings: settings_view(),
         latest_revision: None,
         runtime: Some(RuntimeView::Observed {
             autostart: true,

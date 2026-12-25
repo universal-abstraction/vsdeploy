@@ -209,15 +209,15 @@ pub(super) async fn change(
     let next = NextRevision {
         release: None,
         settings: change.into(),
-        allow_rolled_back: false,
-    };
-    let options = PromoteOptions {
-        restart: named(how.restart.clone()),
-        ..PromoteOptions::default()
+        then,
+        options: PromoteOptions {
+            restart: named(how.restart.clone()),
+            ..PromoteOptions::default()
+        },
     };
     let link = &mut stage.link;
     let on = (installation, Some(&copy));
-    let view = deploy::configure(link, on, next, then, options, consent).await?;
+    let view = deploy::configure(link, on, next, consent).await?;
     changed(stage, installation, &view).await;
     if then == Then::Keep && made_a_revision(&view) {
         eprintln!("Not deployed yet: `vsd deploy` does it");

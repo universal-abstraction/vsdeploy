@@ -31,25 +31,19 @@ pub(in crate::operations) fn prepare(
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = command.installation;
-    let (context, active) = steps.read(|db| {
-        let context = context(db, id, command.revision)?;
-        let active = match &context {
-            Ok(found) => active_plan(db, &found.installation)?,
-            Err(_) => None,
-        };
-        Ok((context, active))
+    let (found, active) = steps.read(|db| {
+        let found = context(db, id, command.revision)?;
+        let active = found.as_ref().ok().map(|found| &found.installation);
+        let active = active.map_or(Ok(None), |installation| active_plan(db, installation))?;
+        Ok((found, active))
     })?;
     let Context {
         installation,
         revision,
         release,
-    } = context?;
+    } = found?;
     installation.ensure_active()?;
-    let published = published_ports(&revision, &release);
-    // A rollback says itself which code it brings back.
-    let rollback = revision.copied_from().is_some();
-    let allow = command.allow_rolled_back || rollback;
-    installation.clone().admit(&release, allow)?;
+    admit(command, &revision, &release, &mut installation.clone())?;
     let (settings, definition) = (revision.settings(), release.definition());
     let networks = steps.read(|db| sharing::check(db, id, settings, definition))??;
     let attachments = attachments(&settings.membership(definition).networks, &networks)?;
@@ -64,7 +58,7 @@ pub(in crate::operations) fn prepare(
             release: &release,
             files: &files,
             installation: &installation,
-            published: &published,
+            published: &published_ports(&revision, &release),
             networks: &networks,
             attachments: &attachments,
             active: active.as_ref(),
@@ -84,9 +78,7 @@ pub(in crate::operations) fn prepare(
         if sharing::check(tx, id, settings, definition)?? != networks {
             return Err(StepError::Refused(NETWORK_REPLACED.to_owned()));
         }
-        if !rollback {
-            current.admit(&release, allow)?;
-        }
+        admit(command, &revision, &release, &mut current)?;
         for (name, native) in created {
             current.record_resource_created(&name, native, by)?;
         }
@@ -99,6 +91,20 @@ pub(in crate::operations) fn prepare(
         installations::update(tx, &current)?;
         Ok(prepared)
     })
+}
+
+/// Refuse code a rollback left, unless the command allows it. The copy a
+/// rollback made says itself which code it brings back.
+fn admit(
+    command: &Prepare,
+    revision: &Revision,
+    release: &Release,
+    installation: &mut Installation,
+) -> Result<(), RuleError> {
+    if revision.copied_from().is_some() {
+        return Ok(());
+    }
+    installation.admit(release, command.allow_rolled_back)
 }
 
 const NETWORK_REPLACED: &str = "a network of the settings was replaced meanwhile; prepare again";

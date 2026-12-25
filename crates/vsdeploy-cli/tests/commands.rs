@@ -984,11 +984,10 @@ mod tests {
         (output.status.code(), texts(&output).0)
     }
 
-    /// A rollback whose Promote is declined leaves its copy the newest
-    /// Revision with its Plan prepared; the guide's way to drop it works:
-    /// prepare the Revision that runs, then remove the copy by its number.
+    /// A rollback whose Promote is declined leaves nothing: its copy is
+    /// removed again. A Promote on its own leaves the Plan prepared.
     #[test]
-    fn a_declined_rollback_copy_is_dropped_as_the_guide_says() {
+    fn a_declined_rollback_leaves_no_copy() {
         let bench = scaffolded();
         first_revision(&bench);
         support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
@@ -1008,28 +1007,190 @@ mod tests {
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(
-            shown.contains("then `vsd revision rm 3 -t box/main -i web`"),
-            "the error names the copy: {shown}"
+            shown.contains("the Revision this command made is removed again"),
+            "{shown}"
         );
-        let (list, _) = bench.ok(&["revision", "list"]);
-        assert!(list.contains("\n#3 "), "{list}");
-        // The copy's Plan is prepared: it cannot be removed yet.
-        let explicit = [
-            "revision", "rm", "3", "-t", "box/main", "-i", "web", "--yes",
-        ];
-        let stderr = bench.refused(&explicit);
-        assert!(
-            stderr.contains("is prepared and cannot be removed"),
-            "{stderr}"
-        );
-        // The guide's two commands, as a person runs them.
-        bench.ok(&["prepare", "--revision", "2"]);
-        let (code, shown) = on_terminal(&bench, &["revision", "rm", "3"], "y");
-        assert_eq!(code, Some(0), "{shown}");
         let (list, _) = bench.ok(&["revision", "list"]);
         assert!(!list.contains("\n#3 "), "the copy is gone: {list}");
+        bench.ok(&["prepare", "--revision", "2"]);
+        // A Promote on its own shows the same table before its question, and
+        // declined it leaves everything as it was.
+        let (code, shown) = on_terminal(&bench, &["promote"], "n");
+        assert_eq!(code, Some(1), "{shown}");
+        let table = shown.find("Promote of web on box/main: Revision #2 again");
+        let question = shown.find("Continue? [y/N]");
+        assert!(table.is_some() && table < question, "{shown}");
+        assert!(shown.contains("nothing was changed"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("Revision #2"), "{shown}");
+    }
+
+    /// The Project with one more network, which the server knows as `proxy`.
+    fn with_a_network(bench: &Bench) {
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let port = "ports = { http = 8080 }\n";
+        assert!(text.contains(port), "{text}");
+        let text = text.replace(port, &format!("{port}networks = {{ edge = [\"shop\"] }}\n"));
+        std::fs::write(&manifest, text).unwrap();
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["network", "create", "proxy"]);
+    }
+
+    /// The configs of the first Revision, which nothing sent yet.
+    fn configs(bench: &Bench) {
+        bench.ok(&["config", "init"]);
+        bench.ok(&["config", "push", "--yes"]);
+    }
+
+    /// The installation config from its creation on: the file of the Project
+    /// gives the first values, `set` and `edit` change them at the server,
+    /// and the file is not read again unless a command names it.
+    #[test]
+    fn the_installation_config_lives_at_the_server() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let stderr = bench.refused(&["installation", "create", "web", "--yes"]);
+        assert!(stderr.contains("--network edge="), "{stderr}");
+        let file = bench.app().join("deploy/installations/web.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "# ours\n[networks]\nedge = \"proxy\" # the tunnel\n\n[ports.app]\nhttp = 3456\n",
+        )
+        .unwrap();
+        let (_, stderr) = bench.ok(&["installation", "create", "web"]);
+        for part in [
+            "Values from ",
+            "port app.http: 127.0.0.1:3456",
+            "network edge: proxy",
+        ] {
+            assert!(stderr.contains(part), "{stderr}");
+        }
+        configs(&bench);
+        bench.ok(&["deploy", "--yes"]);
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("port app.http: 127.0.0.1:3456"), "{shown}");
+
+        let (_, stderr) = bench.ok(&["installation", "set", "--port", "app.http=3457", "--yes"]);
+        for part in [
+            "installation set of web (context) on box/main (context)",
+            "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457",
+            "Change of web on box/main: Revision #1 → #2",
+        ] {
+            assert!(stderr.contains(part), "{part:?} in {stderr}");
+        }
+        let (_, stderr) = bench.ok(&["deploy", "--yes"]);
+        assert!(
+            stderr.contains("the server has other values") && stderr.contains("(port app.http)"),
+            "{stderr}"
+        );
+        let (stdout, _) = bench.ok(&["installation", "export"]);
+        assert!(stdout.starts_with("Wrote "), "{stdout}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            text,
+            "# ours\n[networks]\nedge = \"proxy\" # the tunnel\n\n[ports.app]\nhttp = 3457\n"
+        );
+        let (stdout, _) = bench.ok(&["installation", "export"]);
+        assert!(stdout.ends_with("is up to date\n"), "{stdout}");
+    }
+
+    /// `edit` opens the server's values; what the text no longer has stays.
+    #[test]
+    fn an_edit_of_the_installation_config_deploys_what_changed() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let create = ["installation", "create", "web", "--port", "app.http=3456"];
+        bench.ok(&[&create[..], &["--network", "edge=proxy"]].concat());
+        configs(&bench);
+        // Nothing runs: the change waits for the first deploy.
+        let edit = |script: &str, args: &[&str]| {
+            let editor = bench.root().join("bin/change");
+            std::fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let editor = [("EDITOR", editor.to_str().unwrap())];
+            let command = [&["installation", "edit", "--yes"], args].concat();
+            bench.ok_with(&command, &editor)
+        };
+        let (_, stderr) = edit("sed -i s/3456/3457/ \"$1\"", &[]);
+        assert!(
+            stderr.contains("Not deployed yet: `vsd deploy`"),
+            "{stderr}"
+        );
+        bench.ok(&["deploy", "--yes"]);
+        let (stdout, _) = edit("true", &[]);
+        assert_eq!(stdout, "Nothing changed\n");
+        let (stdout, stderr) = edit("sed -i /http/d \"$1\"", &[]);
+        assert_eq!(stdout, "Nothing changed\n");
+        assert!(stderr.contains("stays 127.0.0.1:3457"), "{stderr}");
+        let (_, stderr) = edit("sed -i s/3457/3458/ \"$1\"", &[]);
+        assert!(
+            stderr.contains("Change of web on box/main: Revision #2 → #3"),
+            "{stderr}"
+        );
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("port app.http: 127.0.0.1:3458"), "{shown}");
+    }
+
+    /// One command for a pipeline: a Release and the file of the Installation.
+    /// What somebody changed on the server since is not overwritten.
+    #[test]
+    fn a_deploy_takes_a_release_and_a_settings_file() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let file = bench.app().join("deploy/installations/web.toml");
+        let write = |port: u16| {
+            let text = format!("[networks]\nedge = \"proxy\"\n\n[ports.app]\nhttp = {port}\n");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        };
+        write(3456);
+        bench.ok(&["installation", "create", "web"]);
+        configs(&bench);
+        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["release", "publish"]);
+        write(3457);
+        let path = file.to_str().unwrap();
+        let send = ["deploy", "--release", "2", "--settings", path, "--yes"];
+        let (_, stderr) = bench.ok(&send);
+        assert!(stderr.contains("Revision #1 → #2"), "{stderr}");
+        bench.ok(&["installation", "set", "--port", "app.http=4000", "--yes"]);
+        // The same file again brings nothing new and takes nothing away.
+        let (_, stderr) = bench.ok(&send);
+        assert!(
+            stderr.contains("port app.http stays as the server has it"),
+            "{stderr}"
+        );
+        write(3458);
+        let stderr = bench.refused(&send);
+        assert!(
+            stderr.contains("app.http") && stderr.contains("--overwrite"),
+            "{stderr}"
+        );
+        bench.ok(&[&send[..], &["--overwrite"]].concat());
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("port app.http: 127.0.0.1:3458"), "{shown}");
+    }
+
+    /// `installation create` on a terminal asks for every open value.
+    #[test]
+    fn a_new_installation_asks_for_its_ports_and_networks() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let answers = "3456\nnowhere\nproxy";
+        let (code, shown) = on_terminal(&bench, &["installation", "create", "web"], answers);
+        assert_eq!(code, Some(0), "{shown}");
+        for part in [
+            "Port app.http (8080 in the container)",
+            "Network edge: which network of the server is it? the server has proxy",
+            "no network nowhere",
+        ] {
+            assert!(shown.contains(part), "{part:?} in {shown}");
+        }
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("network edge: proxy"), "{shown}");
     }
 
     /// What `--dry-run` of a prune answers in JSON, as far as the test reads it.

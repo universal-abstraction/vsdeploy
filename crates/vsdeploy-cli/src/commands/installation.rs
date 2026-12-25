@@ -26,7 +26,7 @@ use vsdeploy_protocol::{InstallationSelector, PageLimit};
 use vsdeploy_workspace::{
     WorkspaceError, installations,
     references::BoundInstallation,
-    settings::{delivery, export, file_of, of_new},
+    settings::{delivery, export, file_of, of as values_of, of_new},
 };
 
 #[derive(Subcommand)]
@@ -207,20 +207,8 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
             on,
             agreed,
         } => {
-            let on = OnInstallation { on, installation };
-            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
-            let installation = stage.installation().await?;
             let how = deploying.of("installation edit", agreed);
-            match settings::edit(&mut stage, &installation, &how).await? {
-                Some(view) => stage.finish(view).await,
-                None => {
-                    stage
-                        .finish(Unchanged {
-                            installation: installation.id,
-                        })
-                        .await
-                }
-            }
+            edit(&OnInstallation { on, installation }, &how, ui).await
         }
         InstallationCommand::Set {
             installation,
@@ -229,57 +217,18 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
             on,
             agreed,
         } => {
-            let change = values.change()?;
-            if change.is_empty() {
-                return Err(CliError::Usage(
-                    "name a value to change: --port, --network or --alias; `vsd installation \
-                     edit` opens all of them in an editor"
-                        .into(),
-                ));
-            }
-            let on = OnInstallation { on, installation };
-            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
-            let installation = stage.installation().await?;
-            let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
             let how = deploying.of("installation set", agreed);
-            let view = settings::change(&mut stage, &installation, &detail, change, &how).await?;
-            stage.finish(view).await
+            let on = OnInstallation { on, installation };
+            set(&on, values.change()?, &how, ui).await
         }
         InstallationCommand::Export {
             installation,
             file,
             on,
-        } => {
-            let on = OnInstallation { on, installation };
-            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
-            let installation = stage.installation().await?;
-            let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
-            let path = match file {
-                Some(path) => path,
-                None => file_of(stage.site.copy()?.root(), &installation.name),
-            };
-            let changed = export(&path, &installation.name, &detail.settings)?;
-            stage
-                .finish(ExportView {
-                    installation: installation.id,
-                    path,
-                    changed,
-                })
-                .await
-        }
-        InstallationCommand::List { on, limit, after } => {
-            let on = on_target(&on);
-            let mut stage = Stage::open(ui, Scope::target(&on)).await?;
-            let limit = PageLimit::new(limit)?;
-            let page = installations::list(&mut stage.link, limit, after).await?;
-            stage.finish(page).await
-        }
+        } => write_file(&OnInstallation { on, installation }, file, ui).await,
+        InstallationCommand::List { on, limit, after } => list(&on, limit, after, ui).await,
         InstallationCommand::Show { installation, on } => {
-            let on = OnInstallation { on, installation };
-            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
-            let installation = stage.installation().await?;
-            let detail = installations::show(&mut stage.link, installation.id).await?;
-            stage.finish(detail).await
+            show(&OnInstallation { on, installation }, ui).await
         }
         InstallationCommand::Remove {
             installation,
@@ -294,6 +243,64 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
             remove(&on, (!waiting.no_wait, agreed.yes), ui).await
         }
     }
+}
+
+async fn list(on: &OnTarget, limit: u16, after: Option<InstallationName>, ui: &Ui) -> Result<()> {
+    let mut stage = Stage::open(ui, Scope::target(&on_target(on))).await?;
+    let limit = PageLimit::new(limit)?;
+    let page = installations::list(&mut stage.link, limit, after).await?;
+    stage.finish(page).await
+}
+
+async fn show(on: &OnInstallation, ui: &Ui) -> Result<()> {
+    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let installation = stage.installation().await?;
+    let detail = installations::show(&mut stage.link, installation.id).await?;
+    stage.finish(detail).await
+}
+
+async fn edit(on: &OnInstallation, how: &Changing, ui: &Ui) -> Result<()> {
+    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let installation = stage.installation().await?;
+    if let Some(view) = settings::edit(&mut stage, &installation, how).await? {
+        return stage.finish(view).await;
+    }
+    let installation = installation.id;
+    stage.finish(Unchanged { installation }).await
+}
+
+async fn set(on: &OnInstallation, change: SettingsChange, how: &Changing, ui: &Ui) -> Result<()> {
+    if change.is_empty() {
+        return Err(CliError::Usage(
+            "name a value to change: --port, --network or --alias; `vsd installation edit` opens \
+             all of them in an editor"
+                .into(),
+        ));
+    }
+    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let installation = stage.installation().await?;
+    let detail = values_of(&mut stage.link, installation.id).await?;
+    let view = settings::change(&mut stage, &installation, &detail, change, how).await?;
+    stage.finish(view).await
+}
+
+/// `installation export`.
+async fn write_file(on: &OnInstallation, file: Option<PathBuf>, ui: &Ui) -> Result<()> {
+    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let installation = stage.installation().await?;
+    let detail = values_of(&mut stage.link, installation.id).await?;
+    let path = match file {
+        Some(path) => path,
+        None => file_of(stage.site.copy()?.root(), &installation.name),
+    };
+    let changed = export(&path, &installation.name, &detail.settings)?;
+    let installation = installation.id;
+    let view = ExportView {
+        installation,
+        path,
+        changed,
+    };
+    stage.finish(view).await
 }
 
 async fn create(

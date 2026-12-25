@@ -22,6 +22,7 @@ mod tests {
         },
         payload::Payload,
         release::{ArtifactIdentity, SourceProvenance},
+        settings::{SettingsChange, SettingsInput},
         source::{FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
     };
     use vsdeploy_protocol::{Answer, Query, ReleaseExamples, RevisionConfigGet, Submission};
@@ -368,7 +369,8 @@ schema = 2
             installation,
             release,
             configs: Payload::of(&set).unwrap(),
-            settings: vsdeploy_domain::settings::InstallationSettings::default(),
+            change: SettingsChange::default(),
+            allow_rolled_back: false,
             base: None,
             allow_stale: false,
         };

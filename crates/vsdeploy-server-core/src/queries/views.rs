@@ -170,8 +170,9 @@ pub(super) fn settings(
         ),
         declared: release
             .as_ref()
-            .map(|release| DeclaredSettings::of(release.definition()))
-            .unwrap_or_default(),
+            .map_or_else(DeclaredSettings::default, |release| {
+                DeclaredSettings::of(release.definition())
+            }),
         release: release.map(|release| release.sequence()),
         delivered: origin.delivered_commit().cloned(),
     })

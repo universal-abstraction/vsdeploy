@@ -31,7 +31,7 @@ pub use query::{
     InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
     InstallationSummary, LogLines, LogsDownload, NetworkDetail, NetworkList, NetworkMember,
     NetworkPage, NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog,
-    OperationLogDownload, OperationPage, Query, QueryInfo, QueryRequest, QueryResult,
+    OperationLogDownload, OperationPage, PlanShow, Query, QueryInfo, QueryRequest, QueryResult,
     ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
     ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
     RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView, SettingsView,

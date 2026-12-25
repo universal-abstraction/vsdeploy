@@ -136,7 +136,7 @@ impl SettingsOrigin {
         let declared = DeclaredSettings::of(definition);
         let file = input.file.as_ref();
         let file = file
-            .map(|file| self.from_file(file, newest, &declared))
+            .map(|file| self.brought_by(file, newest, &declared))
             .transpose()?;
         let mut change = file
             .as_ref()
@@ -172,7 +172,7 @@ impl SettingsOrigin {
     /// Settings file). A file that says what it said last brings nothing new,
     /// so the server's value stays. A new value of the file replaces the one
     /// the file gave before, never one somebody decided on the server.
-    fn from_file(
+    fn brought_by(
         &self,
         delivery: &Delivery,
         newest: Option<&InstallationSettings>,

@@ -44,6 +44,24 @@ impl Basis {
         })
     }
 
+    /// What the next Revision is made of; its provenance is the newest
+    /// Revision before it (D29).
+    fn next<'a>(&self, own: Own, next: Next<'a>) -> NewRevision<'a> {
+        let newest = self.newest.as_ref();
+        NewRevision {
+            id: own.id,
+            release: next.release,
+            config: next.config,
+            settings: next.settings,
+            settings_before: newest.map(|newest| newest.settings().clone()),
+            base: next.base,
+            derived_from: newest.map(Revision::id),
+            copied_from: None,
+            at: own.at,
+            operation: own.operation,
+        }
+    }
+
     /// Make the Revision and check what it shares with other Installations.
     fn create(&mut self, db: &Connection, new: NewRevision<'_>) -> Result<Revision, StepError> {
         let definition = new.release.definition();
@@ -73,30 +91,14 @@ impl Own {
             operation: steps.operation(),
         }
     }
+}
 
-    /// The new Revision for `release`; its provenance is the newest Revision
-    /// before it (D29).
-    fn revision<'a>(
-        self,
-        release: &'a Release,
-        config: BTreeMap<ConfigName, Digest>,
-        settings: NextSettings,
-        base: Base,
-        newest: Option<&Revision>,
-    ) -> NewRevision<'a> {
-        NewRevision {
-            id: self.id,
-            release,
-            config,
-            settings,
-            settings_before: newest.map(|newest| newest.settings().clone()),
-            base,
-            derived_from: newest.map(Revision::id),
-            copied_from: None,
-            at: self.at,
-            operation: self.operation,
-        }
-    }
+/// What the next Revision holds.
+struct Next<'a> {
+    release: &'a Release,
+    config: BTreeMap<ConfigName, Digest>,
+    settings: NextSettings,
+    base: Base,
 }
 
 /// `config push`: store the received files under their digests, then create
@@ -122,8 +124,13 @@ pub(super) fn push(
             release.definition(),
         )?;
         let base = base(db, command, installation, newest)?;
-        let new = own.revision(&release, set.digests(), settings, base, newest);
-        let created = basis.create(db, new)?;
+        let next = Next {
+            release: &release,
+            config: set.digests(),
+            settings,
+            base,
+        };
+        let created = basis.create(db, basis.next(own, next))?;
         Ok((basis.installation, created))
     };
     // Check every rule before any file is stored, so a refused push leaves
@@ -207,8 +214,13 @@ pub(super) fn configure(
         let declared = definition.sections().configs();
         let mut config = newest.map_or_else(BTreeMap::new, |newest| newest.config().clone());
         config.retain(|name, _| declared.contains_key(name));
-        let new = own.revision(&release, config, next, Base::Unchecked, newest);
-        let created = basis.create(tx, new)?;
+        let next = Next {
+            release: &release,
+            config,
+            settings: next,
+            base: Base::Unchecked,
+        };
+        let created = basis.create(tx, basis.next(own, next))?;
         store(tx, project, &basis.installation, &created)?;
         Ok(answer)
     })
