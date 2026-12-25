@@ -280,6 +280,9 @@ ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vs
 ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main-copy /srv/vsd/store-main.tar
 ```
 
+A backup may run at any time, also during a deploy. The command reads the
+finished archive back before it reports success. FILE must be an absolute path.
+
 The archive holds the configuration, so keep it private. It does not hold
 images (a new publish rebuilds them) or volumes. Restore refuses an existing
 name and keeps the Store's ID, so Remote profiles stay valid.

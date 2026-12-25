@@ -627,8 +627,65 @@ fn a_backup_restores_as_the_same_store_under_a_new_name() {
 fn backup_and_restore_never_replace_what_exists() {
     let (fixture, _, target) = backed_up();
     assert!(fixture.store.backup(&target).is_err());
+    let partial = PathBuf::from(format!("{}.partial", target.display()));
+    assert!(!partial.exists(), "a failed backup leaves nothing behind");
     let error = Store::restore(&fixture.stores(), &name(), &target).unwrap_err();
     assert!(matches!(error, StoreError::Exists(_)), "{error}");
+
+    // The unfinished file of another backup is not this one's to remove.
+    let other = fixture.home.path().join("other.backup");
+    let foreign = fixture.home.path().join("other.backup.partial");
+    std::fs::write(&foreign, b"another").unwrap();
+    assert!(fixture.store.backup(&other).is_err());
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"another");
+}
+
+/// A running operation appends to its log while the backup reads it.
+#[test]
+fn a_backup_taken_while_an_operation_logs_restores() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (fixture, release, _) = backed_up();
+    let root = fixture.store.root().clone();
+    let operation = release.created_by();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut log = logs::OperationLog::open(&root, operation).unwrap();
+            while !done.load(Ordering::Relaxed) {
+                log.line("still building");
+            }
+        });
+        let results: Vec<_> = (0..10)
+            .map(|n| {
+                let target = fixture.home.path().join(format!("{n}.backup"));
+                let copy = StoreName::new(format!("copy-{n}")).unwrap();
+                fixture
+                    .store
+                    .backup(&target)
+                    .and_then(|_| Store::restore(&fixture.stores(), &copy, &target))
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        for result in results {
+            assert_eq!(result.unwrap(), fixture.info());
+        }
+    });
+}
+
+/// A restore would refuse the archive, so the backup says it first.
+#[test]
+fn a_store_with_a_damaged_payload_is_not_backed_up() {
+    let (fixture, release, _) = backed_up();
+    let source = fixture.store.root().source(release.package());
+    std::fs::remove_file(&source).unwrap();
+    std::fs::write(&source, b"damaged").unwrap();
+    let target = fixture.home.path().join("second.backup");
+    let error = fixture.store.backup(&target).unwrap_err();
+    assert!(
+        error.to_string().contains("does not match its digest"),
+        "{error}"
+    );
+    assert!(!target.exists());
 }
 
 #[test]

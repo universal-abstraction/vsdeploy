@@ -113,7 +113,13 @@ as `FILE.partial` and renamed without replacing): `manifest.json` (backup format
 1, Store schema, Store ID, SHA-256 of every other member), `store.sqlite3` (an
 online copy through SQLite's backup API, consistent under WAL), the source
 payloads its Releases reference, the configuration payloads its Revisions
-reference and the operation logs. `store restore NAME FILE`
+reference and the operation logs. Operations may run meanwhile: a log is taken
+up to the length it had when the backup listed it. A payload that no longer
+matches its digest refuses the backup, and the archive is read back and checked
+against its manifest before it gets its name. A backup that fails removes
+`FILE.partial`; one that is killed leaves it, and the next backup to the same
+FILE is refused until it is deleted. FILE is an absolute path, because the
+server works in the home of its account. `store restore NAME FILE`
 refuses an existing name, unpacks into a hidden `stores/.restore-NAME-UUID`,
 checks every member against the manifest, the format and schema, the database and
 every referenced payload, and only then renames the Store into place; the Store
