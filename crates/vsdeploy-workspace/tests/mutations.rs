@@ -8,7 +8,7 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-    use super::support::{create_store, serve, source_archive};
+    use super::support::{create_store, hold_workers, serve, source_archive};
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},
@@ -23,6 +23,7 @@ mod tests {
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
+        deploy::Deployable,
         history, installations,
         link::{Endpoint, Link},
         operations::{self, LocalNote, OperationObserver},
@@ -337,11 +338,7 @@ mod tests {
         assert_eq!(base.number, RevisionNumber::FIRST);
         assert_eq!(machine.tickets().load(id).unwrap().effect, None);
         // The next push names the new base and is accepted.
-        std::fs::write(
-            copy.path(&ConfigName::new("app.env").unwrap()),
-            b"TOKEN=2\n",
-        )
-        .unwrap();
+        write_config(&copy, "app.env", b"TOKEN=2\n");
         let installation = bound(&mut link).await;
         let again = config::push(&mut link, &copy, &installation, Push::default())
             .await
@@ -354,6 +351,117 @@ mod tests {
             copy.state().unwrap().base.unwrap().number,
             RevisionNumber::new(2)
         );
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// Write a config of the copy as an editor does.
+    fn write_config(copy: &LocalCopy, name: &str, bytes: &[u8]) {
+        std::fs::write(copy.path(&ConfigName::new(name).unwrap()), bytes).unwrap();
+    }
+
+    async fn newest(link: &mut Link, copy: &LocalCopy) -> Result<Deployable, WorkspaceError> {
+        let installation = bound(link).await;
+        Deployable::newest(link, &installation, Some(copy)).await
+    }
+
+    /// D30, D33: what a push or a publish that was not waited for changes
+    /// in the copy is learned before a command decides by the copy. While
+    /// it runs, the command stops and names it; once it has ended, the next
+    /// push stands on its Revision and a deploy sees the Release to push.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_learns_its_own_operations_before_it_decides_by_the_copy() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let held = hold_workers(&machine.home());
+        let first = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        let first = first.operation.operation.operation;
+        let again = config::push(&mut link, &copy, &installation, Push::default()).await;
+        let pulled = config::pull(&mut link, &copy, None, false).await;
+        for refused in [
+            again.unwrap_err(),
+            pulled.unwrap_err(),
+            newest(&mut link, &copy).await.unwrap_err(),
+        ] {
+            assert_eq!(refused.code(), "busy");
+            assert!(refused.to_string().contains(&first.to_string()));
+        }
+        drop(held);
+        machine.workers_done();
+        write_config(&copy, "app.env", b"TOKEN=2\n");
+        let waited = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let second = config::push(&mut link, &copy, &installation, waited)
+            .await
+            .unwrap();
+        assert!(operations::succeeded(&second.operation.operation));
+        assert_eq!(
+            copy.state().unwrap().base.unwrap().number,
+            RevisionNumber::new(2)
+        );
+        let deployable = newest(&mut link, &copy).await.unwrap();
+        assert_eq!(deployable.revision().label.number, RevisionNumber::new(2));
+
+        // A publish nobody waited for: its Release is not in Revision 2.
+        publish_unwaited(&machine, &mut link, &copy).await;
+        let refused = newest(&mut link, &copy).await.unwrap_err();
+        assert!(
+            matches!(&refused, WorkspaceError::UnpushedChanges { changed, .. } if changed.release),
+            "{refused}"
+        );
+        // Told to take it as it is, the newest Revision is taken.
+        Deployable::newest(&mut link, &installation, None)
+            .await
+            .unwrap();
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// An outcome that cannot be recorded in the copy is no "nothing
+    /// changed": the command stops instead of deciding by the old copy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_behind_an_outcome_is_not_decided_by() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap();
+        machine.workers_done();
+        let state = copy.directory().with_extension("toml");
+        std::fs::write(&state, "schema = ").unwrap();
+        let refused = newest(&mut link, &copy).await.unwrap_err();
+        assert!(
+            matches!(refused, WorkspaceError::CopyBehind { .. }),
+            "{refused}"
+        );
+        assert!(link.close(()).await.unclean.is_none());
+        thread.join().unwrap();
+    }
+
+    /// A file the Release does not declare is named before anything is
+    /// uploaded or submitted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_refuses_files_the_release_does_not_declare() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        write_config(&copy, ".app.env.swp", b"x");
+        let sent = machine.tickets().list(true).unwrap().tickets.len();
+        let refused = config::push(&mut link, &copy, &installation, Push::default())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "configuration_copy");
+        assert!(refused.to_string().contains(".app.env.swp"), "{refused}");
+        assert_eq!(machine.tickets().list(true).unwrap().tickets.len(), sent);
         assert!(link.close(()).await.unclean.is_none());
         thread.join().unwrap();
     }

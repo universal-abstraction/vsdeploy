@@ -28,8 +28,8 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_workspace::{
     WorkspaceError,
-    deploy::{self, Chain, CopyOf, PromoteOptions},
-    references::{self, BoundInstallation, BoundPlan, BoundRevision},
+    deploy::{self, Chain, CopyOf, Deployable, PromoteOptions},
+    references::{self, BoundInstallation, BoundPlan},
 };
 
 #[derive(clap::Args)]
@@ -241,30 +241,28 @@ fn named(services: Vec<LogicalName>) -> BTreeSet<LogicalName> {
 }
 
 /// The Installation and the Revision a deploy or a Prepare takes: the one
-/// named, else the newest, which is refused while the local copy has
-/// changes that were not pushed (D30): they would not be deployed.
-async fn revision_to_prepare(
+/// named, else the newest.
+async fn to_deploy(
     stage: &mut Stage<'_>,
     written: Option<&Written<RevisionRef>>,
     allow_unpushed: bool,
-) -> Result<(BoundInstallation, BoundRevision, Origin)> {
-    let chosen = stage
-        .place
-        .revision(written, Unwritten::Default)
-        .unwrap_or_else(|| Chosen::default(RevisionLookup::Newest));
-    let origin = chosen.origin;
-    let (installation, revision) = stage.revision(chosen).await?;
-    if origin == Origin::Default && !allow_unpushed {
-        let changed = stage.copy(&installation)?.unpushed()?;
-        if !changed.is_empty() {
-            return Err(WorkspaceError::UnpushedChanges {
-                installation: installation.name,
-                changed,
-            }
-            .into());
-        }
+) -> Result<(BoundInstallation, Deployable, Origin)> {
+    if let Some(chosen) = stage.place.revision(written, Unwritten::Default) {
+        let origin = chosen.origin;
+        let (installation, revision) = stage.revision(chosen).await?;
+        return Ok((installation, Deployable::named(revision), origin));
     }
-    Ok((installation, revision, origin))
+    let installation = stage.installation().await?;
+    let copy = if allow_unpushed {
+        None
+    } else {
+        Some(stage.copy(&installation)?)
+    };
+    let origin = Origin::Default;
+    match Deployable::newest(&mut stage.link, &installation, copy.as_ref()).await {
+        Ok(newest) => Ok((installation, newest, origin)),
+        Err(error) => Err(stage.unresolved(error, origin)),
+    }
 }
 
 /// The question between Check and Promote of a chain: the Plan is known
@@ -304,8 +302,9 @@ fn declined(chain: Chain, plan: &PlanView) -> String {
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
-    let (installation, revision, origin) =
-        revision_to_prepare(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
+    let (installation, deployable, origin) =
+        to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
+    let revision = deployable.revision();
     let action = Action {
         command: "deploy",
         weight: Weight::Runs,
@@ -329,7 +328,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         restart: named(args.restart),
     };
     let link = &mut stage.link;
-    let view = deploy::deploy(link, installation.id, revision.id, options, &mut consent).await?;
+    let view = deploy::deploy(link, &deployable, options, &mut consent).await?;
     if let Some(promote) = view.steps.last() {
         continue_hint(&promote.operation, &stage);
     }
@@ -391,8 +390,9 @@ pub(crate) async fn revision_to_copy(
 pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
-    let (installation, revision, origin) =
-        revision_to_prepare(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
+    let (installation, deployable, origin) =
+        to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
+    let revision = deployable.revision();
     let action = Action {
         command: "prepare",
         weight: Weight::Changes,
@@ -410,7 +410,7 @@ pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
     )?;
     let (wait, restart) = (!args.waiting.no_wait, named(args.restart));
     let link = &mut stage.link;
-    let answer = deploy::prepare(link, installation.id, revision.id, &restart, wait).await?;
+    let answer = deploy::prepare(link, &deployable, &restart, wait).await?;
     stage.sent(answer, wait).await
 }
 

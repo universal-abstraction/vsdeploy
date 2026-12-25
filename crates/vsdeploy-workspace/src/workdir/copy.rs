@@ -189,7 +189,7 @@ impl std::fmt::Display for LocalChanges {
 }
 
 /// One Installation's configuration in the working copy.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCopy {
     root: PathBuf,
     installation: InstallationId,

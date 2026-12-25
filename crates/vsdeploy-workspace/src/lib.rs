@@ -7,6 +7,7 @@
 //! and works through it. Front ends (the CLI, a later TUI) call this crate
 //! and never submit through the client directly.
 pub mod bootstrap;
+mod catch_up;
 pub mod config;
 pub mod deploy;
 pub mod error;

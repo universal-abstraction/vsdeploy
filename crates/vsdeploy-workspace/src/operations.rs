@@ -13,7 +13,7 @@ use crate::{
     link::Link,
     target::Target,
     ticket::{LocalEffect, Ticket, TicketState},
-    workdir::copy::{LocalCopy, Took},
+    workdir::copy::Took,
 };
 use serde::Serialize;
 use std::{
@@ -424,44 +424,36 @@ fn apply(
     let Some(detail) = view.detail.as_deref() else {
         return Ok(Applied::Later);
     };
-    match effect {
-        LocalEffect::Pushed { root, name, sent } => {
-            // Without the Revision (removed since) or its Installation
-            // there is nothing for the copy to stand on.
-            let (Some(installation), OperationDetail::RevisionCreated(entry)) =
-                (ticket.installation, detail)
-            else {
-                return Ok(Applied::Settled(None));
-            };
+    let Some(copy) = ticket.changes() else {
+        return Ok(Applied::Settled(None));
+    };
+    let installation = copy.name().clone();
+    let (took, moved) = match (effect, detail) {
+        (LocalEffect::Pushed { sent, .. }, OperationDetail::RevisionCreated(entry)) => {
             let number = entry.revision.number;
-            let copy = LocalCopy::in_root(root, &ticket.target, installation, name);
             let moved = LocalNote::Pushed {
-                installation: name.clone(),
+                installation,
                 number,
             };
-            Ok(told(copy.pushed(sent, number)?, moved, name, view.kind))
+            (copy.pushed(sent, number)?, moved)
         }
-        LocalEffect::Published {
-            root,
-            installation,
-            name,
-            from,
-        } => {
-            // A Release removed since is nothing to follow.
-            let OperationDetail::Published(release) = detail else {
-                return Ok(Applied::Settled(None));
-            };
+        (LocalEffect::Published { from, .. }, OperationDetail::Published(release)) => {
             let summary = &release.summary;
-            let copy = LocalCopy::in_root(root, &ticket.target, *installation, name);
             let moved = LocalNote::Followed {
-                installation: name.clone(),
+                installation,
                 release: summary.sequence,
                 version: summary.version.clone(),
             };
             let took = copy.follow(from, summary.id, summary.sequence)?;
-            Ok(told(took, moved, name, view.kind))
+            (took, moved)
         }
-    }
+        // What the operation made was removed since: the copy has nothing
+        // to stand on or follow.
+        (LocalEffect::Pushed { .. } | LocalEffect::Published { .. }, _) => {
+            return Ok(Applied::Settled(None));
+        }
+    };
+    Ok(told(took, moved, copy.name(), view.kind))
 }
 
 /// The operation a person names by an ID or a prefix (D30): one the server

@@ -139,6 +139,26 @@ pub enum WorkspaceError {
         installation: InstallationName,
         changed: LocalChanges,
     },
+    /// An operation this machine sent will change the configuration copy
+    /// once it ends, so what the copy says now is not what it will say.
+    #[error(
+        "`{}` {} still runs and changes the local copy of {installation} when it ends",
+        crate::operations::command_name(.operation.kind),
+        .operation.operation
+    )]
+    CopyAwaits {
+        installation: InstallationName,
+        operation: Box<OperationView>,
+    },
+    /// The outcome of an operation is known and could not be recorded in
+    /// the configuration copy.
+    #[error(
+        "the local copy of {installation} does not have what operation {operation} changed in it"
+    )]
+    CopyBehind {
+        installation: InstallationName,
+        operation: OperationId,
+    },
     /// A submission prepared through one link was handed to another: it is
     /// sent only to the Store its ticket names and its content was put in.
     #[error(
@@ -261,7 +281,8 @@ impl WorkspaceError {
             | Self::Copy(CopyError::Private(_)) => "private_directory",
             Self::Context(_) => "context",
             Self::Copy(CopyError::Unpushed(_)) | Self::UnpushedChanges { .. } => "unpushed_changes",
-            Self::Copy(_) => "configuration_copy",
+            Self::Copy(_) | Self::CopyBehind { .. } => "configuration_copy",
+            Self::CopyAwaits { .. } => "busy",
             Self::InvalidId(_) => "invalid_id",
             Self::ServerBinary(_) => "server_binary",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",

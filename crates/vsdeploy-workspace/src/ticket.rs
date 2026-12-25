@@ -13,6 +13,7 @@ use crate::{
     error::{Result, WorkspaceError},
     private_files,
     target::Target,
+    workdir::copy::LocalCopy,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -157,6 +158,22 @@ impl Ticket {
             self.state = TicketState::Accepted;
         }
         pending
+    }
+
+    /// The configuration copy the operation changes once it succeeds,
+    /// while that is not applied: the copy under the Target it was sent
+    /// through, also when a link reaches the Store by another name.
+    pub(crate) fn changes(&self) -> Option<LocalCopy> {
+        let (root, installation, name) = match self.effect.as_ref()? {
+            LocalEffect::Pushed { root, name, .. } => (root, self.installation?, name),
+            LocalEffect::Published {
+                root,
+                installation,
+                name,
+                ..
+            } => (root, *installation, name),
+        };
+        Some(LocalCopy::in_root(root, &self.target, installation, name))
     }
 
     pub fn is_refused(&self) -> bool {

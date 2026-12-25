@@ -8,6 +8,8 @@ use crate::{
     error::{Result, WorkspaceError},
     link::Link,
     operations::{OperationAnswer, into_outcome},
+    references::{self, BoundInstallation, BoundRevision},
+    workdir::copy::LocalCopy,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -20,7 +22,10 @@ use vsdeploy_domain::{
     },
     plan::Strategy,
 };
-use vsdeploy_protocol::{InstallationLogs, LogLines, LogsDownload, OperationDetail, PlanView};
+use vsdeploy_protocol::{
+    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanView,
+    selector::{Lookup, RevisionLookup},
+};
 
 /// Choices of a Promote and of the chains.
 #[derive(Clone, Debug, Default)]
@@ -48,6 +53,49 @@ impl std::fmt::Display for Chain {
     }
 }
 
+/// The Revision a Prepare or a `deploy` takes. A Revision a person named is
+/// taken as it is; the newest one only once nothing of the local copy is
+/// missing in it, which is why there is no other way to say "the newest".
+#[derive(Clone, Debug)]
+pub struct Deployable(BoundRevision);
+impl Deployable {
+    pub fn named(revision: BoundRevision) -> Self {
+        Self(revision)
+    }
+
+    /// The Installation's newest Revision. It must have everything `copy`
+    /// has (D30): operations of this machine that change the copy are
+    /// learned first, one that still runs or a change that was not pushed
+    /// is an error. `None` takes the newest whatever the copy has.
+    pub async fn newest(
+        link: &mut Link,
+        installation: &BoundInstallation,
+        copy: Option<&LocalCopy>,
+    ) -> Result<Self> {
+        if let Some(copy) = copy {
+            let copy = copy.of(installation.id)?;
+            link.catch_up(copy).await?.none(copy, |_| true)?;
+            let changed = copy.unpushed()?;
+            if !changed.is_empty() {
+                return Err(WorkspaceError::UnpushedChanges {
+                    installation: installation.name.clone(),
+                    changed,
+                });
+            }
+        }
+        let lookup = Lookup::Revision {
+            installation: InstallationSelector::Id(installation.id),
+            revision: RevisionLookup::Newest,
+        };
+        let [found] = link.resolve([lookup]).await?;
+        Ok(Self(references::revision(found)?))
+    }
+
+    pub fn revision(&self) -> &BoundRevision {
+        &self.0
+    }
+}
+
 /// Asked once the Plan is prepared and checked and nothing runs differently
 /// yet: go on to the Promote, or stop the chain with an error
 /// (`NotConfirmed`). The Plan says what the Promote does to each service.
@@ -69,13 +117,13 @@ fn prepare_request(
 /// Render a Plan for a Revision and make it the prepared one.
 pub async fn prepare(
     link: &mut Link,
-    installation: InstallationId,
-    revision: RevisionId,
+    deployable: &Deployable,
     restart: &BTreeSet<LogicalName>,
     wait: bool,
 ) -> Result<OperationAnswer> {
-    link.run(prepare_request(installation, revision, restart), wait)
-        .await
+    let revision = &deployable.0;
+    let request = prepare_request(revision.installation, revision.id, restart);
+    link.run(request, wait).await
 }
 
 /// Run the Release's checks against a Plan.
@@ -173,16 +221,16 @@ pub struct DeployView {
 /// it; each step is waited for.
 pub async fn deploy(
     link: &mut Link,
-    installation: InstallationId,
-    revision: RevisionId,
+    deployable: &Deployable,
     options: PromoteOptions,
     consent: Consent<'_>,
 ) -> Result<DeployView> {
+    let revision = &deployable.0;
     let mut view = DeployView {
-        installation,
+        installation: revision.installation,
         steps: Vec::new(),
     };
-    let result = view.run(link, revision, options, consent).await;
+    let result = view.run(link, revision.id, options, consent).await;
     view.finish(Chain::Deploy, result)
 }
 

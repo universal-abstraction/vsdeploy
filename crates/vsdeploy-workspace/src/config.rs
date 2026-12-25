@@ -14,8 +14,10 @@ use crate::{
 use serde::Serialize;
 use std::path::PathBuf;
 use vsdeploy_domain::{
-    ConfigName, InstallationId, ReleaseId, RevisionId, RevisionNumber, config_set::ConfigSet,
-    operation::command::RevisionCreate, payload::Payload,
+    ConfigName, InstallationId, ReleaseId, RevisionId, RevisionNumber,
+    config_set::ConfigSet,
+    operation::{OperationKind, command::RevisionCreate},
+    payload::Payload,
 };
 use vsdeploy_protocol::{
     ConfigDownload, PageLimit, ReleaseExamples, ReleaseList, ReleaseShow, RevisionConfigGet,
@@ -156,6 +158,15 @@ pub async fn init(
     Err(moving_copy())
 }
 
+/// Whether an operation creates a Revision: until it ends, the base the
+/// copy stands on is about to change.
+fn makes_a_revision(kind: OperationKind) -> bool {
+    matches!(
+        kind,
+        OperationKind::RevisionCreate | OperationKind::RevisionCopy
+    )
+}
+
 /// What `config pull` did.
 #[derive(Debug, Serialize)]
 pub struct ConfigPullView {
@@ -179,6 +190,7 @@ pub async fn pull(
     discard_local: bool,
 ) -> Result<ConfigPullView> {
     if !discard_local {
+        link.catch_up(copy).await?.none(copy, makes_a_revision)?;
         let changed = copy.unpushed()?;
         if !changed.is_empty() {
             return Err(CopyError::Unpushed(changed).into());
@@ -228,7 +240,8 @@ pub struct Push {
 }
 
 /// Send the whole copy as a new Revision for its Release, naming the
-/// Revision the copy started from. What the push changes in the copy (its
+/// Revision the copy started from. A push sent before from this copy is
+/// learned first, so this one names the base that one made. What the push changes in the copy (its
 /// base, D29) is recorded in the ticket and applied when the outcome is
 /// known (D33), so `wait` only decides whether this call learns it.
 pub async fn push(
@@ -239,6 +252,7 @@ pub async fn push(
 ) -> Result<ConfigPushView> {
     // The copy must be the Installation's own: its files go to that one.
     let copy = copy.of(installation.id)?;
+    link.catch_up(copy).await?.none(copy, makes_a_revision)?;
     let Snapshot {
         mut state,
         files,
