@@ -148,7 +148,12 @@ Then, once per server and Store:
         command: ReleaseCommand,
     },
 
-    /// Create, list, show and remove Installations on a Target
+    /// Create, change, list, show and remove Installations on a Target
+    ///
+    /// The installation config is the Installation's own: on which port of
+    /// the server each port of the Release is published, and which network
+    /// of the server each network of the Release is. The server keeps it in
+    /// every Revision; `edit` and `set` change it.
     ///
     /// An Installation is named by its name, its ID or a prefix of its ID
     /// (4 or more hex digits); names are unique among the
@@ -192,15 +197,15 @@ Then, once per server and Store:
 
     /// Prepare, check and promote a Revision in one go
     ///
-    /// Takes the Installation's newest Revision, renders its Plan, runs the
+    /// Takes the Installation's newest Revision, or makes a new one with
+    /// --release, --settings, --port or --network. It renders its Plan, runs the
     /// Release's checks against it and, once they pass, stops the running
     /// version and starts the new one. Nothing runs differently before the
     /// Promote, and that is where a confirmation is asked.
-    #[command(
-        after_help = "Examples:\n  vsd deploy\n  vsd deploy -i staging --restart db\n  \
+    #[command(after_help = "Examples:\n  vsd deploy\n  vsd deploy --release 5\n  \
+                            vsd deploy -i staging --restart db\n  \
                             vsd deploy -t prod/main -i web --yes\n\n\
-                            To go back to an earlier Revision use `vsd rollback`."
-    )]
+                            To go back to an earlier Revision use `vsd rollback`.")]
     Deploy(DeployArgs),
 
     /// Go back to an earlier Revision: deploy a copy of it as the newest
@@ -329,6 +334,9 @@ impl Command {
         match self {
             Self::Deploy(_) => Some(Chain::Deploy),
             Self::Rollback(_) => Some(Chain::Rollback),
+            Self::Installation {
+                command: InstallationCommand::Edit { .. } | InstallationCommand::Set { .. },
+            } => Some(Chain::Configure),
             Self::Release {
                 command: ReleaseCommand::Prune { .. },
             }

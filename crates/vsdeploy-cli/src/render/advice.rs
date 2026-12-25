@@ -181,6 +181,7 @@ fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
         )],
         CopyError::Private(_)
         | CopyError::Invalid { .. }
+        | CopyError::OldSettings { .. }
         | CopyError::OtherInstallation { .. }
         | CopyError::Undeclared { .. }
         | CopyError::Io { .. } => Vec::new(),

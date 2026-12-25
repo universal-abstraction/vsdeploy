@@ -7,12 +7,17 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
+use crate::error::CliError;
 use crate::output::Format;
 use clap::{
     Arg, ArgAction, ArgMatches, Command, ValueHint,
     builder::{PossibleValuesParser, TypedValueParser},
 };
 use std::{path::PathBuf, str::FromStr};
+use vsdeploy_domain::{
+    LogicalName, NetworkName,
+    settings::{Connection, HostBinding, Setting, SettingsChange},
+};
 use vsdeploy_protocol::InstallationSelector;
 use vsdeploy_workspace::target::Target;
 
@@ -97,6 +102,101 @@ pub(crate) struct Agreed {
     /// Do not ask; needed where no terminal can ask
     #[arg(short = 'y', long, display_order = 950)]
     pub(crate) yes: bool,
+}
+
+/// Values of the installation config, for every command that can change
+/// them. A value that is not named stays.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct Values {
+    /// Publish a port on the server: --port app.http=3456 for the server
+    /// itself, =0.0.0.0:3456 for everyone, =false for nobody (repeatable)
+    #[arg(long = "port", value_name = "SERVICE.PORT=HOST", value_parser = port)]
+    ports: Vec<Setting>,
+    /// The network of the server behind a network the Project declares:
+    /// --network edge=proxy, or =false to stay out of it (repeatable)
+    #[arg(long = "network", value_name = "NAME=NETWORK", value_parser = network)]
+    networks: Vec<Setting>,
+    /// Other names for a service on a network: --alias app.edge=shop,cart,
+    /// or =false for the ones of project.toml (repeatable)
+    #[arg(long = "alias", value_name = "SERVICE.NAME=ALIAS,…", value_parser = alias)]
+    aliases: Vec<Setting>,
+}
+impl Values {
+    /// The change the options say; naming a value twice is an error.
+    pub(crate) fn change(&self) -> crate::error::Result<SettingsChange> {
+        let mut change = SettingsChange::default();
+        let all = [&self.ports, &self.networks, &self.aliases];
+        for setting in all.into_iter().flatten() {
+            change
+                .add(setting.clone())
+                .map_err(|error| CliError::Usage(error.to_string()))?;
+        }
+        Ok(change)
+    }
+}
+
+/// `KEY=VALUE`; `None` is `KEY=false`.
+fn assignment(text: &str) -> Result<(&str, Option<&str>), String> {
+    let (key, value) = text.split_once('=').ok_or("expected NAME=VALUE")?;
+    Ok((key, Some(value).filter(|value| *value != "false")))
+}
+
+/// `SERVICE.NAME`.
+fn pair(text: &str) -> Result<(LogicalName, LogicalName), String> {
+    let (service, name) = text
+        .split_once('.')
+        .ok_or("expected SERVICE.NAME before the =")?;
+    Ok((logical(service)?, logical(name)?))
+}
+
+fn logical(text: &str) -> Result<LogicalName, String> {
+    LogicalName::new(text).map_err(|error| error.to_string())
+}
+
+fn port(text: &str) -> Result<Setting, String> {
+    let (key, host) = assignment(text)?;
+    let (service, port) = pair(key)?;
+    let host = host.map(host_binding).transpose()?;
+    Ok(Setting::Port {
+        service,
+        port,
+        host,
+    })
+}
+
+pub(crate) fn host_binding(text: &str) -> Result<HostBinding, String> {
+    text.parse()
+        .map_err(|error: vsdeploy_domain::ValueError| error.to_string())
+}
+
+fn network(text: &str) -> Result<Setting, String> {
+    let (key, network) = assignment(text)?;
+    let connection = match network {
+        None => Connection::Out,
+        Some(name) => {
+            Connection::Network(NetworkName::new(name).map_err(|error| error.to_string())?)
+        }
+    };
+    Ok(Setting::Network {
+        network: logical(key)?,
+        connection,
+    })
+}
+
+fn alias(text: &str) -> Result<Setting, String> {
+    let (key, names) = assignment(text)?;
+    let (service, network) = pair(key)?;
+    let names = names
+        .map(|names| {
+            let names = names.split(',').filter(|name| !name.is_empty());
+            names.map(logical).collect()
+        })
+        .transpose()?;
+    Ok(Setting::Aliases {
+        service,
+        network,
+        names,
+    })
 }
 
 /// Whether a command that started an operation waits for its outcome.
@@ -300,6 +400,36 @@ fn shows_ids(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_of_the_installation_config_is_written_as_name_and_value() {
+        for (parse, text, value) in [
+            (
+                port as fn(&str) -> Result<Setting, String>,
+                "app.http=3456",
+                "127.0.0.1:3456",
+            ),
+            (port, "app.http=0.0.0.0:80", "0.0.0.0:80"),
+            (port, "app.http=false", "false"),
+            (network, "edge=proxy", "proxy"),
+            (network, "edge=false", "false"),
+            (alias, "app.edge=shop,cart", "cart, shop"),
+            (alias, "app.edge=", ""),
+            (alias, "app.edge=false", "the names of project.toml"),
+        ] {
+            assert_eq!(parse(text).unwrap().value(), value, "{text}");
+        }
+        for (parse, text) in [
+            (port as fn(&str) -> Result<Setting, String>, "app.http"),
+            (port, "http=1"),
+            (port, "app.http=localhost:1"),
+            (network, "edge="),
+            (network, "edge=Proxy"),
+            (alias, "edge=shop"),
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn an_at_form_is_never_a_value_and_a_value_never_an_at_form() {

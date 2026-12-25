@@ -16,8 +16,9 @@ mod table;
 pub(crate) mod unfinished;
 
 use crate::commands::{
-    config::{ConfigEditView, SettingsEditView},
+    config::ConfigEditView,
     context::{ContextList, ContextView},
+    installation::{ExportView, Unchanged},
 };
 use crate::error::Result;
 use serde::Serialize;
@@ -221,6 +222,7 @@ fn subject(view: &OperationView) -> String {
         Some(
             OperationDetail::Checked(_)
             | OperationDetail::Checking(_)
+            | OperationDetail::Settled(_)
             | OperationDetail::Started { .. }
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
@@ -294,6 +296,10 @@ impl Render for DeployView {
             Some(vsdeploy_protocol::OperationDetail::Started { installation, .. }) => {
                 operations::started(installation, None, style)
             }
+            Some(
+                vsdeploy_protocol::OperationDetail::RevisionCreated(_)
+                | vsdeploy_protocol::OperationDetail::Settled(_),
+            ) => last.map_or_else(String::new, |view| operations::line(view, style)),
             Some(_) | None => format!("Deployment succeeded{}", style.on_target()),
         })
     }
@@ -461,16 +467,18 @@ impl Render for ConfigEditView {
         Ok(details::config_edit(self, push))
     }
 }
-impl Render for SettingsEditView {
-    fn ids(&self) -> Option<Vec<String>> {
-        self.push.as_ref().and_then(Render::ids)
+impl Render for ExportView {
+    fn text(&self, _: &Style<'_>) -> Result<String> {
+        Ok(if self.changed {
+            format!("Wrote {}", self.path.display())
+        } else {
+            format!("{} is up to date", self.path.display())
+        })
     }
-    fn text(&self, style: &Style<'_>) -> Result<String> {
-        let push = self
-            .push
-            .as_ref()
-            .map(|push| operations::line(&push.operation.operation, style));
-        Ok(details::settings_edit(self, push))
+}
+impl Render for Unchanged {
+    fn text(&self, _: &Style<'_>) -> Result<String> {
+        Ok("Nothing changed".to_owned())
     }
 }
 impl Render for StoreAnswer {

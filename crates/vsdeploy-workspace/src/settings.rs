@@ -113,6 +113,36 @@ pub async fn networks(link: &mut Link) -> Result<Vec<NetworkName>> {
     Ok(names.map(|network| network.name).collect())
 }
 
+/// The text a person edits, in a private file that goes when it is dropped.
+#[derive(Debug)]
+pub struct Draft {
+    file: tempfile::NamedTempFile,
+    /// Keeps the directory from being swept meanwhile.
+    _staging: private_files::Staging,
+}
+impl Draft {
+    /// `root` is the working copy whose `.vsd/` holds the file.
+    pub fn new(root: &Path, text: &str) -> Result<Self> {
+        let staging = crate::workdir::staging(root)?;
+        let file = tempfile::Builder::new()
+            .suffix(".toml")
+            .tempfile_in(staging.path())?;
+        std::fs::write(file.path(), text)?;
+        Ok(Self {
+            file,
+            _staging: staging,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+    /// The values the text has now.
+    pub fn read(&self) -> std::result::Result<SettingsChange, String> {
+        let text = std::fs::read_to_string(self.path()).map_err(|error| error.to_string())?;
+        text::parse(&text)
+    }
+}
+
 /// Write the file at `path` from the server's values. A file that exists
 /// keeps its comments and its order; `true` when something changed.
 pub fn export(path: &Path, name: &InstallationName, view: &SettingsView) -> Result<bool> {

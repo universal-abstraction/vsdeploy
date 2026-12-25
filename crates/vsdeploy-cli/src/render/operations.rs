@@ -9,6 +9,7 @@ use vsdeploy_domain::{
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
     plan::PublishedPort,
+    settings::{Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
     CheckView, InstallationSummary, NetworkMember, OperationDetail, OperationView, PlanView,
@@ -245,6 +246,14 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             format!("Network {} created{}", network.name, style.on_target())
         }
         OperationDetail::RevisionCreated(entry) => revision_created(view, entry, style),
+        OperationDetail::Settled(settings) => {
+            let values = super::details::settings(settings);
+            format!(
+                "{}: {}",
+                installation(view),
+                joined_or(&values, "nothing to set")
+            )
+        }
         OperationDetail::Prepared(plan) => prepared(view, plan, style),
         OperationDetail::Checked(check) => {
             let outcome = CheckOutcome {
@@ -380,18 +389,47 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
             source.number
         );
     }
+    if view.kind == OperationKind::InstallationConfigure {
+        let changes = entry.changes.iter();
+        let differences: Vec<String> = changes
+            .flat_map(|changes| &changes.settings)
+            .map(difference)
+            .collect();
+        let mut parts = vec![format!("{name} made for {}", installation(view)), release];
+        parts.extend(differences);
+        return parts.join(" · ");
+    }
     let configs = if revision.configs.is_empty() {
         "no configs".to_owned()
     } else {
         let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
         names.join(", ")
     };
-    let mut parts = vec![
-        format!("{name} pushed to {}", installation(view)),
-        release,
-        configs,
-    ];
-    parts.join(" · ")
+    let pushed = format!("{name} pushed to {}", installation(view));
+    [pushed, release, configs].join(" · ")
+}
+
+/// "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457".
+pub(super) fn difference(difference: &SettingDifference) -> String {
+    let value = |setting: &Option<Setting>| {
+        setting
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), Setting::value)
+    };
+    format!(
+        "{}: {} → {}",
+        difference.key,
+        value(&difference.before),
+        value(&difference.after)
+    )
+}
+
+fn joined_or(values: &[String], none: &str) -> String {
+    if values.is_empty() {
+        none.to_owned()
+    } else {
+        values.join(", ")
+    }
 }
 
 /// What a Plan changes about the networks of the Store.
@@ -523,6 +561,7 @@ fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) ->
         | OperationResult::Network(_)
         | OperationResult::Installation(_)
         | OperationResult::Revision(_)
+        | OperationResult::Configured(_)
         | OperationResult::Prepared(_)
         | OperationResult::Check(_)
         | OperationResult::Selection(_)

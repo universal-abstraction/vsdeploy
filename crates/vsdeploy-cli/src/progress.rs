@@ -533,6 +533,7 @@ fn check_block_lines(active: &Active, width: usize, now: Instant) -> Vec<String>
 fn step_width(chain: Chain) -> usize {
     let widest = match chain {
         Chain::Deploy => OperationKind::Prepare,
+        Chain::Configure => OperationKind::InstallationConfigure,
         Chain::Rollback => OperationKind::RevisionCopy,
         Chain::Prune => OperationKind::RevisionRemove,
     };
@@ -593,8 +594,12 @@ fn summary(view: &OperationView) -> String {
                 "Revision {}, a copy of {}",
                 entry.revision.number, source.number
             ),
+            None if view.kind == OperationKind::InstallationConfigure => {
+                format!("Revision {}", entry.revision.number)
+            }
             None => outcome_text(&view.state),
         },
+        Some(OperationDetail::Settled(_)) => "nothing to change".to_owned(),
         Some(
             OperationDetail::Published(_)
             | OperationDetail::InstallationCreated(_)

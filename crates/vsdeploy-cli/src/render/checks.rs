@@ -62,6 +62,7 @@ impl<'a> Checks<'a> {
             OperationDetail::Published(_)
             | OperationDetail::InstallationCreated(_)
             | OperationDetail::RevisionCreated(_)
+            | OperationDetail::Settled(_)
             | OperationDetail::Prepared(_)
             | OperationDetail::Started { .. }
             | OperationDetail::Stopped(_)

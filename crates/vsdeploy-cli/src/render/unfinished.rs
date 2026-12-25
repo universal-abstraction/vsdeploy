@@ -44,7 +44,7 @@ impl Unfinished<'_> {
         lines.extend(self.next(sent.kind).map(|next| ("then", next)));
         let again = match (sent.kind, self.plan()) {
             (OperationKind::Promote, Some((plan, on))) => {
-                format!("`{}`", promote(plan, &on, self.copied()))
+                format!("`{}`", promote(plan, &on, self.made()))
             }
             _ => "run this command again".to_owned(),
         };
@@ -69,32 +69,42 @@ impl Unfinished<'_> {
         if !self.deploys() {
             return Vec::new();
         }
-        let copied = self.copied();
+        let made = self.made();
         let left = match self.plan() {
-            Some((plan, on)) if self.checked() => not_promoted(plan, &on, copied),
-            Some((plan, on)) if copied => format!(
-                "{NOT_RUN}; Revision {}, the copy, is now the newest Revision and its Plan is \
-                 prepared but not checked: `{}` goes on",
+            Some((plan, on)) if self.checked() => match made {
+                Some(made) => made_not_promoted(plan, &on, made),
+                None => not_promoted(plan, &on),
+            },
+            Some((plan, on)) if made.is_some() => format!(
+                "{NOT_RUN}; Revision {}, which this command made, is now the newest Revision and \
+                 its Plan is prepared but not checked: `vsd deploy {}{}{}` goes on",
                 plan.revision_number,
-                deploy_the_copy(&on, plan)
+                scope(&on),
+                downgrade(made),
+                restarts(plan)
             ),
             Some((plan, _)) => format!(
                 "{NOT_RUN}; the Plan of Revision {} is prepared but not checked: run this \
                  command again",
                 plan.revision_number
             ),
-            None if copied => format!(
-                "{NOT_RUN}; the copy is now the newest Revision: {}",
-                self.to_the_copy()
-            ),
-            None => return Vec::new(),
+            None => match made {
+                Some(made) => format!(
+                    "{NOT_RUN}; the Revision this command made is now the newest: {}",
+                    self.to_the_made(made)
+                ),
+                None => return Vec::new(),
+            },
         };
         vec![("left", left)]
     }
 
     /// Whether the command would have ended with a Promote.
     fn deploys(self) -> bool {
-        matches!(self.chain, Some(Chain::Deploy | Chain::Rollback))
+        matches!(
+            self.chain,
+            Some(Chain::Deploy | Chain::Rollback | Chain::Configure)
+        )
     }
 
     /// How a chain goes on once its operation of this kind succeeded.
@@ -106,25 +116,27 @@ impl Unfinished<'_> {
             (OperationKind::Promote, _) => return None,
             (OperationKind::Check, Some((plan, on))) => format!(
                 "once it passed, `{}` runs it",
-                promote(plan, &on, self.copied())
+                promote(plan, &on, self.made())
             ),
-            _ if self.chain == Some(Chain::Rollback) => self.to_the_copy(),
+            (OperationKind::RevisionCopy, _) => self.to_the_made(Made::Copy),
+            (OperationKind::InstallationConfigure, _) => self.to_the_made(Made::Next),
+            _ if let Some(made) = self.made() => self.to_the_made(made),
             _ => "this command again".to_owned(),
         })
     }
 
-    /// How a rollback goes on that made its copy: running it again would
+    /// How a chain goes on that made its Revision: running it again would
     /// make another one.
-    fn to_the_copy(self) -> String {
+    fn to_the_made(self, made: Made) -> String {
         let name = self
             .steps
             .iter()
             .find_map(|step| step.operation.installation_name.as_ref())
             .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
         format!(
-            "`vsd deploy -t {} -i {name} --allow-downgrade` deploys the copy; add the --restart \
-             options of this command",
-            self.target
+            "`vsd deploy -t {} -i {name}{}` deploys it; add the --restart options of this command",
+            self.target,
+            downgrade(Some(made))
         )
     }
 
@@ -152,13 +164,44 @@ impl Unfinished<'_> {
         })
     }
 
-    /// Whether the chain made the Revision it deploys, as a rollback does.
-    fn copied(self) -> bool {
-        self.steps
-            .iter()
-            .any(|step| step.operation.kind == OperationKind::RevisionCopy)
+    /// The Revision the chain made to deploy it, if it made one.
+    fn made(self) -> Option<Made> {
+        self.steps.iter().find_map(|step| {
+            let view = &step.operation;
+            let created = matches!(
+                view.detail.as_deref(),
+                Some(OperationDetail::RevisionCreated(_))
+            );
+            if view.kind == OperationKind::RevisionCopy {
+                Some(Made::Copy)
+            } else if view.kind == OperationKind::InstallationConfigure && created {
+                Some(Made::Next)
+            } else {
+                None
+            }
+        })
     }
 }
+
+/// A Revision a chain made before it deploys it.
+#[derive(Clone, Copy)]
+enum Made {
+    /// `rollback`: a copy of an earlier one.
+    Copy,
+    /// Another Release or other settings.
+    Next,
+}
+
+fn downgrade(made: Option<Made>) -> &'static str {
+    match made {
+        Some(Made::Copy) => " --allow-downgrade",
+        Some(Made::Next) | None => "",
+    }
+}
+
+/// What a chain leaves that made its Revision and got a "no".
+pub(crate) const REMOVED: &str =
+    "nothing runs differently, and the Revision this command made is removed again";
 
 const NOT_RUN: &str = "the Promote was not run and nothing runs differently";
 
@@ -189,15 +232,11 @@ fn follow(operation: impl std::fmt::Display) -> String {
 /// The command that runs a prepared and checked Plan as the chain would
 /// have: with the services it may restart and, after a rollback, back to an
 /// older Release.
-fn promote(plan: &PlanView, on: &InstallationOn, copied: bool) -> String {
-    let downgrade = if copied { " --allow-downgrade" } else { "" };
-    format!("vsd promote {}{downgrade}{}", scope(on), restarts(plan))
-}
-
-fn deploy_the_copy(on: &InstallationOn, plan: &PlanView) -> String {
+fn promote(plan: &PlanView, on: &InstallationOn, made: Option<Made>) -> String {
     format!(
-        "vsd deploy {} --allow-downgrade{}",
+        "vsd promote {}{}{}",
         scope(on),
+        downgrade(made),
         restarts(plan)
     )
 }
@@ -209,28 +248,28 @@ fn restarts(plan: &PlanView) -> String {
 }
 
 /// What a chain leaves that ends before its Promote, once its Check passed.
-/// What runs is as it was, but the steps before are done: a Plan is prepared
-/// and checked, and a rollback has made its copy (`copied`) the newest
-/// Revision, which a plain `vsd deploy` would take. The prepared Revision
-/// cannot be removed, so the copy goes only once a Prepare of another
-/// Revision replaced its Plan.
-pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn, copied: bool) -> String {
+/// What runs is as it was, but a Plan is prepared and checked.
+pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
+    format!(
+        "{NOT_RUN}; the Plan of Revision {} stays prepared and checked: `{}` runs it",
+        plan.revision_number,
+        promote(plan, on, None)
+    )
+}
+
+/// [`not_promoted`] of a chain that made the newest Revision, which a plain
+/// `vsd deploy` would take. The prepared Revision cannot be removed, so it
+/// goes only once a Prepare of another Revision replaced its Plan.
+fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
-    let promote = promote(plan, on, copied);
-    if copied {
-        let on = scope(on);
-        format!(
-            "{NOT_RUN}; Revision {number}, the copy, is now the newest Revision and its Plan stays \
-             prepared and checked: `{promote}` runs it. To drop the copy instead, prepare \
-             another Revision (`vsd prepare {on} --revision N`), then `vsd revision rm {} {on}`",
-            number.get()
-        )
-    } else {
-        format!(
-            "{NOT_RUN}; the Plan of Revision {number} stays prepared and checked: `{promote}` \
-             runs it"
-        )
-    }
+    let promote = promote(plan, on, Some(made));
+    let on = scope(on);
+    format!(
+        "{NOT_RUN}; Revision {number}, which this command made, is now the newest Revision and \
+         its Plan stays prepared and checked: `{promote}` runs it. To drop it instead, prepare \
+         another Revision (`vsd prepare {on} --revision N`), then `vsd revision rm {} {on}`",
+        number.get()
+    )
 }
 
 #[cfg(test)]

@@ -6,12 +6,12 @@ use super::{
     operations::{count, release_name, revision_name},
     table::{Column, NONE, table, text, time, wide},
 };
-use crate::commands::config::{ConfigEditView, SettingsEditView};
+use crate::commands::config::ConfigEditView;
 use crate::error::Result;
 use vsdeploy_domain::{
     manifest::{OnChange, Storage},
     resource::ResourceState,
-    settings::InstallationSettings,
+    settings::{Connection, InstallationSettings, Setting, SettingKey},
     status::{Health, LastExit, RunState},
 };
 use vsdeploy_project::{
@@ -19,7 +19,7 @@ use vsdeploy_project::{
 };
 use vsdeploy_protocol::{
     ConfigChanges, InstallationDetail, NetworkDetail, NetworkMember, ReleaseDetail, ReleaseUseKind,
-    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView,
+    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -90,15 +90,38 @@ const MEMBERS: &[Column<NetworkMember>] = &[
     text("NAMES", |member, _| joined(&member.aliases)),
 ];
 
-/// "web on edge as shop", for every attachment of the settings.
-pub(super) fn attached(settings: &InstallationSettings) -> Vec<String> {
-    let all = settings.networks().iter().flat_map(|(service, joined)| {
-        joined.iter().map(move |(network, aliases)| {
-            let member = super::operations::member(network, aliases);
-            format!("{service} on {member}")
-        })
+/// "edge is proxy", "mon is out": the networks of the Project in a
+/// Revision's settings.
+pub(super) fn connections(settings: &InstallationSettings) -> Vec<String> {
+    let all = settings.connections().iter();
+    all.map(|(network, connection)| match connection {
+        Connection::Out => format!("{network}: none"),
+        Connection::Network(name) if name.as_str() == network.as_str() => network.to_string(),
+        Connection::Network(name) => format!("{network} is {name}"),
+    })
+    .collect()
+}
+
+/// Every value there is to set, as `KEY: VALUE`.
+pub(super) fn settings(view: &SettingsView) -> Vec<String> {
+    let all = vsdeploy_workspace::settings::text::complete(view);
+    let decided = all.iter().filter_map(|setting| match setting {
+        Setting::Port { host: None, .. } => Some(format!("{}: closed", setting.key())),
+        Setting::Network {
+            connection: Connection::Out,
+            ..
+        } => Some(format!("{}: none", setting.key())),
+        Setting::Aliases { names: None, .. } => None,
+        Setting::Port { .. } | Setting::Network { .. } | Setting::Aliases { .. } => {
+            Some(format!("{}: {}", setting.key(), setting.value()))
+        }
     });
-    all.collect()
+    let unanswered = view.declared.network_names().into_iter();
+    let unanswered = unanswered
+        .map(|network| SettingKey::Network(network.clone()))
+        .filter(|key| all.get(key).is_none())
+        .map(|key| format!("{key}: not answered"));
+    decided.chain(unanswered).collect()
 }
 
 /// "edge as shop, mon": the networks of the Store a service joins.
@@ -267,6 +290,10 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     ];
     if let Some(selection) = summary.prepared {
         rows.push(("prepared", format!("Plan {}", style.id(selection.plan()))));
+    }
+    let settings = settings(&detail.settings);
+    if !settings.is_empty() {
+        rows.push(("config", joined(settings)));
     }
     if let Some(revision) = &detail.latest_revision {
         rows.push(("latest", revision_name(revision.number, revision.id, style)));
@@ -506,9 +533,7 @@ fn changed(changes: &ConfigChanges, style: &Style<'_>) -> String {
     if changes.release_changed {
         parts.push("another Release".to_owned());
     }
-    if changes.settings_changed {
-        parts.push("settings changed".to_owned());
-    }
+    parts.extend(changes.settings.iter().map(super::operations::difference));
     parts.join(", ")
 }
 
@@ -552,7 +577,7 @@ pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
             ("status", joined(marks)),
             ("configs", joined(&revision.configs)),
             ("ports", joined(ports)),
-            ("networks", joined(attached(&revision.settings))),
+            ("networks", joined(connections(&revision.settings))),
             ("changes", changes),
         ],
     )
@@ -745,7 +770,7 @@ pub(super) fn inspection(inspection: &Inspection) -> String {
 
 pub(super) fn config_init(view: &ConfigInitView, style: &Style<'_>) -> String {
     format!(
-        "{}\nNext: vsd config edit; vsd config edit --settings to publish a port or join a network; then vsd config push",
+        "{}\nNext: vsd config edit, then vsd config push",
         fields(
             format!("Configuration copy at {}", view.directory.display()),
             &[
@@ -773,11 +798,11 @@ pub(super) fn config_pull(view: &ConfigPullView, style: &Style<'_>) -> String {
 }
 
 /// An edit, and the push that followed it with `--push`.
-fn edited(path: &std::path::Path, differs: Option<bool>, pushed: Option<String>) -> String {
+fn edited(path: &std::path::Path, differs: bool, pushed: Option<String>) -> String {
     let edited = format!(
         "Edited {}{}",
         path.display(),
-        if differs == Some(true) {
+        if differs {
             "; it differs from the pushed Revision"
         } else {
             ""
@@ -790,11 +815,7 @@ fn edited(path: &std::path::Path, differs: Option<bool>, pushed: Option<String>)
 }
 
 pub(super) fn config_edit(view: &ConfigEditView, push: Option<String>) -> String {
-    edited(&view.path, Some(view.differs_from_pushed), push)
-}
-
-pub(super) fn settings_edit(view: &SettingsEditView, push: Option<String>) -> String {
-    edited(&view.path, None, push)
+    edited(&view.path, view.differs_from_pushed, push)
 }
 
 /// Where an operation got: its state, and its reason or its result.

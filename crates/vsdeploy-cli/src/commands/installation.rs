@@ -5,27 +5,53 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
+use super::settings::{self, Changing};
 use crate::{
     confirm::{self, Weight},
-    error::Result,
-    options::{Agreed, OnInstallation, OnTarget, Waiting, Written},
+    error::{CliError, Result},
+    options::{Agreed, OnInstallation, OnTarget, Values, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, on_target},
     scope::{Chosen, Origin, Scope},
 };
 use clap::Subcommand;
-use vsdeploy_domain::{InstallationName, LogicalName};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use vsdeploy_domain::{
+    InstallationId, InstallationName, LogicalName,
+    operation::{OperationResult, OperationState},
+    settings::{SettingsChange, SettingsInput},
+};
 use vsdeploy_protocol::{InstallationSelector, PageLimit};
-use vsdeploy_workspace::{WorkspaceError, installations, references::BoundInstallation};
+use vsdeploy_workspace::{
+    WorkspaceError, installations,
+    references::BoundInstallation,
+    settings::{delivery, export, file_of, of_new},
+};
 
 #[derive(Subcommand)]
 pub(crate) enum InstallationCommand {
-    /// Create an empty Installation of the Project
+    /// Create an Installation of the Project and settle its ports and networks
+    ///
+    /// The Project's newest Release says which ports it has and which
+    /// networks it needs. Their values come from the options, from
+    /// deploy/installations/NAME.toml if the Project has that file, and for
+    /// the rest a terminal is asked. Without a terminal, or with --yes, a
+    /// port nobody named stays closed and a network nobody named is an
+    /// error.
+    #[command(after_help = "Examples:\n  vsd installation create production\n  \
+                            vsd installation create staging --port app.http=3456 --network edge=proxy")]
     Create {
         /// Name of the new Installation; unique in the Project, never hex
         /// digits only
         #[arg(value_name = "NAME")]
         name: InstallationName,
+        #[command(flatten)]
+        values: Values,
+        /// Take the values from this file [default:
+        /// deploy/installations/NAME.toml, if there is one]
+        #[arg(long, value_name = "FILE")]
+        settings: Option<PathBuf>,
         #[command(flatten)]
         on: OnTarget,
         #[command(flatten)]
@@ -54,6 +80,63 @@ pub(crate) enum InstallationCommand {
         #[command(flatten)]
         on: OnTarget,
     },
+    /// Change the ports and networks of an Installation in your editor
+    ///
+    /// Opens the values the server has now. Saving shows what changes and,
+    /// where the Installation runs, deploys it: a new Revision with the same
+    /// Release and configs.
+    #[command(after_help = "Examples:\n  vsd installation edit\n  \
+                            vsd installation edit production")]
+    Edit {
+        /// The Installation, by name, ID or ID prefix [context;
+        /// VSD_INSTALLATION]
+        #[arg(value_name = "INSTALLATION")]
+        installation: Option<Written<InstallationSelector>>,
+        #[command(flatten)]
+        deploying: Deploying,
+        #[command(flatten)]
+        on: OnTarget,
+        #[command(flatten)]
+        agreed: Agreed,
+    },
+    /// Change some ports or networks of an Installation
+    ///
+    /// What no option names stays. Where the Installation runs, the change
+    /// is deployed: a new Revision with the same Release and configs.
+    #[command(
+        after_help = "Examples:\n  vsd installation set --port app.http=3457\n  \
+                            vsd installation set production --network edge=proxy\n  \
+                            vsd installation set production --port app.admin=false"
+    )]
+    Set {
+        /// The Installation, by name, ID or ID prefix [context;
+        /// VSD_INSTALLATION]
+        #[arg(value_name = "INSTALLATION")]
+        installation: Option<Written<InstallationSelector>>,
+        #[command(flatten)]
+        values: Values,
+        #[command(flatten)]
+        deploying: Deploying,
+        #[command(flatten)]
+        on: OnTarget,
+        #[command(flatten)]
+        agreed: Agreed,
+    },
+    /// Write the ports and networks the server has into a file for Git
+    ///
+    /// The file is deploy/installations/NAME.toml. One that exists keeps its
+    /// comments; only values that differ change.
+    Export {
+        /// The Installation, by name, ID or ID prefix [context;
+        /// VSD_INSTALLATION]
+        #[arg(value_name = "INSTALLATION")]
+        installation: Option<Written<InstallationSelector>>,
+        /// Write this file instead
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        #[command(flatten)]
+        on: OnTarget,
+    },
     /// Remove an Installation with its resources and configuration
     #[command(visible_alias = "rm")]
     Remove {
@@ -69,14 +152,121 @@ pub(crate) enum InstallationCommand {
     },
 }
 
+/// How a change of an Installation is deployed.
+#[derive(clap::Args)]
+pub(crate) struct Deploying {
+    /// Only make the Revision; `vsd deploy` starts it later
+    #[arg(long)]
+    no_deploy: bool,
+    /// Allow replacing this service with on_change = "confirm" (repeatable)
+    #[arg(long = "restart", value_name = "SERVICE", conflicts_with = "no_deploy")]
+    restart: Vec<LogicalName>,
+}
+impl Deploying {
+    fn of(self, command: &'static str, agreed: Agreed) -> Changing {
+        Changing {
+            command,
+            no_deploy: self.no_deploy,
+            restart: self.restart,
+            yes: agreed.yes,
+        }
+    }
+}
+
+/// What `installation export` wrote.
+#[derive(Debug, Serialize)]
+pub(crate) struct ExportView {
+    pub(crate) installation: InstallationId,
+    pub(crate) path: PathBuf,
+    /// Whether the file differs from the one before.
+    pub(crate) changed: bool,
+}
+
+/// `installation edit` that changed nothing.
+#[derive(Debug, Serialize)]
+pub(crate) struct Unchanged {
+    pub(crate) installation: InstallationId,
+}
+
 pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
     match command {
         InstallationCommand::Create {
             name,
+            values,
+            settings,
             on,
             waiting,
             agreed,
-        } => create(name, &on, (!waiting.no_wait, agreed.yes), ui).await,
+        } => {
+            let start = (values.change()?, settings.as_deref());
+            create(name, start, &on, (!waiting.no_wait, agreed.yes), ui).await
+        }
+        InstallationCommand::Edit {
+            installation,
+            deploying,
+            on,
+            agreed,
+        } => {
+            let on = OnInstallation { on, installation };
+            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
+            let installation = stage.installation().await?;
+            let how = deploying.of("installation edit", agreed);
+            match settings::edit(&mut stage, &installation, &how).await? {
+                Some(view) => stage.finish(view).await,
+                None => {
+                    stage
+                        .finish(Unchanged {
+                            installation: installation.id,
+                        })
+                        .await
+                }
+            }
+        }
+        InstallationCommand::Set {
+            installation,
+            values,
+            deploying,
+            on,
+            agreed,
+        } => {
+            let change = values.change()?;
+            if change.is_empty() {
+                return Err(CliError::Usage(
+                    "name a value to change: --port, --network or --alias; `vsd installation \
+                     edit` opens all of them in an editor"
+                        .into(),
+                ));
+            }
+            let on = OnInstallation { on, installation };
+            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
+            let installation = stage.installation().await?;
+            let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
+            let how = deploying.of("installation set", agreed);
+            let view = settings::change(&mut stage, &installation, &detail, change, &how).await?;
+            stage.finish(view).await
+        }
+        InstallationCommand::Export {
+            installation,
+            file,
+            on,
+        } => {
+            let on = OnInstallation { on, installation };
+            let mut stage = Stage::open(ui, Scope::installation(&on)).await?;
+            let installation = stage.installation().await?;
+            let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
+            let path = match file {
+                Some(path) => path,
+                None => file_of(stage.site.copy()?.root(), &installation.name),
+            };
+            let changed = export(&path, &installation.name, &detail.settings)?;
+            stage
+                .finish(ExportView {
+                    installation: installation.id,
+                    path,
+                    changed,
+                })
+                .await
+        }
         InstallationCommand::List { on, limit, after } => {
             let on = on_target(&on);
             let mut stage = Stage::open(ui, Scope::target(&on)).await?;
@@ -108,12 +298,24 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
 
 async fn create(
     name: InstallationName,
+    (options, file): (SettingsChange, Option<&Path>),
     on: &OnTarget,
     (wait, yes): (bool, bool),
     ui: &Ui,
 ) -> Result<()> {
     let on = on_target(on);
     let mut stage = Stage::open(ui, Scope::target(&on)).await?;
+    let file = settings::file_of_new(&stage, &name, file)?;
+    let mut change = options;
+    if let Some(view) = of_new(&mut stage.link).await?
+        && !yes
+        && confirm::terminal()
+    {
+        let mut given: SettingsChange = change.clone();
+        given.extend(file.iter().flat_map(|(_, values)| values.iter().cloned()));
+        let answers = settings::ask(&mut stage, &view, &given).await?;
+        change.extend(answers.iter().cloned());
+    }
     let action = Action {
         command: "installation create",
         weight: Weight::Changes,
@@ -126,7 +328,21 @@ async fn create(
     };
     let context = stage.context(None);
     stage.begin(&action, context).await?;
-    let answer = installations::create(&mut stage.link, name, wait).await?;
+    if let Some((path, values)) = &file {
+        eprintln!("Values from {}:", path.display());
+        settings::show(values);
+    }
+    let start = SettingsInput {
+        change,
+        file: file.map(|(path, values)| delivery(&path, values, None, false)),
+    };
+    let answer = installations::create(&mut stage.link, name, start, wait).await?;
+    if let OperationState::Succeeded {
+        result: OperationResult::Installation(id),
+    } = answer.operation.state
+    {
+        settings::keep_copy(&mut stage, id).await;
+    }
     stage.sent(answer, wait).await
 }
 

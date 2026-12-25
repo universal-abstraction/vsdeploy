@@ -11,6 +11,7 @@ pub(crate) mod operation;
 pub(crate) mod project;
 pub(crate) mod release;
 pub(crate) mod revision;
+mod settings;
 pub(crate) mod setup;
 
 use crate::{

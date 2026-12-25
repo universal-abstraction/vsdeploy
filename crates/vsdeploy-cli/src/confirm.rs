@@ -95,6 +95,14 @@ async fn read_answer() -> std::io::Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// Ask for a line of text.
+pub(crate) async fn line(prompt: &str) -> std::io::Result<String> {
+    let mut stderr = std::io::stderr();
+    write!(stderr, "{prompt} ")?;
+    stderr.flush()?;
+    read_answer().await
+}
+
 /// Whether a person can be asked.
 pub(crate) fn terminal() -> bool {
     std::io::stdin().is_terminal()
