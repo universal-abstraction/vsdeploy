@@ -1,8 +1,10 @@
 //! What a Plan's view says about the version it replaces and about why each
 //! service is touched.
 use super::*;
+use crate::{pipeline::PipelineError, queries::answer};
+use vsdeploy_domain::RuleError;
 use vsdeploy_domain::{RevisionNumber, operation::command::RevisionCopy};
-use vsdeploy_protocol::{OperationDetail, PlanView, Reasons};
+use vsdeploy_protocol::{OperationDetail, PlanShow, PlanView, QueryResult, Reasons};
 
 fn name(text: &str) -> LogicalName {
     LogicalName::new(text).unwrap()
@@ -104,4 +106,35 @@ fn a_plan_is_compared_with_the_version_that_runs() {
     assert_eq!(old.run_intent, RunIntent::Stopped);
     assert_eq!(old.release, view.release);
     assert!(old.changed_configs.is_empty());
+}
+
+/// A Promote on its own shows what the Prepare answered, and only for the
+/// Plan it can run: another one was compared with what ran before.
+#[test]
+fn only_the_prepared_plan_is_shown() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push_config(id, release, "8080", b"{}");
+    let view = deploying.planned(id, revision, none());
+    assert_eq!(view.created, [name("data")]);
+    let shown = |deploying: &Deploying, plan| {
+        let show = PlanShow {
+            installation: id,
+            plan,
+        };
+        answer(&deploying.fixture.store, Some(PROJECT), &show.into(), None)
+    };
+    let answered = shown(&deploying, view.plan).unwrap();
+    assert_eq!(answered.result, QueryResult::Plan(Box::new(view.clone())));
+    let refused = |deploying: &Deploying| {
+        let error = shown(deploying, view.plan).unwrap_err();
+        assert!(
+            matches!(error, PipelineError::Rule(RuleError::NotPrepared(plan)) if plan == view.plan),
+            "{error}"
+        );
+    };
+    let second = deploying.planned(id, revision, none());
+    refused(&deploying);
+    shown(&deploying, second.plan).unwrap();
 }

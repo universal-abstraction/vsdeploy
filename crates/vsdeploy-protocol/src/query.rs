@@ -25,7 +25,7 @@ use vsdeploy_domain::{
     status::{Health, RunState},
 };
 
-use crate::{PageLimit, selector::Resolve};
+use crate::{PageLimit, PlanView, selector::Resolve};
 
 /// The answer type of a listed query; implemented by [`queries!`] only.
 pub trait Answer {
@@ -128,6 +128,7 @@ queries!(
     RevisionConfigGet => Config(ConfigDownload),
     RevisionList => Revisions(RevisionPage),
     RevisionShow => Revision(Box<RevisionEntry>),
+    PlanShow => Plan(Box<PlanView>),
     InstallationLogs => Logs(LogsDownload),
     OperationList => Operations(OperationPage),
     OperationLog => OperationLogPart(Box<OperationLogDownload>),
@@ -153,6 +154,7 @@ no_download!(
     Box<InstallationDetail>,
     RevisionPage,
     Box<RevisionEntry>,
+    Box<PlanView>,
     OperationPage,
     crate::selector::Resolved,
     NetworkPage,
@@ -460,6 +462,20 @@ pub struct RevisionShow {
     pub revision: RevisionId,
 }
 impl Query for RevisionShow {
+    fn subject(&self) -> Subject {
+        Subject::Installation(self.installation)
+    }
+}
+
+/// The prepared Plan of an Installation, as its Prepare answered. Another Plan
+/// is refused: what it would do was compared with a version that need not run
+/// any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanShow {
+    pub installation: InstallationId,
+    pub plan: PlanId,
+}
+impl Query for PlanShow {
     fn subject(&self) -> Subject {
         Subject::Installation(self.installation)
     }

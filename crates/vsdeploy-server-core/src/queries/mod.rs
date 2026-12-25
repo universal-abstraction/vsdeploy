@@ -13,7 +13,11 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use vsdeploy_backend::{LogRequest, Logs, Observation, Work};
 use vsdeploy_domain::{
-    ProjectId, ReleaseId, config_set::ConfigSet, installation::Installation, payload::Payload,
+    ProjectId, ReleaseId, RuleError,
+    config_set::ConfigSet,
+    installation::Installation,
+    operation::{Operation, OperationResult, OperationState},
+    payload::Payload,
     release::Release,
 };
 use vsdeploy_protocol::{
@@ -27,7 +31,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_protocol::{
     OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload, OperationPage,
-    RevisionEntry, RevisionList, RevisionPage, RevisionShow,
+    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow,
 };
 
 /// What reads of the running system need: the backend's observation and logs,
@@ -90,6 +94,8 @@ pub fn answer(
         }
         QueryRequest::RevisionShow(query) => revision_show(&db, named(project)?, query)
             .map(|entry| QueryResult::from(Box::new(entry)).into()),
+        QueryRequest::PlanShow(query) => plan_show(&db, store, named(project)?, query)
+            .map(|plan| QueryResult::from(Box::new(plan)).into()),
         QueryRequest::OperationList(query) => operation_list(&db, store, named(project)?, query)
             .map(|page| QueryResult::from(page).into()),
         QueryRequest::OperationLog(query) => operation_log(&db, store, project, query),
@@ -532,6 +538,31 @@ fn revision_show(
         .ok_or(PipelineError::NotFound(Missing::Revision(query.revision)))?;
     let ran = operations::revisions_that_ran(db, installation.id())?;
     views::revision_entry(db, &installation, &ran, query.revision)
+}
+
+/// The Installation's prepared Plan, with the volumes its Prepare recorded.
+fn plan_show(
+    db: &Connection,
+    store: &Store,
+    project: ProjectId,
+    query: &PlanShow,
+) -> Result<PlanView, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    let prepared = installation.prepared();
+    if prepared.map(|selection| selection.plan()) != Some(query.plan) {
+        return Err(RuleError::NotPrepared(query.plan).into());
+    }
+    let plan = scoped::plan(db, installation.id(), query.plan)?
+        .ok_or(RuleError::NotPrepared(query.plan))?;
+    let by = operations::get(db, store.info().id, plan.created_by())?;
+    let created = match by.as_ref().map(Operation::state) {
+        Some(OperationState::Succeeded {
+            result: OperationResult::Prepared(prepared),
+        }) => prepared.created.clone(),
+        Some(_) | None => Vec::new(),
+    };
+    views::plan_view(db, &plan, created)
 }
 
 /// The networks of the Store that are not removed, by name.

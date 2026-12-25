@@ -8,7 +8,7 @@
 )]
 use super::at;
 use crate::{
-    confirm::{Asking, Question, Weight},
+    confirm::{Asking, Question, UNCHANGED, Weight},
     error::{CliError, Result},
     options::{Agreed, OnInstallation, Waiting, Written},
     output::{self, Format},
@@ -269,11 +269,29 @@ async fn to_deploy(
     }
 }
 
+/// The one way to a Promote: the table of the Plan, then the question if the
+/// command asks one. The table is shown also when nothing is asked, so a log
+/// has it too; the JSON and ID forms show it only with a question. `command`
+/// is its first word, `declined` what a refusal leaves.
+async fn agreed_on(
+    asking: &Asking,
+    format: Format,
+    (command, on): (&str, &InstallationOn),
+    plan: &PlanView,
+    declined: &str,
+) -> vsdeploy_workspace::Result<()> {
+    if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
+        eprintln!(
+            "\n{}",
+            render::plan::table(command, on, plan, output::canvas())
+        );
+    }
+    asking.ask_after(declined).await
+}
+
 /// The question between Check and Promote of a chain: the Plan is known
-/// and nothing runs differently yet. The person sees the table of the Plan
-/// first, also when nothing is asked, so a log has it too; the JSON and ID
-/// forms show it only with a question. `copied`: the chain made the
-/// Revision, as a rollback does.
+/// and nothing runs differently yet. `copied`: the chain made the Revision,
+/// as a rollback does.
 async fn consent(
     asking: &Asking,
     format: Format,
@@ -281,15 +299,9 @@ async fn consent(
     copied: bool,
     plan: &PlanView,
 ) -> vsdeploy_workspace::Result<()> {
-    if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
-        let command = if copied { "Rollback" } else { "Deploy" };
-        eprintln!(
-            "\n{}",
-            render::plan::table(command, on, plan, output::canvas())
-        );
-    }
+    let command = if copied { "Rollback" } else { "Deploy" };
     let declined = render::unfinished::not_promoted(plan, on, copied);
-    asking.ask_after(&declined).await
+    agreed_on(asking, format, (command, on), plan, &declined).await
 }
 
 /// A deploy of the newest Revision runs the code of its Release. When the
@@ -480,35 +492,32 @@ async fn planned(
     ))
 }
 
-/// Say what a command of a Plan acts on, ask and record: the Plan's
-/// Revision is the context's.
-async fn begin_planned(
-    stage: &mut Stage<'_>,
-    command: (&'static str, Weight, bool),
-    installation: &BoundInstallation,
-    plan: (&BoundPlan, Origin),
-) -> Result<()> {
-    let (command, weight, yes) = command;
-    let action = Action {
+/// What a command of a Plan does, for its line and its question.
+fn on_plan<'a>(
+    (command, weight, yes): (&'static str, Weight, bool),
+    installation: &'a BoundInstallation,
+    (plan, origin): (&BoundPlan, Origin),
+) -> Action<'a> {
+    Action {
         command,
         weight,
         installation: Some(installation),
         object: Some(Chosen {
-            value: format!("the Plan of {}", revision_label(&plan.0.of)),
-            origin: plan.1,
+            value: format!("the Plan of {}", revision_label(&plan.of)),
+            origin,
         }),
         yes,
-    };
-    let context = stage.context(Some(installation));
-    let context = with_revision(context, plan.0.revision, &plan.0.of);
-    stage.begin(&action, context).await
+    }
 }
 
 pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("check", Weight::Changes, args.agreed.yes);
-    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
+    let action = on_plan(command, &installation, (&plan, origin));
+    let context = stage.context(Some(&installation));
+    let context = with_revision(context, plan.revision, &plan.of);
+    stage.begin(&action, context).await?;
     let wait = !args.waiting.no_wait;
     let answer = deploy::check(&mut stage.link, installation.id, plan.id, wait).await?;
     stage.sent(answer, wait).await
@@ -518,7 +527,16 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("promote", Weight::Runs, args.agreed.yes);
-    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
+    let action = on_plan(command, &installation, (&plan, origin));
+    eprintln!("{}", stage.acting(&action));
+    let asking = stage.asking(&action);
+    asking.possible()?;
+    let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
+    let on = stage.on(&installation);
+    agreed_on(&asking, stage.format(), ("Promote", &on), &view, UNCHANGED).await?;
+    let context = stage.context(Some(&installation));
+    let context = with_revision(context, plan.revision, &plan.of);
+    stage.link.record(context);
     let wait = !args.waiting.no_wait;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,

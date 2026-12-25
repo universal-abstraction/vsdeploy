@@ -1024,6 +1024,14 @@ mod tests {
         );
         // The guide's two commands, as a person runs them.
         bench.ok(&["prepare", "--revision", "2"]);
+        // A Promote on its own shows the same table before its question, and
+        // declined it leaves everything as it was.
+        let (code, shown) = on_terminal(&bench, &["promote"], "n");
+        assert_eq!(code, Some(1), "{shown}");
+        let table = shown.find("Promote of web on box/main: Revision #2 again");
+        let question = shown.find("Continue? [y/N]");
+        assert!(table.is_some() && table < question, "{shown}");
+        assert!(shown.contains("nothing was changed"), "{shown}");
         let (code, shown) = on_terminal(&bench, &["revision", "rm", "3"], "y");
         assert_eq!(code, Some(0), "{shown}");
         let (list, _) = bench.ok(&["revision", "list"]);

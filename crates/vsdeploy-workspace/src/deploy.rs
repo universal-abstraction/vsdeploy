@@ -23,7 +23,8 @@ use vsdeploy_domain::{
     plan::Strategy,
 };
 use vsdeploy_protocol::{
-    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanView,
+    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanShow,
+    PlanView,
     selector::{Lookup, RevisionLookup},
 };
 
@@ -117,6 +118,12 @@ impl Deployable {
     pub fn revision(&self) -> &BoundRevision {
         &self.0
     }
+}
+
+/// What a Promote of the Installation's prepared Plan does.
+pub async fn plan(link: &mut Link, installation: InstallationId, plan: PlanId) -> Result<PlanView> {
+    let (view, _) = link.ask(PlanShow { installation, plan }).await?;
+    Ok(*view)
 }
 
 /// Asked once the Plan is prepared and checked and nothing runs differently

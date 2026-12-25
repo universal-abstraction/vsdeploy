@@ -326,8 +326,8 @@ Durations end in one column, for the step lines and the lines under them.
 
 ### The plan table
 
-`deploy` and `rollback` show on standard error what the Promote is about to
-do, before it stops anything. The table is the same for every command that
+`deploy`, `rollback` and `promote` show on standard error what the Promote is
+about to do, before it stops anything. The table is the same for every command that
 runs a Plan, with a question and without one, so the log of a script has it
 too. With `-o json` and `-o id` it is shown only before a question.
 
