@@ -18,6 +18,7 @@ mod tests {
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
         ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
+        installation::RunIntent,
         operation::{
             OperationKind, OperationResult, OperationState,
             command::{RevisionRemove, Stop},
@@ -25,11 +26,13 @@ mod tests {
         payload::Payload,
         settings::{Setting, SettingsChange, SettingsInput},
     };
-    use vsdeploy_protocol::{ClientRequest, ErrorCode, InstallationSelector, selector::Lookup};
+    use vsdeploy_protocol::{
+        ClientRequest, ErrorCode, InstallationSelector, InstallationSummary, selector::Lookup,
+    };
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
-        deploy::{self, Deployable, NextRevision, PromoteOptions, Then},
+        deploy::{self, Basis, Deployable, NextRevision, PromoteOptions, Then},
         history, installations,
         interrupt::Interrupt,
         link::{Endpoint, Link},
@@ -636,9 +639,9 @@ mod tests {
         port.into_iter().collect::<SettingsChange>().into()
     }
 
-    fn next(release: Option<ReleaseId>, port: &str, then: Then) -> NextRevision {
+    fn next(basis: Basis, port: &str, then: Then) -> NextRevision {
         NextRevision {
-            release,
+            basis,
             settings: settings(Some(port)),
             then,
             options: PromoteOptions::default(),
@@ -651,6 +654,28 @@ mod tests {
         No,
         /// Raises the interrupt of the link.
         CtrlC(&'a Interrupt),
+    }
+
+    async fn push_waited(link: &mut Link, copy: &LocalCopy) {
+        let installation = bound(link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        config::push(link, copy, &installation, push).await.unwrap();
+    }
+
+    /// `running` as it is, stopped, and before its first deploy.
+    fn a_change_is_deployed_where_something_runs(running: &InstallationSummary) {
+        assert_eq!(Then::after_change(running, false), Then::DeployChange);
+        assert_eq!(Then::after_change(running, true), Then::Keep);
+        let mut stopped = running.clone();
+        stopped.run_intent = RunIntent::Stopped;
+        let mut new = running.clone();
+        new.active = None;
+        for idle in [stopped, new] {
+            assert_eq!(Then::after_change(&idle, false), Then::Keep);
+        }
     }
 
     /// Make the Revision and answer the question before its Promote.
@@ -680,14 +705,8 @@ mod tests {
         let machine = Machine::new();
         let (mut link, thread) = machine.link().await;
         let (first, copy) = machine.installed(&mut link).await;
-        let push = Push {
-            wait: true,
-            ..Push::default()
-        };
+        push_waited(&mut link, &copy).await;
         let installation = bound(&mut link).await;
-        config::push(&mut link, &copy, &installation, push.clone())
-            .await
-            .unwrap();
         let second = machine.published(&mut link, None).await;
         deploy_with(&machine.home(), CheckMode::Pass);
         let before = copy.state().unwrap();
@@ -702,7 +721,8 @@ mod tests {
                 Some(_) => interrupt.clone(),
                 None => Interrupt::default(),
             });
-            let next = next(Some(second), "8080", Then::Deploy);
+            let basis = Basis::of_deploy(&mut link, &installation, Some(&copy), Some(second));
+            let next = next(basis.await.unwrap(), "8080", Then::Deploy);
             let done = offered(&mut link, Some(&copy), next, answered).await;
             let id = bound(&mut link).await.id;
             let detail = vsdeploy_workspace::settings::of(&mut link, id)
@@ -716,7 +736,9 @@ mod tests {
                 assert_eq!((newest.release, state.release), (second, second));
                 assert_eq!(state.base.unwrap().number, newest.number);
                 assert!(detail.summary.active.is_some());
+                a_change_is_deployed_where_something_runs(&detail.summary);
             } else {
+                assert_eq!(Then::after_change(&detail.summary, false), Then::Keep);
                 assert_eq!(Some(done.unwrap_err().code()), code);
                 link = link.interruptible(Interrupt::default());
                 assert_eq!(newest.release, first);
@@ -726,12 +748,9 @@ mod tests {
             }
         }
         // Another port, and nobody has to pull before the next push.
-        let next = next(None, "8081", Then::DeployChange);
+        let next = next(Basis::NEWEST, "8081", Then::DeployChange);
         offered(&mut link, None, next, Answered::Yes).await.unwrap();
-        let installation = bound(&mut link).await;
-        config::push(&mut link, &copy, &installation, push)
-            .await
-            .unwrap();
+        push_waited(&mut link, &copy).await;
         assert!(copy.unpushed().unwrap().is_empty());
         assert_eq!(
             Some(pushed_number(&copy)),
@@ -883,6 +902,47 @@ mod tests {
         Deployable::newest(&mut link, &installation, None)
             .await
             .unwrap();
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// A Revision where there is none has the Project's newest Release, the next
+    /// ones the Release of the newest Revision, and a Release that is named counts for
+    /// all. Nothing of the copy may be missing on the server, but for the
+    /// Release where one is named.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deploy_knows_what_it_makes_its_revision_from() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        let new = bound(&mut link).await;
+        let refused = Basis::of_deploy(&mut link, &new, Some(&copy), None).await;
+        assert_eq!(refused.unwrap_err().code(), "unpushed_changes");
+        let basis = Basis::of_deploy(&mut link, &new, None, None).await;
+        assert_eq!(basis.unwrap().release(), Some(first));
+        push_waited(&mut link, &copy).await;
+        let second = machine.published(&mut link, Some(&copy)).await;
+        let installation = bound(&mut link).await;
+        // `new` was read before the Revision: what the server has now counts.
+        let basis = Basis::of_deploy(&mut link, &new, None, None).await;
+        assert_eq!(basis.unwrap().release(), None);
+        let copy = Some(&copy);
+        let refused = Basis::of_deploy(&mut link, &installation, copy, None).await;
+        assert_eq!(refused.unwrap_err().code(), "unpushed_changes");
+        for (copy, named) in [(None, None), (copy, Some(first)), (copy, Some(second))] {
+            let basis = Basis::of_deploy(&mut link, &installation, copy, named).await;
+            assert_eq!(basis.unwrap().release(), named);
+        }
+        // Its number stays when the only Revision is removed (D29).
+        let removal = RevisionRemove {
+            installation: installation.id,
+            revision: newest_revision(&mut link).await,
+            prepared: false,
+        };
+        let removed = link.run(removal, true).await.unwrap();
+        assert!(operations::succeeded(&removed.operation));
+        let basis = Basis::of_deploy(&mut link, &installation, None, None).await;
+        assert_eq!(basis.unwrap().release(), Some(second));
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }

@@ -8,6 +8,7 @@ use crate::{
     error::{Result, WorkspaceError},
     link::Link,
     private_files::{self, bounded_read},
+    references::BoundInstallation,
     releases,
     target::InstallationOn,
     workdir::{copy, git},
@@ -16,8 +17,9 @@ use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
     InstallationId, InstallationName, NetworkName, ReleaseId,
     manifest::INSTALLATIONS_PATH,
+    operation::OperationKind,
     release::GitCommit,
-    settings::{DeclaredSettings, Delivery, Setting, SettingsChange},
+    settings::{DeclaredSettings, Delivery, Setting, SettingKey, SettingsChange, SettingsInput},
 };
 use vsdeploy_protocol::{
     InstallationDetail, InstallationSelector, InstallationShow, NetworkList, PageLimit,
@@ -169,6 +171,79 @@ pub async fn networks(link: &mut Link) -> Result<Vec<NetworkName>> {
     Ok(names.map(|network| network.name).collect())
 }
 
+/// The Project's file of an Installation that says otherwise than the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherFile {
+    pub path: PathBuf,
+    /// The values that differ, of those the Release has a use for.
+    pub differ: Vec<SettingKey>,
+}
+
+/// Compare the Project's file of the Installation with the server; `None`
+/// when there is none or it says the same.
+pub async fn other_file(
+    link: &mut Link,
+    root: &Path,
+    installation: &BoundInstallation,
+) -> Result<Option<OtherFile>> {
+    let path = file_of(root, &installation.name);
+    let Some(file) = read(&path)? else {
+        return Ok(None);
+    };
+    let server = of(link, installation.id).await?.settings;
+    let differ = differing(&file, &server);
+    Ok((!differ.is_empty()).then_some(OtherFile { path, differ }))
+}
+
+fn differing(file: &SettingsChange, server: &SettingsView) -> Vec<SettingKey> {
+    let values = text::complete(server);
+    file.iter()
+        .filter(|setting| values.get(&setting.key()) != Some(setting))
+        .map(Setting::key)
+        .filter(|key| server.declared.declares(key))
+        .collect()
+}
+
+/// The values a person edits, as the server had them when the text was made.
+#[derive(Clone, Debug)]
+pub struct Edited {
+    installation: InstallationId,
+    had: SettingsChange,
+    shown: SettingsChange,
+}
+impl Edited {
+    pub fn of(before: &InstallationDetail) -> Self {
+        Self {
+            installation: before.summary.id,
+            had: before.settings.values.clone(),
+            shown: text::complete(&before.settings),
+        }
+    }
+    /// What the edited text changes, for the server to refuse where somebody
+    /// changed the same value meanwhile, and the values without a line, which
+    /// stay.
+    pub fn change(&self, after: &SettingsChange) -> (SettingsInput, Vec<Setting>) {
+        let (change, gone) = text::edited(&self.shown, after);
+        let input = SettingsInput {
+            change,
+            file: None,
+            seen: Some(self.shown.clone()),
+        };
+        (input, gone)
+    }
+    /// After a change that ended with `error`: whether the same text can be
+    /// corrected and sent again. Nothing of the change is left, and the text
+    /// still shows what the server has.
+    pub async fn can_go_on(&self, link: &mut Link, error: &WorkspaceError) -> Result<bool> {
+        let refused = matches!(
+            error.parts().0,
+            WorkspaceError::OperationFailed { operation, .. }
+                if operation.kind == OperationKind::InstallationConfigure || error.withdrawn()
+        );
+        Ok(refused && of(link, self.installation).await?.settings.values == self.had)
+    }
+}
+
 /// The text a person edits, in a private file that goes when it is dropped.
 #[derive(Debug)]
 pub struct Draft {
@@ -269,6 +344,43 @@ mod tests {
     fn last(path: &Path, delivered: Option<&GitCommit>) -> Option<LastDelivered> {
         let file = delivery(path, SettingsChange::default(), delivered, false);
         file.commit.map(|commit| commit.last)
+    }
+
+    fn port(name: &str, host: Option<&str>) -> Setting {
+        Setting::Port {
+            service: "app".parse().unwrap(),
+            port: name.parse().unwrap(),
+            host: host.map(|host| host.parse().unwrap()),
+        }
+    }
+
+    /// Ports `http` and `admin` are declared, `http` is published.
+    fn view() -> SettingsView {
+        let ports = [("http", 80), ("admin", 81)].map(|(name, port)| (name.parse().unwrap(), port));
+        SettingsView {
+            values: [port("http", Some("127.0.0.1:8080"))].into_iter().collect(),
+            waiting: SettingsChange::default(),
+            declared: DeclaredSettings {
+                ports: [("app".parse().unwrap(), ports.into())].into(),
+                networks: std::collections::BTreeMap::new(),
+            },
+            release: None,
+            delivered: None,
+        }
+    }
+
+    #[test]
+    fn a_file_differs_only_in_values_the_release_has_a_use_for() {
+        let differ = |file: [Setting; 3]| differing(&file.into_iter().collect(), &view());
+        let old = || port("old", Some("127.0.0.1:1"));
+        let same = port("http", Some("127.0.0.1:8080"));
+        assert_eq!(differ([same, port("admin", None), old()]), []);
+        let open = port("admin", Some("127.0.0.1:8081"));
+        let key = open.key();
+        assert_eq!(
+            differ([port("http", Some("127.0.0.1:8080")), open, old()]),
+            [key]
+        );
     }
 
     #[test]

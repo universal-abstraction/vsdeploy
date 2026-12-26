@@ -17,15 +17,11 @@ use crate::{
     run::{Action, Stage, release_label, revision_label, with_revision},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
 };
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, path::PathBuf};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{
     IdPrefix, LogicalName, ReleaseRef, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
-    release::SourceProvenance,
     settings::SettingsChange,
 };
 use vsdeploy_project as project;
@@ -34,12 +30,10 @@ use vsdeploy_protocol::{
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
-    WorkspaceError, config,
-    deploy::{self, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
+    deploy::{self, Basis, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
     references::{self, BoundInstallation, BoundPlan},
     releases,
     target::InstallationOn,
-    workdir::git::came_before,
 };
 
 #[derive(clap::Args)]
@@ -144,6 +138,15 @@ pub(crate) struct DeployArgs {
     pub(crate) verbose: bool,
     #[command(flatten)]
     agreed: Agreed,
+}
+impl DeployArgs {
+    fn promote_options(self) -> PromoteOptions {
+        PromoteOptions {
+            allow_downgrade: self.allow_downgrade,
+            allow_rolled_back: self.allow_rolled_back,
+            restart: named(self.restart),
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -311,20 +314,6 @@ pub(super) enum Making {
     Change,
 }
 
-/// Whether the Release to deploy is of a commit before the one that runs, as
-/// a job of an old commit publishes it again under a new number.
-fn earlier_commit(root: Option<&Path>, plan: &PlanView) -> bool {
-    let old = plan.replaces.as_ref().map(|old| &old.source);
-    match (root, &plan.source, old) {
-        (
-            Some(root),
-            SourceProvenance::Git { commit: new },
-            Some(SourceProvenance::Git { commit: old }),
-        ) => came_before(root, new, old),
-        _ => false,
-    }
-}
-
 /// The one way to a Promote: the table of the Plan, then the question if the
 /// command asks one. The table is shown also when nothing is asked, so a log
 /// has it too; the JSON and ID forms show it only with a question. `command`
@@ -337,7 +326,8 @@ async fn agreed_on(
     declined: &str,
 ) -> vsdeploy_workspace::Result<()> {
     if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
-        let earlier = earlier_commit(asking.root.as_deref(), plan);
+        let root = asking.root.as_deref();
+        let earlier = root.is_some_and(|root| deploy::of_earlier_commit(root, plan));
         eprintln!(
             "\n{}",
             render::plan::table((command, on), plan, earlier, output::canvas())
@@ -406,8 +396,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     }
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
-    if args.revision.is_none() && stage.installation().await?.newest_number.is_none() {
-        return deploy_next(stage, args, change).await;
+    if args.revision.is_none() {
+        let installation = stage.installation().await?.id;
+        if deploy::needs_a_revision(&mut stage.link, installation).await? {
+            return deploy_next(stage, args, change).await;
+        }
     }
     let (installation, deployable, origin) =
         to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
@@ -439,11 +432,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let format = stage.format();
     let consent =
         async |plan: &PlanView| consent(&asking, format, &on, Making::Nothing, plan).await;
-    let options = PromoteOptions {
-        allow_downgrade: args.allow_downgrade,
-        allow_rolled_back: args.allow_rolled_back,
-        restart: named(args.restart),
-    };
+    let options = args.promote_options();
     let link = &mut stage.link;
     let view = deploy::deploy(link, &deployable, options, consent).await?;
     if let Some(promote) = view.steps.last() {
@@ -453,27 +442,25 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
 }
 
 /// `deploy` of something the newest Revision is not: another Release, other
-/// settings, or the first Revision, which starts from the newest Release.
+/// settings, or a Revision where there is none, from the newest Release.
 async fn deploy_next(
     mut stage: Stage<'_>,
     args: DeployArgs,
     mut change: SettingsChange,
 ) -> Result<()> {
-    let named_release = stage
+    let chosen = stage
         .place
         .release(args.release.as_ref(), Unwritten::Default);
-    let (installation, release) = stage.release(named_release).await?;
+    let (installation, release) = stage.release(chosen).await?;
     let copy = stage.copy(&installation)?;
-    if !args.allow_unpushed {
-        let link = &mut stage.link;
-        deploy::nothing_unpushed(link, &installation, &copy, release.is_some()).await?;
-    }
+    let checked = (!args.allow_unpushed).then_some(&copy);
+    let release_named = release.as_ref().map(|release| release.value.id);
+    let basis = Basis::of_deploy(&mut stage.link, &installation, checked, release_named).await?;
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
-    if let Some(release) = &release
+    if let Some(release) = release_named
         && args.settings.is_none()
         && !args.agreed.yes
     {
-        let release = release.value.id;
         settings::ask_new_networks(&mut stage, &installation, release, &mut change).await?;
     }
     let (file, overwrite) = (args.settings.as_deref(), args.overwrite);
@@ -493,20 +480,11 @@ async fn deploy_next(
     asking.possible()?;
     let context = stage.context(Some(&installation));
     stage.link.record(context);
-    let release = match (release, detail.latest_revision) {
-        (Some(release), _) => Some(release.value.id),
-        (None, Some(_)) => None,
-        (None, None) => Some(config::newest_release(&mut stage.link).await?),
-    };
     let next = NextRevision {
-        release,
+        basis,
         settings: input,
         then: Then::Deploy,
-        options: PromoteOptions {
-            allow_downgrade: args.allow_downgrade,
-            allow_rolled_back: args.allow_rolled_back,
-            restart: named(args.restart),
-        },
+        options: args.promote_options(),
     };
     let (format, on) = (stage.format(), stage.on(&installation));
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Next, plan).await;
@@ -576,15 +554,7 @@ pub(crate) async fn revision_to_copy(
 ) -> Result<(BoundInstallation, (CopyOf, RevisionLabel), Origin)> {
     let origin = chosen.origin;
     let (installation, revision) = stage.revision(chosen).await?;
-    let newest = installation.newest_number.ok_or_else(|| {
-        WorkspaceError::Transport(
-            "the server found a Revision of an Installation without one".into(),
-        )
-    })?;
-    let source = CopyOf {
-        revision: revision.id,
-        newest,
-    };
+    let source = CopyOf::seen(&installation, &revision)?;
     Ok((installation, (source, revision.label), origin))
 }
 

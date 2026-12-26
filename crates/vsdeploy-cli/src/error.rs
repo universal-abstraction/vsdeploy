@@ -95,7 +95,7 @@ impl CliError {
     }
 
     /// The workspace's error, which alone carries operations and steps.
-    fn workspace(&self) -> Option<&WorkspaceError> {
+    pub(crate) fn workspace(&self) -> Option<&WorkspaceError> {
         match self {
             Self::Workspace(error) | Self::Unresolved { source: error, .. } => Some(error),
             Self::Reported(error) => error.workspace(),

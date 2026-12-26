@@ -12,26 +12,28 @@ use crate::{
     operations::{Mutation, OperationAnswer, into_outcome},
     references::{self, BoundInstallation, BoundRevision},
     settings,
-    workdir::copy::LocalCopy,
+    workdir::{copy::LocalCopy, git::came_before},
 };
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 use vsdeploy_domain::{
     InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber, RuleError,
+    installation::RunIntent,
     logs::{LogCursor, LogFilter},
     operation::{
-        OperationRequest, OperationResult, OperationState,
+        Configured, OperationRequest, OperationResult, OperationState,
         command::{
             Check, InstallationConfigure, Prepare, Promote, Restart, RevisionCopy, RevisionRemove,
             Start, Stop,
         },
     },
     plan::Strategy,
+    release::SourceProvenance,
     settings::SettingsInput,
 };
 use vsdeploy_protocol::{
-    InstallationLogs, InstallationSelector, LogLines, LogsDownload, OperationDetail, PlanShow,
-    PlanView,
+    InstallationLogs, InstallationSelector, InstallationSummary, LogLines, LogsDownload,
+    OperationDetail, PlanShow, PlanView,
     selector::{Lookup, RevisionLookup},
 };
 
@@ -146,7 +148,7 @@ impl Deployable {
 /// Refuse to deploy without what the copy has and the server does not.
 /// `for_release`: the command names the Release itself, so the copy's does
 /// not count.
-pub async fn nothing_unpushed(
+async fn nothing_unpushed(
     link: &mut Link,
     installation: &BoundInstallation,
     copy: &LocalCopy,
@@ -240,6 +242,19 @@ pub struct CopyOf {
     pub newest: RevisionNumber,
 }
 impl CopyOf {
+    /// `source` as the next Revision after the ones `installation` was seen
+    /// with.
+    pub fn seen(installation: &BoundInstallation, source: &BoundRevision) -> Result<Self> {
+        let newest = installation.newest_number.ok_or_else(|| {
+            WorkspaceError::Transport(
+                "the server found a Revision of an Installation without one".into(),
+            )
+        })?;
+        Ok(Self {
+            revision: source.id,
+            newest,
+        })
+    }
     fn request(self, installation: InstallationId) -> RevisionCopy {
         RevisionCopy {
             installation,
@@ -332,11 +347,61 @@ pub async fn deploy(
     view.finish(link, Chain::Deploy, result)
 }
 
+/// Whether a `deploy` that names nothing has to make its Revision: there is
+/// none yet, or all were removed. What the server has now counts, not the
+/// newest number, which stays when its Revision is removed (D29).
+pub async fn needs_a_revision(link: &mut Link, installation: InstallationId) -> Result<bool> {
+    let detail = settings::of(link, installation).await?;
+    Ok(detail.latest_revision.is_none())
+}
+
+/// What a new Revision is made from. A `deploy` has it only once nothing of
+/// the local copy is missing on the server, which is why its Release cannot
+/// be said here directly.
+#[derive(Clone, Copy, Debug)]
+pub struct Basis {
+    release: Option<ReleaseId>,
+}
+impl Basis {
+    /// The newest Revision as it is, whatever the local copy has: a change of
+    /// the settings alone.
+    pub const NEWEST: Self = Self { release: None };
+
+    /// What `deploy` makes a Revision from: the Release `named`, else the one
+    /// of the newest Revision, and the Project's newest Release where there is
+    /// no Revision. `copy` must have nothing the server does not have (D30);
+    /// `None` deploys without it. A Release that is named counts instead of
+    /// the copy's.
+    pub async fn of_deploy(
+        link: &mut Link,
+        installation: &BoundInstallation,
+        copy: Option<&LocalCopy>,
+        named: Option<ReleaseId>,
+    ) -> Result<Self> {
+        if let Some(copy) = copy {
+            nothing_unpushed(link, installation, copy, named.is_some()).await?;
+        }
+        let release = match named {
+            Some(release) => Some(release),
+            None if needs_a_revision(link, installation.id).await? => {
+                Some(config::newest_release(link).await?)
+            }
+            None => None,
+        };
+        Ok(Self { release })
+    }
+
+    /// Its Release; `None` is the one of the newest Revision.
+    pub fn release(self) -> Option<ReleaseId> {
+        self.release
+    }
+}
+
 /// A new Revision from the server's newest one: another Release, other
 /// settings, or both.
 #[derive(Clone, Debug)]
 pub struct NextRevision {
-    pub release: Option<ReleaseId>,
+    pub basis: Basis,
     pub settings: SettingsInput,
     pub then: Then,
     pub options: PromoteOptions,
@@ -351,6 +416,32 @@ pub enum Then {
     DeployChange,
     /// Leave it for a later `deploy`.
     Keep,
+}
+impl Then {
+    /// After a change of the settings: it is deployed where something runs,
+    /// unless a person wants to `keep` it. Where nothing runs it waits for the
+    /// next deploy, because a change of a port starts nothing.
+    pub fn after_change(installation: &InstallationSummary, keep: bool) -> Self {
+        let runs = installation.active.is_some() && installation.run_intent == RunIntent::Started;
+        if runs && !keep {
+            Self::DeployChange
+        } else {
+            Self::Keep
+        }
+    }
+}
+
+/// Whether a Plan replaces what runs with the code of an earlier commit, by
+/// what the repository of the working copy at `root` says: a job of an old
+/// commit publishes it again under a new number.
+pub fn of_earlier_commit(root: &Path, plan: &PlanView) -> bool {
+    let old = plan.replaces.as_ref().map(|old| &old.source);
+    match (&plan.source, old) {
+        (SourceProvenance::Git { commit: new }, Some(SourceProvenance::Git { commit: old })) => {
+            came_before(root, new, old)
+        }
+        _ => false,
+    }
 }
 
 /// Make a Revision and deploy it. When `consent` declines, the command is
@@ -407,6 +498,20 @@ pub async fn rollback(
 }
 
 impl DeployView {
+    /// What came of the change of the settings the chain began with.
+    pub fn configured(&self) -> Option<&Configured> {
+        self.steps.iter().find_map(|step| {
+            if let OperationState::Succeeded {
+                result: OperationResult::Configured(configured),
+            } = &step.operation.state
+            {
+                Some(configured)
+            } else {
+                None
+            }
+        })
+    }
+
     /// A step that did not succeed is the chain's last step and its error.
     /// One that changed nothing does not make its context the current one.
     fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
@@ -465,13 +570,13 @@ impl DeployView {
         consent: impl Consent,
     ) -> Result<()> {
         let along = match copy {
-            Some(copy) => config::goes_along(link, copy, installation, next.release).await?,
+            Some(copy) => config::goes_along(link, copy, installation, next.basis.release).await?,
             None => None,
         };
         let (before, effect) = along.unzip();
         let request = InstallationConfigure {
             installation: installation.id,
-            release: next.release,
+            release: next.basis.release,
             settings: next.settings,
             allow_rolled_back: next.options.allow_rolled_back,
         };

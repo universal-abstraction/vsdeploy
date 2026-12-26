@@ -1240,6 +1240,36 @@ mod tests {
         assert!(shown.contains("port app.http: 127.0.0.1:3458"), "{shown}");
     }
 
+    /// Once every Revision is removed, a deploy makes one again, also where
+    /// it only names a settings file.
+    #[test]
+    fn a_deploy_after_the_last_revision_was_removed_makes_one() {
+        let bench = scaffolded();
+        // A Revision made from nothing has no configs: none may be required.
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let example = "example = \"config/settings.json.example\"\n";
+        assert!(text.contains(example), "{text}");
+        let text = text.replace(example, &format!("{example}required = false\n"));
+        std::fs::write(&manifest, text).unwrap();
+        first_revision(&bench);
+        let file = bench.root().join("web.toml");
+        std::fs::write(&file, "[ports.app]\nhttp = 3457\n").unwrap();
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
+        let scope = [("VSD_TARGET", "box/main"), ("VSD_INSTALLATION", "web")];
+        bench.ok_with(&["revision", "rm", "1", "--yes"], &scope);
+        // Declined, its Revision is removed again: there is none after it.
+        let path = file.to_str().unwrap();
+        let send = ["deploy", "--settings", path, "--allow-unpushed"];
+        let (code, shown) = on_terminal(&bench, &send, "n");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("first start, Revision #2"), "{shown}");
+        let (_, shown) = bench.ok(&["deploy", "--yes", "--allow-unpushed"]);
+        assert!(shown.contains("first start, Revision #3"), "{shown}");
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("port app.http: 127.0.0.1:3457"), "{shown}");
+    }
+
     /// What the current context is about.
     fn installation_of_context(bench: &Bench) -> String {
         let (shown, _) = bench.ok(&["context"]);

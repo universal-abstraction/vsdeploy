@@ -23,7 +23,7 @@ use std::{
 };
 use vsdeploy_client::SubmitError;
 use vsdeploy_domain::{
-    IdPrefix, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
+    IdPrefix, InstallationId, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
     operation::{
         OperationKind, OperationRequest, OperationResult, OperationState, Phase, command::Cancel,
     },
@@ -98,6 +98,19 @@ pub enum LocalNote {
 #[derive(Clone, Debug, Serialize)]
 pub struct OperationAnswer {
     pub operation: OperationView,
+}
+impl OperationAnswer {
+    /// The Installation that `installation create` made.
+    pub fn installation_made(&self) -> Option<InstallationId> {
+        if let OperationState::Succeeded {
+            result: OperationResult::Installation(id),
+        } = self.operation.state
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
 }
 
 /// A mutation about to be sent.
