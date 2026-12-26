@@ -65,7 +65,7 @@ the Target's profile names now is not used.
 | `deploy`, `prepare` | context | context | `--revision`: never (the newest) |
 | `check`, `promote` | context | context | `--plan`: never (the prepared) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
-| `start`, `stop`, `restart`, `logs` | context | context | |
+| `status`, `start`, `stop`, `restart`, `logs` | context | context | |
 | `config init` | context | context | `--release`: for a new copy the context's, else the newest; an existing copy keeps its own |
 | `config edit [CONFIG]`, `config push` | context | context | `--release` of `push`: never (the copy's) |
 | `config pull` | context | context | `--revision`: never (the newest) |
@@ -83,9 +83,11 @@ the Target's profile names now is not used.
 | `operation show [OPERATION]`, `operation log [OPERATION]` | the ticket's for a whole ID this machine sent, else context | | context (its last operation) |
 | `operation cancel OPERATION` | the same | | required |
 | `store show` | context | | |
-| `version` | context; without one only the client's version is shown | | |
+| `version` | context; without one only the client's version is shown; a context that cannot be read is named on standard error, also for `doctor` and `store show` | | |
 | `doctor` | context | | |
 | `store init REMOTE/STORE`, `server install REMOTE`, `server upgrade REMOTE` | | | required |
+| `remote list`, `remote example` | | | |
+| `remote show REMOTE` | | | required |
 | `project …` | | | their own |
 | `context [show]`, `context list` | | | |
 | `context use [REMOTE/STORE \| @N \| -]` | written, an entry (`@N`), the entry before (`-`), else the current Target | `-i`: written; looked up on the server | |
@@ -142,9 +144,9 @@ before it asks; `--dry-run` only shows.
 ## Commands
 
 ```text
-Set up               server  store  project  context
+Set up               remote  server  store  project  context
 Ship                 release  installation  network  config  deploy  rollback
-Run                  start  stop  restart  logs
+Run                  status  start  stop  restart  logs
 History              revision  operation
 Deploy step by step  prepare  check  promote
 Diagnose             doctor  version  completions

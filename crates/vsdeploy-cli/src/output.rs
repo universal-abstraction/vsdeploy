@@ -122,9 +122,9 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 }
 
 pub(crate) fn error(error: &CliError, json: bool) {
-    // The report a `doctor` printed is the one document; the exit status
-    // says it found problems.
-    if json && matches!(error, CliError::Problems { .. }) {
+    // What the command printed is the one document; the exit status says
+    // that it found problems or lacks a part.
+    if json && matches!(error, CliError::Problems { .. } | CliError::Reported(_)) {
         return;
     }
     if !json {

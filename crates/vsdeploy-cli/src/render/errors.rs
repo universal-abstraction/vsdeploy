@@ -13,6 +13,9 @@ use vsdeploy_workspace::{
 
 /// The whole human form of an error, ending with a newline.
 pub(crate) fn human(error: &CliError) -> String {
+    if let CliError::Reported(source) = error {
+        return human(source);
+    }
     let stopped = match error {
         CliError::Workspace(WorkspaceError::ChainStopped { chain, .. }) => {
             format!("{chain} stopped: ")
@@ -23,7 +26,8 @@ pub(crate) fn human(error: &CliError) -> String {
         | CliError::Unresolved { .. }
         | CliError::Usage(_)
         | CliError::Io(_)
-        | CliError::Problems { .. } => String::new(),
+        | CliError::Problems { .. }
+        | CliError::Reported(_) => String::new(),
     };
     let head = match (error, error.cause()) {
         (_, Some((WorkspaceError::OperationFailed { target, operation }, _)))

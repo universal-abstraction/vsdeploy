@@ -101,7 +101,8 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   profile without `[stores]` allows only the bootstrap commands. **Stores of one Remote are
   not isolated from each other**; separate trust domains are separate Remotes with
   separate runtime accounts.
-- **T4. vsd never rewrites the profile.** `vsd store init` and `vsd store show`
+- **T4. vsd never rewrites the profile.** `vsd remote list|show` read the
+  profiles, `vsd remote example` prints one to start from; `vsd store init` and `vsd store show`
   print the Store ID and you add it as `[stores.NAME]`. A Remote wizard
   in vsd is an open question and would revisit this rule.
 - **T5. `vsd server install` and `vsd server upgrade`** upload a `vsd-server` of

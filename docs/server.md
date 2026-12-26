@@ -70,7 +70,7 @@ copy's `.vsd/`: `copy`, the configuration copies, and `context`, the journal
 of [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)), `link` (one command's connection to one Target), `operations` (the
 one path of every mutation, with what an outcome changes locally), and one
 module per family of commands (`releases`, `installations`, `config`,
-`deploy`, `history`, `pruning`, `bootstrap`). It depends on the client, the
+`deploy`, `history`, `pruning`, `status`, `bootstrap`). It depends on the client, the
 protocol and the domain, never on `vsdeploy-project`: a front end finds the
 Project and captures its sources, then hands the workspace what it found.
 

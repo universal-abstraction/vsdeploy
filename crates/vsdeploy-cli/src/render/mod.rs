@@ -11,6 +11,8 @@ pub(crate) mod checks;
 pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
+mod remote;
+mod status;
 mod table;
 pub(crate) mod unfinished;
 

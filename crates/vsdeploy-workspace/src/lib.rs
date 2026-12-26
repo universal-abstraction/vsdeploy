@@ -25,13 +25,17 @@ pub mod references;
 pub mod releases;
 pub mod remote;
 pub mod server_binary;
+pub mod status;
 pub mod target;
 pub mod ticket;
 pub mod user;
 pub mod workdir;
 
 pub use error::{Result, WorkspaceError};
-pub use vsdeploy_client::{VERSION, transport::Stage};
+pub use vsdeploy_client::{
+    VERSION,
+    transport::{Access, Stage},
+};
 pub use vsdeploy_domain::{ProjectId, StoreId, StoreName};
 
 #[cfg(test)]

@@ -330,6 +330,7 @@ impl WorkspaceError {
             Self::Profile(
                 RemoteLoadError::Read { .. }
                 | RemoteLoadError::Decode { .. }
+                | RemoteLoadError::Name { .. }
                 | RemoteLoadError::Canonicalize { .. },
             ) => "remote_invalid",
             Self::Remote(RemoteError::UnknownStore(_)) => "store_unknown",
