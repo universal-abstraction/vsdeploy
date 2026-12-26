@@ -142,7 +142,7 @@ fn a_service_joins_leaves_and_comes_back_with_its_revision() {
 
     // Prepared, not promoted: already a member that holds the network.
     let members = deploying.shown("edge").members;
-    let state = |member: &vsdeploy_protocol::NetworkMember| {
+    let state = |member: &vsdeploy_domain::network::NetworkMember| {
         (member.installation_name.to_string(), member.prepared)
     };
     assert_eq!(
@@ -182,11 +182,10 @@ fn settings_name_networks_that_exist() {
     let release = deploying.publish_of(&manifest());
     let id = deploying.member("main");
     let settings = joined(&[("app", "egde", &["shop"])]);
-    let refused = refusal(&deploying.push_settings(id, release, settings));
-    assert!(
-        refused.contains("network egde does not exist; create it with `vsd network create egde`"),
-        "{refused}"
-    );
+    let state = deploying.push_settings(id, release, settings);
+    assert_eq!(refusal(&state), "network egde does not exist");
+    let create = |name: &str| Some(Remedy::CreateNetwork(name.parse().unwrap()));
+    assert_eq!(remedy(&state), create("egde"));
     assert!(deploying.get(id).latest_revision().is_none());
 
     // A copy of a Revision whose network was removed since, and a Prepare.
@@ -198,10 +197,11 @@ fn settings_name_networks_that_exist() {
         from: first,
         newest: deploying.get(id).newest_number().unwrap(),
     };
-    let refused = refusal(&deploying.run(copy, None));
-    assert!(refused.contains("vsd network create edge"), "{refused}");
-    let refused = refusal(&deploying.prepare(id, first, none()));
-    assert!(refused.contains("vsd network create edge"), "{refused}");
+    assert_eq!(remedy(&deploying.run(copy, None)), create("edge"));
+    assert_eq!(
+        remedy(&deploying.prepare(id, first, none())),
+        create("edge")
+    );
     // Another network of that name serves as well.
     deploying.network("edge");
     prepared(&deploying.prepare(id, first, none()));
@@ -222,9 +222,7 @@ fn a_name_means_one_service_to_every_member() {
     let refused =
         refusal(&deploying.push_settings(other, release, joined(&[("app", "edge", &["shop"])])));
     assert!(
-        refused.contains(
-            "service app of Installation shop of Project fixture on network edge; choose another"
-        ),
+        refused.contains("service app of Installation shop of Project fixture on network edge"),
         "{refused}"
     );
     // db is what the shop's own service calls its own database.
@@ -356,7 +354,7 @@ fn a_declared_network_without_an_answer_stops_the_deploy() {
     let none = SettingsChange::default();
     let refused = refusal(&deploying.push_settings(id, release, none.clone()));
     assert!(
-        refused.contains("needs networks data, edge, mon") && refused.contains("--network data="),
+        refused.contains("needs networks data, edge, mon"),
         "{refused}"
     );
     let configure = |settings: SettingsChange| InstallationConfigure {

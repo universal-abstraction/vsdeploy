@@ -236,14 +236,10 @@ impl fmt::Display for Ambiguity {
             other,
         } = self;
         if one.network.is_some() && one.network == other.network {
-            write!(f, "the name {name} is taken: it means {other}")?;
+            write!(f, "the name {name} is taken: it means {other}")
         } else {
-            write!(f, "to {viewer}, {name} would mean both {one} and {other}")?;
+            write!(f, "to {viewer}, {name} would mean both {one} and {other}")
         }
-        f.write_str(
-            "; choose another name with --alias SERVICE.NETWORK=NAME (in a settings \
-             file: `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
-        )
     }
 }
 
@@ -354,8 +350,7 @@ mod tests {
         assert_eq!(
             refused(&shop, &[tunnel, blog, second]),
             "the name shop is taken: it means service web of Installation main of Project other \
-             on network edge; choose another name with --alias SERVICE.NETWORK=NAME (in a settings \
-             file: `NETWORK = [\"NAME\"]` under [aliases.SERVICE])"
+             on network edge"
         );
         // The same name on another network, and none that joins both.
         let staging = plan(&["web"], &[("web", "test", &["shop"])]);

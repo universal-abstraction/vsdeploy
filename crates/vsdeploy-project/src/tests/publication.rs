@@ -353,5 +353,8 @@ async fn a_directory_whose_name_is_no_project_name_asks_for_one() {
     let root = parent.path().join("n".repeat(200));
     fs::create_dir(&root).unwrap();
     let error = project::init(root, None, checks()).await.unwrap_err();
-    assert!(error.to_string().contains("--name"), "{error}");
+    assert!(
+        error.to_string().contains("give it another name"),
+        "{error}"
+    );
 }

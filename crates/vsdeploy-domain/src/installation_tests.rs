@@ -1,4 +1,5 @@
 use super::*;
+use crate::Remedy;
 use crate::{
     check::{Check, CheckResult, DataTransition},
     draft::{Draft, tests::committed},
@@ -416,9 +417,9 @@ fn a_release_older_than_the_baseline_needs_the_override_which_moves_the_baseline
     );
     assert_eq!(
         refused.to_string(),
-        "Release 1 is older than Release 3, the Installation's baseline; repeat with \
-         --allow-downgrade to go back to its code"
+        "Release 1 is older than Release 3, the Installation's baseline"
     );
+    assert_eq!(refused.remedy(), Some(Remedy::AllowDowngrade));
     let allowed = Promotion {
         allow_downgrade: true,
         ..promotion(&deploy, first)
@@ -680,9 +681,10 @@ fn a_changed_confirm_service_must_be_named_and_takes_its_dependents_along() {
     );
     assert_eq!(
         refused.to_string(),
-        "service db would be replaced (image) and its on_change is confirm; deploy with \
-         --restart db to allow it"
+        "service db would be replaced (image) and its on_change is confirm, so the \
+         deploy must allow it"
     );
+    assert_eq!(refused.remedy(), Some(Remedy::AllowRestart(name("db"))));
     let named = Strategy::replace([name("db")].into());
     let restarting = plan_with(&installation, revision, &release, (b"db 2", named)).unwrap();
     prepare(&mut installation, &restarting, revision).unwrap();

@@ -9,6 +9,7 @@
 use super::{testing::*, *};
 use serde::{Serialize, de::DeserializeOwned};
 use vsdeploy_domain::{
+    change::ChangedObject,
     check::CheckResult,
     effect::Effects,
     installation::{Attention, Lifecycle},
@@ -18,7 +19,6 @@ use vsdeploy_domain::{
     resource::ResourceState,
     settings::InstallationSettings,
 };
-use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit};
 
 type Services = std::collections::BTreeMap<vsdeploy_domain::LogicalName, ServicePlan>;
 
@@ -33,7 +33,7 @@ fn count(db: &Connection, table: &str) -> i64 {
 }
 
 /// What the fields hold that 0.8.0 did not have: nothing.
-fn added() -> [(&'static str, &'static str, serde_json::Value); 6] {
+fn added() -> [(&'static str, &'static str, serde_json::Value); 7] {
     use serde_json::json;
     let no_change = json!({"change": [], "file": null, "seen": null});
     [
@@ -41,6 +41,7 @@ fn added() -> [(&'static str, &'static str, serde_json::Value); 6] {
         ("/RevisionCreate", "allow_rolled_back", json!(false)),
         ("/RevisionRemove", "prepared", json!(false)),
         ("/Prepare", "allow_rolled_back", json!(false)),
+        ("/Failed", "remedy", json!(null)),
         ("", "connections", json!({})),
         ("", "aliases", json!({})),
     ]
@@ -208,11 +209,10 @@ fn every_record_of_a_080_store_loads_through_its_repository() {
         loaded("plan", plans::get(db, plan).unwrap().is_some(), &id);
         checks::of_plan(db, plan).unwrap();
     }
-    let limit = PageLimit::new(500).unwrap();
     let mut changes = 0;
     for project in ids("projects") {
-        let page = changes::page(db, project.parse().unwrap(), ChangeCursor::START, limit);
-        changes += page.unwrap().records.len();
+        let page = changes::page(db, project.parse().unwrap(), 0, 500);
+        changes += page.unwrap().len();
     }
     assert_eq!(i64::try_from(changes).unwrap(), count(db, "changes"));
 }

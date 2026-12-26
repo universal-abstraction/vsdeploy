@@ -4,6 +4,7 @@ use super::{
     Style,
     lists::lifecycle,
     operations::{count, release_name, revision_name},
+    remedy::Place,
     table::{Column, NONE, table, text, time, wide},
 };
 use crate::commands::config::ConfigEditView;
@@ -11,6 +12,7 @@ use crate::error::Result;
 use vsdeploy_domain::{
     installation::Attention,
     manifest::{OnChange, Storage},
+    network::NetworkMember,
     resource::ResourceState,
     settings::{Connection, InstallationSettings, Setting, SettingKey},
     status::{Health, LastExit, RunState},
@@ -19,8 +21,8 @@ use vsdeploy_project::{
     ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
 };
 use vsdeploy_protocol::{
-    ConfigChanges, InstallationDetail, NetworkDetail, NetworkMember, ReleaseDetail, ReleaseUseKind,
-    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
+    ConfigChanges, InstallationDetail, NetworkDetail, ReleaseDetail, ReleaseUseKind, ResourceView,
+    RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},
@@ -858,9 +860,16 @@ fn state_rows(
             rows.push(("state", super::lists::state(&view.state)));
             rows.push(("result", super::operations::line(view, style)));
         }
-        OperationState::Failed { phase: at, error } => {
+        OperationState::Failed {
+            phase: at,
+            error,
+            remedy,
+        } => {
             rows.push(("state", format!("failed{}", phase(at))));
             rows.push(("reason", error.to_string()));
+            let place = Place::new(None, view.installation_name.as_ref());
+            let remedy = remedy.iter();
+            rows.extend(remedy.flat_map(|remedy| super::remedy::lines(remedy, &place)));
         }
         OperationState::Interrupted { phase: at } => {
             rows.push(("state", format!("interrupted{}", phase(at))));

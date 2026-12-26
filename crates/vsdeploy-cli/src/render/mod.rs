@@ -12,6 +12,7 @@ pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
 pub(crate) mod plan;
+mod remedy;
 mod remote;
 mod status;
 mod table;

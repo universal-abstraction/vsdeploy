@@ -389,8 +389,9 @@ mod tests {
         assert_eq!(
             stale.to_string(),
             "this configuration started from Revision #2, but Revision #3 of the Installation \
-             was pushed since; pull it first, or push with --allow-stale to keep these files"
+             was pushed since"
         );
+        assert_eq!(stale.remedy(), Some(crate::Remedy::PullFirst));
     }
 
     #[test]

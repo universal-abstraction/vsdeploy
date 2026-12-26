@@ -2,6 +2,7 @@
 use crate::{
     id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
     release::GitCommit,
+    remedy::Remedy,
     settings::{HostBinding, Setting, SettingKey},
     value::{
         ConfigName, DraftGeneration, InstallationName, LogicalName, ProjectName, ReleaseSequence,
@@ -36,24 +37,20 @@ pub enum RuleError {
     #[error("network {0} is being removed")]
     NetworkDeleting(crate::value::NetworkName),
     #[error(
-        "network {network} is used by {}; disconnect them with \
-         `vsd installation set NAME --network NETWORK=false`, or remove their Installations",
+        "network {network} is used by {}; disconnect them, or remove their Installations",
         members.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
     )]
     NetworkInUse {
         network: crate::value::NetworkName,
         members: Vec<crate::attachment::Named>,
     },
-    #[error("network {0} does not exist; create it with `vsd network create {0}`")]
+    #[error("network {0} does not exist")]
     NetworkMissing(crate::value::NetworkName),
     #[error(
-        "the Release needs {} {} and nobody said which network of the server {} is; name one \
-         with --network {first}=NETWORK, or stay out of it with --network {first}=false (in a \
-         settings file: `{first} = \"NETWORK\"` or `{first} = false` under [networks])",
+        "the Release needs {} {} and nobody said which network of the server {} is",
         if .0.len() == 1 { "network" } else { "networks" },
         names(.0),
-        if .0.len() == 1 { "it" } else { "each" },
-        first = .0.first().map_or("NAME", LogicalName::as_str)
+        if .0.len() == 1 { "it" } else { "each" }
     )]
     NetworkUndecided(Vec<LogicalName>),
     #[error("{0} is given twice")]
@@ -69,9 +66,8 @@ pub enum RuleError {
         now: Option<Box<Setting>>,
     },
     #[error(
-        "the Release does not declare {key}; it has {}{}",
-        if declared.is_empty() { "none".to_owned() } else { declared.join(", ") },
-        how_to_declare(key)
+        "the Release does not declare {key}; it has {}",
+        if declared.is_empty() { "none".to_owned() } else { declared.join(", ") }
     )]
     SettingNotDeclared {
         key: SettingKey,
@@ -79,10 +75,8 @@ pub enum RuleError {
         declared: Vec<String>,
     },
     #[error(
-        "port {service}.{port} is published on {host}, but the Release has no such port; \
-         publish another one there with --port SERVICE.PORT={host}{}, or close it with \
-         --port {service}.{port}=false (in a settings file: `{port} = false` under \
-         [ports.{service}])",
+        "port {service}.{port} is published on {host}, but the Release has no such port{}; \
+         publish another one there, or close it",
         if declared.is_empty() { String::new() } else { format!(" (it has {})", declared.join(", ")) }
     )]
     PortDropped {
@@ -92,30 +86,23 @@ pub enum RuleError {
         /// The ports the Release has.
         declared: Vec<String>,
     },
-    #[error(
-        "the server has a value the file did not bring ({0}); keep the server's with `vsd \
-         installation export`, which writes it into the file, or send the file's with \
-         --overwrite"
-    )]
+    #[error("the server has a value the file did not bring ({0})")]
     DecidedOnServer(crate::value::Reason),
     #[error(
-        "a newer settings file was delivered already{}; deploy the newest commit, or repeat with \
-         --overwrite",
+        "a newer settings file was delivered already{}",
         .0.as_ref().map_or_else(String::new, |commit| format!(", from commit {commit}"))
     )]
     OlderFile(Option<GitCommit>),
     #[error(
         "the last settings file came from commit {0}, which this repository does not have, so \
-         nobody can tell which file is newer; fetch the whole history (`git fetch --unshallow`, \
-         or `fetch-depth: 0` of actions/checkout), or repeat with --overwrite"
+         nobody can tell which file is newer"
     )]
     DeliveredCommitUnknown(GitCommit),
     #[error("another settings file was delivered meanwhile; repeat the command")]
     FileDeliveredMeanwhile,
     #[error(
         "Release {waiting} waits in Revision {revision} and was never deployed, so this change \
-         would start it; run `vsd deploy` first, or drop it with `vsd revision rm {}`",
-        .revision.get()
+         would start it; deploy it first, or remove it"
     )]
     ReleaseWaiting {
         waiting: ReleaseSequence,
@@ -123,7 +110,7 @@ pub enum RuleError {
     },
     #[error(
         "this Installation went back from the code of Release {0}, so that code does not return by \
-         itself; deploy a Release with the fix, or repeat with --allow-rolled-back"
+         itself; deploy a Release with the fix, or allow it"
     )]
     RolledBack(ReleaseSequence),
     #[error(transparent)]
@@ -141,17 +128,11 @@ pub enum RuleError {
     GenerationExhausted,
     #[error("config {0} is not in the Draft")]
     ConfigAbsent(ConfigName),
-    #[error(
-        "required config {0} is missing; `vsd config init` starts it from the example of the \
-         Release, then `vsd config push` sends it"
-    )]
+    #[error("required config {0} is missing")]
     RequiredConfigMissing(ConfigName),
     #[error("config {0} is not declared by the Release")]
     ConfigNotDeclared(ConfigName),
-    #[error(
-        "{}; pull it first, or push with --allow-stale to keep these files",
-        stale_base(*.base, *.newest)
-    )]
+    #[error("{}", stale_base(*.base, *.newest))]
     StaleBase {
         /// The newest number given to a Revision of the Installation (D29).
         newest: Option<crate::value::RevisionNumber>,
@@ -185,22 +166,19 @@ pub enum RuleError {
     },
     #[error(
         "the Installation has no prepared Plan any more: another command deployed or removed it \
-         meanwhile; `vsd status` says what runs"
+         meanwhile"
     )]
     NothingPrepared,
     #[error(
         "Plan {0} is not the prepared Plan any more: another command prepared or deployed \
-         meanwhile; `vsd status` says what runs, then repeat this command"
+         meanwhile"
     )]
     NotPrepared(PlanId),
     #[error("the latest Check of Plan {0} did not pass, or there is none")]
     NotChecked(PlanId),
     #[error("the running version changed since the check, check again")]
     ActiveChanged,
-    #[error(
-        "Release {requested} is older than Release {baseline}, the Installation's baseline; \
-         repeat with --allow-downgrade to go back to its code"
-    )]
+    #[error("Release {requested} is older than Release {baseline}, the Installation's baseline")]
     Downgrade {
         /// The Release the Installation compares with (D36).
         baseline: ReleaseSequence,
@@ -225,18 +203,60 @@ pub enum RuleError {
         project: ProjectName,
     },
     #[error(
-        "service {service} would be {effect} and its on_change is confirm; \
-         deploy with --restart {service} to allow it"
+        "service {service} would be {effect} and its on_change is confirm, \
+         so the deploy must allow it"
     )]
     ConfirmationNeeded {
         service: LogicalName,
         /// What the deploy would do to it, and why (D37).
         effect: crate::effect::ServiceEffect,
     },
-    #[error("--restart names {0}, which is not a service of this Installation")]
+    #[error("{0}, which the deploy may restart, is not a service of this Installation")]
     UnknownService(LogicalName),
-    #[error("Plan {0} was prepared with other --restart services")]
+    #[error("Plan {0} was prepared with other services allowed to restart")]
     StrategyMismatch(PlanId),
+}
+
+impl RuleError {
+    /// What a person can do about it, where the error alone does not say it
+    /// all.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "a rule has no remedy unless it names one here"
+    )]
+    pub fn remedy(&self) -> Option<Remedy> {
+        Some(match self {
+            Self::NetworkInUse { .. } => Remedy::DisconnectMembers,
+            Self::NetworkMissing(network) => Remedy::CreateNetwork(network.clone()),
+            Self::NetworkUndecided(networks) => Remedy::AnswerNetworks(networks.clone()),
+            Self::SettingNotDeclared {
+                key: SettingKey::Network(network),
+                ..
+            } => Remedy::DeclareNetwork(network.clone()),
+            Self::PortDropped {
+                service,
+                port,
+                host,
+                ..
+            } => Remedy::MovePort {
+                service: service.clone(),
+                port: port.clone(),
+                host: *host,
+            },
+            Self::DecidedOnServer(_) => Remedy::ChooseSettings,
+            Self::OlderFile(_) => Remedy::SendNewestFile,
+            Self::DeliveredCommitUnknown(_) => Remedy::FetchHistory,
+            Self::ReleaseWaiting { revision, .. } => Remedy::SettleRevision(*revision),
+            Self::RolledBack(_) => Remedy::AllowRolledBack,
+            Self::NameAmbiguous(_) => Remedy::ChooseAlias,
+            Self::RequiredConfigMissing(config) => Remedy::AddConfig(config.clone()),
+            Self::StaleBase { .. } => Remedy::PullFirst,
+            Self::NothingPrepared | Self::NotPrepared(_) => Remedy::LookAtWhatRuns,
+            Self::Downgrade { .. } => Remedy::AllowDowngrade,
+            Self::ConfirmationNeeded { service, .. } => Remedy::AllowRestart(service.clone()),
+            _ => return None,
+        })
+    }
 }
 
 /// Why a push's copy is stale, in the numbers of D29.
@@ -258,17 +278,6 @@ fn stale_base(
              Revision"
         ),
         (None, None) => "the configuration and the Installation agree".to_owned(),
-    }
-}
-
-/// The way of a network into a Release, which its name alone does not tell.
-fn how_to_declare(key: &SettingKey) -> String {
-    match key {
-        SettingKey::Network(network) => format!(
-            "; a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
-             service), then `vsd release publish` and `vsd config push`"
-        ),
-        SettingKey::Port { .. } | SettingKey::Aliases { .. } => String::new(),
     }
 }
 

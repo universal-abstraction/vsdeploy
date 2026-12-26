@@ -86,8 +86,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |
 | `config X is not declared by the Release` | the copy has a file the Release does not declare: remove it, or move the copy to the right Release |
 | `the Release does not declare port S.P; it has …` | a typo in `--port`, or the manifest has no such port |
-| `network X does not exist; create it with …` | a typo in `--network`, or the network was not made in this Store yet: `vsd network ls` |
-| `the Release needs network edge and nobody said which network of the server it is; …` | answer with `--network edge=NAME`, or `=false` to stay out; `vsd installation edit` lists what the Release needs ([shared networks](configuration.md#shared-networks)) |
+| `network X does not exist` | a typo in `--network`, or the network was not made in this Store yet: `vsd network ls` |
+| `the Release needs network edge and nobody said which network of the server it is` | answer with `--network edge=NAME`, or `=false` to stay out; `vsd installation edit` lists what the Release needs ([shared networks](configuration.md#shared-networks)) |
 | `NAME.settings.toml has ports that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
 | `port S.P was changed meanwhile and is … now` | somebody changed it while your editor was open; nothing of yours was sent. Run `vsd installation edit` again |
 | `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
@@ -101,11 +101,11 @@ about each problem ([install](install.md#5-create-a-store)).
 
 | Message | Cause and fix |
 | --- | --- |
-| `Installation web has no Revision yet; run vsd config push first` | push the config files; an application without any needs no push |
+| `Installation web has no Revision yet` | push the config files; an application without any needs no push |
 | `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port: `vsd installation set --port S.P=HOST` |
 | `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
-| `the name shop is taken: it means service … on network edge; …` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
+| `the name shop is taken: it means service … on network edge` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
 | `this Installation went back from the code of Release 2, …` | a rollback or a deploy with `--allow-downgrade` left this code. Publish the fix, or say `--allow-rolled-back` to run it again |
 | `the Release does not declare port app.htpp; it has app.http` | a typo in the command or the settings file, or a Release from before the change of `project.toml`: `vsd release publish`, then `vsd config push` or `vsd deploy --release N`. `vsd project check` finds typos in `deploy/installations/` |

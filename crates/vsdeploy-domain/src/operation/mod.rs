@@ -519,6 +519,10 @@ pub enum OperationState {
     Failed {
         phase: Option<Phase>,
         error: Reason,
+        /// What a person can do about it. States of schema 13 and older have
+        /// none.
+        #[serde(default)]
+        remedy: Option<crate::Remedy>,
     },
     /// The server stopped while the operation ran; reported, never resolved
     /// automatically.

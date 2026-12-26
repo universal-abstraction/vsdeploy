@@ -9,13 +9,14 @@ use crate::testing::{
 use vsdeploy_backend::{BackendError, Launcher};
 use vsdeploy_domain::{
     ProjectId, ReleaseId,
+    change::ChangedObject,
     operation::{
         Operation, OperationRequest, OperationResult, OperationState, Phase,
         command::{Cancel, ReleasePublish, ReleaseRemove},
     },
     release::Release,
 };
-use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit, Submission};
+use vsdeploy_protocol::Submission;
 
 fn version() -> Version {
     Version::new("0.8.0").unwrap()
@@ -106,10 +107,8 @@ fn state(pipeline: &Pipeline<'_>, id: OperationId) -> Option<OperationState> {
 
 fn changed(pipeline: &Pipeline<'_>) -> Vec<ChangedObject> {
     let snapshot = pipeline.store.read().unwrap();
-    let all = PageLimit::new(500).unwrap();
-    changes::page(&snapshot, PROJECT, ChangeCursor::START, all)
+    changes::page(&snapshot, PROJECT, 0, 500)
         .unwrap()
-        .records
         .into_iter()
         .map(|record| record.object)
         .collect()
@@ -267,7 +266,7 @@ fn a_native_failure_fails_the_operation_after_the_records_changed() {
     artifacts
         .fail
         .set(Some(BackendError::failed("removing an image")));
-    let RunOutcome::Finished(OperationState::Failed { phase, error }) =
+    let RunOutcome::Finished(OperationState::Failed { phase, error, .. }) =
         run(&mut pipeline, operation.id(), &artifacts)
     else {
         panic!("expected a failure");
@@ -351,8 +350,9 @@ fn a_worker_of_another_version_fails_the_operation_without_running_it() {
         Version::new("0.9.0").unwrap(),
     );
     let artifacts = FakeArtifacts::default();
-    let RunOutcome::Finished(OperationState::Failed { phase: None, error }) =
-        run(&mut newer, id, &artifacts)
+    let RunOutcome::Finished(OperationState::Failed {
+        phase: None, error, ..
+    }) = run(&mut newer, id, &artifacts)
     else {
         panic!("nothing ran, so nothing was interrupted");
     };
@@ -588,11 +588,9 @@ fn remove_with(faults: Faults) -> (Option<OperationState>, bool, bool) {
     );
     let removed = !release_exists(&pipeline, release.id());
     let snapshot = pipeline.store.read().unwrap();
-    let all = PageLimit::new(500).unwrap();
     // The deletion announces the Release once.
-    let announced = changes::page(&snapshot, PROJECT, ChangeCursor::START, all)
+    let announced = changes::page(&snapshot, PROJECT, 0, 500)
         .unwrap()
-        .records
         .iter()
         .filter(|record| {
             record.operation == remove.operation

@@ -7,13 +7,14 @@ use vsdeploy_domain::{
     attachment::NetworkChangeKind,
     check::CheckRun,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
+    network::NetworkMember,
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
     plan::PublishedPort,
     settings::{Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
-    CheckView, InstallationSummary, NetworkMember, OperationDetail, OperationView, PlanView,
-    ReleaseDetail, RevisionEntry,
+    CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
+    RevisionEntry,
 };
 use vsdeploy_workspace::{
     operations::outcome_text,

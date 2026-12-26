@@ -575,7 +575,7 @@ def f14(c):
     c.installation("unhealthy", 18206, project=root)
     _, err = c.cli("deploy", "-i", "unhealthy", project=root, expected=1)
     require(
-        re.search(r"service app \(\w+\) did not start or become healthy; see `vsd logs`", err)
+        re.search(r"service app \(\w+\) did not start or become healthy", err)
         and "failed; see the operation log" not in err,
         f"the failed Promote should name the service: {err}",
     )

@@ -125,7 +125,10 @@ fn a_port_changes_without_the_files_and_makes_a_revision() {
     let _: RevisionId = output(&deploying.run(push.clone(), Some(&bytes)));
     assert_eq!(deploying.http(id), Some(8081));
     // Now the files differ from that base.
-    assert!(refusal(&deploying.run(push, Some(&bytes))).contains("pull it first"));
+    assert_eq!(
+        remedy(&deploying.run(push, Some(&bytes))),
+        Some(Remedy::PullFirst)
+    );
 }
 
 #[test]
@@ -182,11 +185,14 @@ fn a_change_does_not_start_a_release_that_waits() {
     deploying.deploy(id, first);
     let new = deploying.publish_of(&other_code("2"));
     let waiting = made(&deploying.configure(id, Some(new), SettingsInput::default()));
-    let refused = refusal(&deploying.set(id, "8081"));
+    let state = deploying.set(id, "8081");
+    let refused = refusal(&state);
     assert!(
-        refused.contains("Release 2 waits in Revision #2") && refused.contains("vsd deploy"),
+        refused.contains("Release 2 waits in Revision #2"),
         "{refused}"
     );
+    let settle = Remedy::SettleRevision(RevisionNumber::new(2));
+    assert_eq!(remedy(&state), Some(settle));
     // Named, it is what was asked for.
     let change: SettingsChange = [port("8081")].into_iter().collect();
     let both = made(&deploying.configure(id, Some(new), change.into()));
@@ -218,8 +224,7 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
     assert_eq!(deploying.http(id), Some(8080), "the whole Revision");
     for (release, revision) in &left {
         let again = deploying.configure(id, Some(*release), SettingsInput::default());
-        let refused = refusal(&again);
-        assert!(refused.contains("--allow-rolled-back"), "{refused}");
+        assert_eq!(remedy(&again), Some(Remedy::AllowRolledBack));
         let refused = refusal(&deploying.prepare(id, *revision, none()));
         assert!(refused.contains("went back from the code"), "{refused}");
     }
@@ -259,8 +264,8 @@ fn code_a_downgrade_left_is_not_deployed_by_the_way() {
     let view = deploying.deploy_older(id, back);
     assert_eq!(view.baseline.map(ReleaseSequence::get), Some(2));
     assert_eq!(deploying.http(id), Some(8081), "the values of now");
-    let refused = refusal(&deploying.configure(id, Some(bad), SettingsInput::default()));
-    assert!(refused.contains("--allow-rolled-back"), "{refused}");
+    let refused = deploying.configure(id, Some(bad), SettingsInput::default());
+    assert_eq!(remedy(&refused), Some(Remedy::AllowRolledBack));
 
     deploying.roll_back(id, second);
     made(&deploying.configure(id, Some(good), SettingsInput::default()));

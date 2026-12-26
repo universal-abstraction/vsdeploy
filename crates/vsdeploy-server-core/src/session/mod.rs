@@ -17,7 +17,7 @@ use crate::{
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
-        FoundStore, Store, StoreError, StoresDir, changes, content, content::IncomingWriter,
+        FoundStore, Store, StoreError, StoresDir, content, content::IncomingWriter,
         operations as journal, scoped,
     },
 };
@@ -118,7 +118,7 @@ impl Refusal {
                 if let StoreError::NotFound(_) | StoreError::Schema { .. } = error {
                     error.to_string()
                 } else {
-                    format!("Store {name} cannot be opened; `vsd doctor` says why")
+                    format!("Store {name} cannot be opened; the check of the host says why")
                 }
             }
         }
@@ -172,7 +172,7 @@ fn admit(
             // Clients up to 0.8.0 print `vsd server upgrade` under any such
             // refusal, which would put their older server over this one.
             format!(
-                "upgrade vsd on the client to {version}. Do not run `vsd server upgrade` with \
+                "upgrade vsd on the client to {version}. Do not upgrade the server from \
                  the older vsd: its vsd-server may not open this server's Stores"
             )
         } else {
@@ -330,7 +330,7 @@ impl<W: Write> Server<'_, W> {
                 .session
                 .store
                 .read()
-                .and_then(|db| changes::page(&db, project, since, limit))
+                .and_then(|db| queries::changes(&db, project, since, limit))
                 .map_or_else(
                     |error| failure(&PipelineError::Store(error)),
                     Reply::Changes,

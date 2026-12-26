@@ -1688,3 +1688,23 @@ Release and is public with the code; a file in Git as the truth, which follows t
 branch while the Installation follows its Release; default values in the
 manifest, which give one value two homes; a rollback that keeps later changes,
 which runs a combination nobody tested.
+
+## D59. The core names a way on, the front end its command
+
+**Accepted**. Refines D3 and D41.
+
+A refusal of a rule is of use only with a way on, and for a while the rules
+wrote it as commands and options of `vsd`. So the domain knew the CLI, and
+another front end would have shown its users commands they do not have.
+
+- **A rule says what is wrong and names the way on as a `Remedy`**, a typed value
+  of the domain: `AllowDowngrade`, `CreateNetwork(edge)`. It travels in the
+  state of a failed operation and in an `ErrorReply`, and is in the JSON of both.
+- **The front end says how.** The CLI turns a remedy into its `try` and `or`
+  lines in one place, with the Target and the Installation of the error.
+- **The test `boundary` of `vsdeploy-backends` keeps it so**: it refuses a command
+  or an option of `vsd` in the sources of every crate but the CLI and the
+  workspace, which is the client's own library.
+
+Rejected: a typed value for every refusal, a second list of all rules that only
+the remedy would use; advice the CLI finds by reading the text.

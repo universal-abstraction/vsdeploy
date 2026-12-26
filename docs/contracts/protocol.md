@@ -101,7 +101,7 @@ overlap.
 | `Status { operation }` | `Status(OperationView)`: kind, access class, scope, the Installation's name, state with phase or result, cancel request, server version, times, and once it succeeded its `detail` (below); a Check that has not succeeded has `Checking(CheckRunsView)`: its Plan, the declared check names and the runs recorded so far. A running Check's phase is `RunningCheck { index, total, name }`, `index` counting from 1 |
 | `Changes { project, since, limit }` | `Changes(ChangePage { records, next })`; `limit` is 1 … 500 |
 | `Query { project, query }` | `Query(QueryResult)`: the answer type the query declares |
-| any | `Error(ErrorReply { code, message, candidates })` |
+| any | `Error(ErrorReply { code, message, candidates, remedy })` |
 
 - `request` is the domain command itself (`OperationRequest`, one variant per
   first-release mutation, [domain](../domain.md#operation-journal-record)). A
@@ -330,8 +330,9 @@ each file in the Revision.
 `AmbiguousPrefix` (the reply's `candidates` list the matches), `ProjectMismatch`,
 `Busy`, `Refused` (a domain rule; the message names it), `RequestMismatch`
 (same operation ID, other request), `AccessDenied`, `Internal`.
-`ErrorReply { code, message, candidates }` carries candidates only for
-`AmbiguousPrefix`. An answer that does not fit into a frame becomes an `Internal`
+`ErrorReply { code, message, candidates, remedy }` carries candidates only for
+`AmbiguousPrefix`. `remedy` is what a person can do about it, a typed value of the
+domain (`Remedy`), never a command: the front end that asked knows its own. An answer that does not fit into a frame becomes an `Internal`
 error of its request; the session goes on.
 The server maps its errors to these codes in one place. Session authorization
 ([decision 13](../decisions.md#d13-configurable-session-authorization)) is not designed yet; until then the server only answers `AccessDenied`

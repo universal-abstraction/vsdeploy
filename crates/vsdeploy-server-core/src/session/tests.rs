@@ -285,7 +285,7 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let unsafe_directory = refused(&fixture.stores());
     assert_eq!(
         unsafe_directory,
-        "Store main cannot be opened; `vsd doctor` says why"
+        "Store main cannot be opened; the check of the host says why"
     );
 }
 
@@ -618,10 +618,8 @@ fn host_with_installation() -> (Host, vsdeploy_domain::InstallationId) {
 
 fn change_count(host: &Host) -> usize {
     let db = host.fixture.store.read().unwrap();
-    let limit = PageLimit::new(500).unwrap();
-    crate::store::changes::page(&db, PROJECT, ChangeCursor::START, limit)
+    crate::store::changes::page(&db, PROJECT, 0, 500)
         .unwrap()
-        .records
         .len()
 }
 

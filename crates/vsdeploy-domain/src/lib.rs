@@ -6,6 +6,7 @@
     reason = "a resource spec is two one-variant hooks today (docs/extensions.md); maps of them keep the shape later variants fill"
 )]
 pub mod attachment;
+pub mod change;
 pub mod check;
 pub mod config_set;
 pub mod draft;
@@ -21,6 +22,7 @@ pub mod payload;
 pub mod plan;
 pub mod reference;
 pub mod release;
+pub mod remedy;
 pub mod resource;
 pub mod retention;
 pub mod revision;
@@ -39,6 +41,7 @@ pub use id::{
     ReleaseId, ResourceId, RevisionId, StoreId,
 };
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};
+pub use remedy::Remedy;
 pub use rule::RuleError;
 pub use value::{
     Argv, ConfigName, ContainerUser, Digest, DraftGeneration, EnvName, Hasher, ImageReference,

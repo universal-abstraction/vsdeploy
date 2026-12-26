@@ -182,11 +182,12 @@ phase it failed in when one had started (a refusal before any phase, such as
 a taken host port, has none); an
 interrupted one or one with an unknown outcome says what that means. `try`
 says what to run next and `or` another way; both come from one place in the
-CLI (`render/advice.rs`), by what the error is and not by its text. A
-command there is whole: it has `-t` and `-i`, or a whole ID, so it acts on
-what the error is about whatever the context is. A message that already
-names its remedy (no Target, a stale push, a `confirm` service) has no
-`try`. `taken` lines, and `taken` in the JSON error,
+CLI (`render/advice.rs`), by what the error is and not by its text. A rule
+that refuses names the way on itself, as a typed `Remedy` of the domain
+(`AllowDowngrade`, `{"CreateNetwork": "edge"}`); the CLI writes the command or
+option for it (`render/remedy.rs`), and the JSON error has it as `remedy`. A
+command there is whole where the error knows its place: it has `-t` and `-i`, or
+a whole ID, so it acts on what the error is about whatever the context is. `taken` lines, and `taken` in the JSON error,
 say which values of a command came from the context or the environment when
 the server did not find what the command names (`not_found`,
 `ambiguous_prefix`): one of them may be stale. Where a command acts is

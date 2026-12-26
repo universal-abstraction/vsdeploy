@@ -19,7 +19,7 @@ pub(crate) use steps::{StepError, Steps};
 use crate::store::{Store, StoreError};
 use vsdeploy_domain::{
     InstallationId, InstallationName, NetworkId, NetworkName, OperationId, ProjectId, ReleaseId,
-    RevisionId, RuleError, Timestamp, Version,
+    Remedy, RevisionId, RuleError, Timestamp, Version,
 };
 use vsdeploy_protocol::ErrorCode;
 
@@ -120,24 +120,17 @@ pub enum Missing {
     /// The Installation has no prepared Plan.
     PreparedPlan(InstallationName),
 }
-/// A whole sentence: what is missing and, where one command gives it, how to
-/// get it.
+/// A whole sentence: what is missing.
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Operation(id) => write!(f, "operation {id} not found"),
             Self::Release(id) => write!(f, "Release {id} not found"),
             Self::Installation(id) => write!(f, "Installation {id} not found"),
-            Self::InstallationName(name) => write!(
-                f,
-                "Installation {name} not found; `vsd installation create {name}` makes it"
-            ),
+            Self::InstallationName(name) => write!(f, "Installation {name} not found"),
             Self::Revision(id) => write!(f, "Revision {id} not found"),
             Self::Network(id) => write!(f, "network {id} not found"),
-            Self::NetworkName(name) => write!(
-                f,
-                "the Store has no network {name}; `vsd network create {name}` creates it"
-            ),
+            Self::NetworkName(name) => write!(f, "the Store has no network {name}"),
             Self::Reference(reference) => match reference {
                 vsdeploy_domain::Reference::Revision { installation, .. }
                 | vsdeploy_domain::Reference::Plan { installation, .. } => write!(
@@ -154,9 +147,7 @@ impl std::fmt::Display for Missing {
             Self::Content(content) => write!(f, "{} not found", content.describe()),
             Self::Prefix { kind, prefix } => write!(f, "{kind} '{prefix}' not found"),
             Self::ReleaseNumber(number) => write!(f, "the Project has no Release {number}"),
-            Self::NewestRelease => f.write_str(
-                "the Project has no Release yet; publish one with `vsd release publish`",
-            ),
+            Self::NewestRelease => f.write_str("the Project has no Release yet"),
             Self::RevisionNumber {
                 installation,
                 number,
@@ -167,18 +158,40 @@ impl std::fmt::Display for Missing {
                 number,
                 removed: false,
             } => write!(f, "{installation} has no Revision {number}"),
-            Self::NewestRevision(installation) => write!(
-                f,
-                "Installation {installation} has no Revision yet; run `vsd config push` first"
-            ),
+            Self::NewestRevision(installation) => {
+                write!(f, "Installation {installation} has no Revision yet")
+            }
             Self::PreviousRevision(installation) => write!(
                 f,
                 "nothing ran on {installation} before what is active; name the Revision to go back to"
             ),
-            Self::PreparedPlan(installation) => write!(
-                f,
-                "Installation {installation} has no prepared Plan; run `vsd prepare` first"
-            ),
+            Self::PreparedPlan(installation) => {
+                write!(f, "Installation {installation} has no prepared Plan")
+            }
+        }
+    }
+}
+
+impl Missing {
+    /// How to get it, where one step does.
+    fn remedy(&self) -> Option<Remedy> {
+        match self {
+            Self::InstallationName(name) => Some(Remedy::CreateInstallation(name.clone())),
+            Self::NetworkName(name) => Some(Remedy::CreateNetwork(name.clone())),
+            Self::NewestRelease => Some(Remedy::PublishRelease),
+            Self::NewestRevision(_) => Some(Remedy::PushConfig),
+            Self::PreparedPlan(_) => Some(Remedy::Prepare),
+            Self::Operation(_)
+            | Self::Release(_)
+            | Self::Installation(_)
+            | Self::Revision(_)
+            | Self::Network(_)
+            | Self::Reference(_)
+            | Self::Content(_)
+            | Self::Prefix { .. }
+            | Self::ReleaseNumber(_)
+            | Self::RevisionNumber { .. }
+            | Self::PreviousRevision(_) => None,
         }
     }
 }
@@ -187,7 +200,11 @@ impl PipelineError {
     /// The error as the client receives it.
     pub fn reply(&self) -> vsdeploy_protocol::ErrorReply {
         let mut reply = vsdeploy_protocol::ErrorReply::new(self.code(), self.to_string());
-        if let Self::Ambiguous { candidates, .. } = self {
+        if let Self::Rule(rule) | Self::Store(StoreError::Rule(rule)) = self {
+            reply.remedy = rule.remedy().map(Box::new);
+        } else if let Self::NotFound(missing) = self {
+            reply.remedy = missing.remedy().map(Box::new);
+        } else if let Self::Ambiguous { candidates, .. } = self {
             reply.candidates = candidates
                 .iter()
                 .take(vsdeploy_protocol::selector::CANDIDATES_MAX)

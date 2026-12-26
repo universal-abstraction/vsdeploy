@@ -7,7 +7,6 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use vsdeploy_domain::{
     NetworkId, NetworkName, OperationId, RuleError,
-    attachment::Named,
     installation::Lifecycle,
     network::Network,
     operation::{
@@ -73,7 +72,7 @@ pub(super) fn remove(
             )));
         }
         let members = networks::members(tx, id)?;
-        network.begin_removal(members.into_iter().map(named_member).collect(), by)?;
+        network.begin_removal(members.into_iter().map(Into::into).collect(), by)?;
         networks::update(tx, &network)?;
         Ok(())
     })?;
@@ -91,14 +90,6 @@ pub(super) fn remove(
             name: network.name().clone(),
         })
     })
-}
-
-fn named_member(member: vsdeploy_protocol::NetworkMember) -> Named {
-    Named {
-        service: member.service,
-        of: Some((member.installation_name, member.project)),
-        network: None,
-    }
 }
 
 /// The unfinished operation that removes the network, if one does. The Store

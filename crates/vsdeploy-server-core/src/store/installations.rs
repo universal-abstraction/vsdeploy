@@ -4,10 +4,10 @@ use super::{StoreError, Tx, encoding};
 use rusqlite::{Connection, OptionalExtension, Row};
 use vsdeploy_domain::{
     InstallationId, InstallationName, ProjectId,
+    change::ChangedObject,
     installation::{Installation, InstallationRecord, Lifecycle, Selection},
     resource::ResourceRecord,
 };
-use vsdeploy_protocol::ChangedObject;
 
 const RECORD: &str = "installation";
 const COLUMNS: &str = "id, project_id, name, lifecycle, prepared_revision, prepared_plan, \

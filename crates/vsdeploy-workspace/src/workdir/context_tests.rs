@@ -495,6 +495,7 @@ fn whichever_command_learns_an_outcome_records_it_in_the_entry_it_was_sent_with(
     let failed = OperationState::Failed {
         phase: None,
         error: Reason::new("no space left").unwrap(),
+        remedy: None,
     };
     let view = OperationView {
         operation: next,

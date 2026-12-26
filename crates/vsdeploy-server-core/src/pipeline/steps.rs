@@ -7,7 +7,7 @@ use crate::store::{Snapshot, StoreError, Tx, operations};
 use std::marker::PhantomData;
 use vsdeploy_backend::BackendError;
 use vsdeploy_domain::{
-    OperationId, RuleError,
+    OperationId, Remedy, RuleError,
     operation::{Command, Operation},
 };
 
@@ -20,15 +20,22 @@ pub(crate) enum StepError {
     /// A rule refuses the operation; nothing changed.
     #[error("{0}")]
     Refused(String),
+    /// A rule of the domain refuses it; nothing changed.
+    #[error(transparent)]
+    Rule(#[from] RuleError),
     /// A native step failed; details are in the operation log.
     #[error("{0}")]
     Failed(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
-impl From<RuleError> for StepError {
-    fn from(error: RuleError) -> Self {
-        Self::Refused(error.to_string())
+impl StepError {
+    /// What a person can do about it.
+    pub(crate) fn remedy(&self) -> Option<Remedy> {
+        match self {
+            Self::Rule(rule) | Self::Store(StoreError::Rule(rule)) => rule.remedy(),
+            Self::Cancelled | Self::Refused(_) | Self::Failed(_) | Self::Store(_) => None,
+        }
     }
 }
 impl From<BackendError> for StepError {

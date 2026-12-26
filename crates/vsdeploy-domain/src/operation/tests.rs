@@ -341,12 +341,15 @@ fn finished_operations_never_change_again() {
         .enter(ControlPhase::Stopping)
         .unwrap();
     let reason = Reason::new("unit failed").unwrap();
-    operation.fail(reason.clone(), at(4)).unwrap();
+    operation
+        .fail(reason.clone(), Some(crate::Remedy::PullFirst), at(4))
+        .unwrap();
     assert_eq!(
         operation.state(),
         &OperationState::Failed {
             phase: Some(Phase::Control(ControlPhase::Stopping)),
-            error: reason.clone()
+            error: reason.clone(),
+            remedy: Some(crate::Remedy::PullFirst),
         }
     );
     let id = operation.id();
@@ -359,7 +362,7 @@ fn finished_operations_never_change_again() {
         RuleError::Transition(id)
     );
     assert_eq!(
-        operation.fail(reason, at(5)).unwrap_err(),
+        operation.fail(reason, None, at(5)).unwrap_err(),
         RuleError::Transition(id)
     );
     assert_eq!(

@@ -4,11 +4,37 @@
 //! settings of its members name it.
 use crate::{
     attachment::Named,
-    id::{NetworkId, OperationId},
+    id::{InstallationId, NetworkId, OperationId},
     installation::Lifecycle,
     rule::RuleError,
-    value::{NetworkName, Timestamp},
+    value::{InstallationName, LogicalName, NetworkName, ProjectName, Timestamp},
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// A service whose Installation's active or prepared Plan joins a network,
+/// whether it runs or not: what keeps the network from being removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkMember {
+    pub project: ProjectName,
+    pub installation: InstallationId,
+    pub installation_name: InstallationName,
+    pub service: LogicalName,
+    /// What other members call it.
+    pub aliases: BTreeSet<LogicalName>,
+    /// It joins, or has these aliases, only after the Promote of a prepared
+    /// Plan.
+    pub prepared: bool,
+}
+impl From<NetworkMember> for Named {
+    fn from(member: NetworkMember) -> Self {
+        Self {
+            service: member.service,
+            of: Some((member.installation_name, member.project)),
+            network: None,
+        }
+    }
+}
 
 /// The persisted form of a [`Network`].
 #[derive(Clone, Debug, PartialEq, Eq)]

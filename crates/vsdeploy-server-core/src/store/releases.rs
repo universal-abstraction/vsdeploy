@@ -5,10 +5,10 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
     Digest, LogicalName, ProjectId, ReleaseId, ReleaseSequence,
+    change::ChangedObject,
     manifest::ProjectManifest,
     release::{ArtifactIdentity, Release, ReleaseRecord, SourceProvenance},
 };
-use vsdeploy_protocol::ChangedObject;
 
 const RECORD: &str = "release";
 const COLUMNS: &str = "id, project_id, sequence, source_kind, git_commit, package, manifest, \

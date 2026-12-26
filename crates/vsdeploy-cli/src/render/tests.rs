@@ -6,6 +6,7 @@ use vsdeploy_domain::{
     ConfigName, InstallationId, InstallationName, LogicalName, OperationId, PlanId, ProjectId,
     ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Timestamp, Version,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
+    network::NetworkMember,
     operation::{
         AccessClass, OperationKind, OperationResult, OperationState, PromotePhase,
         RemovedInstallation, Scope,
@@ -14,8 +15,8 @@ use vsdeploy_domain::{
     settings::{Connection, InstallationSettings, Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
-    CancelledOperation, InstallationDetail, NetworkDetail, NetworkMember, OperationDetail,
-    OperationView, PlanView, RevisionEntry, RevisionSummary, RuntimeView,
+    CancelledOperation, InstallationDetail, NetworkDetail, OperationDetail, OperationView,
+    PlanView, RevisionEntry, RevisionSummary, RuntimeView,
 };
 use vsdeploy_workspace::{link::Answer, operations::OperationAnswer};
 
@@ -659,6 +660,7 @@ fn an_error_says_what_failed_where_and_then_every_detail() {
             vsdeploy_domain::operation::PreparePhase::Rendering,
         )),
         error: vsdeploy_domain::Reason::new("service db would be replaced").unwrap(),
+        remedy: None,
     };
     let id = view.operation;
     let error = crate::error::CliError::from(vsdeploy_workspace::WorkspaceError::OperationFailed {
@@ -735,6 +737,7 @@ fn an_operation_shows_its_state_result_and_where_it_was_sent_from() {
     view.state = OperationState::Failed {
         phase: None,
         error: vsdeploy_domain::Reason::new("the port is taken").unwrap(),
+        remedy: None,
     };
     let answer = answer(view);
     let shown = super::Operation::new(&answer, false);
@@ -950,7 +953,11 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
         let error = vsdeploy_domain::Reason::new("service api is not ready").unwrap();
         ended(
             OperationKind::Promote,
-            OperationState::Failed { phase, error },
+            OperationState::Failed {
+                phase,
+                error,
+                remedy: None,
+            },
         )
     };
     let lines = way_on(promote(), Vec::new());
@@ -996,7 +1003,11 @@ fn an_operation_that_ended_while_stopping_says_how_to_start_again() {
         let phase = Some(phase);
         let error = vsdeploy_domain::Reason::new("cancelled by operation 1").unwrap();
         for state in [
-            OperationState::Failed { phase, error },
+            OperationState::Failed {
+                phase,
+                error,
+                remedy: None,
+            },
             OperationState::Interrupted { phase },
         ] {
             let lines = way_on(ended(kind, state), Vec::new());
@@ -1168,6 +1179,7 @@ fn a_check_that_did_not_complete_has_no_verdict() {
         OperationState::Failed {
             phase: None,
             error: vsdeploy_domain::Reason::new("cancelled").unwrap(),
+            remedy: None,
         },
         OperationState::Interrupted { phase: None },
         OperationState::Unknown { phase: None },

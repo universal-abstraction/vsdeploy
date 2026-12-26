@@ -1,9 +1,7 @@
 //! What a finished operation did (D25): the objects its result names, built
 //! by the server from its records when it answers, with the same views the
 //! queries of those objects use.
-use crate::{
-    InstallationSummary, NetworkMember, NetworkSummary, ReleaseDetail, RevisionEntry, SettingsView,
-};
+use crate::{InstallationSummary, NetworkSummary, ReleaseDetail, RevisionEntry, SettingsView};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
@@ -14,6 +12,7 @@ use vsdeploy_domain::{
     effect::Effects,
     id::CheckId,
     installation::RunIntent,
+    network::NetworkMember,
     operation::{OperationKind, OperationState},
     plan::PublishedPort,
     release::SourceProvenance,
