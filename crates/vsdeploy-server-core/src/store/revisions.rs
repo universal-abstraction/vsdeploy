@@ -171,28 +171,23 @@ pub(crate) fn by_number(
     }
 }
 
-/// The Revisions of an Installation, newest first (in the order they were
-/// stored): at most `limit`, created before `before` when it is given.
+/// The Revisions of an Installation, newest first: at most `limit`, with a
+/// lower number than `before` when it is given.
 pub(crate) fn page(
     db: &Connection,
     installation: InstallationId,
-    before: Option<RevisionId>,
+    before: Option<RevisionNumber>,
     limit: u16,
 ) -> Result<Vec<Revision>, StoreError> {
+    let before = before.map_or(Ok(i64::MAX), |before| encoding::count(RECORD, before.get()))?;
     let mut statement = db.prepare_cached(
         "SELECT id FROM revisions WHERE installation_id = ?1 \
-         AND (?2 IS NULL OR rowid < (SELECT rowid FROM revisions WHERE id = ?2)) \
-         ORDER BY rowid DESC LIMIT ?3",
+         AND number < ?2 ORDER BY number DESC LIMIT ?3",
     )?;
     let ids = statement
-        .query_map(
-            (
-                installation.to_string(),
-                before.map(|id| id.to_string()),
-                limit,
-            ),
-            |row| row.get::<_, String>(0),
-        )?
+        .query_map((installation.to_string(), before, limit), |row| {
+            row.get::<_, String>(0)
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut found = Vec::with_capacity(ids.len());
     for id in ids {

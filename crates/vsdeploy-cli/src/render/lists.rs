@@ -108,6 +108,8 @@ const INSTALLATIONS: &[Column<InstallationEntry>] = &[
             |attention| {
                 if style.wide {
                     attention.reason().to_string()
+                } else if attention.not_ready() {
+                    "not ready, see show".to_owned()
                 } else {
                     "yes, see show".to_owned()
                 }

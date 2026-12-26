@@ -1,8 +1,6 @@
 //! The OpenSSH transport: `ssh` as a child process whose standard input and
 //! output carry the session (docs/contracts/transport.md, T1 and T2).
-use super::{
-    AbsolutePath, Account, Classify, Connection, Exit, Failure, Launch, Transport, ended_by_server,
-};
+use super::{AbsolutePath, Account, Classify, Connection, Exit, Failure, Launch, Transport};
 use crate::error::{ClientError, Result};
 use std::{num::NonZeroU16, process::Stdio};
 use tokio::process::Command;
@@ -122,9 +120,6 @@ fn ssh_failed(said: &str) -> Failure {
 fn server_ended(exit: Exit<'_>) -> Failure {
     let said = exit.diagnostics;
     let says = |program: &str| said.lines().any(|line| line.starts_with(program));
-    if let Some(failure) = ended_by_server(exit.status) {
-        return failure;
-    }
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(said),
         Some(NO_SSH) => NOT_INSTALLED,
@@ -400,21 +395,6 @@ mod tests {
             assert!(failure.message.contains(message), "{said}: {failure}");
             assert!(!failure.message.contains("secret"), "{failure}");
             assert!(!failure.message.contains("/usr/local/bin"), "{failure}");
-        }
-    }
-
-    /// The server's own reasons reach the person through its exit status.
-    #[test]
-    fn a_session_the_server_ended_says_why() {
-        for (end, message) in [
-            (vsdeploy_protocol::SessionEnd::Idle, "heard nothing"),
-            (vsdeploy_protocol::SessionEnd::Violation, "does not allow"),
-        ] {
-            let failure = server_ended(Exit {
-                status: Some(i32::from(end.status())),
-                diagnostics: "vsd-server: any words",
-            });
-            assert!(failure.message.contains(message), "{failure}");
         }
     }
 

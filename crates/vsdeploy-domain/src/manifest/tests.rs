@@ -91,6 +91,7 @@ fn a_complete_manifest_becomes_a_typed_definition() {
     let deployment = definition.deployment().unwrap();
     assert_eq!(deployment.kind(), BackendKind::PodmanQuadlet);
     assert!(deployment.section().contains("schema = 2"));
+    assert_eq!(deployment.of_service(&app), BTreeMap::new());
     let service = &definition.sections().services()[&app];
     assert_eq!(service.artifact(), &app);
     assert!(service.read_only() && service.cap_add().is_empty());

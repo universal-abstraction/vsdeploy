@@ -167,7 +167,9 @@ fn publish(archive: &[u8]) -> Submission {
 fn body(message: &ServerMessage) -> &Reply {
     match message {
         ServerMessage::Reply { body, .. } => body,
-        ServerMessage::Pong(_) => panic!("expected a reply, got {message:?}"),
+        ServerMessage::Pong(_) | ServerMessage::Closing(_) => {
+            panic!("expected a reply, got {message:?}")
+        }
     }
 }
 
@@ -437,10 +439,15 @@ fn content_that_differs_from_its_announcement_is_refused_and_dropped() {
 fn a_chunk_without_an_open_upload_ends_the_session() {
     let mut host = Host::new();
     let script = Script::default().hello(PROTOCOL, None).chunks(9, b"x");
-    let (_, _, result) = host.serve(script);
+    let (_, messages, result) = host.serve(script);
     assert!(
         matches!(result, Err(SessionError::Protocol(_))),
         "{result:?}"
+    );
+    assert_eq!(
+        messages,
+        [ServerMessage::Closing(SessionEnd::Violation)],
+        "the client is told why"
     );
 }
 

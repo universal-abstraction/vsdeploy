@@ -123,7 +123,7 @@ async fn what_no_pattern_selects_does_not_stop_a_capture() {
     let inspection = project::inspect(app.root(), directory(), checks())
         .await
         .unwrap();
-    let said = &inspection.configuration.diagnostics;
+    let said = &inspection.configuration.advice;
     assert!(
         said.iter()
             .any(|line| line.starts_with("linked is a symbolic link")),
@@ -178,9 +178,9 @@ async fn git_says_why_a_revision_cannot_be_read() {
 async fn a_check_refuses_what_a_publish_refuses() {
     // The list of these files is larger than an inventory may be.
     let app = App::new("\"many/**\"", "");
-    let long = "d".repeat(200);
+    let long = ["d"; 4].map(|part| part.repeat(250)).join("/");
     fs::create_dir_all(app.at(&format!("many/{long}"))).unwrap();
-    for number in 0..4000 {
+    for number in 0..4100 {
         fs::write(app.at(&format!("many/{long}/{number}")), "").unwrap();
     }
     let inspection = project::inspect(app.root(), directory(), checks())
@@ -191,9 +191,9 @@ async fn a_check_refuses_what_a_publish_refuses() {
         ConfigurationStatus::Invalid
     );
     assert!(
-        inspection.configuration.diagnostics[0].contains("the list of 4002 source files"),
+        inspection.configuration.problems[0].contains("the list of 4102 source files"),
         "{:?}",
-        inspection.configuration.diagnostics
+        inspection.configuration.problems
     );
     assert!(app.bundle().await.is_err());
 }
@@ -225,7 +225,7 @@ async fn a_health_check_of_the_containerfile_alone_is_warned_about() {
         let report = inspection.configuration;
         assert_eq!(report.status, ConfigurationStatus::Configured, "{report:?}");
         let said = report
-            .diagnostics
+            .advice
             .iter()
             .any(|line| line.contains("HEALTHCHECK of Containerfile"));
         assert_eq!(said, warned, "{report:?}");

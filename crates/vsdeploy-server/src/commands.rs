@@ -3,9 +3,7 @@ use crate::account::RuntimeHost;
 use std::path::Path;
 use vsdeploy_backend::Work;
 use vsdeploy_domain::{OperationId, StoreName, Version, manifest::BackendKind};
-use vsdeploy_protocol::{
-    HostPreparation, HostReport, PrepareAnswer, SessionEnd, StoreFacts, StoreNames,
-};
+use vsdeploy_protocol::{HostPreparation, HostReport, PrepareAnswer, StoreFacts, StoreNames};
 use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
@@ -26,18 +24,6 @@ pub(crate) enum Error {
     Session(#[from] SessionError),
     #[error("cannot print the answer: {0}")]
     Output(#[from] serde_json::Error),
-}
-
-impl Error {
-    /// The exit status that says it: a session's end has one of its own for
-    /// each reason the client can name.
-    pub(crate) fn status(&self) -> u8 {
-        let end = match self {
-            Self::Session(error) => error.end(),
-            Self::Host(_) | Self::Store(_) | Self::Pipeline(_) | Self::Output(_) => None,
-        };
-        end.map_or(1, SessionEnd::status)
-    }
 }
 
 fn version() -> Result<Version, Error> {
@@ -155,8 +141,12 @@ pub(crate) fn store_init(
 /// opens) needs of the host, then the Store's. It never fails for what it
 /// finds; that is the report.
 pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let backend = FoundStore::open(&host.stores, name)
-        .map_or(vsdeploy_backends::DEFAULT, |store| store.info().backend);
+    let store = FoundStore::open(&host.stores, name)
+        .ok()
+        .map(|store| store.info());
+    let backend = store
+        .as_ref()
+        .map_or(vsdeploy_backends::DEFAULT, |store| store.backend);
     let mut work = ProcessWork::for_host(&host.account);
     let mut findings = vsdeploy_backends::host(backend, &host.account).findings(&mut work);
     findings.extend(vsdeploy_server_core::host::store_findings(
@@ -165,6 +155,7 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
     ));
     print(&HostReport {
         server_version: version()?,
+        store: store.map(|store| store.id),
         findings,
     })
 }
@@ -214,22 +205,4 @@ pub(crate) fn store_restore(
 ) -> Result<(), Error> {
     Store::restore(&host.stores, name, file)?;
     store_show(host, name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The client reads why a session ended from these numbers.
-    #[test]
-    fn a_session_ends_with_the_status_of_its_reason() {
-        for (error, status) in [
-            (Error::Session(SessionError::Idle), 3),
-            (Error::Session(SessionError::Protocol(String::new())), 4),
-            (Error::Session(std::io::Error::other("gone").into()), 1),
-            (Error::Host(String::new()), 1),
-        ] {
-            assert_eq!(error.status(), status, "{error:?}");
-        }
-    }
 }

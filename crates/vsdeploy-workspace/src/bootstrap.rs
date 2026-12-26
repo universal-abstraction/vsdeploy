@@ -17,7 +17,7 @@ use vsdeploy_client::{
     transport::{Access, Failure, Stage, Transport, ssh::quote},
 };
 use vsdeploy_domain::{
-    Digest,
+    Digest, StoreId, StoreName,
     host::{Finding, HostFact},
 };
 use vsdeploy_protocol::{
@@ -502,11 +502,12 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
     })?;
     doctor.findings.extend(report.findings);
     for finding in &mut doctor.findings {
-        if finding.fact == HostFact::Store && finding.ok {
-            let facts = store_facts(remote, &["store", "show", store]).await?;
-            if let Some(problem) = not_in_profile(remote, &facts) {
-                *finding = Finding::problem(HostFact::Store, problem);
-            }
+        if finding.fact == HostFact::Store
+            && finding.ok
+            && let Some(id) = report.store
+            && let Some(problem) = not_in_profile(remote, target.store(), id)
+        {
+            *finding = Finding::problem(HostFact::Store, problem);
         }
     }
     Ok(doctor)
@@ -531,8 +532,7 @@ fn no_answer(error: &WorkspaceError, remote: &RemoteName) -> String {
 
 /// Why the session of any command would refuse the Store the server has: the
 /// profile names another one, or none.
-fn not_in_profile(remote: &Remote, facts: &StoreFacts) -> Option<String> {
-    let (name, there) = (&facts.name, facts.id);
+fn not_in_profile(remote: &Remote, name: &StoreName, there: StoreId) -> Option<String> {
     match remote.store(name) {
         Ok(entry) if entry.id == there => None,
         Ok(entry) => Some(format!(
@@ -723,18 +723,13 @@ mod tests {
     fn a_store_the_profile_does_not_name_is_a_problem() {
         let listed = vsdeploy_domain::StoreId::generate();
         let remote = crate::testing::fixture_remote(listed);
-        let facts = |name: &str, id| StoreFacts {
-            name: name.parse().unwrap(),
-            id,
-            backend: vsdeploy_domain::manifest::BackendKind::PodmanQuadlet,
-            schema: 1,
-        };
-        assert_eq!(not_in_profile(&remote, &facts("main", listed)), None);
+        let problem = |name: &str, id| not_in_profile(&remote, &name.parse().unwrap(), id);
+        assert_eq!(problem("main", listed), None);
         let other = vsdeploy_domain::StoreId::generate();
-        let problem = not_in_profile(&remote, &facts("main", other)).unwrap();
-        assert!(problem.contains(&format!("is {other}")), "{problem}");
-        assert!(problem.contains(&format!("names {listed}")), "{problem}");
-        let unlisted = not_in_profile(&remote, &facts("spare", other)).unwrap();
+        let another = problem("main", other).unwrap();
+        assert!(another.contains(&format!("is {other}")), "{another}");
+        assert!(another.contains(&format!("names {listed}")), "{another}");
+        let unlisted = problem("spare", other).unwrap();
         assert!(unlisted.contains("does not list it"), "{unlisted}");
     }
 

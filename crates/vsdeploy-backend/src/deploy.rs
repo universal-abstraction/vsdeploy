@@ -220,6 +220,8 @@ pub struct InstanceStatus {
     /// made before 0.9.0 does not, until the Installation starts with nothing
     /// of it running. `None` when the backend did not say.
     pub isolated: Option<bool>,
+    /// Why facts that are not there could not be read, if that is the reason.
+    pub unread: Option<String>,
 }
 
 /// What runs, observed for many Plans at once: a Store is

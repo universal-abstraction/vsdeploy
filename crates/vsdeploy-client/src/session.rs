@@ -30,7 +30,8 @@ use vsdeploy_domain::{
 use vsdeploy_protocol::{
     Answer, ClientMessage, ClientRequest, ErrorCode, Frame, FrameDecoder, Hello, HelloReply,
     MAX_CHUNK, OperationView, PING_EVERY, PROTOCOL, Query, QueryRequest, QueryResult, Reply,
-    RequestId, ServerMessage, Submission, TransferReceiver, append_chunk, decode, encode,
+    RequestId, ServerMessage, SessionEnd, Submission, TransferReceiver, append_chunk, decode,
+    encode,
     selector::{Found, Lookup, Resolve},
 };
 
@@ -42,6 +43,11 @@ const NO_REPLY: Failure = Failure::running("the server did not answer within 2 m
 /// The session cannot go on: what arrives next may belong to that request.
 const UNANSWERED: Failure =
     Failure::running("an earlier request of this session got no complete answer");
+const HEARD_NOTHING: Failure = Failure::running(
+    "the server heard nothing from this machine for a minute and ended the session",
+);
+const VIOLATION: Failure =
+    Failure::running("the server ended the session: it received what the protocol does not allow");
 
 /// What a wait for a reply takes as progress.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -325,12 +331,12 @@ impl Session {
                     receiver.accept(&data).map_err(|error| transfer(&error))?;
                     bytes.extend_from_slice(&data);
                 }
-                Frame::Message(body) if matches!(decode(&body), Ok(ServerMessage::Pong(_))) => {}
-                Frame::Chunk { .. } | Frame::Message(_) => {
-                    return Err(ClientError::Transport(
-                        "the server sent something else in the middle of a download".into(),
-                    ));
-                }
+                Frame::Message(body) => match decode(&body)? {
+                    ServerMessage::Pong(_) => {}
+                    ServerMessage::Closing(end) => return Err(ended(end)),
+                    ServerMessage::Reply { .. } => return Err(interrupted_download()),
+                },
+                Frame::Chunk { .. } => return Err(interrupted_download()),
             }
         }
         receiver.finish().map_err(|error| transfer(&error))?;
@@ -355,9 +361,14 @@ impl Session {
         let mut buffer = vec![0; 4096];
         loop {
             while let Some(frame) = self.decoder.next_frame()? {
-                let pong = matches!(&frame, Frame::Message(body)
-                    if matches!(decode(body), Ok(ServerMessage::Pong(_))));
-                if !pong && !self.unanswered {
+                let message = match &frame {
+                    Frame::Message(body) => decode(body).ok(),
+                    Frame::Chunk { .. } => None,
+                };
+                if let Some(ServerMessage::Closing(end)) = message {
+                    return Err(ended(end));
+                }
+                if !matches!(message, Some(ServerMessage::Pong(_))) && !self.unanswered {
                     return Err(ClientError::Transport(
                         "trailing bytes after response".into(),
                     ));
@@ -371,10 +382,34 @@ impl Session {
         }
     }
 
-    /// The far end is gone: why, as far as the transport can tell.
+    /// The far end is gone: why, in the server's own words if it still said
+    /// so, otherwise as far as the transport can tell.
     async fn lost(&mut self) -> ClientError {
         self.end_input().await;
-        ClientError::Lost(self.connection.failure().await)
+        match tokio::time::timeout(ENDS_WITHIN, self.closing()).await {
+            Ok(Some(end)) => ended(end),
+            Ok(None) | Err(_) => ClientError::Lost(self.connection.failure().await),
+        }
+    }
+
+    /// The reason the server ended the session, from what it sent before a
+    /// write to it failed.
+    async fn closing(&mut self) -> Option<SessionEnd> {
+        let mut buffer = vec![0; 4096];
+        loop {
+            while let Some(frame) = self.decoder.next_frame().ok()? {
+                if let Frame::Message(body) = frame
+                    && let Ok(ServerMessage::Closing(end)) = decode(&body)
+                {
+                    return Some(end);
+                }
+            }
+            let read = self.connection.output.read(&mut buffer).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            self.decoder.push(&buffer[..read]);
+        }
     }
 
     /// Close the input, unless a write that does not end still holds it: it
@@ -417,6 +452,7 @@ impl Session {
                         deadline = Instant::now() + REPLY_WITHIN;
                     }
                 }
+                ServerMessage::Closing(end) => return Err(ended(end)),
                 ServerMessage::Reply { id: answered, body } if answered == id => {
                     self.unanswered = false;
                     return match body {
@@ -612,6 +648,18 @@ async fn ping(input: Weak<Mutex<Option<Writer>>>, every: Duration) {
             return;
         }
     }
+}
+
+/// The server ended the session by itself.
+fn ended(end: SessionEnd) -> ClientError {
+    ClientError::Lost(match end {
+        SessionEnd::Idle => HEARD_NOTHING,
+        SessionEnd::Violation => VIOLATION,
+    })
+}
+
+fn interrupted_download() -> ClientError {
+    ClientError::Transport("the server sent something else in the middle of a download".into())
 }
 
 fn transfer(error: &vsdeploy_protocol::TransferError) -> ClientError {
@@ -1018,6 +1066,41 @@ mod tests {
             ),
             "{answer:?}"
         );
+    }
+
+    /// The server's own reason reaches the person, whether the client finds
+    /// it instead of an answer, only when a write fails, or at the close.
+    #[tokio::test]
+    async fn a_session_the_server_ended_says_why() {
+        let a = Accepting::new();
+        for (end, reason) in [
+            (SessionEnd::Idle, HEARD_NOTHING),
+            (SessionEnd::Violation, VIOLATION),
+        ] {
+            for reads_input in [true, false] {
+                let (mut session, input, mut output) = greeted(a.store).await;
+                let mut last = Vec::new();
+                encode(&ServerMessage::Pong(1), &mut last).unwrap();
+                encode(&ServerMessage::Closing(end), &mut last).unwrap();
+                output.write_all(&last).await.unwrap();
+                drop(output);
+                let input = reads_input.then_some(input);
+                let answer = session.submit(a.submission.clone()).await;
+                let found = match answer {
+                    Err(SubmitError::Unknown(ClientError::Lost(found))) if reads_input => found,
+                    Err(SubmitError::NotSent(ClientError::Lost(found))) if !reads_input => found,
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(found, reason);
+                drop(input);
+            }
+            let (session, _input, mut output) = greeted(a.store).await;
+            let mut last = Vec::new();
+            encode(&ServerMessage::Closing(end), &mut last).unwrap();
+            output.write_all(&last).await.unwrap();
+            let closed = session.close().await;
+            assert!(matches!(closed, Err(ClientError::Lost(found)) if found == reason));
+        }
     }
 
     /// The server answers in order: one that only answers pings has lost the

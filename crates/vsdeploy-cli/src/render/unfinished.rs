@@ -135,10 +135,13 @@ impl Unfinished<'_> {
             // Nothing follows a Promote, or the removal of a Revision that
             // was not agreed to.
             (OperationKind::Promote | OperationKind::RevisionRemove, _) => return None,
-            (OperationKind::Check, Some((plan, on))) => format!(
-                "once it passed, `{}` runs it",
-                promote(plan, &on, self.made())
-            ),
+            (OperationKind::Check, Some((plan, on))) => {
+                let promote = promote(plan, &on, self.made());
+                let drops = self.made().map_or_else(String::new, |_| {
+                    format!("; `{}` drops the Revision", remove(plan, &on))
+                });
+                format!("once it passed, `{promote}` runs it{drops}")
+            }
             (OperationKind::RevisionCopy, _) => self.to_the_made(Made::Copy),
             (OperationKind::InstallationConfigure, _) => self.to_the_made(Made::Next),
             _ if let Some(made) = self.made() => self.to_the_made(made),
@@ -154,9 +157,18 @@ impl Unfinished<'_> {
             .iter()
             .find_map(|step| step.operation.installation_name.as_ref())
             .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
+        let number = self
+            .steps
+            .iter()
+            .find_map(|step| match step.operation.detail.as_deref() {
+                Some(OperationDetail::RevisionCreated(entry)) => Some(entry.revision.number),
+                _ => None,
+            })
+            .map_or_else(|| "NUMBER".to_owned(), |number| number.get().to_string());
+        let on = format!("-t {} -i {name}", self.target);
         format!(
-            "`vsd deploy -t {} -i {name}{}` deploys it; add the --restart options of this command",
-            self.target,
+            "`vsd deploy {on}{}` deploys it, with the --restart options of this command; \
+             `vsd revision rm {number} {on}` drops it",
             downgrade(Some(made))
         )
     }
@@ -172,7 +184,7 @@ impl Unfinished<'_> {
                 target: self.target.clone(),
                 name: view.installation_name.clone()?,
             };
-            Some((plan, on))
+            Some((&**plan, on))
         })
     }
 

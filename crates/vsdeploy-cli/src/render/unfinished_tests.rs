@@ -33,6 +33,7 @@ fn plan() -> PlanView {
         effects: std::collections::BTreeMap::new(),
         published: Vec::new(),
         networks: Vec::new(),
+        manifest_changes: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
         restart: ["db".parse().unwrap()].into(),
@@ -50,7 +51,7 @@ fn step(kind: OperationKind, finished: bool) -> OperationAnswer {
     let detail = if !finished {
         None
     } else if kind == OperationKind::Prepare {
-        Some(OperationDetail::Prepared(plan()))
+        Some(OperationDetail::Prepared(Box::new(plan())))
     } else if kind == OperationKind::InstallationConfigure {
         let revision = crate::render::fixed_id::<RevisionId>(61);
         let entry = crate::render::tests::created_revision(id(), revision);
@@ -146,6 +147,19 @@ fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
         assert!(
             shown.starts_with(then) && shown.is_empty() == then.is_empty(),
             "{at:?}: {shown}"
+        );
+    }
+    // What the chain made is the newest Revision until somebody decides.
+    for (ran, at) in [
+        (&[InstallationConfigure][..], Prepare),
+        (&[InstallationConfigure, Prepare], Check),
+    ] {
+        let lines = cut_off(Chain::Configure, ran, at);
+        let then = line(&lines, "then");
+        assert!(then.contains("`vsd revision rm "), "{at:?}: {then}");
+        assert!(
+            then.contains(" -t box/main -i web` drops"),
+            "{at:?}: {then}"
         );
     }
     // The removal after a "no" is cut off: nothing goes on from there.

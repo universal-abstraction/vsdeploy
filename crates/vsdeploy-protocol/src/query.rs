@@ -449,8 +449,9 @@ pub struct RevisionSummary {
 pub struct RevisionList {
     pub installation: InstallationId,
     pub limit: PageLimit,
-    /// Only Revisions created before this one; `None` starts at the newest.
-    pub before: Option<RevisionId>,
+    /// Only Revisions with a lower number, whether or not this one still
+    /// exists; `None` starts at the newest.
+    pub before: Option<RevisionNumber>,
 }
 impl Query for RevisionList {
     fn subject(&self) -> Subject {
@@ -525,7 +526,7 @@ pub struct ConfigChanges {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionPage {
     pub revisions: Vec<RevisionEntry>,
-    pub next: Option<RevisionId>,
+    pub next: Option<RevisionNumber>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +574,9 @@ pub enum RuntimeView {
         /// Whether other Installations are kept out of its network also by
         /// address; `None` when the backend did not say.
         isolated: Option<bool>,
+        /// Why facts are missing that the backend could not read this time;
+        /// the states of the services are known all the same.
+        unread: Option<Reason>,
         services: BTreeMap<LogicalName, ServiceView>,
     },
 }

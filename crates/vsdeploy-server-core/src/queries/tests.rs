@@ -217,6 +217,7 @@ fn installation_entry(name: &str, ports: usize) -> InstallationEntry {
         runtime: RuntimeView::Observed {
             autostart: false,
             isolated: Some(true),
+            unread: None,
             services: [(
                 app,
                 ServiceView {

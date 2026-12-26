@@ -12,7 +12,7 @@ use vsdeploy_domain::{
     effect::Effects,
     operation::{Operation, OperationRequest, OperationResult, OperationState},
 };
-use vsdeploy_protocol::{CheckRunsView, OperationDetail, OperationView};
+use vsdeploy_protocol::{CancelledOperation, CheckRunsView, OperationDetail, OperationView};
 
 /// The view of `operation` with the name of its Installation and, when
 /// `detailed` and it succeeded, its detail.
@@ -138,11 +138,11 @@ fn detail(
             None => settled(db, operation),
         },
         OperationResult::Prepared(prepared) => match plans::get(db, prepared.plan)? {
-            Some(plan) => Ok(Some(OperationDetail::Prepared(views::plan_view(
+            Some(plan) => Ok(Some(OperationDetail::Prepared(Box::new(views::plan_view(
                 db,
                 &plan,
                 prepared.created.clone(),
-            )?))),
+            )?)))),
             None => gone(),
         },
         OperationResult::Check(outcome) => checked(db, operation, outcome.check),
@@ -247,9 +247,15 @@ fn done(
 ) -> Result<Option<OperationDetail>, PipelineError> {
     if let OperationRequest::Cancel(cancel) = operation.request() {
         return Ok(match operations::get(db, store, cancel.operation)? {
-            Some(target) => Some(OperationDetail::Cancelled(Box::new(operation_view(
-                db, store, &target, false,
-            )?))),
+            Some(target) => {
+                let target = operation_view(db, store, &target, false)?;
+                Some(OperationDetail::Cancelled(CancelledOperation {
+                    operation: target.operation,
+                    kind: target.kind,
+                    state: target.state,
+                    installation_name: target.installation_name,
+                }))
+            }
             None => Some(OperationDetail::Gone),
         });
     }

@@ -75,7 +75,7 @@ impl Deploying {
             restart: none(),
         };
         let _: Promoted = output(&self.run(promote, None));
-        view
+        *view
     }
     fn http(&self, id: InstallationId) -> Option<u16> {
         let settings = self.settings(id);

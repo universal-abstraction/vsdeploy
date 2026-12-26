@@ -106,7 +106,7 @@ pub(super) fn report(capture: &Capture, checks: Checks) -> Result<ConfigurationR
     if !problems.is_empty() {
         report.refuse(problems);
     } else if report.status == ConfigurationStatus::Configured {
-        report.diagnostics.extend(advice(capture));
+        report.advice.extend(advice(capture));
     }
     Ok(report)
 }

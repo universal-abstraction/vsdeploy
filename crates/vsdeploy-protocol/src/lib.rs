@@ -17,7 +17,10 @@ mod view;
 pub use bootstrap::{
     HostPreparation, HostReport, PrepareAnswer, ServerBuild, StoreFacts, StoreNames,
 };
-pub use detail::{CheckRunsView, CheckView, OperationDetail, PlanView, Reasons, ReplacedPlan};
+pub use detail::{
+    CancelledOperation, CheckRunsView, CheckView, ManifestChange, OperationDetail, PlanView,
+    Reasons, ReplacedPlan,
+};
 pub use error::{ErrorCode, ErrorReply};
 pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};
 pub use handshake::{Hello, HelloReply};

@@ -58,14 +58,18 @@ work.
 ### The end of a session
 
 A client ends a session by closing its side; the server then exits with 0. When
-the server ends it, the exit status says why (`SessionEnd` in
-`crates/vsdeploy-protocol/src/session.rs`):
+the server ends it, its last message is `Closing(SessionEnd)` with the reason
+(`crates/vsdeploy-protocol/src/session.rs`):
 
-| Exit status | Reason |
+| `SessionEnd` | Reason |
 | --- | --- |
-| 3 | the client sent nothing for 60 s |
-| 4 | the client broke the protocol: a malformed frame, a chunk nobody asked for |
-| 1 | an error of the server; its text goes to stderr |
+| `Idle` | the client sent nothing for 60 s |
+| `Violation` | the client broke the protocol: a malformed frame, a chunk nobody asked for |
+
+The process then exits with 1, as after an error of its own, whose text goes to
+stderr. A client that finds the session gone when it writes first reads what the
+server still sent, so the reason is not lost. Before the handshake is done there
+is no `Closing`: the reason is `refused` in `HelloReply`.
 
 `Hello` and `HelloReply` never change and contain no enum that can grow, so peers
 of different versions can always read them. A test pins the layout of exactly
@@ -173,7 +177,7 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | `InstallationList { limit, after }` | Project | R | `InstallationPage { installations, next }` by name, without removed ones; each `InstallationEntry` has the `InstallationSummary` and the `runtime` the backend observes while the list is answered, every row of the page in one look at the backend ([decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)); the summary has ID, name, lifecycle, newest Revision, run intent, the active selection with its Revision's number and its Release's sequence and version (`ActiveView`), the prepared selection, attention, `since` (the end of its last successful Promote, start, restart or stop), `created_at` (when its creating operation finished) and `baseline` (the Release sequence a Promote is compared with, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) |
 | `InstallationShow { installation, observe }` | Installation, or Project for a name or prefix | R | `InstallationDetail`: the summary, resources with storage and state, the newest Revision (Release, config **names**, bindings, provenance), its `settings` (`SettingsView`, below), the observed runtime when `observe` (else `None`: a command that only needs the records runs nothing on the host; per service its state, whether it runs the active definition, and `ServiceFacts` ([decision 26](../decisions.md#d26-what-the-server-reports-about-a-running-service)): health, failing streak, the newest health check, restarts, start time, last exit, memory, CPU time, tasks, each optional), creating and last updating operations |
 | `RevisionConfigGet { installation, revision }` | Installation | P | download: `ConfigDownload { revision, release, settings, base, payload }`, the Revision's files (default the newest) and the Installation's newest Revision number now, the base of a push from this copy ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
-| `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first (in the order they were stored); each `RevisionEntry` is the `RevisionSummary` (with its `number`, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, the Release changed, and `settings`: each value that differs with `before` and `after`; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); `next` is the following page's `before` |
+| `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first by number; each `RevisionEntry` is the `RevisionSummary` (with its `number`, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, the Release changed, and `settings`: each value that differs with `before` and `after`; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); `next`, the number of the page's last Revision, is the following page's `before`; it need not exist any more |
 | `RevisionShow { installation, revision }` | Installation | R | `RevisionEntry` of one Revision of the Installation |
 | `PlanShow { installation, plan }` | Installation | R | `PlanView` of the Installation's prepared Plan, as its Prepare answered (below), compared with what runs; any other Plan is refused, as a Promote of it would be |
 | `OperationList { installation, limit, before }` | Project, or the Installation when given | R | `OperationPage { operations, next }`: `OperationView`s of the Project (or of one Installation) with the Installation's name and without `detail`, newest first in the order they were accepted, whoever submitted them |
@@ -198,7 +202,7 @@ private read too, because build and check output can print anything.
 carries `runtime`: the observed state of the active Plan (each service's state,
 whether its container runs the Plan's definition, health, restarts, when it
 started, its published ports and the `networks` it joins, autostart, and `isolated`: whether its network
-keeps other Installations out by address, `None` when the backend did not say), or why it is unavailable,
+keeps other Installations out by address, `None` when the backend did not say, and `unread`: why facts are missing that the backend could not read this time), or why it is unavailable,
 read through the backend when the Installation is shown.
 
 ### Operation details ([decision 25](../decisions.md#d25-a-finished-operation-answers-with-what-it-did))
@@ -214,11 +218,11 @@ objects use:
 | `Network` | `NetworkCreated(NetworkSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
 | `Configured { revision, kept }` | `RevisionCreated(RevisionEntry)` when a Revision was made, else `Settled(SettingsView)` |
-| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers); `replaces`, the version it was prepared against (its Revision's number, Release, `run_intent` now, published ports, networks, the names of its `configs` and of the `changed_configs`), and for each service `reasons` (`configs` it reads that differ, `manifest` when its section there differs, `waits_for`, the services whose change restarts it); the `source` of both Releases; `baseline`, the Installation's when the Release is older than it; `other_code`, for a copy with the code that runs already, the number of the Revision that ran last with other code; names only, no digest of a file |
+| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers); `replaces`, the version it was prepared against (its Revision's number, Release, `run_intent` now, published ports, networks, the names of its `configs` and of the `changed_configs`), and for each service `reasons` (`configs` it reads that differ, `manifest` when what the manifest says about it differs, `waits_for`, the services whose change restarts it), and `manifest_changes`: `ManifestChange { service, field, before, after }` for the `command` of a service and its settings for the backend (`container.ShmSize`), as the manifest writes them, for the services both versions have; the `source` of both Releases; `baseline`, the Installation's when the Release is older than it; `other_code`, for a copy with the code that runs already, the number of the Revision that ran last with other code; names only, no digest of a file |
 | `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut. All runs of one view carry at most 256 KiB of output, the checks that failed first and then the newest; the operation log has the rest |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
-| `Done` of `cancel` | `Cancelled(OperationView)` of the target |
+| `Done` of `cancel` | `Cancelled(CancelledOperation { operation, kind, state, installation_name })`: the target, in its state when the server answers |
 | `ReleaseRemoved`, `RevisionRemoved`, `InstallationRemoved`, `NetworkRemoved` | none: the result itself records what went |
 
 `Gone` says that the object the result names was removed since. Removals

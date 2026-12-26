@@ -23,7 +23,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `the context is not used: …/.vsd/context.toml: …` | the journal cannot be read; the command goes on without it, while `vsd context` itself stops with `Error [context]`. Others can write it: `chmod 600` it. Another version's file: delete it and run `vsd context use REMOTE/STORE` |
 | `Remote profile is missing: …/remotes/box.toml` | `vsd remote list` shows the profiles there are; create this one ([install](install.md#3-how-you-reach-the-server-a-remote-profile)) |
 | `the Remote profile lists no Store main; add the [stores.main] entry …` | a Store that exists (a colleague created it): `vsd store show -t box/main` prints the entry, check its ID with them; a new Store: `vsd store init box/main` |
-| ``Error [transport]: … cannot start `ssh` (…); vsd needs the OpenSSH client on PATH`` | `ssh` is not installed or not on `PATH` |
+| ``… vsd needs the OpenSSH client, and there is no `ssh` on PATH`` | `ssh` is not installed or not on `PATH` |
 | `vsd-server is not installed with this vsd (looked for …)` | run `install.sh` again, or pass `--server-binary FILE` |
 | `… vsd-server is damaged or was replaced: its SHA-256 is …, … records …` | the file `vsd server install` would upload is not the one `install.sh` installed; nothing was uploaded. Run `install.sh` again |
 | `cannot check … vsd-server before the upload: … vsd-server.sha256 is missing` | the same: run `install.sh` again |

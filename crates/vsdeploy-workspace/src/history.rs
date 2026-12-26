@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::time::Duration;
-use vsdeploy_domain::{InstallationId, OperationId, RevisionId};
+use vsdeploy_domain::{InstallationId, OperationId, RevisionId, RevisionNumber};
 use vsdeploy_protocol::{
     OperationList, OperationLog, OperationView, PageLimit, RevisionEntry, RevisionList,
     RevisionPage, RevisionShow,
@@ -19,12 +19,12 @@ use vsdeploy_protocol::{
 const FOLLOW_POLL: Duration = Duration::from_secs(1);
 
 /// One page of an Installation's Revisions, newest first; `before` is the
-/// last Revision of the page before.
+/// number of the last Revision of the page before.
 pub async fn revision_list(
     link: &mut Link,
     installation: InstallationId,
     limit: PageLimit,
-    before: Option<RevisionId>,
+    before: Option<RevisionNumber>,
 ) -> Result<RevisionPage> {
     let query = RevisionList {
         installation,

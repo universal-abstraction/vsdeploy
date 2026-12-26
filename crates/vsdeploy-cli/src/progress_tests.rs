@@ -202,7 +202,7 @@ fn a_finished_deploy_step_is_one_readable_line() {
         (name, ServiceEffect { action, cause })
     })
     .collect();
-    op.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
+    op.detail = Some(Box::new(OperationDetail::Prepared(Box::new(PlanView {
         plan: crate::render::fixed_id::<PlanId>(36),
         revision: crate::render::fixed_id::<RevisionId>(37),
         revision_number: vsdeploy_domain::RevisionNumber::FIRST,
@@ -221,12 +221,13 @@ fn a_finished_deploy_step_is_one_readable_line() {
         effects,
         published: Vec::new(),
         networks: Vec::new(),
+        manifest_changes: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         created_at: Timestamp::from_unix_millis(0),
-    })));
+    }))));
     let mut out = Vec::new();
     screen.update(&op, Instant::now(), &mut out);
     assert_eq!(

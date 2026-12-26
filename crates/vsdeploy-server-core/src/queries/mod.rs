@@ -380,6 +380,7 @@ fn view_of(
     RuntimeView::Observed {
         autostart: status.autostart,
         isolated: status.isolated,
+        unread: status.unread.as_deref().map(vsdeploy_domain::Reason::lossy),
         services: plan
             .services()
             .iter()
@@ -522,7 +523,7 @@ fn revision_list(
     let (revisions, next) = bounded_page(
         &found,
         limit,
-        vsdeploy_domain::revision::Revision::id,
+        vsdeploy_domain::revision::Revision::number,
         |revision| views::revision_entry(db, &installation, &ran, revision.id()),
     )?;
     Ok(RevisionPage { revisions, next })

@@ -128,6 +128,7 @@ fn changes(plan: &PlanView) -> Vec<Row> {
     let mut rows: Vec<Row> = ports(plan, old)
         .into_iter()
         .chain(networks(plan))
+        .chain(manifest(plan))
         .chain(configs(plan, old))
         .collect();
     if rows.is_empty() && same_release {
@@ -226,6 +227,23 @@ fn networks(plan: &PlanView) -> Vec<Row> {
             };
             let name = network_name(&change.network, &change.service);
             vec![name, joined(before), joined(after)]
+        })
+        .collect()
+}
+
+/// The program of a service and the settings of its container that differ, as
+/// project.toml writes them.
+fn manifest(plan: &PlanView) -> Vec<Row> {
+    let value = |value: &Option<String>| value.clone().unwrap_or_else(|| "not set".to_owned());
+    plan.manifest_changes
+        .iter()
+        .map(|change| {
+            let name = match change.field.as_str() {
+                "command" => "Command",
+                field => field,
+            };
+            let name = format!("{name} ({})", change.service);
+            vec![name, value(&change.before), value(&change.after)]
         })
         .collect()
 }

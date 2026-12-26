@@ -12,7 +12,7 @@ use vsdeploy_domain::{
     ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber, attachment,
     check::Check,
     installation::{Installation, RunIntent, Selection},
-    manifest::{Artifact, ArtifactSource},
+    manifest::{Artifact, ArtifactSource, Service},
     network::Network,
     plan::Plan,
     release::Release,
@@ -21,8 +21,9 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
-    NetworkDetail, NetworkMember, NetworkSummary, PlanView, Reasons, ReleaseDetail, ReleaseSummary,
-    ReleaseUse, ReleaseUseKind, ReplacedPlan, RevisionEntry, RevisionSummary, SettingsView,
+    ManifestChange, NetworkDetail, NetworkMember, NetworkSummary, PlanView, Reasons, ReleaseDetail,
+    ReleaseSummary, ReleaseUse, ReleaseUseKind, ReplacedPlan, RevisionEntry, RevisionSummary,
+    SettingsView,
 };
 
 pub(super) fn release_summary(
@@ -341,6 +342,44 @@ fn replaced(
     }
 }
 
+/// What the manifest of a Release says a service runs besides its image, by
+/// field: its command and the settings for the backend.
+fn runs(release: &Release, name: &LogicalName) -> BTreeMap<String, String> {
+    let definition = release.definition();
+    let mut fields = definition
+        .deployment()
+        .map_or_default(|deployment| deployment.of_service(name));
+    let service = definition.sections().services().get(name);
+    if let Some(command) = service.and_then(Service::command) {
+        fields.insert("command".to_owned(), format!("{:?}", command.words()));
+    }
+    fields
+}
+
+/// The fields of [`runs`] that differ, of the services both Releases have.
+fn manifest_changes(before: &Release, after: &Release) -> Vec<ManifestChange> {
+    let services = |release: &Release| -> BTreeSet<LogicalName> {
+        let services = release.definition().sections().services();
+        services.keys().cloned().collect()
+    };
+    let mut changes = Vec::new();
+    for service in services(before).intersection(&services(after)) {
+        let (old, new) = (runs(before, service), runs(after, service));
+        let fields: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        for field in fields {
+            if old.get(field) != new.get(field) {
+                changes.push(ManifestChange {
+                    service: service.clone(),
+                    field: field.clone(),
+                    before: old.get(field).cloned(),
+                    after: new.get(field).cloned(),
+                });
+            }
+        }
+    }
+    changes
+}
+
 /// Why a Promote of `after` touches the service `name` of it or of `before`.
 fn reasons(
     name: &LogicalName,
@@ -370,7 +409,7 @@ fn reasons(
             .filter(|name| configs.contains(name))
             .cloned()
             .collect(),
-        manifest: old != new,
+        manifest: old != new || runs(before.release, name) != runs(after.release, name),
         waits_for,
     }
 }
@@ -470,6 +509,9 @@ pub(super) fn plan_view(
             .map(|(before, configs)| replaced(before, configs, installation.run_intent())),
         effects: plan.effects().clone(),
         reasons,
+        manifest_changes: before
+            .as_ref()
+            .map_or_default(|before| manifest_changes(before.release, &release)),
         published: plan.published().to_vec(),
         networks: plan.networks().to_vec(),
         network_changes,

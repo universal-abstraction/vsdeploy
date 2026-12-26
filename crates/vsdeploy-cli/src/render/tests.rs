@@ -7,14 +7,15 @@ use vsdeploy_domain::{
     ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Timestamp, Version,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{
-        AccessClass, OperationKind, OperationResult, OperationState, RemovedInstallation, Scope,
+        AccessClass, OperationKind, OperationResult, OperationState, PromotePhase,
+        RemovedInstallation, Scope,
     },
     plan::PublishedPort,
     settings::{Connection, InstallationSettings, Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
-    NetworkDetail, NetworkMember, OperationDetail, OperationView, PlanView, RevisionEntry,
-    RevisionSummary,
+    CancelledOperation, InstallationDetail, NetworkDetail, NetworkMember, OperationDetail,
+    OperationView, PlanView, RevisionEntry, RevisionSummary, RuntimeView,
 };
 use vsdeploy_workspace::{link::Answer, operations::OperationAnswer};
 
@@ -54,6 +55,7 @@ fn plan_view(effects: Effects) -> PlanView {
         effects,
         published: Vec::new(),
         networks: Vec::new(),
+        manifest_changes: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
         restart: std::collections::BTreeSet::new(),
@@ -177,7 +179,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
         (name, ServiceEffect { action, cause })
     })
     .collect();
-    view.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
+    view.detail = Some(Box::new(OperationDetail::Prepared(Box::new(PlanView {
         created: vec![LogicalName::new("data").unwrap()],
         published: ["127.0.0.1:8080", "0.0.0.0:9090"]
             .map(|binding| PublishedPort {
@@ -188,7 +190,7 @@ fn a_prepare_shows_its_plan_by_the_shortest_prefix_and_what_it_will_do() {
             })
             .into(),
         ..plan_view(effects)
-    })));
+    }))));
     let answer = answer(view);
     let text = answer.text(&Style::new(false)).unwrap();
     let short = &Style::new(false).id(plan);
@@ -437,13 +439,13 @@ fn a_change_of_the_installation_config_shows_the_values_before_and_after() {
     );
 }
 
-#[test]
-fn an_installation_shows_what_runs_and_its_services() {
+/// Revision #3 of staging runs, in a network of before 0.9.0.
+fn staging() -> InstallationDetail {
     use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
-    use vsdeploy_protocol::{ActiveView, InstallationDetail, InstallationSummary, RuntimeView};
+    use vsdeploy_protocol::{ActiveView, InstallationSummary};
     let selection = Selection::new(fixed_id::<RevisionId>(13), fixed_id::<PlanId>(14));
     let api = healthy_service();
-    let detail = InstallationDetail {
+    InstallationDetail {
         summary: InstallationSummary {
             id: fixed_id::<InstallationId>(15),
             name: InstallationName::new("staging").unwrap(),
@@ -469,12 +471,17 @@ fn an_installation_shows_what_runs_and_its_services() {
         runtime: Some(RuntimeView::Observed {
             autostart: true,
             isolated: Some(false),
+            unread: None,
             services: [(LogicalName::new("api").unwrap(), api)].into(),
         }),
         created_by: fixed_id::<OperationId>(17),
         updated_by: fixed_id::<OperationId>(18),
-    };
-    let (text, _) = both(&detail);
+    }
+}
+
+#[test]
+fn an_installation_shows_what_runs_and_its_services() {
+    let (text, _) = both(&staging());
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     assert!(lines[0].starts_with("Installation staging  "), "{text}");
     assert_eq!(lines[1..4], INSTALLATION_HEAD);
@@ -493,6 +500,30 @@ fn an_installation_shows_what_runs_and_its_services() {
     );
 }
 
+/// A Promote whose new version runs but never became ready, seen by a
+/// backend that could not read everything.
+#[test]
+fn an_installation_that_did_not_become_ready_says_so_first() {
+    let mut detail = staging();
+    let reason = |text: &str| vsdeploy_domain::Reason::new(text).unwrap();
+    detail.summary.attention = Some(vsdeploy_domain::installation::Attention::new(
+        fixed_id::<OperationId>(19),
+        PromotePhase::WaitingForReadiness.into(),
+        reason("service api (starting) did not start or become healthy"),
+    ));
+    if let Some(RuntimeView::Observed { unread, .. }) = &mut detail.runtime {
+        *unread = Some(reason("ps: timed out"));
+    }
+    let (text, _) = both(&detail);
+    for line in [
+        "Release 5 (1.0.1), which did not become ready\n",
+        "  attention  service api (starting) did not start or become healthy (while waiting",
+        "  unknown    some of this could not be read: ps: timed out\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}
+
 /// An Installation without networks has no column for them.
 #[test]
 fn a_service_shows_the_networks_it_joins() {
@@ -500,6 +531,7 @@ fn a_service_shows_the_networks_it_joins() {
     let runtime = |api: &vsdeploy_protocol::ServiceView| vsdeploy_protocol::RuntimeView::Observed {
         autostart: true,
         isolated: Some(true),
+        unread: None,
         services: [(LogicalName::new("api").unwrap(), api.clone())].into(),
     };
     let shown = |api: &_| details::runtime_text(&runtime(api), &Style::new(false)).unwrap();
@@ -728,9 +760,12 @@ fn an_operation_shows_its_state_result_and_where_it_was_sent_from() {
 fn a_cancel_prints_one_line() {
     let cancelled = succeeded(OperationKind::ReleasePublish, OperationResult::Done);
     let mut view = succeeded(OperationKind::Cancel, OperationResult::Done);
-    view.detail = Some(Box::new(OperationDetail::Cancelled(Box::new(
-        cancelled.clone(),
-    ))));
+    view.detail = Some(Box::new(OperationDetail::Cancelled(CancelledOperation {
+        operation: cancelled.operation,
+        kind: cancelled.kind,
+        state: cancelled.state,
+        installation_name: None,
+    })));
     let answer = answer(view);
     let (text, _) = both(&super::Operation::result(&answer, true));
     assert_eq!(text.lines().count(), 1, "{text}");
@@ -761,6 +796,7 @@ fn the_observed_state_is_told_from_what_was_wanted() {
         super::lists::observed(&RuntimeView::Observed {
             autostart: true,
             isolated: Some(true),
+            unread: None,
             services: services
                 .into_iter()
                 .map(|(name, view)| (LogicalName::new(name).unwrap(), view))
@@ -899,10 +935,10 @@ fn ended(kind: OperationKind, state: OperationState) -> OperationView {
 /// The Prepared step of a chain, on an Installation that ran `against`.
 fn prepared_step(against: Option<vsdeploy_domain::PlanId>) -> OperationAnswer {
     let mut operation = succeeded(OperationKind::Prepare, OperationResult::Done);
-    operation.detail = Some(Box::new(OperationDetail::Prepared(PlanView {
+    operation.detail = Some(Box::new(OperationDetail::Prepared(Box::new(PlanView {
         prepared_against: against,
         ..plan_view(Effects::new())
-    })));
+    }))));
     OperationAnswer { operation }
 }
 
@@ -1036,6 +1072,7 @@ fn a_failing_service_is_explained_under_the_table() {
     let runtime = RuntimeView::Observed {
         autostart: true,
         isolated: Some(true),
+        unread: None,
         services: [(LogicalName::new("api").unwrap(), api)].into(),
     };
     let text = super::details::runtime_text(&runtime, &Style::new(false)).unwrap();

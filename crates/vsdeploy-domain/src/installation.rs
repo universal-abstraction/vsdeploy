@@ -83,6 +83,11 @@ impl Attention {
     pub fn reason(&self) -> &Reason {
         &self.reason
     }
+    /// Whether the Promote started the new version, which is what is
+    /// installed now, and it did not become ready.
+    pub fn not_ready(&self) -> bool {
+        self.phase == Phase::Promote(PromotePhase::WaitingForReadiness)
+    }
 }
 
 /// Facts a Promote is checked against.

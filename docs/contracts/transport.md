@@ -78,6 +78,10 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   `ConnectTimeout=10`, `ServerAliveInterval=15` and `ServerAliveCountMax=3`,
   then the field options, then `--` and the host. These options win over the
   OpenSSH configuration. The host is never `user@host` and never starts with `-`.
+  `ssh` ignores the interrupt signal: Ctrl-C in a terminal reaches every process
+  of a command, and `ssh` would end at it with the session, before vsd can say
+  what goes on at the server. `sh` starts it that way, in the same process group,
+  so a jump host can still ask for a password.
 - **T1a. Account names.** `connection.user` and `access.runtime_user` have 1–32
   bytes of ASCII letters, digits, `_`, `.` and `-`, starting with a letter or `_`,
   so no name can become an option; `runtime_user` is never `root`. The host has
@@ -193,8 +197,11 @@ belongs to the remote command. The words on stderr only choose the message.
 | 255, later | `ssh` | the SSH connection was lost |
 | 127, 126 | the login shell | there is no `vsd-server`, or no `sudo`, or it may not be executed |
 | 1 with a line of `sudo:` | sudo | sudo did not start `vsd-server` |
-| 3, 4 | `vsd-server` | why it ended the session ([protocol](protocol.md#the-end-of-a-session)) |
+| 254 | vsd | there is no `ssh` on `PATH` |
 | any other | `vsd-server` | it ended with an error of its own |
+
+A session the server ends by itself says why in its last message, before the
+exit status matters ([protocol](protocol.md#the-end-of-a-session)).
 
 Output of a login shell in front of the handshake is recognized too, and the
 error names the shell's startup files.

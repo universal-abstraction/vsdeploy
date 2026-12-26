@@ -332,7 +332,7 @@ fn restarts(steps: &[OperationAnswer]) -> String {
             Some(OperationDetail::Prepared(plan)) => Some(plan),
             Some(_) | None => None,
         });
-    plan.map_or_else(String::new, super::unfinished::restarts)
+    plan.map_or_else(String::new, |plan| super::unfinished::restarts(plan))
 }
 
 /// Whether the Installation ran a version when its Plan was prepared, as the

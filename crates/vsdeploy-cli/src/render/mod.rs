@@ -367,12 +367,10 @@ impl Render for RevisionPage {
     fn text(&self, style: &Style<'_>) -> Result<String> {
         lists::revisions(self, style)
     }
-    /// The row is the number the first column shows, not the ID the page
-    /// continues by on the wire; without its `#`, which a shell would read
-    /// as a comment.
+    /// Without the `#` of the first column, which a shell would read as a
+    /// comment.
     fn hint(&self) -> Option<String> {
-        let last = self.revisions.last().map(|entry| entry.revision.number);
-        self.next.and(last).map(|row| more(&row.get()))
+        self.next.map(|row| more(&row.get()))
     }
 }
 impl Render for RevisionEntry {
