@@ -1,107 +1,29 @@
-//! The installation config on this machine: what the server has, the file a
-//! person may keep in Git (`deploy/installations/NAME.toml`), and the copy
-//! vsd writes after each change. The rules are the domain's
+//! The installation config between a person and the server: what the server
+//! has, the text a person edits, and the copy vsd writes after each change. The
+//! file a Project keeps in Git is `vsdeploy-project`'s. The rules are the domain's
 //! ([`vsdeploy_domain::settings`]); the text is [`text`].
 pub mod text;
 
 use crate::{
     error::{Result, WorkspaceError},
     link::Link,
-    private_files::{self, bounded_read},
-    references::BoundInstallation,
-    releases,
+    private_files, releases,
     target::InstallationOn,
-    workdir::{copy, git},
+    workdir::copy,
 };
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, NetworkName, ReleaseId,
-    manifest::INSTALLATIONS_PATH,
+    InstallationId, NetworkName, ReleaseId,
     operation::OperationKind,
-    release::GitCommit,
-    settings::{DeclaredSettings, Delivery, Setting, SettingKey, SettingsChange, SettingsInput},
+    settings::{DeclaredSettings, Setting, SettingKey, SettingsChange, SettingsInput},
 };
 use vsdeploy_protocol::{
     InstallationDetail, InstallationSelector, InstallationShow, NetworkList, PageLimit,
     ReleaseList, SettingsView,
 };
 
-const MAX_BYTES: u64 = 256 * 1024;
-
-/// The file of an Installation in the Project at `root`.
-pub fn file_of(root: &Path, name: &InstallationName) -> PathBuf {
-    root.join(INSTALLATIONS_PATH).join(format!("{name}.toml"))
-}
-
 fn unreadable(path: &Path, reason: impl std::fmt::Display) -> WorkspaceError {
     WorkspaceError::Input(format!("{}: {reason}", path.display()))
-}
-
-/// The text of a settings file; `None` when there is none.
-pub fn read_text(path: &Path) -> Result<Option<String>> {
-    match bounded_read(path, MAX_BYTES) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| unreadable(path, "not UTF-8")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(unreadable(path, error)),
-    }
-}
-
-/// The values of a settings file; `None` when there is none.
-pub fn read(path: &Path) -> Result<Option<SettingsChange>> {
-    read_text(path)?
-        .map(|text| text::parse(&text).map_err(|reason| unreadable(path, reason)))
-        .transpose()
-}
-
-/// Every settings file of the Project at `root` that cannot be delivered with
-/// a Release that has `declared`, with what is wrong.
-pub fn problems(root: &Path, declared: &DeclaredSettings) -> Result<Vec<String>> {
-    let directory = root.join(INSTALLATIONS_PATH);
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(&directory, error)),
-    };
-    let mut paths = entries
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.retain(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "toml")
-    });
-    paths.sort();
-    let mut problems = Vec::new();
-    for path in paths {
-        let Some(text) = read_text(&path)? else {
-            continue;
-        };
-        let name = path.strip_prefix(root).unwrap_or(&path).display();
-        match text::parse(&text) {
-            Ok(values) => problems.extend(values.iter().filter_map(|setting| {
-                let wrong = declared.expects(setting).err()?;
-                Some(format!("{name}: {wrong}"))
-            })),
-            Err(reason) => problems.push(format!("{name}: {reason}")),
-        }
-    }
-    Ok(problems)
-}
-
-/// A settings file as a command delivers it. `delivered` is the commit the
-/// server got one from last.
-pub fn delivery(
-    path: &Path,
-    values: SettingsChange,
-    delivered: Option<&GitCommit>,
-    overwrite: bool,
-) -> Delivery {
-    Delivery {
-        values,
-        commit: git::commit_of(path, delivered),
-        overwrite,
-    }
 }
 
 /// An Installation with its settings, without observing what runs.
@@ -171,31 +93,18 @@ pub async fn networks(link: &mut Link) -> Result<Vec<NetworkName>> {
     Ok(names.map(|network| network.name).collect())
 }
 
-/// The Project's file of an Installation that says otherwise than the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OtherFile {
-    pub path: PathBuf,
-    /// The values that differ, of those the Release has a use for.
-    pub differ: Vec<SettingKey>,
-}
-
-/// Compare the Project's file of the Installation with the server; `None`
-/// when there is none or it says the same.
-pub async fn other_file(
+/// The values of `file` the server has otherwise, of those its Release has a
+/// use for.
+pub async fn differing(
     link: &mut Link,
-    root: &Path,
-    installation: &BoundInstallation,
-) -> Result<Option<OtherFile>> {
-    let path = file_of(root, &installation.name);
-    let Some(file) = read(&path)? else {
-        return Ok(None);
-    };
-    let server = of(link, installation.id).await?.settings;
-    let differ = differing(&file, &server);
-    Ok((!differ.is_empty()).then_some(OtherFile { path, differ }))
+    installation: InstallationId,
+    file: &SettingsChange,
+) -> Result<Vec<SettingKey>> {
+    let server = of(link, installation).await?.settings;
+    Ok(differences(file, &server))
 }
 
-fn differing(file: &SettingsChange, server: &SettingsView) -> Vec<SettingKey> {
+fn differences(file: &SettingsChange, server: &SettingsView) -> Vec<SettingKey> {
     let values = text::complete(server);
     file.iter()
         .filter(|setting| values.get(&setting.key()) != Some(setting))
@@ -270,29 +179,8 @@ impl Draft {
     /// The values the text has now.
     pub fn read(&self) -> std::result::Result<SettingsChange, String> {
         let text = std::fs::read_to_string(self.path()).map_err(|error| error.to_string())?;
-        text::parse(&text)
+        vsdeploy_domain::settings::text::parse(&text)
     }
-}
-
-/// Write the file at `path` from the server's values. A file that exists
-/// keeps its comments and its order; `true` when something changed.
-pub fn export(path: &Path, name: &InstallationName, view: &SettingsView) -> Result<bool> {
-    let before = read_text(path)?;
-    let text = match &before {
-        Some(before) => text::refresh(before, view).map_err(|reason| unreadable(path, reason))?,
-        None => text::file(name, view),
-    };
-    if before.as_deref() == Some(text.as_str()) {
-        return Ok(false);
-    }
-    let write = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, &text)
-    };
-    write().map_err(|error| unreadable(path, error))?;
-    Ok(true)
 }
 
 /// Keep what the server has now in `.vsd/`, for a server that is lost. vsd
@@ -325,26 +213,6 @@ pub async fn keep_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
-    use vsdeploy_domain::settings::LastDelivered;
-
-    fn git(root: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    }
-
-    fn last(path: &Path, delivered: Option<&GitCommit>) -> Option<LastDelivered> {
-        let file = delivery(path, SettingsChange::default(), delivered, false);
-        file.commit.map(|commit| commit.last)
-    }
 
     fn port(name: &str, host: Option<&str>) -> Setting {
         Setting::Port {
@@ -371,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_file_differs_only_in_values_the_release_has_a_use_for() {
-        let differ = |file: [Setting; 3]| differing(&file.into_iter().collect(), &view());
+        let differ = |file: [Setting; 3]| differences(&file.into_iter().collect(), &view());
         let old = || port("old", Some("127.0.0.1:1"));
         let same = port("http", Some("127.0.0.1:8080"));
         assert_eq!(differ([same, port("admin", None), old()]), []);
@@ -380,55 +248,6 @@ mod tests {
         assert_eq!(
             differ([port("http", Some("127.0.0.1:8080")), open, old()]),
             [key]
-        );
-    }
-
-    #[test]
-    fn a_file_is_ordered_by_its_commit_and_the_last_one_delivered() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let path = root.join("web.toml");
-        std::fs::write(&path, "one").unwrap();
-        assert_eq!(last(&path, None), None, "no repository");
-        git(root, &["init", "-q", "-b", "main"]);
-        assert_eq!(last(&path, None), None, "not committed");
-        let commit = |text: &str| {
-            std::fs::write(&path, text).unwrap();
-            git(root, &["add", "."]);
-            git(root, &["commit", "-qm", text]);
-            GitCommit::new(&git(root, &["rev-parse", "HEAD"])).unwrap()
-        };
-        let one = commit("one");
-        let two = commit("two");
-        assert_eq!(last(&path, None), Some(LastDelivered::None));
-        assert_eq!(
-            last(&path, Some(&one)),
-            Some(LastDelivered::Included(one.clone()))
-        );
-        assert_eq!(
-            last(&path, Some(&two)),
-            Some(LastDelivered::Included(two.clone()))
-        );
-        std::fs::write(&path, "changed").unwrap();
-        assert_eq!(last(&path, Some(&two)), None, "not as committed");
-        git(root, &["checkout", "-q", "-f", one.as_str()]);
-        assert_eq!(
-            last(&path, Some(&two)),
-            Some(LastDelivered::NotIncluded(two))
-        );
-        let foreign = GitCommit::new(&"a".repeat(40)).unwrap();
-        assert_eq!(
-            last(&path, Some(&foreign)),
-            Some(LastDelivered::Unknown(foreign))
-        );
-        // A shallow clone does not know the way to older commits.
-        git(root, &["checkout", "-q", "main", "--force"]);
-        let clone = root.join("clone");
-        let url = format!("file://{}", root.display());
-        git(root, &["clone", "-q", "--depth", "1", &url, "clone"]);
-        assert_eq!(
-            last(&clone.join("web.toml"), Some(&one)),
-            Some(LastDelivered::Unknown(one))
         );
     }
 }

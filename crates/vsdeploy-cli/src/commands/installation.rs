@@ -21,11 +21,12 @@ use vsdeploy_domain::{
     InstallationId, InstallationName, LogicalName,
     settings::{SettingsChange, SettingsInput},
 };
+use vsdeploy_project::installations::{delivery, file_of, rewrite};
 use vsdeploy_protocol::{InstallationSelector, PageLimit};
 use vsdeploy_workspace::{
     WorkspaceError, installations,
     references::BoundInstallation,
-    settings::{delivery, export, file_of, of as values_of, of_new},
+    settings::{of as values_of, of_new, text::exported},
 };
 
 #[derive(Subcommand)]
@@ -292,7 +293,9 @@ async fn write_file(on: &OnInstallation, file: Option<PathBuf>, ui: &Ui) -> Resu
         Some(path) => path,
         None => file_of(stage.site.copy()?.root(), &installation.name),
     };
-    let changed = export(&path, &installation.name, &detail.settings)?;
+    let changed = rewrite(&path, |before| {
+        exported(before, &installation.name, &detail.settings)
+    })?;
     let installation = installation.id;
     let view = ExportView {
         installation,

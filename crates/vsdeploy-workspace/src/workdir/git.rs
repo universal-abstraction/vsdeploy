@@ -10,10 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use vsdeploy_domain::{
-    release::GitCommit,
-    settings::{Commit, LastDelivered},
-};
+use vsdeploy_domain::release::GIT_REPOSITORY_VARIABLES;
 
 fn refused(root: &Path, reason: impl Into<String>) -> PrivateError {
     PrivateError::new(root, reason)
@@ -40,33 +37,11 @@ fn has_worktree_marker(root: &Path) -> bool {
     })
 }
 
-/// What `git rev-parse --local-env-vars` lists: variables that point Git
-/// at another repository, index or configuration than the one under the
-/// root. A command started from a Git hook or an editor inherits them, and
-/// `-C ROOT` alone does not override them.
-const REPOSITORY_VARIABLES: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
-
 /// Git for the repository of `root` and no other.
 pub(super) fn git_in(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(root);
-    for variable in REPOSITORY_VARIABLES {
+    for variable in GIT_REPOSITORY_VARIABLES {
         command.env_remove(variable);
     }
     command
@@ -255,62 +230,4 @@ fn ignored(root: &Path) -> Result<bool, PrivateError> {
             format!("Git check-ignore failed for .vsd/: {status}"),
         )),
     }
-}
-
-/// Whether the repository of `root` says that `earlier` came before `later`.
-/// It says nothing about commits it does not have.
-pub(crate) fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool {
-    earlier != later
-        && git_in(root)
-            .args(["merge-base", "--is-ancestor"])
-            .args([earlier.as_str(), later.as_str()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-}
-
-/// The commit a file is delivered from, with what the repository says about
-/// `last`, the commit delivered before. `None` for a file that is not in a
-/// commit as it is now: nobody can say which of two such files is newer.
-pub(crate) fn commit_of(file: &Path, last: Option<&GitCommit>) -> Option<Commit> {
-    let root = match file.parent() {
-        Some(parent) if parent != Path::new("") => parent,
-        Some(_) | None => Path::new("."),
-    };
-    let name = file.file_name()?;
-    let run = |args: &[&OsStr]| {
-        let output = git_in(root).args(args).output().ok()?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        Some((output.status.code()?, text.trim().to_owned()))
-    };
-    let git = |args: &[&str]| run(&args.iter().map(OsStr::new).collect::<Vec<_>>());
-    let succeeds = |answer: Option<(i32, String)>| answer.is_some_and(|(code, _)| code == 0);
-    let tracked = ["ls-files", "--error-unmatch", "--"].map(OsStr::new);
-    let as_committed = ["diff", "--quiet", "HEAD", "--"].map(OsStr::new);
-    for args in [&tracked[..], &as_committed[..]] {
-        if !succeeds(run(&[args, &[name]].concat())) {
-            return None;
-        }
-    }
-    let (_, head) = git(&["rev-parse", "HEAD"])?;
-    let last = match last {
-        None => LastDelivered::None,
-        Some(last) => {
-            let known = succeeds(git(&["cat-file", "-e", &format!("{last}^{{commit}}")]));
-            let ancestor = git(&["merge-base", "--is-ancestor", last.as_str(), "HEAD"]);
-            let shallow = git(&["rev-parse", "--is-shallow-repository"]);
-            match ancestor {
-                Some((0, _)) => LastDelivered::Included(last.clone()),
-                // In a shallow clone the way to an older commit is cut.
-                Some((1, _)) if known && shallow.is_some_and(|(_, text)| text == "false") => {
-                    LastDelivered::NotIncluded(last.clone())
-                }
-                Some(_) | None => LastDelivered::Unknown(last.clone()),
-            }
-        }
-    };
-    Some(Commit {
-        id: GitCommit::new(&head).ok()?,
-        last,
-    })
 }

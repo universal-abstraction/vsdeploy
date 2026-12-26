@@ -328,7 +328,9 @@ async fn agreed_on(
 ) -> vsdeploy_workspace::Result<()> {
     if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
         let root = asking.root.as_deref();
-        let earlier = root.is_some_and(|root| deploy::of_earlier_commit(root, plan));
+        let earlier = root.is_some_and(|root| {
+            deploy::of_earlier_commit(plan, |new, old| project::came_before(root, new, old))
+        });
         eprintln!(
             "\n{}",
             render::plan::table((command, on), plan, earlier, output::canvas())

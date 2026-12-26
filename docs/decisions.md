@@ -921,7 +921,7 @@ profiles and stores are given to it.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `vsdeploy-client` | transports (D38), the session object, the protocol's commands and queries with full typed IDs, one batch `resolve` of a command's references (D27a, D35); it sends the submission it is given, once per call, and answers what the server said | protocol, domain |
-| `vsdeploy-project` | finding a Project's root and identity, the manifest check, source capture and bundles, templates | domain, backend (the `Definitions` trait; `vsd` passes the implementation, D41) |
+| `vsdeploy-project` | finding a Project's root and identity, the manifest check, the settings files of its Installations, source capture and bundles, the order of its commits, templates | domain, backend (the `Definitions` trait; `vsd` passes the implementation, D41) |
 | `vsdeploy-workspace` | all local state: `.vsd/` (configuration copies with their base, D29; the context journal, D31), tickets (D7, D27c), Remote profiles and Targets, the user's configuration; `operations`, the module that runs every mutation through the client and keeps that state in step with the answers; and the chains of operations (D11) | client, protocol, domain |
 | `vsdeploy-cli` (and a later TUI) | arguments, the context's syntax and policies, rendering, the editor | all of the above |
 

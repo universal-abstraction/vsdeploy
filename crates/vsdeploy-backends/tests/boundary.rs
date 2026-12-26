@@ -187,7 +187,7 @@ mod tests {
             "newest_number",
             "latest_revision",
             "has_revision",
-            "came_before",
+            "SourceProvenance",
         ];
         let commands = crates()["vsdeploy-cli"].join("src/commands");
         let files = files(&commands);
@@ -204,6 +204,18 @@ mod tests {
             "rules in the commands of the CLI:\n{}",
             found.join("\n")
         );
+    }
+
+    /// `vsdeploy-project` reads and writes the files of a Project; the workspace
+    /// has the state in `.vsd/` and gets the rest from its caller.
+    #[test]
+    fn the_workspace_does_not_know_the_files_of_a_project() {
+        for file in files(&crates()["vsdeploy-workspace"].join("src")) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for word in ["INSTALLATIONS_PATH", "MANIFEST_PATH", "\"deploy/"] {
+                assert!(!text.contains(word), "{}: {word}", file.display());
+            }
+        }
     }
 
     /// Every file under `directory`, which may not exist.

@@ -9,7 +9,9 @@ mod discovery;
 mod error;
 mod files;
 mod filesystem;
+mod history;
 mod inspection;
+pub mod installations;
 mod policy;
 mod prepare;
 mod templates;
@@ -22,6 +24,7 @@ pub use discovery::{
 };
 pub use error::{Problems, ProjectError, Result};
 pub use files::save_private;
+pub use history::came_before;
 pub use inspection::{Inspection, inspect};
 pub use templates::{Initialization, InitializationStatus, TEMPLATES, Template, init, scaffold};
 

@@ -13,7 +13,7 @@ use vsdeploy_domain::{
     manifest::{
         IDENTITY_FILE_LEN, IDENTITY_PATH, MANIFEST_MAX_BYTES, MANIFEST_PATH, SourcePatterns,
     },
-    release::{GitCommit, SourceProvenance},
+    release::{GIT_REPOSITORY_VARIABLES, GitCommit, SourceProvenance},
     source::{ARCHIVE_MAX_BYTES, FileMode},
 };
 
@@ -225,35 +225,13 @@ impl Drop for Objects {
     }
 }
 
-/// What `git rev-parse --local-env-vars` lists: variables that point Git
-/// at another repository, index or configuration than the one under the
-/// root. A command started from a Git hook or an editor inherits them, and
-/// `-C ROOT` alone does not override them.
-const REPOSITORY_VARIABLES: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
-
 /// Git for the repository of `root` and no other, reading its objects as
 /// they are: `--no-replace-objects`, so a local `refs/replace/` ref never
 /// puts another commit's files under the commit a Release records.
 pub(crate) fn git_in(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("--no-replace-objects").arg("-C").arg(root);
-    for variable in REPOSITORY_VARIABLES {
+    for variable in GIT_REPOSITORY_VARIABLES {
         command.env_remove(variable);
     }
     command

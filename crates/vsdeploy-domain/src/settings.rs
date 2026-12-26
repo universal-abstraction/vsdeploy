@@ -4,6 +4,7 @@
 //! (docs/domain.md, Revision).
 mod change;
 mod origin;
+pub mod text;
 
 pub use change::{
     Connection, DeclaredSettings, Setting, SettingDifference, SettingKey, SettingsChange,

@@ -1,135 +1,15 @@
-//! The installation config as text: what `installation edit` opens and what
-//! a settings file holds (docs/contracts/project.md).
-//!
-//! ```toml
-//! [ports.app]
-//! http = 3456              # or "0.0.0.0:3456", or false
-//! [networks]
-//! edge = "edge"            # a network of the server, or false
-//! [aliases.app]
-//! edge = ["vikunja"]       # instead of the names of project.toml
-//! ```
+//! The text of an installation config from what the server has: what
+//! `installation edit` opens and what a settings file gets. The domain reads it
+//! ([`vsdeploy_domain::settings::text`]).
 use crate::target::InstallationOn;
 use std::{collections::BTreeSet, fmt::Write as _};
 use vsdeploy_domain::{
     InstallationName, LogicalName, NetworkName,
-    settings::{Connection, DeclaredSettings, HostBinding, Setting, SettingKey, SettingsChange},
+    settings::{
+        Connection, DeclaredSettings, HostBinding, Setting, SettingKey, SettingsChange, text::parse,
+    },
 };
 use vsdeploy_protocol::SettingsView;
-
-/// The values a text gives. An error names the line's key.
-pub fn parse(text: &str) -> Result<SettingsChange, String> {
-    let document: toml::Table = toml::from_str(text).map_err(|error: toml::de::Error| {
-        let line = error
-            .span()
-            .map(|span| text.get(..span.start).unwrap_or(text).matches('\n').count() + 1);
-        line.map_or_else(String::new, |line| format!("line {line}: ")) + error.message()
-    })?;
-    let mut change = SettingsChange::default();
-    for (section, value) in &document {
-        let entries = table(section, value)?;
-        match section.as_str() {
-            "ports" => each(section, entries, |service, port, value, field| {
-                Ok(Setting::Port {
-                    service,
-                    port,
-                    host: host(value, field)?,
-                })
-            }),
-            "aliases" => each(section, entries, |service, network, value, field| {
-                Ok(Setting::Aliases {
-                    service,
-                    network,
-                    names: names(value, field)?,
-                })
-            }),
-            "networks" => entries
-                .iter()
-                .map(|(network, value)| {
-                    let field = format!("networks.{network}");
-                    Ok(Setting::Network {
-                        network: name(network, &field)?,
-                        connection: connection(value, &field)?,
-                    })
-                })
-                .collect(),
-            _ => Err(format!(
-                "{section}: expected [ports.SERVICE], [networks] or [aliases.SERVICE]"
-            )),
-        }
-        .map(|settings: Vec<Setting>| change.extend(settings))?;
-    }
-    Ok(change)
-}
-
-fn table<'a>(field: &str, value: &'a toml::Value) -> Result<&'a toml::Table, String> {
-    value
-        .as_table()
-        .ok_or_else(|| format!("{field}: expected a table"))
-}
-
-/// The settings of `[SECTION.SERVICE]` tables.
-fn each(
-    section: &str,
-    services: &toml::Table,
-    read: impl Fn(LogicalName, LogicalName, &toml::Value, &str) -> Result<Setting, String>,
-) -> Result<Vec<Setting>, String> {
-    let mut settings = Vec::new();
-    for (service, entries) in services {
-        let field = format!("{section}.{service}");
-        let service = name(service, &field)?;
-        for (key, value) in table(&field, entries)? {
-            let field = format!("{field}.{key}");
-            settings.push(read(service.clone(), name(key, &field)?, value, &field)?);
-        }
-    }
-    Ok(settings)
-}
-
-fn name(text: &str, field: &str) -> Result<LogicalName, String> {
-    LogicalName::new(text).map_err(|error| format!("{field}: {error}"))
-}
-
-fn host(value: &toml::Value, field: &str) -> Result<Option<HostBinding>, String> {
-    if is_false(value) {
-        return Ok(None);
-    }
-    let port = value.as_integer().map(|port| port.to_string());
-    let text = port
-        .or_else(|| value.as_str().map(str::to_owned))
-        .ok_or_else(|| format!("{field}: expected 3456, \"0.0.0.0:3456\" or false"))?;
-    text.parse()
-        .map(Some)
-        .map_err(|error| format!("{field}: {error}"))
-}
-
-fn connection(value: &toml::Value, field: &str) -> Result<Connection, String> {
-    if is_false(value) {
-        return Ok(Connection::Out);
-    }
-    let network = value.as_str().ok_or_else(|| {
-        format!("{field}: expected the name of a network of the server, or false")
-    })?;
-    NetworkName::new(network)
-        .map(Connection::Network)
-        .map_err(|error| format!("{field}: {error}"))
-}
-
-fn names(value: &toml::Value, field: &str) -> Result<Option<BTreeSet<LogicalName>>, String> {
-    let expected = || format!("{field}: expected names, as [\"shop\"], or false");
-    if is_false(value) {
-        return Ok(None);
-    }
-    let names = value.as_array().ok_or_else(expected)?.iter();
-    names
-        .map(|value| name(value.as_str().ok_or_else(expected)?, field))
-        .collect::<Result<_, _>>()
-        .map(Some)
-}
-
-fn is_false(value: &toml::Value) -> bool {
-    value.as_bool() == Some(false)
-}
 
 /// Every value there is to settle, as the server has it: a port that is not
 /// published is closed, and a network nobody answered is left out.
@@ -186,8 +66,18 @@ pub fn editable(on: &InstallationOn, view: &SettingsView, networks: &[NetworkNam
     head + &body(view, Some(networks))
 }
 
+/// The settings file of an Installation from the server's values. One there is
+/// (`before`) keeps its comments and its order.
+pub fn exported(
+    before: Option<&str>,
+    name: &InstallationName,
+    view: &SettingsView,
+) -> Result<String, String> {
+    before.map_or_else(|| Ok(file(name, view)), |before| refresh(before, view))
+}
+
 /// A new settings file of an Installation.
-pub fn file(name: &InstallationName, view: &SettingsView) -> String {
+fn file(name: &InstallationName, view: &SettingsView) -> String {
     let head = format!(
         "# Ports and networks of {name}.\n\
          # `vsd installation create {name}` starts with these values. After that the server\n\
@@ -352,7 +242,7 @@ fn line(setting: &Setting) -> String {
 
 /// `text` with the server's values: only values that differ change, in
 /// place, and new ones are added at the end of their table.
-pub(super) fn refresh(text: &str, view: &SettingsView) -> Result<String, String> {
+fn refresh(text: &str, view: &SettingsView) -> Result<String, String> {
     let file = parse(text)?;
     let server = complete(view);
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
