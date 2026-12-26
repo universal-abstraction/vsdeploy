@@ -3,12 +3,12 @@
 //! "Errors"). Plain on purpose: whole IDs, every fact, no abbreviation.
 use super::{checks::Checks, operations::check_findings};
 use crate::error::CliError;
-use vsdeploy_domain::operation::{OperationState, Phase};
+use vsdeploy_domain::operation::OperationState;
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::{
     WorkspaceError,
-    operations::{description, failed_run, failure, negative_check, outcome_text},
+    operations::{description, failed_run, failed_text, failure, negative_check, outcome_text},
 };
 
 /// The whole human form of an error, ending with a newline.
@@ -89,10 +89,8 @@ fn failed_checks(error: &CliError, in_chain: bool) -> Vec<String> {
 /// "failed while rendering the plan", without the reason, which gets a line
 /// of its own.
 fn headline(state: &OperationState) -> String {
-    let phase =
-        |phase: &Option<Phase>| phase.map_or(String::new(), |phase| format!(" while {phase}"));
     match state {
-        OperationState::Failed { phase: at, .. } => format!("failed{}", phase(at)),
+        OperationState::Failed { phase, .. } => failed_text(*phase),
         OperationState::Accepted
         | OperationState::Running { .. }
         | OperationState::Succeeded { .. }

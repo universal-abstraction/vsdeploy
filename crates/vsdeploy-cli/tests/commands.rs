@@ -1076,7 +1076,7 @@ mod tests {
         let (_, stderr) = bench.ok(&["installation", "set", "--port", "app.http=3457", "--yes"]);
         for part in [
             "installation set of web (context) on box/main (context)",
-            "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457",
+            "Port app.http  127.0.0.1:3456  127.0.0.1:3457",
             "Change of web on box/main: Revision #1 → #2",
         ] {
             assert!(stderr.contains(part), "{part:?} in {stderr}");

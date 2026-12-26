@@ -194,12 +194,14 @@ pub(super) async fn change(
         yes: how.yes,
     };
     eprintln!("{}", stage.acting(&action));
-    difference(&detail.settings, &change);
     let asking = stage.asking(&action);
     match then {
         // The question comes with the table of the Plan.
         Then::Deploy | Then::DeployChange => asking.possible()?,
-        Then::Keep => asking.ask().await?,
+        Then::Keep => {
+            difference(&detail.settings, &change);
+            asking.ask().await?;
+        }
     }
     let context = stage.context(Some(installation));
     stage.link.record(context);
@@ -233,6 +235,7 @@ fn made_a_revision(view: &DeployView) -> bool {
     })
 }
 
+/// Each value before and after, where no table will say it.
 fn difference(view: &SettingsView, change: &SettingsChange) {
     let now = text::complete(view);
     for setting in change.iter() {

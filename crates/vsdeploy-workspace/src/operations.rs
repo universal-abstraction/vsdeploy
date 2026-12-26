@@ -25,7 +25,7 @@ use vsdeploy_client::SubmitError;
 use vsdeploy_domain::{
     IdPrefix, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
     operation::{
-        OperationKind, OperationRequest, OperationResult, OperationState, command::Cancel,
+        OperationKind, OperationRequest, OperationResult, OperationState, Phase, command::Cancel,
     },
 };
 use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, Submission, selector::Lookup};
@@ -662,11 +662,20 @@ pub fn succeeded(view: &OperationView) -> bool {
     matches!(view.state, OperationState::Succeeded { .. }) && !negative_check(&view.state)
 }
 
+/// How a failed operation is called: "failed while rendering the plan". One
+/// that failed at its result was refused there and did nothing else, so
+/// there is no step to name.
+pub fn failed_text(phase: Option<Phase>) -> String {
+    match phase {
+        None | Some(Phase::Recording) => "failed".to_owned(),
+        Some(phase) => format!("failed while {phase}"),
+    }
+}
+
 /// How an operation ended, for people.
 pub fn outcome_text(state: &OperationState) -> String {
-    let phase = |phase: &Option<vsdeploy_domain::operation::Phase>| {
-        phase.map_or(String::new(), |phase| format!(" while {phase}"))
-    };
+    let phase =
+        |phase: &Option<Phase>| phase.map_or(String::new(), |phase| format!(" while {phase}"));
     match state {
         OperationState::Accepted => "is accepted".to_owned(),
         OperationState::Running { phase } => format!("is {phase}"),
@@ -674,7 +683,7 @@ pub fn outcome_text(state: &OperationState) -> String {
             "reported a failed check".into()
         }
         OperationState::Succeeded { .. } => "succeeded".to_owned(),
-        OperationState::Failed { phase: at, error } => format!("failed{}: {error}", phase(at)),
+        OperationState::Failed { phase: at, error } => format!("{}: {error}", failed_text(*at)),
         OperationState::Interrupted { phase: at } => format!("was interrupted{}", phase(at)),
         OperationState::Unknown { phase: at } => format!("has an unknown outcome{}", phase(at)),
     }

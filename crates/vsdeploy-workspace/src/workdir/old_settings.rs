@@ -6,7 +6,7 @@ use super::copy::CopyError;
 use crate::private_files::bounded_read;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
-use vsdeploy_domain::Digest;
+use vsdeploy_domain::{Digest, InstallationName};
 
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -20,7 +20,11 @@ struct Document {
 
 /// Remove the file at `path` unless it has something the Revision with the
 /// file `sent` does not.
-pub(super) fn retire(path: &Path, sent: Option<Digest>) -> Result<(), CopyError> {
+pub(super) fn retire(
+    path: &Path,
+    name: &InstallationName,
+    sent: Option<Digest>,
+) -> Result<(), CopyError> {
     let io = |operation, source| CopyError::Io {
         operation,
         path: path.to_path_buf(),
@@ -42,6 +46,7 @@ pub(super) fn retire(path: &Path, sent: Option<Digest>) -> Result<(), CopyError>
     if !options.is_empty() {
         return Err(CopyError::OldSettings {
             path: path.to_path_buf(),
+            name: name.clone(),
             options: options.join(" "),
         });
     }
@@ -72,19 +77,22 @@ mod tests {
     fn a_file_the_server_has_goes_and_one_it_does_not_have_says_how_to_send_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("web.settings.toml");
-        retire(&path, None).unwrap();
+        let name = "web".parse().unwrap();
+        retire(&path, &name, None).unwrap();
         let text = "[ports.app]\nhttp = 3456\nadmin = \"0.0.0.0:9090\"\n";
         fs::write(&path, text).unwrap();
-        let refused = retire(&path, None).unwrap_err().to_string();
+        let refused = retire(&path, &name, None).unwrap_err().to_string();
         assert!(
-            refused.contains("--port app.admin=0.0.0.0:9090 --port app.http=3456"),
+            refused.contains(
+                "installation set web --port app.admin=0.0.0.0:9090 --port app.http=3456"
+            ),
             "{refused}"
         );
         assert!(path.exists());
-        retire(&path, Some(Digest::of(text.as_bytes()))).unwrap();
+        retire(&path, &name, Some(Digest::of(text.as_bytes()))).unwrap();
         assert!(!path.exists());
         fs::write(&path, "# Only comments.\n").unwrap();
-        retire(&path, None).unwrap();
+        retire(&path, &name, None).unwrap();
         assert!(!path.exists());
     }
 }

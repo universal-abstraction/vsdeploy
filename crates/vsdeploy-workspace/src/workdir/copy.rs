@@ -68,10 +68,14 @@ pub enum CopyError {
     /// never sent.
     #[error(
         "{} has ports or networks that were never sent; the server keeps them now: send them \
-         with `vsd installation set INSTALLATION {options}`, then delete the file",
+         with `vsd installation set {name} {options}`, then delete the file",
         path.display()
     )]
-    OldSettings { path: PathBuf, options: String },
+    OldSettings {
+        path: PathBuf,
+        name: InstallationName,
+        options: String,
+    },
     /// A command was given the copy of another Installation than the one
     /// it acts on.
     #[error("the copy at {} is the copy of Installation {copy}, not of {installation}", path.display())]
@@ -554,7 +558,7 @@ impl LocalCopy {
     }
 
     fn retire_old_settings(&self, state: &CopyState) -> Result<(), CopyError> {
-        old_settings::retire(&self.old_settings, state.old_settings)
+        old_settings::retire(&self.old_settings, &self.name, state.old_settings)
     }
 
     /// What differs from the Revision the copy is based on.
