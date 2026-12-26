@@ -161,6 +161,8 @@ pub enum WorkspaceError {
     ChainStopped {
         chain: Chain,
         steps: Vec<OperationAnswer>,
+        /// The Revision the chain made for itself is removed again.
+        withdrawn: bool,
         #[source]
         source: Box<Self>,
     },
@@ -201,6 +203,9 @@ pub enum WorkspaceError {
         prepared: Box<Target>,
         link: Box<Target>,
     },
+    /// A rule of the server that this side applies before it asks a person.
+    #[error(transparent)]
+    Rule(#[from] vsdeploy_domain::RuleError),
     /// A person did not confirm a step, or no terminal could ask and no
     /// `--yes` was given: nothing was changed.
     #[error("{0}")]
@@ -276,6 +281,17 @@ impl WorkspaceError {
         } else {
             None
         }
+    }
+
+    /// Whether the chain this error stopped removed the Revision it had made.
+    pub fn withdrawn(&self) -> bool {
+        matches!(
+            self,
+            Self::ChainStopped {
+                withdrawn: true,
+                ..
+            }
+        )
     }
 
     /// The Target of a command that sent or followed operations, whatever is
@@ -358,6 +374,7 @@ impl WorkspaceError {
             Self::Transport(_) | Self::Unreachable { .. } | Self::Lost(_) => "transport",
             Self::Ticket { .. } => "ticket",
             Self::NotConfirmed(_) => "not_confirmed",
+            Self::Rule(_) => server_code(vsdeploy_protocol::ErrorCode::Refused),
             Self::ForeignSubmission { .. } => "foreign_submission",
             Self::ChainStopped { source, .. } => source.code(),
             Self::WaitLost { .. } => "wait_lost",

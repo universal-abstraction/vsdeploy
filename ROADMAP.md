@@ -222,8 +222,6 @@ Planned, not yet given a release; each can land in any minor release:
 - **Less repetition in the manifest:** service defaults or `extends`, and a
   manifest split over several files.
 - **A guided merge** of two people's configuration edits ([#24](https://github.com/universal-abstraction/vsdeploy/issues/24)).
-- **A settings example that fits the Release:** `vsd config init` lists the
-  services and ports it declares ([#14](https://github.com/universal-abstraction/vsdeploy/issues/14)).
 - **Configuration editing on the server,** in a draft that becomes a
   Revision.
 - **`vsd installation stats`:** CPU, memory, network and disk use per service.

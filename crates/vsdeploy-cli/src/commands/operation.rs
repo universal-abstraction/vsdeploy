@@ -318,6 +318,7 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         name: None,
         what: format!("operation cancel on {target} · {}", located.operation),
         target,
+        root: None,
     };
     eprintln!("{}", asking.what);
     asking.ask().await?;

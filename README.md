@@ -26,7 +26,15 @@ deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Promote of Revision #1: starts app (new); publishes 127.0.0.1:8080
+Deploy of web on box/main: first start, Revision #1
+
+  STARTS WITH
+  Release        1 (1.0.0)
+  Port app.http  127.0.0.1:8080
+  Files          settings.json
+
+  SERVICE        ACTION  WHY
+  app            starts  first start
 Continue? [y/N] y
   ✓ promote  started app                      2.3s
 web runs Revision #1 · Release 1 (1.0.0)
@@ -65,8 +73,8 @@ web runs Revision #1 · Release 1 (1.0.0)
 - **Installation**: one running copy of a Project on a server, with its own
   configuration, ports and volumes. Staging and production are two
   Installations.
-- **Revision**: an immutable Release plus the configuration of one
-  Installation.
+- **Revision**: an immutable Release plus the configuration, ports and
+  networks of one Installation.
 - **Operation**: one recorded change, with an ID and a final outcome.
 - **Remote**: a local profile that says how to reach one server account.
 - **Store**: the directory on the server where vsd keeps everything it owns.
@@ -90,9 +98,9 @@ vsd server install box           # once per server: prints the administrator's c
 vsd store init box/main          # once: prints the [stores.main] entry for the profile
 vsd context use box/main         # where this working copy's commands act
 vsd release publish              # sources up, images built on the server
-vsd installation create web      # the context now has the Installation
-vsd config init && vsd config edit && vsd config edit --settings
-vsd config push                  # configuration and ports become a Revision
+vsd installation create web      # asks for the port; the context now has the Installation
+vsd config init && vsd config edit
+vsd config push                  # the config files become a Revision
 vsd deploy                       # prepare, check, promote
 ```
 

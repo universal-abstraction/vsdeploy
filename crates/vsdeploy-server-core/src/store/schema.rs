@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 13;
+pub(crate) const SCHEMA: i64 = 14;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -239,8 +239,16 @@ CREATE TABLE plan_networks (
 CREATE INDEX plan_networks_network ON plan_networks(network_id);
 ";
 
+/// What an Installation keeps between its Revisions: where its settings come
+/// from, and the code its rollbacks left. Schema 14.
+const SETTINGS: &str = "
+ALTER TABLE installations ADD COLUMN settings TEXT NOT NULL
+  DEFAULT '{\"initial\":[],\"file\":{\"values\":[],\"commit\":null,\"touched\":[]},\"waiting\":[],\"before\":null}';
+ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
+";
+
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
-const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS), (12, NETWORKS)];
+const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS), (12, NETWORKS), (13, SETTINGS)];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.
 pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {

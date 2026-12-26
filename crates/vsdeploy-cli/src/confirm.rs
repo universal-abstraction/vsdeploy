@@ -95,6 +95,14 @@ async fn read_answer() -> std::io::Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// Ask for a line of text.
+pub(crate) async fn line(prompt: &str) -> std::io::Result<String> {
+    let mut stderr = std::io::stderr();
+    write!(stderr, "{prompt} ")?;
+    stderr.flush()?;
+    read_answer().await
+}
+
 /// Whether a person can be asked.
 pub(crate) fn terminal() -> bool {
     std::io::stdin().is_terminal()
@@ -142,6 +150,9 @@ pub(crate) struct Asking {
     pub(crate) target: String,
     /// "deploy of web on prod/main": what needs the confirmation.
     pub(crate) what: String,
+    /// The Project's directory: its Git may know which of two commits came
+    /// first.
+    pub(crate) root: Option<std::path::PathBuf>,
 }
 
 /// What a refusal leaves when the question comes before anything is done.
@@ -163,21 +174,16 @@ impl Asking {
 
     /// Ask before anything is done.
     pub(crate) async fn ask(&self) -> Result<()> {
-        self.ask_after(None, UNCHANGED).await
+        self.ask_after(UNCHANGED).await
     }
 
-    /// Ask, after `shown` (what is about to happen, when the command line
-    /// printed above does not say it all). `declined` says what a refusal
-    /// leaves behind: a question that comes after a command's first steps
-    /// must not claim that nothing was changed.
-    pub(crate) async fn ask_after(&self, shown: Option<&str>, declined: &str) -> Result<()> {
+    /// Ask after a command's first steps. `declined` says what a refusal
+    /// leaves behind: it must not claim that nothing was changed.
+    pub(crate) async fn ask_after(&self, declined: &str) -> Result<()> {
         if self.question == Question::None {
             return Ok(());
         }
         self.possible()?;
-        if let Some(shown) = shown {
-            eprintln!("{shown}");
-        }
         match (self.question, &self.name) {
             (Question::Name, Some(name)) => {
                 type_name(&format!("{} is protected.", self.target), name, declined).await

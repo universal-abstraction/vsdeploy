@@ -36,6 +36,7 @@ pub(super) fn manifest(
     let checks = service::checks(document.checks, &declared.services, problems);
     let deployment = deployment(document.deployments, text, problems);
     acyclic(&services, problems);
+    clear_names(&services, problems);
     let (name, version) = project?;
     Some(ProjectManifest {
         sections: ProjectSections {
@@ -299,6 +300,27 @@ fn resource(
         return None;
     }
     Some(ResourceSpec::new(Storage::Volume, Management::Unmanaged))
+}
+
+/// A name on a network means one service: no other one has it there, and it
+/// is no other service of the Project, which every member calls by its own
+/// name. The networks of the Store are checked when a Revision is made
+/// ([`crate::attachment::check_names`]).
+fn clear_names(services: &BTreeMap<LogicalName, Service>, problems: &mut Problems<'_>) {
+    let mut taken: BTreeMap<(&LogicalName, &LogicalName), &LogicalName> = BTreeMap::new();
+    for (service, declared) in services {
+        for (network, names) in declared.networks() {
+            for name in names {
+                let field = format!("services.{service}.networks.{network}");
+                if name != service && services.contains_key(name) {
+                    problems.invalid(&field, format!("{name} is another service of the Project"));
+                }
+                if let Some(other) = taken.insert((network, name), service) {
+                    problems.invalid(&field, format!("service {other} has the name {name} there"));
+                }
+            }
+        }
+    }
 }
 
 /// The services' dependencies must have no cycle: no start order would do.

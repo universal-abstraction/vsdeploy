@@ -67,9 +67,8 @@ fn server_rows(server: &ServerSide, style: &Style<'_>) -> Rows {
 
 fn unpushed(changes: &Unpushed) -> String {
     let files = changes.files.iter().map(ToString::to_string);
-    let settings = changes.settings.then(|| "the settings".to_owned());
     let release = changes.release.then(|| "the Release".to_owned());
-    let parts: Vec<String> = files.chain(settings).chain(release).collect();
+    let parts: Vec<String> = files.chain(release).collect();
     if parts.is_empty() {
         "nothing".to_owned()
     } else {
@@ -93,7 +92,7 @@ fn present(copy: &CopyAnswer, style: &Style<'_>) -> Rows {
     if copy.outdated == Some(true) {
         rows.push((
             "outdated",
-            "the server has a newer Revision, so `vsd config push` is refused; see `vsd revision list`"
+            "the server has a Revision with newer files, so `vsd config push` is refused; see `vsd revision list`"
                 .to_owned(),
         ));
     }

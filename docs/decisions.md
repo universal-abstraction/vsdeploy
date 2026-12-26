@@ -776,8 +776,12 @@ is that operation), `vsd operation log` or `vsd operation list`. A further opera
 prune) stays with its entry and does not raise it again. A finish whose
 entry is no longer the top, because another terminal chose meanwhile, is
 recorded below the top and does not take that choice back. An operation that
-was not accepted writes nothing; one that failed after acceptance records
-the operation but moves nothing else. An entry keeps one operation, the last
+was not accepted writes nothing. One that failed after acceptance records
+the operation. A command that ends without a change, because its first
+operation was refused or its chain took back the Revision it had made (D58),
+puts the entry that was the top before it back on top, unless another
+terminal chose meanwhile: a command that did nothing must not send the next
+one to another Installation. An entry keeps one operation, the last
 sent with it: the outcome of an earlier one that nobody waited for is not
 recorded once another operation was sent with the same entry. Failing to write the
 journal never fails the command; it warns. Only creating a Project and `vsd
@@ -1122,8 +1126,8 @@ D9.
   it pushed, not whichever is newest by then. It refuses a downgrade and
   names `vsd rollback`.
 
-A declined rollback keeps its copy as the
-newest Revision, and the guide says how to drop it. A downgrade sets the
+A rollback that is declined, or refused before anything stops, removes its
+copy again (D58). A downgrade sets the
 baseline only once it is ready. One whose readiness fails leaves the
 baseline where it was, so a Release between them still needs the flag; a
 second try of the same downgrade needs it again (`vsd rollback` says so by
@@ -1498,7 +1502,7 @@ The checks a backend adds stay behind the port's `Definitions` (D41).
 
 ## D54. A network of the Store connects Installations
 
-**Accepted**. Refines D11 and D14.
+**Accepted**. Refines D11 and D14; how an Installation joins is refined by D58.
 
 One Installation runs a tunnel or a proxy and reaches services of others, also
 of other Projects. Until now they could only meet at a port published on the
@@ -1510,14 +1514,12 @@ host.
   and no Installation's removal takes it away. Its name does not change:
   settings name it. An operation on it belongs to no Project.
 - **The attachment is a setting of the Installation**, next to its published
-  ports: `[networks.SERVICE]`, a network and the names the service has there.
-  One Release runs as staging and production, which cannot both be `shop` on
+  ports: a network and the names the service has there. One Release runs as staging and production, which cannot both be `shop` on
   one network. The attachment is part of the Revision, so a Revision still
   says everything that runs; a rollback takes an attachment back, and the Plan
   and the question before a Promote show it.
-- **The manifest only reminds.** `expects_network = true` on a service makes a
-  push and a Plan say that it joins no network. It attaches nothing, refuses
-  nothing and is part of neither the unit nor the digest.
+- **The manifest names what it needs**, not which network of the Store that is
+  (D58).
 - **Every name an attached service sees means exactly one service.** It sees
   the services of its own Installation and the names on all its networks. A
   check of one network alone is not enough: a name `db` on the network would
@@ -1620,3 +1622,69 @@ internet from every service; Compose's networks in the manifest, a second thing
 to name and connect for one yes or no; a firewall rule per container, which a
 rootless account cannot keep across restarts. Cost: the first use restarts every
 service of the Installation once.
+
+## D58. The server keeps the installation config
+
+**Accepted**. Refines D29, D36 and D54.
+
+Until 0.8.0 the published ports were a file beside the local copy of the
+config files, and every push sent it. Two people could undo each other's port, a
+clone without the file had no way to change one, and the file said nothing about
+which ports and networks there are to set.
+
+- **The Installation owns its ports and networks; the Release only declares
+  them.** `project.toml` says `ports = { http = 8080 }` and `networks = { edge =
+  ["shop"] }`: names of the Project. The Installation says which port of the
+  server and which network of the Store each one is. The values are in every
+  Revision, so the server has them and a Revision still says everything that
+  runs.
+- **A change is a new Revision**, made on the server from the newest one: the
+  same Release, the same config files, other values. `installation edit`, `set`
+  and `deploy --port` say what changes and nothing else, so nobody sends a
+  value they did not touch. A push takes the newest values along, and a change of
+  a value does not make another person's files stale.
+- **Nothing is guessed.** A network the Release declares needs an answer, also
+  "none"; without it no Revision is made. A port without an answer is closed.
+  A value that is missing in a text or a command stays as it is; closing takes
+  `false`.
+- **A change starts no other code.** While a newer Release waits for its first
+  deploy, a change of a port is refused instead of taking that Release along.
+- **A change that does not happen leaves nothing.** The Revision that
+  `rollback`, `deploy --release`, `installation set` or `edit` made for itself is
+  removed again when a person says no, or when the server refuses it before
+  anything stopped. It stays when the server may still be working on it; the
+  error then says how to remove it. A Revision from `config push` always
+  stays: the push was the command. A Check asks the host for the ports and
+  networks before the question, so nobody agrees to what cannot happen.
+- **A rollback is whole.** It repeats one earlier Revision: Release, config
+  files, ports and networks. The table before the question says what goes back.
+  Nothing is merged, so what runs is always one Revision somebody can name.
+  When the copy has the code that runs already, the table names the Revision
+  that ran last with other code; the target stays what was asked for.
+- **Code that was left does not return by accident.** When older code
+  replaces newer code, by a rollback or by `--allow-downgrade`, the Installation
+  remembers the packages of all later Releases that ran. A push or a deploy of
+  one is refused without `--allow-rolled-back`.
+- **An older commit in a new Release is said, not refused.** A job run again
+  publishes old code under a new number. The table says so when the commit came
+  before the one that runs, as far as the local repository knows, or when the
+  version is lower.
+- **A file in Git is optional and never the truth.** `installation create` reads
+  `deploy/installations/NAME.toml` for the first values; later a file counts only
+  when a command names it. The server remembers what the file said last and who
+  changed a value since. So a file that says nothing new changes nothing, and
+  one that would undo somebody's change is refused without `--overwrite`. A name
+  the Release does not declare is an error before anything changes. The
+  directory is never part of a Release: a port of one server is not a version
+  of the application.
+
+`expects_network` is gone: `networks` says the same and names the network. A
+stored Release with it stays readable and can be deployed; a publish says what to
+write instead. A network such an Installation joined stays joined, under its own
+name.
+
+Rejected: the values in `project.toml`, where a port of one server needs a new
+Release and is public with the code; a file in Git as the truth, which follows the
+branch while the Installation follows its Release; default values in the
+manifest, which give one value two homes; a rollback that keeps later changes,
+which runs a combination nobody tested.

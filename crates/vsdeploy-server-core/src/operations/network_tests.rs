@@ -225,6 +225,7 @@ fn an_object_of_a_project_is_not_reached_without_it() {
         None,
         InstallationCreate {
             name: "main".parse().unwrap(),
+            settings: vsdeploy_domain::settings::SettingsInput::default(),
         },
     );
     let error = accept(&mut fixture, &project_command).unwrap_err();

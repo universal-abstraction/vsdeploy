@@ -1,12 +1,24 @@
-//! Settings of one Installation that are not files of the application: the
-//! host side of the ports its services declare, and the networks of the Store
-//! its services join (docs/domain.md, Revision). They are part of a Revision.
+//! The installation config: the host side of the ports a Release declares,
+//! and the networks of the Store behind the ones it declares. It is the
+//! Installation's, not the application's, and part of every Revision
+//! (docs/domain.md, Revision).
+mod change;
+mod origin;
+
+pub use change::{
+    Connection, DeclaredSettings, Setting, SettingDifference, SettingKey, SettingsChange,
+};
+pub use origin::{
+    Commit, Delivery, FileChange, LastDelivered, NextSettings, SettingsInput, SettingsOrigin,
+};
+
 use crate::{
-    attachment::{self, Membership},
+    attachment::Membership,
     manifest::ProjectDefinition,
     rule::RuleError,
     value::{LogicalName, NetworkName, ValueError},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -104,84 +116,302 @@ pub type Ports = BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>>;
 /// Service → network of the Store → the names other members call it by.
 pub type Networks = BTreeMap<LogicalName, BTreeMap<NetworkName, BTreeSet<LogicalName>>>;
 
-/// The published ports of an Installation and the networks it joins.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Service → network of the Project → the names that replace the Project's.
+pub type Aliases = BTreeMap<LogicalName, BTreeMap<LogicalName, BTreeSet<LogicalName>>>;
+
+/// The published ports of an Installation and the networks of the Store
+/// behind the ones its Release declares. Which service joins one, and under
+/// which names, is the Release's; [`InstallationSettings::networks`] puts
+/// both together.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallationSettings {
     ports: Ports,
-    /// Settings stored by 0.8.0 have none.
     #[serde(default)]
-    networks: Networks,
+    connections: BTreeMap<LogicalName, Connection>,
+    #[serde(default)]
+    aliases: Aliases,
+    /// What each service joins in a Revision made before Releases declared
+    /// their networks; empty in every other one. The stored name is the one
+    /// those Revisions have.
+    #[serde(default, rename = "networks")]
+    attached: Networks,
 }
 impl InstallationSettings {
-    pub fn new(ports: Ports, networks: Networks) -> Self {
-        Self { ports, networks }
-    }
-    pub fn networks(&self) -> &Networks {
-        &self.networks
-    }
-    /// The names of the networks any service joins.
-    pub fn network_names(&self) -> BTreeSet<&NetworkName> {
-        self.networks.values().flat_map(BTreeMap::keys).collect()
-    }
-    /// The services that expect a network (`expects_network`) and join none.
-    pub fn unattached(&self, definition: &ProjectDefinition) -> Vec<LogicalName> {
-        let attached = |name| {
-            self.networks
-                .get(name)
-                .is_some_and(|joined| !joined.is_empty())
-        };
-        let services = definition.sections().services().iter();
-        services
-            .filter(|(name, service)| service.expects_network() && !attached(*name))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-    /// The names a Plan of `services` with these settings brings.
-    pub fn membership(&self, services: BTreeSet<LogicalName>) -> Membership {
-        Membership {
-            services,
-            networks: self.networks.clone(),
-        }
-    }
-    pub fn ports(&self) -> &BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>> {
+    pub fn ports(&self) -> &Ports {
         &self.ports
+    }
+    /// The network of the Store behind each network of the Project.
+    pub fn connections(&self) -> &BTreeMap<LogicalName, Connection> {
+        &self.connections
     }
     /// The binding of one declared port, if it is published.
     pub fn binding(&self, service: &LogicalName, port: &LogicalName) -> Option<HostBinding> {
         self.ports.get(service)?.get(port).copied()
     }
-    /// Every binding names a port its service declares, and no two of them
-    /// conflict; only services of the Release join networks, and their names
-    /// there are unambiguous among themselves.
-    pub fn check(&self, definition: &ProjectDefinition) -> Result<(), RuleError> {
-        let services = definition.sections().services();
-        let mut used: Vec<HostBinding> = Vec::new();
-        for (service, ports) in &self.ports {
-            for (port, binding) in ports {
-                let declared = services
-                    .get(service)
-                    .is_some_and(|s| s.ports().contains_key(port));
-                if !declared {
-                    return Err(RuleError::PortNotDeclared {
-                        service: service.clone(),
-                        port: port.clone(),
-                    });
-                }
-                if used.iter().any(|other| other.conflicts_with(binding)) {
-                    return Err(RuleError::PortTaken {
-                        binding: *binding,
-                        by: None,
-                    });
-                }
-                used.push(*binding);
+    /// Whether `key` is a published port.
+    fn publishes(&self, key: &SettingKey) -> bool {
+        match key {
+            SettingKey::Port { service, port } => self.binding(service, port).is_some(),
+            SettingKey::Network(_) | SettingKey::Aliases { .. } => false,
+        }
+    }
+    /// The networks of the Store the services of a Release join.
+    pub fn networks(&self, declared: &DeclaredSettings) -> Networks {
+        let mut joined = self.attached.clone();
+        for (service, networks) in &declared.networks {
+            for (network, names) in networks {
+                let Some(Connection::Network(target)) = self.connections.get(network) else {
+                    continue;
+                };
+                let own = self.aliases.get(service).and_then(|own| own.get(network));
+                joined
+                    .entry(service.clone())
+                    .or_default()
+                    .entry(target.clone())
+                    .or_default()
+                    .extend(own.unwrap_or(names).iter().cloned());
             }
         }
-        if let Some(unknown) = self.networks.keys().find(|s| !services.contains_key(*s)) {
-            return Err(RuleError::NetworkServiceNotDeclared(unknown.clone()));
+        joined
+    }
+    /// The names a Plan of the Release with these settings brings.
+    pub fn membership(&self, definition: &ProjectDefinition) -> Membership {
+        Membership {
+            services: definition.sections().services().keys().cloned().collect(),
+            networks: self.networks(&DeclaredSettings::of(definition)),
         }
-        attachment::check_names(&self.membership(services.keys().cloned().collect()), &[])
+    }
+    /// Every value that is decided: published ports, networks with an answer
+    /// and names that replace the Project's.
+    pub fn values(&self) -> SettingsChange {
+        let ports = self.ports.iter().flat_map(|(service, ports)| {
+            ports.iter().map(|(port, host)| Setting::Port {
+                service: service.clone(),
+                port: port.clone(),
+                host: Some(*host),
+            })
+        });
+        let connections = self.connections.iter();
+        let connections = connections.map(|(network, connection)| Setting::Network {
+            network: network.clone(),
+            connection: connection.clone(),
+        });
+        let aliases = self.aliases.iter().flat_map(|(service, networks)| {
+            networks.iter().map(|(network, names)| Setting::Aliases {
+                service: service.clone(),
+                network: network.clone(),
+                names: Some(names.clone()),
+            })
+        });
+        ports.chain(connections).chain(aliases).collect()
+    }
+    /// These settings with `change`, for the Release of `definition`: how
+    /// every Revision gets its settings. What the Release no longer declares
+    /// goes; a published port only once another one takes its place or it is
+    /// closed on purpose, so that a renamed port never closes silently. A
+    /// network without an answer is refused.
+    pub fn with(
+        &self,
+        change: &SettingsChange,
+        definition: &ProjectDefinition,
+    ) -> Result<Self, RuleError> {
+        let declared = DeclaredSettings::of(definition);
+        let mut next = self.carried(&declared);
+        let services = definition.sections().services();
+        next.attached.retain(|name, _| services.contains_key(name));
+        for setting in change.iter() {
+            next.set(setting, &declared)?;
+        }
+        next.settle_ports(self, &declared)?;
+        next.check(&declared)?;
+        Ok(next)
+    }
+    /// Without the answers about networks `declared` does not have.
+    fn carried(&self, declared: &DeclaredSettings) -> Self {
+        let mut next = self.clone();
+        let names = declared.network_names();
+        next.connections
+            .retain(|network, _| names.contains(network));
+        for (service, networks) in &mut next.aliases {
+            let of_service = declared.networks.get(service);
+            networks.retain(|name, _| of_service.is_some_and(|all| all.contains_key(name)));
+        }
+        next.aliases.retain(|_, networks| !networks.is_empty());
+        if !names.is_empty() {
+            next.answer_attached(&names);
+        }
+        next
+    }
+    /// The first Release with declared networks: one that is called what the
+    /// joined network is called is that network.
+    fn answer_attached(&mut self, names: &BTreeSet<&LogicalName>) {
+        let attached = std::mem::take(&mut self.attached);
+        for joined in attached.values().flat_map(BTreeMap::keys) {
+            let same = names.iter().find(|name| name.as_str() == joined.as_str());
+            if let Some(name) = same {
+                let answer = Connection::Network(joined.clone());
+                self.connections.entry((*name).clone()).or_insert(answer);
+            }
+        }
+    }
+    fn set(&mut self, setting: &Setting, declared: &DeclaredSettings) -> Result<(), RuleError> {
+        let key = setting.key();
+        if !declared.declares(&key) {
+            // Closing a port the Release dropped is how it goes.
+            if !(self.publishes(&key) && setting.is_off()) {
+                return Err(declared.lacks(key));
+            }
+        }
+        match setting.clone() {
+            Setting::Port {
+                service,
+                port,
+                host,
+            } => put(&mut self.ports, service, port, host),
+            Setting::Aliases {
+                service,
+                network,
+                names,
+            } => put(&mut self.aliases, service, network, names),
+            Setting::Network {
+                network,
+                connection,
+            } => {
+                self.connections.insert(network, connection);
+            }
+        }
+        Ok(())
+    }
+    /// A published port the Release does not declare goes when a declared one
+    /// takes its place: one on the same address, or one that was closed
+    /// `before` and is published now, for each that goes.
+    fn settle_ports(
+        &mut self,
+        before: &Self,
+        declared: &DeclaredSettings,
+    ) -> Result<(), RuleError> {
+        let mut dropped = Vec::new();
+        for (service, ports) in &self.ports {
+            for (port, host) in ports {
+                let key = SettingKey::Port {
+                    service: service.clone(),
+                    port: port.clone(),
+                };
+                if !declared.declares(&key) {
+                    dropped.push((service.clone(), port.clone(), *host, key));
+                }
+            }
+        }
+        for (service, port, ..) in &dropped {
+            put(&mut self.ports, service.clone(), port.clone(), None);
+        }
+        let published: Vec<HostBinding> = self.bindings().map(|(.., host)| host).collect();
+        dropped.retain(|(.., host, _)| !published.contains(host));
+        let opened = self
+            .bindings()
+            .filter(|(service, port, _)| before.binding(service, port).is_none())
+            .filter(|(.., host)| before.bindings().all(|(.., old)| old != *host))
+            .count();
+        match dropped.get(opened) {
+            None => Ok(()),
+            Some((service, port, host, key)) => Err(RuleError::PortDropped {
+                service: service.clone(),
+                port: port.clone(),
+                host: *host,
+                declared: declared.names_like(key),
+            }),
+        }
+    }
+    fn bindings(&self) -> impl Iterator<Item = (&LogicalName, &LogicalName, HostBinding)> {
+        self.ports.iter().flat_map(|(service, ports)| {
+            ports.iter().map(move |(port, host)| (service, port, *host))
+        })
+    }
+    /// The networks `declared` has and nobody said anything about.
+    pub fn undecided(&self, declared: &DeclaredSettings) -> Vec<LogicalName> {
+        let names = declared.network_names().into_iter();
+        names
+            .filter(|name| !self.connections.contains_key(*name))
+            .cloned()
+            .collect()
+    }
+    /// The settings fit a Release: only what it declares, an answer for each
+    /// of its networks, and no two ports on one binding. The names on the
+    /// networks of the Store are checked with the neighbours
+    /// ([`crate::attachment::check_names`]).
+    pub fn check(&self, declared: &DeclaredSettings) -> Result<(), RuleError> {
+        let values = self.values();
+        if let Some(key) = values
+            .iter()
+            .map(Setting::key)
+            .find(|key| !declared.declares(key))
+        {
+            return Err(declared.lacks(key));
+        }
+        let undecided = self.undecided(declared);
+        if !undecided.is_empty() {
+            return Err(RuleError::NetworkUndecided(undecided));
+        }
+        let mut used: Vec<HostBinding> = Vec::new();
+        for (.., host) in self.bindings() {
+            if used.iter().any(|other| other.conflicts_with(&host)) {
+                return Err(RuleError::PortTwice(host));
+            }
+            used.push(host);
+        }
+        Ok(())
+    }
+    /// The values that differ in `after`.
+    pub fn differences(&self, after: &Self) -> Vec<SettingDifference> {
+        let (old, new) = (self.answers(), after.answers());
+        let keys: BTreeSet<SettingKey> = old.iter().chain(new.iter()).map(Setting::key).collect();
+        keys.into_iter()
+            .filter_map(|key| {
+                let (before, after) = (old.get(&key).cloned(), new.get(&key).cloned());
+                (before != after).then_some(SettingDifference { key, before, after })
+            })
+            .collect()
+    }
+    /// The decided values as a person reads them: the networks an older
+    /// Revision joined by hand are answers, too.
+    pub fn answers(&self) -> SettingsChange {
+        let mut all = self.values();
+        for joined in self.attached.values().flat_map(BTreeMap::keys) {
+            if let Ok(network) = LogicalName::new(joined.as_str()) {
+                all.extend([Setting::Network {
+                    network,
+                    connection: Connection::Network(joined.clone()),
+                }]);
+            }
+        }
+        all
     }
 }
+
+/// Set or remove one entry; a service without any goes.
+fn put<T>(
+    all: &mut BTreeMap<LogicalName, BTreeMap<LogicalName, T>>,
+    service: LogicalName,
+    name: LogicalName,
+    value: Option<T>,
+) {
+    match value {
+        Some(value) => {
+            all.entry(service).or_default().insert(name, value);
+        }
+        None => {
+            if let Some(of_service) = all.get_mut(&service) {
+                of_service.remove(&name);
+                if of_service.is_empty() {
+                    all.remove(&service);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rule_tests;
 
 #[cfg(test)]
 mod tests {
@@ -228,77 +458,5 @@ mod tests {
             assert_eq!(other.conflicts_with(&one), conflict, "{other} and {one}");
         }
         assert!(binding("8080").is_local() && !binding("0.0.0.0:8080").is_local());
-    }
-
-    #[test]
-    fn settings_bind_only_declared_ports_and_each_binding_once() {
-        let text = crate::testing::MANIFEST.replace(
-            "depends_on = [\"db\"]\n",
-            "depends_on = [\"db\"]\nports = { http = 8080, admin = 9090 }\n",
-        );
-        let definition = crate::manifest::ProjectManifest::parse(text.as_bytes())
-            .unwrap()
-            .into_definition()
-            .unwrap();
-        let name = |text: &str| LogicalName::new(text).unwrap();
-        let settings = |entries: &[(&str, &str, &str)]| {
-            let mut ports: BTreeMap<LogicalName, BTreeMap<LogicalName, HostBinding>> =
-                BTreeMap::new();
-            for (service, port, binding) in entries {
-                ports
-                    .entry(name(service))
-                    .or_default()
-                    .insert(name(port), binding.parse().unwrap());
-            }
-            InstallationSettings::new(ports, Networks::new())
-        };
-        let good = settings(&[("app", "http", "8080"), ("app", "admin", "0.0.0.0:9090")]);
-        good.check(&definition).unwrap();
-        assert_eq!(
-            good.binding(&name("app"), &name("http")).unwrap().port(),
-            8080
-        );
-        assert!(matches!(
-            settings(&[("db", "http", "8080")]).check(&definition),
-            Err(RuleError::PortNotDeclared { .. })
-        ));
-        assert!(matches!(
-            settings(&[("app", "http", "8080"), ("app", "admin", "127.0.0.1:8080")])
-                .check(&definition),
-            Err(RuleError::PortTaken { by: None, .. })
-        ));
-        assert!(matches!(
-            settings(&[("app", "http", "8080"), ("app", "admin", "0.0.0.0:8080")])
-                .check(&definition),
-            Err(RuleError::PortTaken { by: None, .. })
-        ));
-    }
-
-    #[test]
-    fn only_services_of_the_release_join_networks_under_clear_names() {
-        let definition = crate::testing::definition();
-        let name = |text: &str| LogicalName::new(text).unwrap();
-        let joined = |service: &str, aliases: &[&str]| {
-            let aliases = aliases.iter().map(|alias| name(alias)).collect();
-            let edge = [(NetworkName::new("edge").unwrap(), aliases)].into();
-            InstallationSettings::new(Ports::new(), [(name(service), edge)].into())
-        };
-        joined("app", &["shop", "app"]).check(&definition).unwrap();
-        joined("app", &[]).check(&definition).unwrap();
-        assert_eq!(
-            joined("web", &["shop"]).check(&definition),
-            Err(RuleError::NetworkServiceNotDeclared(name("web")))
-        );
-        assert!(matches!(
-            joined("app", &["db"]).check(&definition),
-            Err(RuleError::NameAmbiguous(_))
-        ));
-    }
-
-    /// 0.8.0 stored settings without networks.
-    #[test]
-    fn settings_without_networks_still_read() {
-        let old: InstallationSettings = serde_json::from_str("{\"ports\":{}}").unwrap();
-        assert_eq!(old, InstallationSettings::default());
     }
 }

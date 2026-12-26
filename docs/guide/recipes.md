@@ -99,10 +99,8 @@ Ingress with TLS and domains is [planned](../../ROADMAP.md#015). Until then, pub
 reverse proxy in front of it, installed and run by the administrator, for
 example Caddy, which gets certificates by itself:
 
-```toml
-# settings of the Installation
-[ports.web]
-http = "127.0.0.1:8081"
+```sh
+vsd installation set --port web.http=127.0.0.1:8081
 ```
 
 ```caddyfile
@@ -149,29 +147,25 @@ user = "65532:65532"
 environment = { TUNNEL_TOKEN_FILE = "/config/tunnel-token", TUNNEL_METRICS = "127.0.0.1:20241" }
 configs = { "tunnel-token" = "/config/tunnel-token" }
 healthcheck = { test = ["cloudflared", "tunnel", "ready"], start_period = "30s" }
-expects_network = true
+networks = ["edge"]             # it only calls others
 limits = { memory = "256m" }
 ```
 
-```toml
-# settings of the tunnel's Installation (vsd config edit --settings)
-[networks.cloudflared]
-edge = []                      # it only calls others
-```
-
-Put the token of a tunnel managed in the Cloudflare dashboard into
+`vsd installation create main` asks which network of the server `edge` is;
+Enter takes the one with the same name. Then put the token of a tunnel managed in the Cloudflare dashboard into
 `tunnel-token` (`vsd config edit tunnel-token`), then `vsd config push` and
 `vsd deploy`.
 
-Each application joins with a name of its own:
+Each application says in its manifest what the others call it there:
 
 ```toml
-# settings of the application's Installation
-[networks.web]
-edge = ["shop"]
+# deploy/project.toml of the application
+[services.web]
+networks = { edge = ["shop"] }
 ```
 
-After its `vsd config push` and `vsd deploy`, enter `http://shop:8080` as the
+After its next `vsd release publish`, `vsd config push --network edge=edge` and
+`vsd deploy`, enter `http://shop:8080` as the
 service of a public hostname in the Cloudflare dashboard, where `8080` is the
 container's port. The tunnel is not restarted, now or at later deploys of the
 application. While the application is stopped the tunnel answers with an
@@ -237,8 +231,8 @@ the context holds for staging.
   operations of a deploy, the rows of a list, the objects a prune removes.
   A command without one (`logs`, `project files`, …) refuses `-o id` before
   it runs (exit 2).
-- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 14, "result": …}`
-  or `{"schema": 14, "error": {"code": …, "message": …}}`. Exit 0 means success,
+- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 15, "result": …}`
+  or `{"schema": 15, "error": {"code": …, "message": …}}`. Exit 0 means success,
   1 an error and 2 a usage error. A completed Check that reports a failed test
   exits 3 (`check_failed`). A stopped deploy includes every accepted step in
   `.error.steps`, in submission order. Reading a ticket with `operation show`
@@ -267,24 +261,39 @@ the context holds for staging.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID
   --follow` streams its log until it ends, from any machine with the Project.
 
-A CI checkout keeps no configuration copy and no context (both live in
-`.vsd/`, which is not committed), so the job names its scope in the
-environment, pulls the newest Revision's files, pushes them with the new
-Release and deploys. No command of the job creates a context journal, and
-nothing is asked: without a terminal a command that would ask fails, so the
-ones that change what runs or remove take `--yes`. The Installation was
-configured once before from a workstation (`config init`, edit, `config
-push`); a `config init` in CI would start from the examples and be refused
-as stale from the second run on.
+### A CI job
 
 ```sh
 export VSD_TARGET=box/main VSD_INSTALLATION=staging
-release=$(vsd release publish -q)
-vsd config pull
-vsd config push --release "$release"
-vsd deploy --yes
+vsd project check
+release=$(vsd release publish --git-ref HEAD -q)
+vsd deploy --release "$release" --settings deploy/installations/staging.toml --yes
 vsd revision prune --keep 5 --yes && vsd release prune --keep 3 --yes
 ```
 
-The pulled files are private (mode 0600 in `.vsd/`); the job's workspace
-should be discarded after it, as CI runners do.
+- The deploy takes the config files the server has, so the job needs no
+  passwords. Leave `--settings` out when you keep no
+  [settings file in Git](configuration.md#keep-it-in-git).
+- Clone with the whole history (`fetch-depth: 0` of actions/checkout): vsd compares
+  the commits of the settings file and, with `--git-ref`, of the code with the ones it
+  got last.
+- A checkout has no `.vsd/`, so the job names its scope in the environment. Without a
+  terminal a command that would ask fails, so the ones that change what runs or
+  remove take `--yes`.
+- A job of an old commit that you run again deploys the old code as a new Release.
+  The table in its log says `Older code replaces newer`. To go back, use `vsd
+  rollback`.
+
+A new server needs these steps once, from a workstation; the file in Git brings the
+ports and networks, you bring the passwords:
+
+```sh
+vsd release publish
+vsd network create proxy
+vsd installation create staging    # reads deploy/installations/staging.toml
+vsd config init                    # then edit the files in .vsd/config/
+vsd config push
+vsd deploy
+```
+
+The same `config push` is needed when a new Release declares another config file.

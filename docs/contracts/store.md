@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 13 (11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 14 (11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -92,7 +92,8 @@ the recovery of a later session, after what the operation left running has ended
   another number ("Store schema N, this server needs M"), except an older
   schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
   (0.8.0) gets the tables `check_runs`, `networks` and `plan_networks`, and `project_id` of
-  `operations` and `changes` may be NULL from then on, in one write transaction,
+  `operations` and `changes` may be NULL from then on; `installations` gets the columns
+  `settings` and `rolled_back`. This is one write transaction,
   and `store restore` of a backup of schema 11 does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
@@ -102,7 +103,7 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the changes up to schema 13 leave every row it knows as it
+  0.8.0 does not check, and the changes up to schema 14 leave every row it knows as it
   is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
@@ -257,6 +258,8 @@ CREATE TABLE installations (
   updated_by TEXT NOT NULL REFERENCES operations(id),
   newest_number INTEGER CHECK (newest_number >= 1),  -- the newest RevisionNumber given;
                                    -- removals do not lower it; a push names it
+  settings TEXT NOT NULL DEFAULT …,  -- JSON SettingsOrigin: the first values, what a file delivered
+  rolled_back TEXT NOT NULL DEFAULT '[]',  -- JSON: package digests older code replaced
   CHECK (latest_revision IS NULL OR newest_number IS NOT NULL),
   CHECK ((prepared_revision IS NULL) = (prepared_plan IS NULL)),
   CHECK ((active_revision IS NULL) = (active_plan IS NULL)),
@@ -285,7 +288,7 @@ CREATE TABLE revisions (
   installation_id TEXT NOT NULL REFERENCES installations(id),
   release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE RESTRICT,
   number INTEGER NOT NULL CHECK (number >= 1),  -- RevisionNumber
-  settings TEXT NOT NULL,          -- JSON InstallationSettings (ports, networks)
+  settings TEXT NOT NULL,          -- JSON InstallationSettings (ports, connections, aliases)
   derived_from TEXT,               -- the newest Revision when it was created; no foreign key
   copied_from TEXT,                -- the Revision a copy repeats; no foreign key
   copied_number INTEGER,           -- its RevisionNumber, readable after it is removed
@@ -468,8 +471,8 @@ Lifecycles kept by these tables:
   `payloads/configs/INSTALLATION_ID/` before the transaction that inserts the
   resources it reserves, the Revision with its configs and bindings, and the
   Installation's new `latest_revision`, in that order.
-- **Revision removal.** `revision remove` refuses the active and the prepared
-  Revision. One transaction moves `latest_revision` to the newest other
+- **Revision removal.** `revision remove` refuses the active Revision, and
+  a prune also the prepared one. One transaction moves `latest_revision` to the newest other
   Revision when it named the removed one, then deletes the Checks of the
   Revision's Plans and the Checks that name one of them as running when they
   were made, the Plans with their ports and networks, the configs and bindings, and the

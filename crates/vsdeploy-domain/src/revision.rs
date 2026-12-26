@@ -3,11 +3,12 @@
 //! makes them, whoever assembled the files (`config push` now, a server Draft
 //! later).
 use crate::{
+    attachment,
     id::{InstallationId, OperationId, ReleaseId, ResourceId, RevisionId},
     installation::Installation,
     release::Release,
     rule::RuleError,
-    settings::InstallationSettings,
+    settings::{DeclaredSettings, InstallationSettings, NextSettings},
     value::{ConfigName, Digest, LogicalName, RevisionNumber, Timestamp},
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,8 @@ pub struct RevisionRecord {
     pub config: BTreeMap<ConfigName, Digest>,
     /// The resources this Release uses.
     pub bindings: BTreeMap<LogicalName, ResourceId>,
-    /// What differs per Installation besides the files: published ports.
+    /// What differs per Installation besides the files: published ports and
+    /// the networks of the Store.
     pub settings: InstallationSettings,
     /// Weak provenance: the Revision that was newest when this one was pushed
     /// (or whose configuration a Draft copied); it may be removed since.
@@ -65,7 +67,9 @@ pub struct NewRevision<'a> {
     pub release: &'a Release,
     /// Config files by name; payloads are stored separately by digest.
     pub config: BTreeMap<ConfigName, Digest>,
-    pub settings: InstallationSettings,
+    pub settings: NextSettings,
+    /// The settings of the newest Revision before this one.
+    pub settings_before: Option<InstallationSettings>,
     pub base: Base,
     pub derived_from: Option<RevisionId>,
     pub copied_from: Option<CopiedFrom>,
@@ -88,7 +92,8 @@ impl<'a> NewRevision<'a> {
             id: new.id,
             release,
             config: source.config().clone(),
-            settings: source.settings().clone(),
+            settings: source.settings().clone().into(),
+            settings_before: new.settings_before,
             base: Base::Newest(new.newest),
             derived_from: new.derived_from,
             copied_from: Some(CopiedFrom {
@@ -102,13 +107,15 @@ impl<'a> NewRevision<'a> {
 }
 
 /// What a copy has of its own: its identity, what it follows and when.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct NewCopy {
     pub id: RevisionId,
     /// The newest Revision number the client saw (D29).
     pub newest: RevisionNumber,
     /// The Installation's newest Revision before the copy.
     pub derived_from: Option<RevisionId>,
+    /// Its settings.
+    pub settings_before: Option<InstallationSettings>,
     pub at: Timestamp,
     pub operation: OperationId,
 }
@@ -139,11 +146,16 @@ impl Revision {
         {
             return Err(RuleError::RequiredConfigMissing(name.clone()));
         }
-        new.settings.check(new.release.definition())?;
+        let definition = new.release.definition();
+        let settings = &new.settings.settings;
+        let asked = DeclaredSettings::of(definition);
+        settings.check(&asked)?;
+        attachment::check_names(&settings.membership(definition), &[])?;
         let mut candidate = installation.clone();
         let resources = new.release.definition().sections().resources();
         let bindings = candidate.reserve_resources(resources, new_resource_id, new.operation)?;
         let number = candidate.record_revision(new.id, new.base, new.operation)?;
+        candidate.record_settings(new.id, new.settings_before.as_ref(), &new.settings, &asked);
         let revision = Self::restore(RevisionRecord {
             id: new.id,
             installation_id: installation.id(),
@@ -151,7 +163,7 @@ impl Revision {
             release_id: new.release.id(),
             config: new.config,
             bindings,
-            settings: new.settings,
+            settings: new.settings.settings,
             derived_from: new.derived_from,
             copied_from: new.copied_from,
             created_at: new.at,
@@ -201,6 +213,11 @@ impl Revision {
     pub fn settings(&self) -> &InstallationSettings {
         &self.0.settings
     }
+    /// Whether both run the same Release with the same config files, so that
+    /// they differ in the settings at most.
+    pub fn same_application(&self, other: &Self) -> bool {
+        self.release_id() == other.release_id() && self.config() == other.config()
+    }
     pub fn derived_from(&self) -> Option<RevisionId> {
         self.0.derived_from
     }
@@ -230,7 +247,8 @@ mod tests {
             id: RevisionId::generate(),
             release,
             config,
-            settings: InstallationSettings::default(),
+            settings: InstallationSettings::default().into(),
+            settings_before: None,
             base,
             derived_from: None,
             copied_from: None,
@@ -306,6 +324,7 @@ mod tests {
                 id: RevisionId::generate(),
                 newest,
                 derived_from: installation.latest_revision(),
+                settings_before: None,
                 at: at(6),
                 operation: OperationId::generate(),
             };
@@ -356,7 +375,7 @@ mod tests {
         let second = push(&mut installation, Some(first.number())).unwrap();
         // A rollback and a prune remove the newest Revision.
         installation
-            .remove_revision(second.id(), Some(first.id()), OperationId::generate())
+            .remove_revision(&second, Some(first.id()), false, OperationId::generate())
             .unwrap();
         assert_eq!(installation.latest_revision(), Some(first.id()));
         assert_eq!(installation.newest_number(), Some(second.number()));

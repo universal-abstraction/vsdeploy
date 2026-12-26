@@ -433,6 +433,11 @@ impl<'a> Stage<'a> {
             name: action.installation.map(|bound| bound.name.clone()),
             target: self.place.target.value.to_string(),
             what: self.acting(action),
+            root: self
+                .site
+                .work
+                .as_ref()
+                .map(|work| work.copy.root().to_path_buf()),
         }
     }
 

@@ -109,7 +109,8 @@ pub async fn release_remove(
     link.run(ReleaseRemove { release }, wait).await
 }
 
-/// Remove a Revision that is neither active nor prepared.
+/// Remove a Revision that is not active. One a person names goes also when it
+/// is prepared; a prune leaves that one.
 pub async fn revision_remove(
     link: &mut Link,
     installation: InstallationId,
@@ -119,6 +120,7 @@ pub async fn revision_remove(
     let request = RevisionRemove {
         installation,
         revision,
+        prepared: true,
     };
     link.run(request, wait).await
 }
@@ -211,6 +213,7 @@ pub async fn revision_prune(
         RevisionRemove {
             installation,
             revision,
+            prepared: false,
         }
         .into()
     };
@@ -269,7 +272,7 @@ async fn prune<Id: Copy>(
             };
             match answer {
                 Ok(answer) => steps.push(answer),
-                Err(error) => return Err(Chain::Prune.stopped(steps, error)),
+                Err(error) => return Err(Chain::Prune.stopped(steps, false, error)),
             }
         }
     }

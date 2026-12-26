@@ -19,7 +19,7 @@ use std::{
 use vsdeploy_domain::{
     InstallationId, InstallationName, OperationId, ProjectId, ReleaseId, ReleaseSequence,
     RevisionId, RevisionNumber, StoreId, Version,
-    operation::{OperationResult, OperationState},
+    operation::{Configured, OperationResult, OperationState},
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 
@@ -231,6 +231,10 @@ pub enum Change {
         to: Context,
         operation: OperationId,
     },
+    /// A command that acted in `from` changed nothing: the entry with the
+    /// serial `to`, which was the top before it, is the top again, unless
+    /// another choice was made meanwhile.
+    Back { from: Context, to: u32 },
     /// A removed object is cleared from every entry, and entries that
     /// become equal merge.
     Forget(Forgotten),
@@ -353,6 +357,15 @@ impl Entries {
                 }
                 self.record_learned(*operation);
             }
+            Change::Back { from, to } => {
+                let before = self.entries.iter().position(|entry| entry.serial == *to);
+                if self.position(from) == Some(0)
+                    && let Some(before) = before
+                {
+                    let entry = self.entries.remove(before);
+                    self.entries.insert(0, entry);
+                }
+            }
             Change::Forget(forgotten) => self.forget(*forgotten),
         }
         self.evict();
@@ -450,7 +463,10 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
     match result {
         OperationResult::Release(_) => advance(published(from, view)),
         OperationResult::Installation(_) => advance(created(from, view)),
-        OperationResult::Revision(_) => advance(revised(from, view)),
+        OperationResult::Revision(_)
+        | OperationResult::Configured(Configured {
+            revision: Some(_), ..
+        }) => advance(revised(from, view)),
         // What runs is the server's to tell, never the journal's (D30).
         OperationResult::Prepared(_)
         | OperationResult::Check(_)
@@ -458,6 +474,7 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
         | OperationResult::Promoted(_)
         | OperationResult::Network(_)
         | OperationResult::NetworkRemoved(_)
+        | OperationResult::Configured(Configured { revision: None, .. })
         | OperationResult::Done => Some(Vec::new()),
         OperationResult::ReleaseRemoved(removed) => forget(Forgotten::Release(removed.release)),
         OperationResult::RevisionRemoved(removed) => forget(Forgotten::Revision(removed.revision)),
@@ -498,7 +515,7 @@ fn created(from: &Context, view: &OperationView) -> Option<Context> {
     })
 }
 
-/// A pushed or copied Revision is the context's, with its Release and the
+/// A created Revision is the context's, with its Release and the
 /// Installation it belongs to.
 fn revised(from: &Context, view: &OperationView) -> Option<Context> {
     let Some(OperationDetail::RevisionCreated(entry)) = view.detail.as_deref() else {
@@ -548,7 +565,7 @@ fn after(from: &Context, changes: &[Change]) -> Context {
                     context.revision = None;
                 }
             }
-            Change::Use { .. } | Change::Raise(_) | Change::Sent { .. } => {}
+            Change::Use { .. } | Change::Raise(_) | Change::Sent { .. } | Change::Back { .. } => {}
         }
     }
     context

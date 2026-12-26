@@ -12,6 +12,7 @@ pub(crate) mod project;
 pub(crate) mod release;
 pub(crate) mod remote;
 pub(crate) mod revision;
+mod settings;
 pub(crate) mod setup;
 pub(crate) mod status;
 
@@ -29,7 +30,7 @@ use vsdeploy_workspace::{WorkspaceError, pruning};
 
 pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
     match cli.command {
-        Command::Deploy(args) => deploy::deploy(args, ui).await,
+        Command::Deploy(args) => Box::pin(deploy::deploy(args, ui)).await,
         Command::Prepare(args) => deploy::prepare(args, ui).await,
         Command::Check(args) => deploy::check(args, ui).await,
         Command::Promote(args) => deploy::promote(args, ui).await,

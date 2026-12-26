@@ -89,10 +89,10 @@ fn open_refuses_a_store_directory_others_can_read() {
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
     for (found, after) in [
-        (10, "Store schema 10, this server needs 13"),
+        (10, "Store schema 10, this server needs 14"),
         (
-            14,
-            "Store schema 14, this server needs 13: a newer vsd-server updated it, \
+            15,
+            "Store schema 15, this server needs 14: a newer vsd-server updated it, \
              install that version or a later one",
         ),
     ] {
@@ -113,19 +113,19 @@ fn a_write_after_a_newer_server_migrated_the_store_is_refused() {
     let mut fixture = Fixture::new();
     let operation = publish(&fixture.info());
     let newer = Connection::open(fixture.store.root().database()).unwrap();
-    newer.pragma_update(None, "user_version", 14).unwrap();
+    newer.pragma_update(None, "user_version", 15).unwrap();
     let error = fixture.store.write().err().unwrap();
     assert!(
         matches!(
             error,
             StoreError::Schema {
-                found: 14,
-                needed: 13
+                found: 15,
+                needed: 14
             }
         ),
         "{error}"
     );
-    newer.pragma_update(None, "user_version", 13).unwrap();
+    newer.pragma_update(None, "user_version", 14).unwrap();
     commit_new(&mut fixture.store, &operation);
 }
 

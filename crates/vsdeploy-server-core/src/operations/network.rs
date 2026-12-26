@@ -14,7 +14,6 @@ use vsdeploy_domain::{
         RemovalPhase, RemovedNetwork,
         command::{NetworkCreate, NetworkRemove},
     },
-    settings::InstallationSettings,
 };
 
 /// Create a network under a name no other network of the Store has (the
@@ -35,14 +34,14 @@ pub(super) fn create(
     })
 }
 
-/// The networks these settings name, which must exist; the inner error
-/// refuses one that does not or is being removed.
-pub(super) fn named(
+/// The networks with these names, which must exist; the inner error refuses
+/// one that does not or is being removed.
+pub(super) fn named<'a>(
     db: &Connection,
-    settings: &InstallationSettings,
+    names: impl Iterator<Item = &'a NetworkName>,
 ) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
     let mut found = BTreeMap::new();
-    for name in settings.network_names() {
+    for name in names {
         let Some(network) = networks::by_name(db, name)? else {
             return Ok(Err(RuleError::NetworkMissing(name.clone())));
         };

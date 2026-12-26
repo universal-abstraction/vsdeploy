@@ -72,21 +72,12 @@ impl ServerSide {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Unpushed {
     pub files: Vec<ConfigName>,
-    pub settings: bool,
     pub release: bool,
 }
 impl From<LocalChanges> for Unpushed {
     fn from(changes: LocalChanges) -> Self {
-        let LocalChanges {
-            files,
-            settings,
-            release,
-        } = changes;
-        Self {
-            files,
-            settings,
-            release,
-        }
+        let LocalChanges { files, release } = changes;
+        Self { files, release }
     }
 }
 
@@ -113,8 +104,8 @@ pub struct CopyAnswer {
     pub base: Option<RevisionNumber>,
     pub unpushed: Unpushed,
     /// Whether the server would refuse a push, because the Installation has
-    /// a newer Revision than the copy knows (D29); `None` when the server
-    /// was not asked.
+    /// a newer Revision with other files or another Release than the copy
+    /// knows (D29); `None` when the server was not asked.
     pub outdated: Option<bool>,
     /// Operations this machine sent that still run and will change the copy.
     pub awaits: Vec<OperationId>,

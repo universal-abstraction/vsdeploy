@@ -25,7 +25,7 @@ use vsdeploy_client::SubmitError;
 use vsdeploy_domain::{
     IdPrefix, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
     operation::{
-        OperationKind, OperationRequest, OperationResult, OperationState, command::Cancel,
+        OperationKind, OperationRequest, OperationResult, OperationState, Phase, command::Cancel,
     },
 };
 use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, Submission, selector::Lookup};
@@ -399,6 +399,12 @@ impl Link {
         self.write_context(view.operation, |recording| recording.learned(view));
     }
 
+    /// The command whose last operation is `operation` changed nothing: the
+    /// current context is again what it was before the command.
+    pub(crate) fn left_nothing(&mut self, operation: OperationId) {
+        self.write_context(operation, Recording::left_nothing);
+    }
+
     /// Write to the context journal. Failing to never fails the command: it
     /// is told once and the journal is left alone (D31).
     fn write_context(
@@ -586,6 +592,7 @@ pub fn command_name(kind: OperationKind) -> &'static str {
         OperationKind::ReleasePublish => "release publish",
         OperationKind::ReleaseRemove => "release remove",
         OperationKind::InstallationCreate => "installation create",
+        OperationKind::InstallationConfigure => "installation set",
         OperationKind::InstallationRemove => "installation remove",
         OperationKind::RevisionCreate => "config push",
         OperationKind::RevisionCopy => "revision copy",
@@ -640,6 +647,7 @@ pub fn failed_run(view: &OperationView) -> Option<&vsdeploy_domain::check::Check
         OperationDetail::Published(_)
         | OperationDetail::InstallationCreated(_)
         | OperationDetail::RevisionCreated(_)
+        | OperationDetail::Settled(_)
         | OperationDetail::Prepared(_)
         | OperationDetail::Started { .. }
         | OperationDetail::Stopped(_)
@@ -660,11 +668,20 @@ pub fn succeeded(view: &OperationView) -> bool {
     matches!(view.state, OperationState::Succeeded { .. }) && !negative_check(&view.state)
 }
 
+/// How a failed operation is called: "failed while rendering the plan". One
+/// that failed at its result was refused there and did nothing else, so
+/// there is no step to name.
+pub fn failed_text(phase: Option<Phase>) -> String {
+    match phase {
+        None | Some(Phase::Recording) => "failed".to_owned(),
+        Some(phase) => format!("failed while {phase}"),
+    }
+}
+
 /// How an operation ended, for people.
 pub fn outcome_text(state: &OperationState) -> String {
-    let phase = |phase: &Option<vsdeploy_domain::operation::Phase>| {
-        phase.map_or(String::new(), |phase| format!(" while {phase}"))
-    };
+    let phase =
+        |phase: &Option<Phase>| phase.map_or(String::new(), |phase| format!(" while {phase}"));
     match state {
         OperationState::Accepted => "is accepted".to_owned(),
         OperationState::Running { phase } => format!("is {phase}"),
@@ -672,7 +689,7 @@ pub fn outcome_text(state: &OperationState) -> String {
             "reported a failed check".into()
         }
         OperationState::Succeeded { .. } => "succeeded".to_owned(),
-        OperationState::Failed { phase: at, error } => format!("failed{}: {error}", phase(at)),
+        OperationState::Failed { phase: at, error } => format!("{}: {error}", failed_text(*at)),
         OperationState::Interrupted { phase: at } => format!("was interrupted{}", phase(at)),
         OperationState::Unknown { phase: at } => format!("has an unknown outcome{}", phase(at)),
     }

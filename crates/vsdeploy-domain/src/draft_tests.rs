@@ -14,7 +14,8 @@ fn commit(release: &Release, expected: u64) -> Commit<'_> {
         expected: DraftGeneration::new(expected),
         release,
         revision_id: RevisionId::generate(),
-        settings: crate::settings::InstallationSettings::default(),
+        settings: crate::settings::InstallationSettings::default().into(),
+        settings_before: None,
         at: at(5),
         operation: OperationId::generate(),
     }

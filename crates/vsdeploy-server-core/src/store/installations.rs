@@ -12,14 +12,15 @@ use vsdeploy_protocol::ChangedObject;
 const RECORD: &str = "installation";
 const COLUMNS: &str = "id, project_id, name, lifecycle, prepared_revision, prepared_plan, \
                        active_revision, active_plan, run_intent, baseline, \
-                       latest_revision, attention, created_by, updated_by, newest_number";
+                       latest_revision, attention, created_by, updated_by, newest_number, settings, \
+                       rolled_back";
 
 pub(crate) fn insert(tx: &mut Tx<'_>, installation: &Installation) -> Result<(), StoreError> {
     let record = installation.to_record();
     tx.execute(
         &format!(
             "INSERT INTO installations ({COLUMNS}, state) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params(&record)?,
     )?;
@@ -44,7 +45,8 @@ pub(crate) fn update(tx: &mut Tx<'_>, installation: &Installation) -> Result<(),
         "UPDATE installations SET project_id = ?2, name = ?3, lifecycle = ?4, \
          prepared_revision = ?5, prepared_plan = ?6, active_revision = ?7, active_plan = ?8, \
          run_intent = ?9, baseline = ?10, latest_revision = ?11, attention = ?12, \
-         created_by = ?13, updated_by = ?14, newest_number = ?15, state = ?16 WHERE id = ?1",
+         created_by = ?13, updated_by = ?14, newest_number = ?15, settings = ?16, \
+         rolled_back = ?17, state = ?18 WHERE id = ?1",
         params(&record)?,
     )?;
     if updated != 1 {
@@ -144,7 +146,7 @@ pub(super) fn state(lifecycle: &Lifecycle) -> &'static str {
     }
 }
 
-fn params(record: &InstallationRecord) -> Result<[rusqlite::types::Value; 16], StoreError> {
+fn params(record: &InstallationRecord) -> Result<[rusqlite::types::Value; 18], StoreError> {
     use rusqlite::types::Value;
     let text = |value: String| Value::Text(value);
     let optional = |value: Option<String>| value.map_or(Value::Null, Value::Text);
@@ -181,6 +183,8 @@ fn params(record: &InstallationRecord) -> Result<[rusqlite::types::Value; 16], S
             .map(|number| encoding::count(RECORD, number.get()))
             .transpose()?
             .map_or(Value::Null, Value::Integer),
+        text(encoding::to_json(RECORD, &record.settings)?),
+        text(encoding::to_json(RECORD, &record.rolled_back)?),
         text(state(&record.lifecycle).to_owned()),
     ])
 }
@@ -259,6 +263,8 @@ struct Stored {
     created_by: String,
     updated_by: String,
     newest_number: Option<i64>,
+    settings: String,
+    rolled_back: String,
 }
 impl Stored {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -276,6 +282,8 @@ impl Stored {
             created_by: row.get(12)?,
             updated_by: row.get(13)?,
             newest_number: row.get(14)?,
+            settings: row.get(15)?,
+            rolled_back: row.get(16)?,
         })
     }
 
@@ -307,6 +315,8 @@ impl Stored {
                 .as_deref()
                 .map(|attention| encoding::from_json(RECORD, attention))
                 .transpose()?,
+            settings: encoding::from_json(RECORD, &self.settings)?,
+            rolled_back: encoding::from_json(RECORD, &self.rolled_back)?,
             created_by: encoding::parse(RECORD, &self.created_by)?,
             updated_by: encoding::parse(RECORD, &self.updated_by)?,
         };

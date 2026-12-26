@@ -36,8 +36,8 @@ walk in `DIR`.
 Parsed by `crates/vsdeploy-domain/src/manifest/` ([decision 20](../decisions.md#d20-services-are-described-by-a-neutral-schema)); there is no reader for
 schema 3 ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). Services are typed fields; the backend generates every native
 file. One file, `deploy/project.toml`, holds only what is the same
-for every Installation (values that differ per Installation are the settings of
-a Revision, [domain](../domain.md#revision-immutable)). `deploy/project.d/` is
+for every Installation (the ones that differ are the
+[installation config](#installation-config)). `deploy/project.d/` is
 reserved: a Project that has it is refused by `project check` and a publish,
 from the directory and from Git. A manifest error names the file, line, column
 and field, also in the backend section, and one run lists all of them. Rules
@@ -114,8 +114,8 @@ the meaning matches):
 | `tmpfs` | absolute path → size (`{ "/tmp" = "64m" }`) |
 | `read_only` | default `true` |
 | `cap_add` | only these capabilities may be added (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`); default none, all others dropped |
-| `ports` | name → container port, TCP; the host side is a setting of each Installation's Revision |
-| `expects_network` | default `false`; with `true`, a push and a Plan name the service when the Installation's settings attach it to no network of the Store. A reminder only: not part of the unit or the digest ([decision 54](../decisions.md#d54-a-network-of-the-store-connects-installations)) |
+| `ports` | name → container port, TCP; the host side is in the [installation config](#installation-config) |
+| `networks` | the networks this service needs, by names of the Project: `["edge"]`, or `{ edge = ["shop"] }` with the names it has there; default none. Which network of the Store `edge` is, the [installation config](#installation-config) says ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)). `expects_network` of earlier builds is refused at a publish and read in stored Releases |
 | `internet` | default `true`; with `false` the service opens no connection outside its Installation: not to the internet, the local network, or the host, and names outside do not resolve. It still reaches the services of its Installation and, when attached, the members of its networks, and answers on its published ports. Part of the definition: a change replaces the service ([decision 57](../decisions.md#d57-a-service-can-be-kept-from-the-internet)) |
 | `depends_on` | list of services; a start waits until each is healthy, or started if it has no `healthcheck`, at every start (a reboot included) |
 | `healthcheck` | `test` (exec form: the program and its arguments, without the `CMD` or `CMD-SHELL` of Compose; for a shell write `["sh", "-c", "…"]`), `interval` 10 s (1–300 s), `timeout` 5 s (1–300 s), `retries` 3 (1–10), `start_period` 0 s (0–600 s); optional |
@@ -218,7 +218,7 @@ file opened for writing before stays writable to whoever holds it): pull
 it again from the server with `vsd config pull --discard-local`. That pull
 still reads what is there to put it back on failure, so when the copy's
 state or files are refused, first move the copy aside (its directory and
-its `NAME.toml` and `NAME.settings.toml` beside it), then pull. Writers hold `.vsd/context.lock`, read the
+its `NAME.toml` beside it), then pull. Writers hold `.vsd/context.lock`, read the
 file again, apply their change and replace it atomically. Only `vsd project
 init`, `vsd project scaffold` and `vsd context use` create it. It is never
 part of the source identity. `.vsd/` is excluded from Git twice: vsd writes
@@ -242,8 +242,7 @@ to it (schema 6): the Installation's ID, the Release the files are for,
 --release`, a pull, a push for a named Release),
 `base` and `base_release` (the newest Revision number when the copy was
 pulled or pushed, named by the next push, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), and that Revision's Release),
-the SHA-256 of each file of that Revision and of the settings file as pulled
-or pushed. A directory whose state names another Installation (the name was
+and the SHA-256 of each file of that Revision. A directory whose state names another Installation (the name was
 used again after a removal) is refused. `.vsd/` is excluded from Git before
 anything is written. `init` writes the Release's examples for missing files and
 never replaces one; `edit` opens one file in `$VISUAL`, else `$EDITOR`, else `vi`
@@ -253,7 +252,7 @@ refuses anything but regular files with config names; `pull` replaces the
 copy with a Revision's files and refuses while the copy has changes that
 were never pushed, unless `--discard-local`; a deploy or Prepare of the
 newest Revision refuses the same, unless `--allow-unpushed` ([decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)). A change
-is a file, the settings, or the Release: a copy whose Release is not its
+is a file or the Release: a copy whose Release is not its
 base's has one until it is pushed.
 
 The copy owns the Release of a push ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)): a new copy is for the context's
@@ -268,17 +267,42 @@ push changes its base only from the base it named and leaves a Release
 chosen since. The ticket records where the copy was (its Release,
 `followed` and `choices`), so a Release left and chosen again is a choice
 made since. Every change of the state file is made under `NAME.lock`
-after reading the file again; a pull replaces files, settings and state
+after reading the file again; a pull replaces files and state
 under it and looks for unpushed changes again there, and `init` and `edit`
 write a missing file under it, so a file a pull wrote meanwhile is kept.
 
-The copy also holds the Installation's settings in
-`NAME.settings.toml` next to the state file: a table
-`[ports.SERVICE]` per service, each declared port bound to `"ADDRESS:PORT"` or
-a bare port on `127.0.0.1`, for example `[ports.web]` with `http =
-"0.0.0.0:8080"` or `http = 8080`, and a table `[networks.SERVICE]` per
-service that joins networks of the Store, each network with the list of names
-the service has there: `[networks.web]` with `edge = ["shop"]`, or `edge = []`
-for a member without a name. `init` writes it with an example as comments, `edit --settings` opens it, `push` sends it as the
-Revision's settings and `pull` writes them back.
+vsd 0.8 kept the published ports in `NAME.settings.toml` next to the state file.
+A command that opens the copy removes that file when the server has its values,
+and otherwise stops with the `vsd installation set` command that sends them.
+
+## Installation config
+
+The ports and networks of an Installation are on the server, in its Revisions
+([domain](../domain.md#revision-immutable),
+[decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)). As
+text, for `installation edit` and in files, they are TOML:
+
+```toml
+[ports.web]
+http = 8080                    # 127.0.0.1:8080; "0.0.0.0:8080", "[::1]:8080" or false
+[networks]
+edge = "proxy"                 # the network of the Store, or false
+[aliases.web]
+edge = ["shop"]                # instead of the names in the manifest, or false for those
+```
+
+A value that is not there says nothing: it neither closes a port nor leaves a
+network. Any other table or type is refused.
+
+- `deploy/installations/NAME.toml` in the Project is read by `installation
+  create NAME`, by any command that names it with `--settings`, and by a plain
+  `deploy` to say that it differs. `installation export` writes it in place and
+  keeps comments. The directory never belongs to the sources of a Release,
+  whatever `[sources]` selects. `project check` refuses a file there that does
+  not fit the manifest.
+- `--settings FILE` in a Git work tree also sends the file's last commit. A
+  file from a commit that does not follow the one delivered last is refused
+  if it would change something.
+- `.vsd/installations/REMOTE/STORE/NAME.toml` is written after each change made
+  from this working copy and never read.
 

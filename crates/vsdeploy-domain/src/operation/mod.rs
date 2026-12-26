@@ -23,14 +23,15 @@ use crate::{
     },
     installation::Selection,
     payload::Content,
+    settings::Setting,
     value::{
         InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, Timestamp, Version,
     },
 };
 use command::{
-    Cancel, Check, InstallationCreate, InstallationRemove, NetworkCreate, NetworkRemove, Prepare,
-    Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy, RevisionCreate, RevisionRemove,
-    Start, Stop,
+    Cancel, Check, InstallationConfigure, InstallationCreate, InstallationRemove, NetworkCreate,
+    NetworkRemove, Prepare, Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy,
+    RevisionCreate, RevisionRemove, Start, Stop,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
@@ -275,6 +276,7 @@ commands!(
     ReleasePublish,
     ReleaseRemove,
     InstallationCreate,
+    InstallationConfigure,
     InstallationRemove,
     RevisionCreate,
     RevisionCopy,
@@ -303,6 +305,7 @@ impl OperationKind {
             Self::ReleasePublish
             | Self::ReleaseRemove
             | Self::InstallationCreate
+            | Self::InstallationConfigure
             | Self::InstallationRemove
             | Self::RevisionCreate
             | Self::RevisionCopy
@@ -316,6 +319,28 @@ impl OperationKind {
         }
     }
 
+    /// Whether an operation of this kind changes what runs once its first
+    /// phase began; the others change records and files only.
+    fn touches_what_runs(self) -> bool {
+        match self {
+            Self::Promote | Self::Start | Self::Stop | Self::Restart | Self::InstallationRemove => {
+                true
+            }
+            Self::ReleasePublish
+            | Self::ReleaseRemove
+            | Self::InstallationCreate
+            | Self::InstallationConfigure
+            | Self::RevisionCreate
+            | Self::RevisionCopy
+            | Self::RevisionRemove
+            | Self::Prepare
+            | Self::Check
+            | Self::NetworkCreate
+            | Self::NetworkRemove
+            | Self::Cancel => false,
+        }
+    }
+
     /// What a success of this kind does to whether the Installation runs:
     /// `Some(true)` it started, `Some(false)` it stopped, `None` neither.
     pub fn run_change(self) -> Option<bool> {
@@ -325,6 +350,7 @@ impl OperationKind {
             Self::ReleasePublish
             | Self::ReleaseRemove
             | Self::InstallationCreate
+            | Self::InstallationConfigure
             | Self::InstallationRemove
             | Self::RevisionCreate
             | Self::RevisionCopy
@@ -344,6 +370,17 @@ impl OperationKind {
 pub struct CancelRequest {
     pub by: OperationId,
     pub at: Timestamp,
+}
+
+/// What an [`InstallationConfigure`] changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Configured {
+    /// The new Revision; `None` when there was nothing to change, or no
+    /// Revision to change yet.
+    pub revision: Option<RevisionId>,
+    /// Values of the settings file the server has differently since the file
+    /// delivered them, which stay the server's.
+    pub kept: Vec<Setting>,
 }
 
 /// A recorded Check and whether it passed.
@@ -441,6 +478,7 @@ results!(
     Release(ReleaseId),
     Installation(InstallationId),
     Revision(RevisionId),
+    Configured(Configured),
     Prepared(Prepared),
     Check(CheckOutcome),
     Selection(Selection),
@@ -491,6 +529,19 @@ pub enum OperationState {
     Unknown {
         phase: Option<Phase>,
     },
+}
+impl OperationState {
+    /// Whether an operation of `kind` is over and everything runs as it did
+    /// before it. An unknown outcome says neither.
+    pub fn left_what_runs(&self, kind: OperationKind) -> bool {
+        match self {
+            Self::Accepted | Self::Running { .. } | Self::Unknown { .. } => false,
+            Self::Succeeded { .. } => !kind.touches_what_runs(),
+            Self::Failed { phase, .. } | Self::Interrupted { phase } => {
+                phase.is_none() || !kind.touches_what_runs()
+            }
+        }
+    }
 }
 
 #[cfg(test)]

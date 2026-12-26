@@ -1,11 +1,12 @@
-//! Human output and the versioned JSON presentation contract (schema 14).
+//! Human output and the versioned JSON presentation contract (schema 15).
 use crate::error::{CliError, Result};
-use crate::render::{Render, Style};
+use crate::render::{Render, Style, plan::Canvas};
 use serde::Serialize;
+use std::io::IsTerminal as _;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
 use vsdeploy_workspace::{WorkspaceError, error::Sent};
 
-const SCHEMA: u32 = 14;
+const SCHEMA: u32 = 15;
 
 /// What a command prints on standard output (`-o`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -89,6 +90,16 @@ pub(crate) fn present(presentation: Presentation) {
 
 pub(crate) fn presentation() -> &'static Presentation {
     PRESENTATION.get_or_init(Presentation::default)
+}
+
+/// What standard error is: a terminal of some width, and whether color and
+/// redrawn lines are welcome there.
+pub(crate) fn canvas() -> Canvas {
+    let stderr = std::io::stderr();
+    Canvas {
+        columns: terminal_size::terminal_size_of(&stderr).map(|(width, _)| usize::from(width.0)),
+        color: stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+    }
 }
 
 /// Print a command result in the chosen format.

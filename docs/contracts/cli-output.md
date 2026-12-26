@@ -216,7 +216,7 @@ Error [wait_lost]: deploy stopped: the wait for check of web on box/main was cut
 | Line | Meaning |
 | --- | --- |
 | `operation` | the operation that was running, with its last known state |
-| `left` | for `deploy` and `rollback`: whether the Promote was started, and what the finished steps left |
+| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped nothing is left: the Revision the command made is removed again ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)) |
 | `try`, `then` | the command that finds out, and the one that goes on |
 | `or` | what to do when the server never got the operation |
 
@@ -259,7 +259,7 @@ jq -r '[.error.operation, .result.operation?, (.result.steps[]?.operation)][]
 ## Forms by group
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
-`rollback`, `start`, `stop`, `restart`, `installation create|remove`, `config
+`rollback`, `start`, `stop`, `restart`, `installation create|edit|set|remove`, `config
 push`, `release remove`, `revision copy|remove`, `network create|remove`,
 `operation cancel`): one line
 per finished
@@ -289,17 +289,24 @@ deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
   ✓ check    2 checks passed                  5.0s
              ├ ✓ migrate                      3.1s
              └ ✓ worker                       1.9s
-Promote of Revision #3: replaces api (image), keeps db; publishes 127.0.0.1:8080
+Deploy of staging on box/main: Revision #2 → #3
+
+  CHANGES  NOW        AFTER
+  Release  4 (1.0.0)  5 (1.0.1)
+
+  SERVICE  ACTION     WHY
+  api      replaces   image
+
+  Down during the switch: api
+  Keeps running: db
 Continue? [y/N] y
   ✓ promote  replaced api, kept db           12.0s
 staging runs Revision #3 · Release 5 (1.0.1)
 ```
 
-The first line is what the command acts on; the question comes only when the
-command asks ([confirmation](cli-arguments.md#confirmation)) and shows what
-the Promote does to each service and why ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)),
-and the host addresses the version publishes; one that other hosts reach is
-marked `(open to other hosts)`.
+The first line is what the command acts on. Between Check and Promote comes
+[the plan table](#the-plan-table); the question follows it only when the
+command asks ([confirmation](cli-arguments.md#confirmation)).
 
 ```text
 $ vsd rollback -i staging --yes
@@ -309,11 +316,65 @@ rollback of staging on box/main (context) · to Revision #2 · Release 4 (1.0.0)
   ✓ check          2 checks passed                  5.0s
                    ├ ✓ migrate                      3.1s
                    └ ✓ worker                       1.9s
+Rollback of staging on box/main: Revision #3 → #4 (copy of #2)
+  …
   ✓ promote        replaced api, kept db           12.0s
 staging runs Revision #4 · Release 4 (1.0.0)
 ```
 
 Durations end in one column, for the step lines and the lines under them.
+
+### The plan table
+
+`deploy`, `rollback` and `promote` show on standard error what the Promote is
+about to do, before it stops anything. The table is the same for every command that
+runs a Plan, with a question and without one, so the log of a script has it
+too. With `-o json` and `-o id` it is shown only before a question.
+
+```text
+Deploy of web on box/main: Revision #6 → #7
+
+  CHANGES        NOW             AFTER
+  Release        2 (1.3.0)       3 (1.4.0)
+  Port app.http  127.0.0.1:3457  0.0.0.0:3457
+  app.env        as in #6        changed
+
+  SERVICE        ACTION          WHY
+  app            replaces        image, app.env, port http
+  db             replaces        image (allowed by --restart)
+  worker         restarts        needs app
+  legacy         stops           not in Release 3
+
+  ! Port app.http will be open to other hosts: 0.0.0.0:3457
+  ! Stops for good: legacy
+  Down during the switch: app, db, worker
+Continue? [y/N]
+```
+
+- **What changes** against the version that runs: the Release (`same code`
+  when it is the same one), then only the ports, networks and configuration
+  files that differ. A port without a host address is `closed`. Of a file
+  the table says which Revision has it, or `changed`, `new` or `none`, never
+  what is in it.
+- **Every service the Promote touches, and why:** `image`, the names of its
+  changed files, ports and networks, `project.toml` when its section there
+  changed, `needs app` for one that only waits for another, and `how vsd
+  runs it` when nothing of the Project changed, as after an upgrade of vsd.
+- **`!` marks what is easy to regret:** a port that opens to other hosts, a
+  service that stops for good, older code over newer (published before it, from
+  an earlier commit or with a lower version), an older Release, whose volumes
+  keep the data they have now, and config files a rollback brings back beside such
+  volumes.
+- **`Same code as now`** under the table of a rollback names the command for the
+  Revision that ran last with other code.
+- **Last, next to the question, what goes down.** Services that keep running
+  are one line, and a number when there are more than six. After `vsd stop`
+  every service starts, and the table says that.
+- Networks that are joined also name who is there already: all members
+  reach each other.
+- On a narrow terminal the last column breaks into lines; when that is not
+  enough, every row becomes a few short lines. Without a terminal no line is
+  broken.
 
 ### The Check step
 
@@ -427,6 +488,7 @@ A standalone operation prints a single result on stdout, for example
 | publish | `Release 5 (1.0.1) published on box/main · 9f3e1a2b · built api · reused db` |
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
 | `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
+| `installation set`, `installation edit` | what a deploy prints; without a deploy `Revision #4 made for staging · Release 5 (1.0.1) · port web.http: 127.0.0.1:8080 → 127.0.0.1:8081` |
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
@@ -498,7 +560,7 @@ TUI will use the same ordered rows.
 | --- | --- | --- |
 | `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
-| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, settings; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`web on edge as shop`), BASE, CREATED BY |
+| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
@@ -520,7 +582,10 @@ frame, so a page of large rows is shorter and says so the same way.
 resources). Under the services of `installation show`, one line per
 service whose health check fails (exit code, streak, what it printed) or
 whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT. A service on a network of the
-Store adds the column NETWORKS (`edge as shop`). `network show` lists the
+Store adds the column NETWORKS (`edge as shop`). `installation show` has every port and
+network of the installation config in its line `config` (`port web.http:
+127.0.0.1:8080, network edge: proxy`), also a closed one and one nobody
+answered. `network show` lists the
 members: SERVICE, PROJECT, INSTALLATION (`main (prepared)` before the Promote
 that joins it) and NAMES.
 
@@ -546,7 +611,7 @@ Status of web on box/main
 | `prepared` | `server.prepared` | the Revision of the prepared Plan |
 | `newest revision`, `newest release` | `server.newest_revision`, `server.newest_release` | `not deployed` when it is not what is active |
 | `local copy`, `not pushed` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": …}` with `base`, `release` and `unpushed` | always |
-| `outdated` | `copy.Present.outdated` | when a push would be refused, because the server has a newer Revision than the copy knows |
+| `outdated` | `copy.Present.outdated` | when a push would be refused, because the server has a newer Revision with other files or another Release than the copy knows |
 | `still running` | `copy.Present.awaits` | for each operation this machine sent that still runs and will change the copy |
 
 It changes nothing on the server. An outcome this machine had not learned yet is
@@ -568,7 +633,7 @@ text comes and take no `-o` (`operation log --follow` still accepts `-o json` an
 prints one document at the end, [issue 37](https://github.com/universal-abstraction/vsdeploy/issues/37)); `logs --follow` notes on standard error where
 lines may be missing.
 
-**Local commands** (`project …`, `config init|edit|pull`): one summary line
+**Local commands** (`project …`, `config init|edit|pull`, `installation export`): one summary line
 and what to do next; `project check` lists every problem with its field.
 **Context** (`context`, `context use`): the current entry as a header (`Context
 @7  prod/main`) with its Installation, Release, Revision and last operation,

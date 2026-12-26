@@ -14,7 +14,7 @@ mod problems;
 mod service;
 
 pub use identity::{IDENTITY_FILE_LEN, InvalidIdentityFile, identity_file, parse_identity_file};
-pub use patterns::{SourcePattern, SourcePatterns};
+pub use patterns::{INSTALLATIONS_PATH, SourcePattern, SourcePatterns};
 pub use problems::ManifestProblem;
 pub use service::{Capability, CheckSpec, HealthCheck, Limits, OnChange, Service};
 

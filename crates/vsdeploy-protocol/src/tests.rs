@@ -8,11 +8,14 @@ use vsdeploy_domain::{
     payload::Payload,
     plan::Strategy,
     release::{GitCommit, SourceProvenance},
+    settings::{
+        Commit, Connection, Delivery, LastDelivered, Setting, SettingsChange, SettingsInput,
+    },
 };
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "a5877aeda808bcf3bb4f94573e0bc49983a5fc4192ec5173c69a70acba3c01a7";
+const MESSAGES_SCHEMA: &str = "7d721a61feb5f3c03064d3f07eaa8ab274222cf97fad61ad7f38b3a780e2fa5e";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -106,6 +109,14 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::effect::Difference,
         vsdeploy_domain::check::CheckRunOutcome,
         vsdeploy_domain::attachment::NetworkChangeKind
+    );
+    trace!(
+        tracer,
+        samples,
+        Connection,
+        LastDelivered,
+        Setting,
+        vsdeploy_domain::settings::SettingKey
     );
     trace!(
         tracer,
@@ -209,7 +220,11 @@ fn project_requests() -> Vec<OperationRequest> {
         }
         .into(),
         ReleaseRemove { release }.into(),
-        InstallationCreate { name }.into(),
+        InstallationCreate {
+            name,
+            settings: settings_change().into(),
+        }
+        .into(),
         Cancel {
             operation: OperationId::generate(),
         }
@@ -230,35 +245,62 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
         installation,
         release: ReleaseId::generate(),
         configs: Payload::of(b"payload").unwrap(),
-        settings: vsdeploy_domain::settings::InstallationSettings::new(
-            [(
-                vsdeploy_domain::LogicalName::new("web").unwrap(),
-                [(
-                    vsdeploy_domain::LogicalName::new("http").unwrap(),
-                    "0.0.0.0:8080".parse().unwrap(),
-                )]
-                .into(),
-            )]
-            .into(),
-            [(
-                vsdeploy_domain::LogicalName::new("web").unwrap(),
-                [(
-                    NetworkName::new("edge").unwrap(),
-                    [vsdeploy_domain::LogicalName::new("shop").unwrap()].into(),
-                )]
-                .into(),
-            )]
-            .into(),
-        ),
+        change: settings_change(),
         base: Some(vsdeploy_domain::RevisionNumber::FIRST),
         allow_stale: false,
+        allow_rolled_back: false,
     }
     .into()
+}
+
+fn settings_file() -> SettingsInput {
+    let commit = |letter: &str| GitCommit::new(&letter.repeat(40)).unwrap();
+    SettingsInput {
+        change: SettingsChange::default(),
+        file: Some(Delivery {
+            values: settings_change(),
+            commit: Some(Commit {
+                id: commit("d"),
+                last: LastDelivered::Included(commit("c")),
+            }),
+            overwrite: false,
+        }),
+    }
+}
+
+/// One value of each kind.
+fn settings_change() -> SettingsChange {
+    let name = |text: &str| vsdeploy_domain::LogicalName::new(text).unwrap();
+    [
+        Setting::Port {
+            service: name("web"),
+            port: name("http"),
+            host: Some("0.0.0.0:8080".parse().unwrap()),
+        },
+        Setting::Network {
+            network: name("edge"),
+            connection: Connection::Network(NetworkName::new("edge").unwrap()),
+        },
+        Setting::Aliases {
+            service: name("web"),
+            network: name("edge"),
+            names: Some([name("shop")].into()),
+        },
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
     let (revision, plan) = (RevisionId::generate(), PlanId::generate());
     vec![
+        InstallationConfigure {
+            installation,
+            release: Some(ReleaseId::generate()),
+            settings: settings_file(),
+            allow_rolled_back: false,
+        }
+        .into(),
         InstallationRemove { installation }.into(),
         RevisionCopy {
             installation,
@@ -269,12 +311,14 @@ fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
         RevisionRemove {
             installation,
             revision,
+            prepared: false,
         }
         .into(),
         Prepare {
             installation,
             revision,
             strategy: Strategy::replace([LogicalName::new("db").unwrap()].into()),
+            allow_rolled_back: false,
         }
         .into(),
         Check { installation, plan }.into(),
@@ -322,7 +366,7 @@ fn every_request_survives_encoding_and_names_its_kind() {
         assert_eq!(round_trip(&message), message);
     }
     kinds.dedup();
-    assert_eq!(kinds.len(), 16, "one sample per operation kind");
+    assert_eq!(kinds.len(), 17, "one sample per operation kind");
 }
 
 #[test]
@@ -468,6 +512,7 @@ fn release_detail() -> ReleaseDetail {
             ConfigView { required: true },
         )]
         .into(),
+        declared: vsdeploy_domain::settings::DeclaredSettings::default(),
         resources: [(
             LogicalName::new("data").unwrap(),
             vsdeploy_domain::manifest::Storage::Volume,

@@ -20,9 +20,10 @@ use vsdeploy_backend::{
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
     StoreId, StoreName, Timestamp, Version,
+    attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
     manifest::{BackendKind, IDENTITY_PATH, MANIFEST_PATH, ProjectDefinition, identity_file},
-    plan::{BackendPlan, DigestParts, Plan},
+    plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::{ArtifactIdentity, SourceProvenance},
     resource::NativeIdentity,
     source::{FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
@@ -53,6 +54,7 @@ cpus = 0.5
 [services.app]
 artifact = "app"
 limits = { memory = "64m" }
+ports = { http = 8080 }
 
 [configs."app.env"]
 example = "deploy/app.env.example"
@@ -131,6 +133,9 @@ fn store_name() -> StoreName {
 /// file says ([`CheckMode`]).
 pub(crate) const DEPLOY_FILE: &str = "fake-deploy";
 
+/// The port another program of the fake deploy backend's host has.
+const TAKEN_PORT: u16 = 6666;
+
 /// How the fake deploy backend's Check answers: the declared checks it
 /// reports, as the real backend would report them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,12 +192,20 @@ impl Plans for FakeDeploy {
             .definition
             .sections()
             .services()
-            .keys()
-            .map(|name| {
+            .iter()
+            .map(|(name, service)| {
+                let of = |parts: &dyn std::fmt::Debug| Digest::of(format!("{parts:?}").as_bytes());
+                let own = |port: &&PublishedPort| port.service == *name;
+                let published: Vec<_> = input.published.iter().filter(own).collect();
+                let own = |joined: &&Attachment| joined.service == *name;
+                let networks: Vec<_> = input.networks.iter().filter(own).collect();
+                let read = service.configs().keys().chain(service.env_file());
+                let configs: Vec<_> = read.map(|name| (name, input.configs.get(name))).collect();
+                let artifact = input.artifacts.get(service.artifact());
                 let parts = DigestParts {
-                    image: Digest::of(name.as_str().as_bytes()),
-                    configuration: Digest::of(format!("{:?}", input.configs).as_bytes()),
-                    definition: Digest::of(b"definition"),
+                    image: of(&artifact.map(ArtifactIdentity::content)),
+                    configuration: of(&configs),
+                    definition: of(&(service, published, networks)),
                 };
                 (name.clone(), parts)
             })
@@ -350,9 +363,12 @@ impl Lifecycle for FakeDeploy {
     }
     fn publishable(
         &self,
-        _: &[vsdeploy_domain::settings::HostBinding],
+        bindings: &[vsdeploy_domain::settings::HostBinding],
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
+        if bindings.iter().any(|binding| binding.port() == TAKEN_PORT) {
+            return Err(BackendError::refused(format!("{TAKEN_PORT} is in use")));
+        }
         Ok(())
     }
     fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {

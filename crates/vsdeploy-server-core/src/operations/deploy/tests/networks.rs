@@ -6,10 +6,10 @@ use vsdeploy_domain::{
     NetworkId, NetworkName,
     attachment::NetworkChangeKind,
     operation::{
-        RemovedNetwork,
-        command::{NetworkCreate, NetworkRemove, RevisionCopy},
+        Configured, RemovedNetwork,
+        command::{InstallationConfigure, NetworkCreate, NetworkRemove, RevisionCopy},
     },
-    settings::Ports,
+    settings::{Connection, Setting, SettingsChange},
 };
 use vsdeploy_protocol::{NetworkDetail, NetworkShow, OperationDetail, PlanView, QueryResult};
 
@@ -21,17 +21,44 @@ fn aliases(names: &[&str]) -> BTreeSet<LogicalName> {
     names.iter().map(|text| name(text)).collect()
 }
 
-/// `(service, network, aliases)` of the settings.
-fn joined(attachments: &[(&str, &str, &[&str])]) -> InstallationSettings {
-    let mut networks = Networks::new();
-    for (service, network, names) in attachments {
-        let network = NetworkName::new(*network).unwrap();
-        networks
-            .entry(name(service))
-            .or_default()
-            .insert(network, aliases(names));
+/// `app` needs two networks and `db` one, each optional to an Installation.
+fn manifest() -> String {
+    let text = MANIFEST.replace(
+        "ports = { http = 8080 }\n",
+        "ports = { http = 8080 }\nnetworks = [\"edge\", \"mon\"]\n",
+    );
+    text.replace("[services.db]\n", "[services.db]\nnetworks = [\"data\"]\n")
+}
+
+/// `(service, network of the Store, aliases)` as answers for [`manifest`]:
+/// every network that is not named stays out.
+fn joined(attachments: &[(&str, &str, &[&str])]) -> SettingsChange {
+    let mut change: SettingsChange = ["edge", "mon", "data"]
+        .map(|network| Setting::Network {
+            network: name(network),
+            connection: Connection::Out,
+        })
+        .into_iter()
+        .collect();
+    for (service, target, names) in attachments {
+        let network = match (*service, *target) {
+            ("db", _) => name("data"),
+            (_, "mon") => name("mon"),
+            _ => name("edge"),
+        };
+        change.extend([
+            Setting::Network {
+                network: network.clone(),
+                connection: Connection::Network(NetworkName::new(*target).unwrap()),
+            },
+            Setting::Aliases {
+                service: name(service),
+                network,
+                names: Some(aliases(names)),
+            },
+        ]);
     }
-    InstallationSettings::new(Ports::new(), networks)
+    change
 }
 
 impl Deploying {
@@ -39,6 +66,16 @@ impl Deploying {
         output(&self.run(
             NetworkCreate {
                 name: name.parse().unwrap(),
+            },
+            None,
+        ))
+    }
+    /// An Installation of [`manifest`] that stays out of every network.
+    fn member(&mut self, name: &str) -> InstallationId {
+        output(&self.run(
+            InstallationCreate {
+                name: name.parse().unwrap(),
+                settings: joined(&[]).into(),
             },
             None,
         ))
@@ -79,10 +116,10 @@ impl Deploying {
 #[test]
 fn a_service_joins_leaves_and_comes_back_with_its_revision() {
     let mut deploying = Deploying::new();
-    let release = deploying.publish();
+    let release = deploying.publish_of(&manifest());
     let edge = deploying.network("edge");
-    let shop = deploying.installation("shop");
-    let tunnel = deploying.installation("tunnel");
+    let shop = deploying.member("shop");
+    let tunnel = deploying.member("tunnel");
 
     let member = deploying.attach(tunnel, release, &[("app", "edge", &[])]);
     deploying.deploy(tunnel, member);
@@ -116,7 +153,7 @@ fn a_service_joins_leaves_and_comes_back_with_its_revision() {
     let _: Promoted = output(&deploying.promote(shop, plan, none()));
     assert!(!deploying.shown("edge").members[0].prepared);
 
-    let detached = deploying.push(shop, release, None);
+    let detached = deploying.attach(shop, release, &[]);
     deploying.deploy(shop, detached);
     assert_eq!(deploying.shown("edge").members.len(), 1);
     // Back by a rollback: the attachment is part of the Revision.
@@ -142,8 +179,8 @@ fn a_service_joins_leaves_and_comes_back_with_its_revision() {
 #[test]
 fn settings_name_networks_that_exist() {
     let mut deploying = Deploying::new();
-    let release = deploying.publish();
-    let id = deploying.installation("main");
+    let release = deploying.publish_of(&manifest());
+    let id = deploying.member("main");
     let settings = joined(&[("app", "egde", &["shop"])]);
     let refused = refusal(&deploying.push_settings(id, release, settings));
     assert!(
@@ -173,17 +210,17 @@ fn settings_name_networks_that_exist() {
 #[test]
 fn a_name_means_one_service_to_every_member() {
     let mut deploying = Deploying::new();
-    let release = deploying.publish();
+    let release = deploying.publish_of(&manifest());
     deploying.network("edge");
     deploying.network("mon");
-    let shop = deploying.installation("shop");
-    let other = deploying.installation("other");
-    let tunnel = deploying.installation("tunnel");
+    let shop = deploying.member("shop");
+    let other = deploying.member("other");
+    let tunnel = deploying.member("tunnel");
     let first = deploying.attach(shop, release, &[("app", "edge", &["shop"])]);
     deploying.deploy(shop, first);
 
-    let same = deploying.attach(other, release, &[("app", "edge", &["shop"])]);
-    let refused = refusal(&deploying.prepare(other, same, none()));
+    let refused =
+        refusal(&deploying.push_settings(other, release, joined(&[("app", "edge", &["shop"])])));
     assert!(
         refused.contains(
             "service app of Installation shop of Project fixture on network edge; choose another"
@@ -191,18 +228,18 @@ fn a_name_means_one_service_to_every_member() {
         "{refused}"
     );
     // db is what the shop's own service calls its own database.
-    let private = deploying.attach(other, release, &[("db", "edge", &["db"])]);
-    let refused = refusal(&deploying.prepare(other, private, none()));
+    let refused =
+        refusal(&deploying.push_settings(other, release, joined(&[("db", "edge", &["db"])])));
     assert!(refused.contains("db would mean both"), "{refused}");
     // The same name on another network, until somebody is on both.
     let elsewhere = deploying.attach(other, release, &[("app", "mon", &["shop"])]);
     deploying.deploy(other, elsewhere);
-    let both = deploying.attach(
+    let refused = refusal(&deploying.push_settings(
         tunnel,
         release,
-        &[("app", "edge", &[]), ("app", "mon", &[])],
-    );
-    let refused = refusal(&deploying.prepare(tunnel, both, none()));
+        joined(&[("app", "edge", &[]), ("app", "mon", &[])]),
+    ));
+    assert!(deploying.get(tunnel).latest_revision().is_none());
     assert!(refused.contains("shop would mean both"), "{refused}");
     // Its own next version keeps the name.
     let again = deploying.attach(shop, release, &[("app", "edge", &["shop", "cart"])]);
@@ -218,10 +255,10 @@ fn a_name_means_one_service_to_every_member() {
 #[test]
 fn a_name_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
     let mut deploying = Deploying::new();
-    let release = deploying.publish();
+    let release = deploying.publish_of(&manifest());
     deploying.network("edge");
-    let one = deploying.installation("one");
-    let two = deploying.installation("two");
+    let one = deploying.member("one");
+    let two = deploying.member("two");
     let first = deploying.attach(one, release, &[("app", "edge", &["shop"])]);
     let second = deploying.attach(two, release, &[("app", "edge", &["shop"])]);
     let before = deploying.get(one);
@@ -250,9 +287,9 @@ fn a_name_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
 #[test]
 fn a_network_is_removed_or_joined() {
     let mut deploying = Deploying::new();
-    let release = deploying.publish();
+    let release = deploying.publish_of(&manifest());
     let edge = deploying.network("edge");
-    let id = deploying.installation("main");
+    let id = deploying.member("main");
     let revision = deploying.attach(id, release, &[("app", "edge", &["shop"])]);
 
     let stores = deploying.fixture.stores();
@@ -307,27 +344,34 @@ fn a_network_is_removed_or_joined() {
     let _: RemovedNetwork = output(&deploying.run(NetworkRemove { network: edge }, None));
 }
 
-/// `expects_network` reminds and refuses nothing.
+/// A network nobody decided about stops the push, on every way to a
+/// Revision; the answer is asked once and stays.
 #[test]
-fn a_service_that_expects_a_network_is_named_until_it_joins_one() {
+fn a_declared_network_without_an_answer_stops_the_deploy() {
     let mut deploying = Deploying::new();
-    let manifest = MANIFEST.replace(
-        "ports = { http = 8080 }\n",
-        "ports = { http = 8080 }\nexpects_network = true\n",
-    );
-    let release = deploying.publish_of(&manifest);
+    let first = deploying.publish();
     let id = deploying.installation("main");
-    deploying.network("edge");
-    let revision = deploying.push(id, release, None);
-    let OperationDetail::RevisionCreated(pushed) = deploying.detail() else {
-        panic!("expected a Revision");
+    deploying.push(id, first, Some("8080"));
+    let release = deploying.publish_of(&manifest());
+    let none = SettingsChange::default();
+    let refused = refusal(&deploying.push_settings(id, release, none.clone()));
+    assert!(
+        refused.contains("needs networks data, edge, mon") && refused.contains("--network data="),
+        "{refused}"
+    );
+    let configure = |settings: SettingsChange| InstallationConfigure {
+        installation: id,
+        release: Some(release),
+        settings: settings.into(),
+        allow_rolled_back: false,
     };
-    assert_eq!(pushed.unattached, [name("app")]);
-    let plan = prepared(&deploying.prepare(id, revision, none()));
-    assert_eq!(deploying.plan_view().unattached, [name("app")]);
-    let _: CheckOutcome = output(&deploying.check(id, plan));
-    let _: Promoted = output(&deploying.promote(id, plan, none()));
-    let attached = deploying.attach(id, release, &[("app", "edge", &["shop"])]);
-    prepared(&deploying.prepare(id, attached, none()));
-    assert_eq!(deploying.plan_view().unattached.len(), 0);
+    refusal(&deploying.run(configure(none.clone()), None));
+    let made: Configured = output(&deploying.run(configure(joined(&[])), None));
+    assert!(made.revision.is_some());
+    deploying.push_settings(id, release, none);
+    assert_eq!(deploying.settings(id).values(), {
+        let mut all = joined(&[]);
+        all.extend([port("8080")]);
+        all
+    });
 }

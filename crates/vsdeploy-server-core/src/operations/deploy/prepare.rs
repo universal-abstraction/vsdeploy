@@ -1,13 +1,13 @@
 //! Prepare and Check: a new Plan of a Revision, and the checks of the prepared Plan.
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
-    store::{StoreError, checks, installations, plans},
+    store::{checks, installations, plans},
 };
 use std::collections::BTreeMap;
 use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
-    InstallationId, NetworkId, NetworkName, PlanId, ProjectId, RuleError,
-    attachment::{Attachment, attachments, check_names},
+    NetworkId, NetworkName, PlanId, ProjectId, RuleError,
+    attachment::{Attachment, attachments},
     check::{Check, CheckName, CheckRun},
     id::CheckId,
     installation::{Installation, Preparation},
@@ -20,8 +20,10 @@ use vsdeploy_domain::{
     revision::Revision,
 };
 
-use super::{Context, active_plan, context, deploy, gone, missing, plan_of, volumes};
-use crate::operations::{configs::Files, network};
+use super::{
+    Context, active_plan, context, deploy, gone, plan_of, promote::host_has_room, volumes,
+};
+use crate::operations::{configs::Files, sharing};
 
 pub(in crate::operations) fn prepare(
     command: &Prepare,
@@ -31,23 +33,22 @@ pub(in crate::operations) fn prepare(
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = command.installation;
-    let (context, active) = steps.read(|db| {
-        let context = context(db, id, command.revision)?;
-        let active = match &context {
-            Ok(found) => active_plan(db, &found.installation)?,
-            Err(_) => None,
-        };
-        Ok((context, active))
+    let (found, active) = steps.read(|db| {
+        let found = context(db, id, command.revision)?;
+        let active = found.as_ref().ok().map(|found| &found.installation);
+        let active = active.map_or(Ok(None), |installation| active_plan(db, installation))?;
+        Ok((found, active))
     })?;
     let Context {
         installation,
         revision,
         release,
-    } = context?;
+    } = found?;
     installation.ensure_active()?;
-    let published = published_ports(&revision, &release);
-    let networks = steps.read(|db| shared(db, &revision, &release, &published))??;
-    let attachments = attachments(&revision, &networks)?;
+    admit(command, &revision, &release, &mut installation.clone())?;
+    let (settings, definition) = (revision.settings(), release.definition());
+    let networks = steps.read(|db| sharing::check(db, id, settings, definition))??;
+    let attachments = attachments(&settings.membership(definition).networks, &networks)?;
     steps.enter(PreparePhase::Rendering)?;
     let files = Files::load(steps.root(), steps.key(), &revision)?;
     let plan = render(
@@ -59,7 +60,7 @@ pub(in crate::operations) fn prepare(
             release: &release,
             files: &files,
             installation: &installation,
-            published: &published,
+            published: &published_ports(&revision, &release),
             networks: &networks,
             attachments: &attachments,
             active: active.as_ref(),
@@ -76,9 +77,10 @@ pub(in crate::operations) fn prepare(
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
         // Another Installation may have been prepared since the first look,
         // or a network removed; an equal name made again is another network.
-        if shared(tx, &revision, &release, &published)?? != networks {
+        if sharing::check(tx, id, settings, definition)?? != networks {
             return Err(StepError::Refused(NETWORK_REPLACED.to_owned()));
         }
+        admit(command, &revision, &release, &mut current)?;
         for (name, native) in created {
             current.record_resource_created(&name, native, by)?;
         }
@@ -93,57 +95,21 @@ pub(in crate::operations) fn prepare(
     })
 }
 
-const NETWORK_REPLACED: &str = "a network of the settings was replaced meanwhile; prepare again";
-
-/// What the Plan shares with the other Installations of the Store, next to
-/// their active and prepared Plans: its ports are free, the networks it
-/// joins exist, and every name on them stays clear.
-fn shared(
-    db: &rusqlite::Connection,
+/// Refuse code a rollback left, unless the command allows it. The copy a
+/// rollback made says itself which code it brings back.
+fn admit(
+    command: &Prepare,
     revision: &Revision,
     release: &Release,
-    published: &[PublishedPort],
-) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
-    match port_taken(db, revision.installation_id(), published)? {
-        Some(taken) => Ok(Err(taken)),
-        None => joined(db, revision, release),
+    installation: &mut Installation,
+) -> Result<(), RuleError> {
+    if revision.copied_from().is_some() {
+        return Ok(());
     }
+    installation.admit(release, command.allow_rolled_back)
 }
 
-/// Why these ports cannot be published: the active or prepared Plan of another
-/// Installation of the Store publishes one that conflicts.
-fn port_taken(
-    db: &rusqlite::Connection,
-    id: InstallationId,
-    published: &[PublishedPort],
-) -> Result<Option<RuleError>, StoreError> {
-    let others = plans::bindings_of_others(db, id)?;
-    let taken = others
-        .into_iter()
-        .find(|(_, other)| published.iter().any(|p| p.binding.conflicts_with(other)));
-    Ok(taken.map(|(by, binding)| RuleError::PortTaken {
-        binding,
-        by: Some(by),
-    }))
-}
-
-/// The networks the Revision joins, if they exist and every name on them
-/// stays clear next to the active and prepared Plans of the Store.
-fn joined(
-    db: &rusqlite::Connection,
-    revision: &Revision,
-    release: &Release,
-) -> Result<Result<BTreeMap<NetworkName, NetworkId>, RuleError>, StoreError> {
-    let settings = revision.settings();
-    let networks = match network::named(db, settings)? {
-        Ok(networks) if !networks.is_empty() => networks,
-        none_or_refused => return Ok(none_or_refused),
-    };
-    let services = release.definition().sections().services();
-    let candidate = settings.membership(services.keys().cloned().collect());
-    let others = plans::neighbours(db, revision.installation_id())?;
-    Ok(check_names(&candidate, &others).map(|()| networks))
-}
+const NETWORK_REPLACED: &str = "a network of the settings was replaced meanwhile; prepare again";
 
 struct Rendering<'a> {
     command: &'a Prepare,
@@ -261,18 +227,22 @@ pub(in crate::operations) fn check(
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = command.installation;
-    let (plan, context) = steps.read(|db| {
-        let plan = plan_of(db, id, command.plan)?;
-        let context = match &plan {
-            Ok(plan) => context(db, id, plan.revision_id())?,
-            Err(_) => Err(missing("the Plan")),
+    let (plan, context, runs) = steps.read(|db| {
+        let plan = match plan_of(db, id, command.plan)? {
+            Ok(plan) => plan,
+            Err(error) => return Ok(Err(error)),
         };
-        Ok((plan, context))
-    })?;
-    let (plan, context) = (plan?, context?);
+        let context = match context(db, id, plan.revision_id())? {
+            Ok(context) => context,
+            Err(error) => return Ok(Err(error)),
+        };
+        let runs = active_plan(db, &context.installation)?;
+        Ok(Ok((plan, context, runs)))
+    })??;
     if context.installation.prepared().map(|s| s.plan()) != Some(plan.id()) {
         return Err(RuleError::NotPrepared(plan.id()).into());
     }
+    host_has_room(deploy.lifecycle, (&plan, runs.as_ref()), ports.work)?;
     steps.enter(CheckPhase::RunningChecks)?;
     let volumes = volumes(&context.installation, &context.revision);
     deploy.resources.verify(id, &volumes, ports.work)?;

@@ -21,13 +21,20 @@ fn plan() -> PlanView {
         release: crate::render::fixed_id::<ReleaseId>(62),
         release_sequence: ReleaseSequence::new(2),
         release_version: Version::new("1.0.0").unwrap(),
+        source: vsdeploy_domain::release::SourceProvenance::Directory,
+        baseline: None,
+        other_code: None,
+        configs: std::collections::BTreeSet::new(),
+        volumes: std::collections::BTreeSet::new(),
         prepared_against: None,
+        replaces: None,
+        reasons: std::collections::BTreeMap::new(),
+        copied_from: None,
         effects: std::collections::BTreeMap::new(),
         published: Vec::new(),
         networks: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
-        unattached: Vec::new(),
         restart: ["db".parse().unwrap()].into(),
         created: Vec::new(),
         created_at: Timestamp::from_unix_millis(0),
@@ -40,8 +47,17 @@ fn id() -> OperationId {
 
 /// An operation of a deploy: finished well, or still running.
 fn step(kind: OperationKind, finished: bool) -> OperationAnswer {
-    let detail = (kind == OperationKind::Prepare && finished)
-        .then(|| Box::new(OperationDetail::Prepared(plan())));
+    let detail = if !finished {
+        None
+    } else if kind == OperationKind::Prepare {
+        Some(OperationDetail::Prepared(plan()))
+    } else if kind == OperationKind::InstallationConfigure {
+        let revision = crate::render::fixed_id::<RevisionId>(61);
+        let entry = crate::render::tests::created_revision(id(), revision);
+        Some(OperationDetail::RevisionCreated(entry))
+    } else {
+        None
+    };
     let state = if finished {
         OperationState::Succeeded {
             result: OperationResult::Done,
@@ -64,7 +80,7 @@ fn step(kind: OperationKind, finished: bool) -> OperationAnswer {
             accepted_at: Timestamp::from_unix_millis(1),
             finished_at: finished.then(|| Timestamp::from_unix_millis(2)),
             installation_name: Some("web".parse().unwrap()),
-            detail,
+            detail: detail.map(Box::new),
         },
     }
 }
@@ -90,15 +106,18 @@ fn line<'a>(lines: &'a [Line], label: &str) -> &'a str {
 
 #[test]
 fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
-    use OperationKind::{Check, Prepare, Promote, RevisionCopy};
+    use OperationKind::{Check, InstallationConfigure, Prepare, Promote, RevisionCopy};
     let again = "this command again";
-    let copy = "`vsd deploy -t box/main -i web --allow-downgrade` deploys the copy";
+    let copy = "`vsd deploy -t box/main -i web --allow-downgrade` deploys it";
+    let made = "`vsd deploy -t box/main -i web` deploys it";
     let checked = format!("once it passed, `{PROMOTE}` runs it");
     let checked_back = format!("once it passed, `{PROMOTE_BACK}` runs it");
     for (chain, ran, at, then) in [
         (Chain::Deploy, &[][..], Prepare, again),
         (Chain::Deploy, &[Prepare], Check, &checked),
         (Chain::Deploy, &[Prepare, Check], Promote, ""),
+        (Chain::Configure, &[], InstallationConfigure, made),
+        (Chain::Configure, &[InstallationConfigure], Prepare, made),
         (Chain::Rollback, &[], RevisionCopy, copy),
         (Chain::Rollback, &[RevisionCopy], Prepare, copy),
         (
@@ -169,8 +188,7 @@ fn an_unknown_submission_says_how_to_find_out_and_what_to_do_if_it_never_started
             &InstallationOn {
                 target,
                 name: "web".parse().unwrap()
-            },
-            false
+            }
         )
     );
 }
@@ -213,28 +231,43 @@ fn a_declined_promote_says_what_the_chain_left() {
         target: target(),
         name: "web".parse().unwrap(),
     };
-    let deploy = not_promoted(&plan(), &on, false);
+    let declined = not_promoted(&plan(), &on);
     assert_eq!(
-        deploy,
+        declined,
         format!(
             "the Promote was not run and nothing runs differently; the Plan of Revision #4 stays \
              prepared and checked: `{PROMOTE}` runs it"
         )
     );
-    let rollback = not_promoted(&plan(), &on, true);
-    assert!(
-        rollback.contains("Revision #4, the copy, is now the newest Revision")
-            && rollback.contains(&format!("`{PROMOTE_BACK}` runs it")),
-        "{rollback}"
-    );
-    assert!(
-        rollback.contains(
-            "prepare another Revision (`vsd prepare -t box/main -i web --revision N`), then \
-             `vsd revision rm 4 -t box/main -i web`"
+}
+
+/// A chain cut off at its question leaves the Revision it made, which a plain
+/// deploy would take next: the message says how to run it and how to drop it.
+#[test]
+fn a_chain_cut_off_at_its_question_says_what_becomes_of_the_revision_it_made() {
+    let target = target();
+    for (chain, made, promote) in [
+        (
+            Chain::Configure,
+            OperationKind::InstallationConfigure,
+            PROMOTE,
         ),
-        "{rollback}"
-    );
-    for text in [deploy, rollback] {
-        assert!(!text.contains(crate::confirm::UNCHANGED), "{text}");
+        (Chain::Rollback, OperationKind::RevisionCopy, PROMOTE_BACK),
+    ] {
+        let ran = [made, OperationKind::Prepare, OperationKind::Check];
+        let left = Unfinished {
+            target: &target,
+            chain: Some(chain),
+            steps: &ran.map(|kind| step(kind, true)),
+        }
+        .left();
+        let left = line(&left, "left");
+        for part in [
+            "Revision #4, which this command made, is now the newest Revision",
+            &format!("`{promote}` runs it"),
+            "`vsd revision rm 4 -t box/main -i web` drops it",
+        ] {
+            assert!(left.contains(part), "{left}");
+        }
     }
 }

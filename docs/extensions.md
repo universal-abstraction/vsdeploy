@@ -114,8 +114,9 @@ Capability and group design are independent of the strategy choice.
 
 ## Networks between Installations
 
-- **Built.** Networks of the Store and the services attached to them in an
-  Installation's settings ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations)).
+- **Built.** Networks of the Store, the networks a Release declares, and the
+  installation config that says which is which ([decision 54](decisions.md#d54-a-network-of-the-store-connects-installations),
+  [decision 58](decisions.md#d58-the-server-keeps-the-installation-config)).
 - **Hook.** A Plan records its attachments by network ID, a network has a row of
   its own for later options, and the backend gets the networks of a service as
   a list.

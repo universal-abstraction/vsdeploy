@@ -6,22 +6,27 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
-use super::at;
+use super::{at, settings};
 use crate::{
-    confirm::{Asking, Weight},
+    confirm::{Asking, Question, UNCHANGED, Weight},
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, Waiting, Written},
+    options::{Agreed, OnInstallation, Values, Waiting, Written},
     output::{self, Format},
     progress::Ui,
     render,
     run::{Action, Stage, release_label, revision_label, with_revision},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
 };
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{
-    IdPrefix, LogicalName, RevisionRef,
+    IdPrefix, LogicalName, ReleaseRef, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
+    release::SourceProvenance,
+    settings::SettingsChange,
 };
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
@@ -29,11 +34,12 @@ use vsdeploy_protocol::{
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
-    WorkspaceError,
-    deploy::{self, CopyOf, Deployable, PromoteOptions},
+    WorkspaceError, config,
+    deploy::{self, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
     references::{self, BoundInstallation, BoundPlan},
     releases,
     target::InstallationOn,
+    workdir::git::came_before,
 };
 
 #[derive(clap::Args)]
@@ -47,6 +53,9 @@ pub(crate) struct PrepareArgs {
     /// were not pushed
     #[arg(long, conflicts_with = "revision")]
     allow_unpushed: bool,
+    /// Prepare a Release whose code a rollback left
+    #[arg(long)]
+    allow_rolled_back: bool,
     /// Allow replacing this service with on_change = "confirm" (repeatable)
     #[arg(long = "restart", value_name = "SERVICE")]
     restart: Vec<LogicalName>,
@@ -93,12 +102,32 @@ pub(crate) struct PromoteArgs {
 }
 
 #[derive(clap::Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an option of its own on the command line"
+)]
 pub(crate) struct DeployArgs {
     #[command(flatten)]
     on: OnInstallation,
     /// The Revision to deploy, by number, ID or ID prefix [default: the newest]
     #[arg(long, value_name = "REVISION")]
     revision: Option<Written<RevisionRef>>,
+    /// Deploy this Release, by number, ID or ID prefix: a new Revision with
+    /// the server's configs, ports and networks
+    #[arg(long, value_name = "RELEASE", conflicts_with = "revision")]
+    release: Option<Written<ReleaseRef>>,
+    #[command(flatten)]
+    values: Values,
+    /// Take ports and networks from this file. A value somebody changed on
+    /// the server since stops the deploy
+    #[arg(long, value_name = "FILE", conflicts_with = "revision")]
+    settings: Option<PathBuf>,
+    /// Take the file's values also over changes made on the server
+    #[arg(long, requires = "settings")]
+    overwrite: bool,
+    /// Deploy a Release whose code a rollback left
+    #[arg(long)]
+    allow_rolled_back: bool,
     /// Deploy the newest Revision although the local copy has changes that
     /// were not pushed
     #[arg(long, conflicts_with = "revision")]
@@ -240,7 +269,7 @@ impl LogsArgs {
     }
 }
 
-fn named(services: Vec<LogicalName>) -> BTreeSet<LogicalName> {
+pub(super) fn named(services: Vec<LogicalName>) -> BTreeSet<LogicalName> {
     services.into_iter().collect()
 }
 
@@ -269,22 +298,73 @@ async fn to_deploy(
     }
 }
 
-/// The question between Check and Promote of a chain: the Plan is known
-/// and nothing runs differently yet. `copied`: the chain made the Revision,
-/// as a rollback does.
-async fn consent(
+/// The Revision a chain made before its question; one that is declined is
+/// removed again.
+#[derive(Clone, Copy)]
+pub(super) enum Making {
+    Nothing,
+    /// `deploy` of a Release or a settings file.
+    Next,
+    /// `rollback`.
+    Copy,
+    /// `installation set` and `edit`.
+    Change,
+}
+
+/// Whether the Release to deploy is of a commit before the one that runs, as
+/// a job of an old commit publishes it again under a new number.
+fn earlier_commit(root: Option<&Path>, plan: &PlanView) -> bool {
+    let old = plan.replaces.as_ref().map(|old| &old.source);
+    match (root, &plan.source, old) {
+        (
+            Some(root),
+            SourceProvenance::Git { commit: new },
+            Some(SourceProvenance::Git { commit: old }),
+        ) => came_before(root, new, old),
+        _ => false,
+    }
+}
+
+/// The one way to a Promote: the table of the Plan, then the question if the
+/// command asks one. The table is shown also when nothing is asked, so a log
+/// has it too; the JSON and ID forms show it only with a question. `command`
+/// is its first word, `declined` what a refusal leaves.
+async fn agreed_on(
     asking: &Asking,
+    format: Format,
+    (command, on): (&str, &InstallationOn),
+    plan: &PlanView,
+    declined: &str,
+) -> vsdeploy_workspace::Result<()> {
+    if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
+        let earlier = earlier_commit(asking.root.as_deref(), plan);
+        eprintln!(
+            "\n{}",
+            render::plan::table((command, on), plan, earlier, output::canvas())
+        );
+    }
+    asking.ask_after(declined).await
+}
+
+/// The question between Check and Promote of a chain: the Plan is known
+/// and nothing runs differently yet.
+pub(super) async fn consent(
+    asking: &Asking,
+    format: Format,
     on: &InstallationOn,
-    copied: bool,
+    making: Making,
     plan: &PlanView,
 ) -> vsdeploy_workspace::Result<()> {
-    let shown = format!(
-        "Promote of Revision {}: {}",
-        plan.revision_number,
-        render::operations::planned(plan)
-    );
-    let declined = render::unfinished::not_promoted(plan, on, copied);
-    asking.ask_after(Some(&shown), &declined).await
+    let command = match making {
+        Making::Nothing | Making::Next => "Deploy",
+        Making::Copy => "Rollback",
+        Making::Change => "Change",
+    };
+    let declined = match making {
+        Making::Nothing => render::unfinished::not_promoted(plan, on),
+        Making::Next | Making::Copy | Making::Change => render::unfinished::REMOVED.to_owned(),
+    };
+    agreed_on(asking, format, (command, on), plan, &declined).await
 }
 
 /// A deploy of the newest Revision runs the code of its Release. When the
@@ -311,8 +391,24 @@ async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> 
 }
 
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
+    let change = args.values.change()?;
+    if args.revision.is_some() && !change.is_empty() {
+        return Err(CliError::Usage(
+            "--revision deploys that Revision as it is; it takes no --port, --network or --alias"
+                .into(),
+        ));
+    }
+    let makes = args.release.is_some() || args.settings.is_some() || !change.is_empty();
+    if makes {
+        let scope = Scope::installation(&args.on).object(at(args.release.as_ref()), Field::Release);
+        let stage = Stage::open(ui, scope).await?;
+        return deploy_next(stage, args, change).await;
+    }
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
+    if args.revision.is_none() && stage.installation().await?.newest_number.is_none() {
+        return deploy_next(stage, args, change).await;
+    }
     let (installation, deployable, origin) =
         to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
     let revision = deployable.revision();
@@ -329,6 +425,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     eprintln!("{}", stage.acting(&action));
     if args.revision.is_none() {
         unpublished_code_hint(&mut stage, &revision.label).await?;
+        settings::other_file_hint(&mut stage, &installation).await?;
     }
     // The question comes after Prepare and Check: without a terminal the
     // chain must not start.
@@ -339,9 +436,12 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         .link
         .record(with_revision(context, revision.id, &revision.label));
     let on = stage.on(&installation);
-    let consent = async |plan: &PlanView| consent(&asking, &on, false, plan).await;
+    let format = stage.format();
+    let consent =
+        async |plan: &PlanView| consent(&asking, format, &on, Making::Nothing, plan).await;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,
+        allow_rolled_back: args.allow_rolled_back,
         restart: named(args.restart),
     };
     let link = &mut stage.link;
@@ -349,6 +449,71 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     if let Some(promote) = view.steps.last() {
         continue_hint(&promote.operation, &stage);
     }
+    stage.finish(view).await
+}
+
+/// `deploy` of something the newest Revision is not: another Release, other
+/// settings, or the first Revision, which starts from the newest Release.
+async fn deploy_next(
+    mut stage: Stage<'_>,
+    args: DeployArgs,
+    mut change: SettingsChange,
+) -> Result<()> {
+    let named_release = stage
+        .place
+        .release(args.release.as_ref(), Unwritten::Default);
+    let (installation, release) = stage.release(named_release).await?;
+    let copy = stage.copy(&installation)?;
+    if !args.allow_unpushed {
+        let link = &mut stage.link;
+        deploy::nothing_unpushed(link, &installation, &copy, release.is_some()).await?;
+    }
+    let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
+    if let Some(release) = &release
+        && args.settings.is_none()
+        && !args.agreed.yes
+    {
+        let release = release.value.id;
+        settings::ask_new_networks(&mut stage, &installation, release, &mut change).await?;
+    }
+    let (file, overwrite) = (args.settings.as_deref(), args.overwrite);
+    let input = settings::input(file, overwrite, change, &detail.settings)?;
+    let action = Action {
+        command: "deploy",
+        weight: Weight::Runs,
+        installation: Some(&installation),
+        object: release.as_ref().map(|release| Chosen {
+            value: release_label(&release.value.label),
+            origin: release.origin,
+        }),
+        yes: args.agreed.yes,
+    };
+    eprintln!("{}", stage.acting(&action));
+    let asking = stage.asking(&action);
+    asking.possible()?;
+    let context = stage.context(Some(&installation));
+    stage.link.record(context);
+    let release = match (release, detail.latest_revision) {
+        (Some(release), _) => Some(release.value.id),
+        (None, Some(_)) => None,
+        (None, None) => Some(config::newest_release(&mut stage.link).await?),
+    };
+    let next = NextRevision {
+        release,
+        settings: input,
+        then: Then::Deploy,
+        options: PromoteOptions {
+            allow_downgrade: args.allow_downgrade,
+            allow_rolled_back: args.allow_rolled_back,
+            restart: named(args.restart),
+        },
+    };
+    let (format, on) = (stage.format(), stage.on(&installation));
+    let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Next, plan).await;
+    let link = &mut stage.link;
+    let of = (&installation, Some(&copy));
+    let view = deploy::configure(link, of, next, consent).await?;
+    settings::changed(&mut stage, &installation, &view).await;
     stage.finish(view).await
 }
 
@@ -379,7 +544,8 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let context = stage.context(Some(&installation));
     stage.link.record(context);
     let on = stage.on(&installation);
-    let consent = async |plan: &PlanView| consent(&asking, &on, true, plan).await;
+    let format = stage.format();
+    let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Copy, plan).await;
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
@@ -442,8 +608,9 @@ pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
     let context = with_revision(context, revision.id, &revision.label);
     stage.begin(&action, context).await?;
     let (wait, restart) = (!args.waiting.no_wait, named(args.restart));
+    let choices = (&restart, args.allow_rolled_back);
     let link = &mut stage.link;
-    let answer = deploy::prepare(link, &deployable, &restart, wait).await?;
+    let answer = deploy::prepare(link, &deployable, choices, wait).await?;
     stage.sent(answer, wait).await
 }
 
@@ -473,35 +640,32 @@ async fn planned(
     ))
 }
 
-/// Say what a command of a Plan acts on, ask and record: the Plan's
-/// Revision is the context's.
-async fn begin_planned(
-    stage: &mut Stage<'_>,
-    command: (&'static str, Weight, bool),
-    installation: &BoundInstallation,
-    plan: (&BoundPlan, Origin),
-) -> Result<()> {
-    let (command, weight, yes) = command;
-    let action = Action {
+/// What a command of a Plan does, for its line and its question.
+fn on_plan<'a>(
+    (command, weight, yes): (&'static str, Weight, bool),
+    installation: &'a BoundInstallation,
+    (plan, origin): (&BoundPlan, Origin),
+) -> Action<'a> {
+    Action {
         command,
         weight,
         installation: Some(installation),
         object: Some(Chosen {
-            value: format!("the Plan of {}", revision_label(&plan.0.of)),
-            origin: plan.1,
+            value: format!("the Plan of {}", revision_label(&plan.of)),
+            origin,
         }),
         yes,
-    };
-    let context = stage.context(Some(installation));
-    let context = with_revision(context, plan.0.revision, &plan.0.of);
-    stage.begin(&action, context).await
+    }
 }
 
 pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("check", Weight::Changes, args.agreed.yes);
-    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
+    let action = on_plan(command, &installation, (&plan, origin));
+    let context = stage.context(Some(&installation));
+    let context = with_revision(context, plan.revision, &plan.of);
+    stage.begin(&action, context).await?;
     let wait = !args.waiting.no_wait;
     let answer = deploy::check(&mut stage.link, installation.id, plan.id, wait).await?;
     stage.sent(answer, wait).await
@@ -511,10 +675,21 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("promote", Weight::Runs, args.agreed.yes);
-    begin_planned(&mut stage, command, &installation, (&plan, origin)).await?;
+    let action = on_plan(command, &installation, (&plan, origin));
+    eprintln!("{}", stage.acting(&action));
+    let asking = stage.asking(&action);
+    asking.possible()?;
+    let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
+    deploy::no_downgrade(&view, args.allow_downgrade)?;
+    let on = stage.on(&installation);
+    agreed_on(&asking, stage.format(), ("Promote", &on), &view, UNCHANGED).await?;
+    let context = stage.context(Some(&installation));
+    let context = with_revision(context, plan.revision, &plan.of);
+    stage.link.record(context);
     let wait = !args.waiting.no_wait;
     let options = PromoteOptions {
         allow_downgrade: args.allow_downgrade,
+        allow_rolled_back: false,
         restart: named(args.restart),
     };
     let link = &mut stage.link;

@@ -6,8 +6,8 @@
 pub mod context;
 pub mod copy;
 pub mod following;
-mod git;
-pub(crate) mod settings_file;
+pub mod git;
+mod old_settings;
 
 use crate::{
     private_files::{self, Staging, create_dir},
@@ -132,7 +132,7 @@ impl WorkingCopy {
 
 /// The directory of `.vsd/` where files are written before they are put in
 /// place: never inside a configuration copy, whose every file is a config.
-fn staging(root: &Path) -> std::io::Result<Staging> {
+pub(crate) fn staging(root: &Path) -> std::io::Result<Staging> {
     let private = root.join(".vsd");
     if create_dir(&private)? {
         ignore_contents(&private)?;

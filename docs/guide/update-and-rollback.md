@@ -94,13 +94,17 @@ configuration, unless someone removed it (`revision rm`, `revision prune`).
 vsd rollback
 ```
 
-goes back to the Revision that ran before the one that runs now. To choose
+goes back to the Revision that ran before the one that runs now, as a whole:
+its code, its config files, its ports and its networks. To choose
 another one:
 
 ```sh
 vsd revision list
 vsd rollback 4
 ```
+
+A second `vsd rollback` goes forward again: the Revision that ran before is then
+the one you just left. To go further back, name the number.
 
 The list comes newest first. Each row has the Revision's number, its Release,
 what it changed against the Revision before it, and whether it is `active`
@@ -109,7 +113,7 @@ what it changed against the Revision before it, and whether it is `active`
 
 A rollback does not move the Installation back in its history. It creates a
 new Revision that is a **copy** of the one you chose (the same Release,
-configuration and settings; nothing is uploaded) and deploys the copy:
+config files, ports and networks; nothing is uploaded) and deploys the copy:
 Prepare, Check and Promote run as for any deploy. `revision list` shows the
 copy as `copy of #4`. So after a rollback:
 
@@ -121,16 +125,34 @@ copy as `copy of #4`. So after a rollback:
   Release or a newer one need no flag. A rollback that fails its readiness
   leaves the baseline as it was.
 
-If you decline the rollback's Promote, the existing services keep running.
-The copy is now the newest Revision and its Plan stays prepared. A plain
-`vsd deploy` would take it. To drop copy #6 while #5 is still active, run
-`vsd prepare --revision 5`, then `vsd revision rm 6`. Use the numbers shown
-by `vsd revision list` for your Installation.
+Before the Promote, vsd shows what changes against what runs now, and which
+services go down ([the plan table](../contracts/cli-output.md#the-plan-table)).
+Read the `Release` row: `same code` means that this rollback does not take
+back a fault in the code, because only a port, a network or a file changed
+since. The line under the table then names the command for the code before it:
+
+```text
+  Same code as now. For the code before it: vsd rollback 3 -t box/main -i web
+```
+
+If you say no to the question, or the server refuses the rollback before it stops
+anything (a port that is taken now), what runs keeps running and the copy is
+removed again.
+
+The code you went back from does not come back by accident: a push or a deploy
+of that Release is refused, also when you only wanted to change a port or a
+network. Publish the fix as a new Release; `--allow-rolled-back` runs the code
+you left on purpose. The server remembers the ports and networks that only the newer
+Release has, so the fix does not ask for them again. A port that both Releases have
+stays as the rollback set it.
 
 The check guards the old version too, and the services that differ are
 stopped and started in their earlier form. Volumes are untouched: the old code
 runs on today's data. If the newer Release migrated the data in a way the old
-code cannot read, restore the data first or fix forward instead.
+code cannot read, restore the data first or fix forward instead. The same goes
+for a password you changed in the database: the old password file comes back,
+the database keeps the new password. Go back with [the old code and today's
+files](#roll-back-the-code-and-keep-the-configuration) then.
 
 **After a rollback** the local copy in `.vsd/` still holds the configuration
 you rolled back from, and the command says so. Choose one:
@@ -149,15 +171,15 @@ look at its Plan with `vsd prepare` first.
 
 ### Roll back the code and keep the configuration
 
-Push the copy for the old Release and deploy:
+Deploy the old Release:
 
 ```sh
-vsd config push --release 5      # the old Release, by its number
-vsd deploy --allow-downgrade
+vsd deploy --release 5 --allow-downgrade      # the old Release, by its number
 ```
 
-This creates a new Revision (old code, current configuration); use it when the
-configuration did not change between the two versions.
+This makes a new Revision with the old code and the config files, ports and
+networks of today. Use it when the old code can read today's files. The Releases
+you leave are guarded as after a rollback.
 
 ## Remove a bad Revision
 
@@ -167,7 +189,7 @@ A push you will never deploy (a wrong password, a typo) can go:
 vsd revision rm 7
 ```
 
-Only the active and the prepared Revision are refused. When the removed one
+Only the active Revision is refused. When the removed one
 was the newest, the newest of the others takes its place, so a plain `vsd
 deploy` deploys that. Its Plans and Checks go with it, and so do its
 configuration files on the server, unless another Revision has the same
@@ -199,4 +221,4 @@ are your rollback window.
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
-| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |
+| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |

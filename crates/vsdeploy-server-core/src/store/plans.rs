@@ -4,7 +4,7 @@ use super::{StoreError, Tx, encoding};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use vsdeploy_domain::{
-    InstallationId, PlanId, ProjectId,
+    InstallationId, InstallationName, PlanId, ProjectId, ProjectName,
     attachment::{Attachment, Membership, Neighbour},
     plan::{BackendPlan, Plan, PlanRecord, PublishedPort, Services},
     settings::HostBinding,
@@ -233,27 +233,33 @@ fn binding(address: &str, port: u16) -> Result<HostBinding, StoreError> {
 }
 
 /// The host bindings that the active or prepared Plans of other Installations
-/// of the Store publish, with the Installation that publishes each. One that
-/// is being removed holds them until it is gone.
+/// of the Store publish, with the Installation and the Project of each. One
+/// that is being removed holds them until it is gone.
 pub(crate) fn bindings_of_others(
     db: &Connection,
     installation: InstallationId,
-) -> Result<Vec<(InstallationId, HostBinding)>, StoreError> {
+) -> Result<Vec<(InstallationName, ProjectName, HostBinding)>, StoreError> {
     let mut statement = db.prepare_cached(
-        "SELECT DISTINCT i.id, pp.address, pp.host_port FROM installations i \
+        "SELECT DISTINCT i.name, p.name, pp.address, pp.host_port FROM installations i \
+         JOIN projects p ON p.id = i.project_id \
          JOIN plan_ports pp ON pp.plan_id IN (i.active_plan, i.prepared_plan) \
-         WHERE i.id <> ?1 ORDER BY 1, 3, 2",
+         WHERE i.id <> ?1 ORDER BY 2, 1, 4, 3",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
-            row.get::<_, u16>(2)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, u16>(3)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, address, port) = row?;
-        Ok((encoding::parse(RECORD, &id)?, binding(&address, port)?))
+        let (name, project, address, port) = row?;
+        Ok((
+            encoding::parse(RECORD, &name)?,
+            encoding::parse(RECORD, &project)?,
+            binding(&address, port)?,
+        ))
     })
     .collect()
 }

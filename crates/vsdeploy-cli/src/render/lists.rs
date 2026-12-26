@@ -186,9 +186,7 @@ fn changes(row: &RevisionEntry) -> String {
     if changes.release_changed {
         parts.push("another Release".to_owned());
     }
-    if changes.settings_changed {
-        parts.push("settings".to_owned());
-    }
+    parts.extend(changes.settings.iter().map(super::operations::difference));
     if parts.is_empty() {
         "nothing".to_owned()
     } else {
@@ -232,7 +230,7 @@ const REVISIONS: &[Column<RevisionEntry>] = &[
         joined(&ports)
     }),
     wide("NETWORKS", |row, _| {
-        joined(&super::details::attached(&row.revision.settings))
+        joined(&super::details::connections(&row.revision.settings))
     }),
     wide("BASE", |row, style| {
         row.revision

@@ -8,7 +8,7 @@ use crate::{
     release::Release,
     revision::Revision,
     rule::RuleError,
-    settings::HostBinding,
+    settings::{DeclaredSettings, HostBinding},
     value::{Digest, Hasher, InstanceIndex, LogicalName, NetworkName, Timestamp, ValueError},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -362,7 +362,12 @@ impl Plan {
             services: new.services,
             effects,
             published: published_ports(revision, release),
-            networks: attachments(revision, &new.networks)?,
+            networks: attachments(
+                &revision
+                    .settings()
+                    .networks(&DeclaredSettings::of(release.definition())),
+                &new.networks,
+            )?,
             backend: new.backend,
             created_at: new.created_at,
             created_by: new.created_by,
@@ -418,6 +423,24 @@ impl Plan {
     /// was prepared against, and why (D37).
     pub fn effects(&self) -> &Effects {
         &self.0.effects
+    }
+    /// The services `name` waits for (`depends_on`, in this Plan or in
+    /// `running`, the one it was prepared against) that a Promote does not
+    /// simply keep: why an unchanged service restarts (D23).
+    pub fn waits_for(&self, name: &LogicalName, running: Option<&Self>) -> BTreeSet<LogicalName> {
+        [Some(self), running]
+            .into_iter()
+            .flatten()
+            .filter_map(|plan| plan.services().get(name))
+            .flat_map(|service| &service.depends_on)
+            .filter(|dependency| {
+                self.0
+                    .effects
+                    .get(*dependency)
+                    .is_some_and(|effect| effect.action != Action::Keep)
+            })
+            .cloned()
+            .collect()
     }
     /// The running services a Promote of this Plan stops before it starts
     /// the Plan.

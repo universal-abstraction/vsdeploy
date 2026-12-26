@@ -59,7 +59,19 @@ A shown ID prefix can be typed back wherever a command takes the ID;
 vsd installation create web
 ```
 
-An Installation is empty until it gets a configuration. The one you just
+vsd asks where to publish the port of the application. Ports in the manifest
+are container ports with names (`ports = { http = 8080 }` on service `app`);
+each Installation has its own port on the server. Answer `8080`:
+
+```text
+Port app.http (8080 in the container): publish it on the server at port or ADDRESS:PORT (Enter: not at all): 8080
+```
+
+This binds `127.0.0.1:8080`; `0.0.0.0:8080` is for every address. In a script,
+say it with `--port app.http=8080 --yes`. `vsd installation edit` changes it
+later.
+
+The Installation has no files and runs nothing yet. The one you just
 created is now the context's: the commands below act on `web` without
 naming it. Elsewhere its name works as `-i web`; so does its ID.
 
@@ -77,21 +89,8 @@ from Git). Edit it:
 vsd config edit              # opens $VISUAL, else $EDITOR, else vi
 ```
 
-`settings.json` should read `{"message": "Hello from web"}`. Then publish the
-port. Ports in the manifest are container ports with names
-(`ports = { http = 8080 }` on service `app`); which host port each
-Installation uses is a setting:
-
-```sh
-vsd config edit --settings
-```
-
-```toml
-[ports.app]
-http = 8080                  # binds 127.0.0.1:8080; "0.0.0.0:8080" for every address
-```
-
-Send both as a Revision:
+`settings.json` should read `{"message": "Hello from web"}`. Send it as a
+Revision:
 
 ```sh
 vsd config push
@@ -128,7 +127,15 @@ deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Promote of Revision #1: starts app (new); publishes 127.0.0.1:8080
+Deploy of web on box/main: first start, Revision #1
+
+  STARTS WITH
+  Release        1 (1.0.0)
+  Port app.http  127.0.0.1:8080
+  Files          settings.json
+
+  SERVICE        ACTION  WHY
+  app            starts  first start
 Continue? [y/N]
 ```
 
@@ -166,6 +173,13 @@ Change the message, push, deploy:
 vsd config edit
 vsd config push
 vsd deploy
+```
+
+A port changes with one command. It shows what changes, asks, and restarts
+only the service it is about:
+
+```sh
+vsd installation set --port app.http=8081
 ```
 
 Now try a bad one: add an unknown key to `settings.json`, push and deploy.

@@ -18,14 +18,15 @@ use vsdeploy_domain::{
     operation::{AccessClass, Subject},
     payload::Payload,
     plan::PublishedPort,
+    release::GitCommit,
     release::SourceProvenance,
     resource::ResourceState,
     revision::CopiedFrom,
-    settings::InstallationSettings,
+    settings::{DeclaredSettings, InstallationSettings, SettingDifference, SettingsChange},
     status::{Health, RunState},
 };
 
-use crate::{PageLimit, selector::Resolve};
+use crate::{PageLimit, PlanView, selector::Resolve};
 
 /// The answer type of a listed query; implemented by [`queries!`] only.
 pub trait Answer {
@@ -128,6 +129,7 @@ queries!(
     RevisionConfigGet => Config(ConfigDownload),
     RevisionList => Revisions(RevisionPage),
     RevisionShow => Revision(Box<RevisionEntry>),
+    PlanShow => Plan(Box<PlanView>),
     InstallationLogs => Logs(LogsDownload),
     OperationList => Operations(OperationPage),
     OperationLog => OperationLogPart(Box<OperationLogDownload>),
@@ -153,6 +155,7 @@ no_download!(
     Box<InstallationDetail>,
     RevisionPage,
     Box<RevisionEntry>,
+    Box<PlanView>,
     OperationPage,
     crate::selector::Resolved,
     NetworkPage,
@@ -247,6 +250,8 @@ pub struct ReleaseDetail {
         reason = "Storage has one variant today (docs/extensions.md); the map keeps the shape later kinds fill"
     )]
     pub resources: BTreeMap<LogicalName, Storage>,
+    /// The ports and networks an Installation of it settles.
+    pub declared: DeclaredSettings,
 }
 
 /// The image of one artifact of a Release (D22): Releases with the same
@@ -465,6 +470,20 @@ impl Query for RevisionShow {
     }
 }
 
+/// The prepared Plan of an Installation, as its Prepare answered. Another Plan
+/// is refused: what it would do was compared with a version that need not run
+/// any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanShow {
+    pub installation: InstallationId,
+    pub plan: PlanId,
+}
+impl Query for PlanShow {
+    fn subject(&self) -> Subject {
+        Subject::Installation(self.installation)
+    }
+}
+
 /// A Revision with its Release and what the Installation does with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(
@@ -484,8 +503,6 @@ pub struct RevisionEntry {
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
-    /// The services that expect a network and join none.
-    pub unattached: Vec<LogicalName>,
     /// What it changed against the Revision that was newest when it was
     /// pushed; `None` without one or when that Revision was removed.
     pub changes: Option<ConfigChanges>,
@@ -500,7 +517,8 @@ pub struct ConfigChanges {
     pub added: Vec<ConfigName>,
     pub changed: Vec<ConfigName>,
     pub removed: Vec<ConfigName>,
-    pub settings_changed: bool,
+    /// The settings that differ, each with both values.
+    pub settings: Vec<SettingDifference>,
 }
 
 /// One page of Revisions; `next` is the `before` of the following page.
@@ -515,11 +533,30 @@ pub struct InstallationDetail {
     pub summary: InstallationSummary,
     pub resources: BTreeMap<LogicalName, ResourceView>,
     pub latest_revision: Option<RevisionSummary>,
+    pub settings: SettingsView,
     /// What runs now, observed when the Installation was shown; `None` when
     /// it was not asked for.
     pub runtime: Option<RuntimeView>,
     pub created_by: OperationId,
     pub updated_by: OperationId,
+}
+
+/// The settings of an Installation as a person changes them: those of its
+/// newest Revision, or the ones its first will start with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsView {
+    /// The values that are decided.
+    pub values: SettingsChange,
+    /// Values for ports and networks only another Release has: they count again
+    /// once one of its Revisions follows.
+    pub waiting: SettingsChange,
+    /// What there is to settle: what the Release of the newest Revision
+    /// declares, or the Project's newest Release before the first.
+    pub declared: DeclaredSettings,
+    /// That Release's number; `None` when the Project has none.
+    pub release: Option<ReleaseSequence>,
+    /// The commit of the settings file delivered last.
+    pub delivered: Option<GitCommit>,
 }
 
 /// The observed runtime of an Installation's active Plan; never stored.

@@ -2,7 +2,7 @@
 //! it follows the observations of the mutation path (D33).
 use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -124,17 +124,14 @@ impl OperationObserver for Progress {
 pub(crate) async fn run(cli: Cli) -> Result<()> {
     let chain = cli.command.chain();
     let verbose = cli.command.verbose_checks();
-    let redraw = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let canvas = crate::output::canvas();
     let format = cli.format();
     let ui = Ui {
         format,
         progress: Arc::new(Progress::new(
-            Screen::new(redraw, chain, format == crate::output::Format::Json)
+            Screen::new(canvas.color, chain, format == crate::output::Format::Json)
                 .verbose(verbose)
-                .columns(
-                    terminal_size::terminal_size_of(io::stderr())
-                        .map(|(width, _)| usize::from(width.0)),
-                ),
+                .columns(canvas.columns),
         )),
         interrupt: Interrupt::default(),
     };
@@ -181,6 +178,8 @@ struct Screen {
     /// The chain whose steps are reported one line each, if the command is
     /// one.
     chain: Option<Chain>,
+    /// The widest command name among the steps, which aligns their lines.
+    width: usize,
     json: bool,
     /// `--verbose`: what each check that passed printed, too (D40).
     verbose: bool,
@@ -244,6 +243,7 @@ impl Screen {
         Self {
             redraw,
             chain,
+            width: chain.map_or(0, step_width),
             json,
             verbose: false,
             columns: None,
@@ -252,6 +252,9 @@ impl Screen {
     }
 
     fn update(&mut self, view: &OperationView, now: Instant, out: &mut impl Write) {
+        // A deploy may start with a step that is not part of every deploy.
+        let name = crate::render::operations::command_name(view.kind);
+        self.width = self.width.max(name.len());
         if view.finished_at.is_some() {
             let printed = self
                 .active
@@ -262,10 +265,9 @@ impl Screen {
                     rows: active.plain_rows,
                 });
             self.end(succeeded(view), out);
-            if let Some(chain) = self.chain {
+            if self.chain.is_some() {
                 if !self.json {
-                    let width = step_width(chain);
-                    self.finished_step(view, width, printed, out);
+                    self.finished_step(view, printed, out);
                 }
             } else if self.verbose && !self.json {
                 Self::passed_output(view, out);
@@ -292,11 +294,8 @@ impl Screen {
         if let Some(active) = &mut self.active {
             active.note_check(now);
         }
-        if !self.redraw
-            && !self.json
-            && let Some(chain) = self.chain
-        {
-            self.plain_checks(step_width(chain), out);
+        if !self.redraw && !self.json && self.chain.is_some() {
+            self.plain_checks(self.width, out);
         }
         self.tick(now, out);
     }
@@ -305,13 +304,8 @@ impl Screen {
     /// check under it (D40). Plain output has one order whatever was seen
     /// while the Check ran: its first line, each check, then the step
     /// line; only what was not printed yet is printed now.
-    fn finished_step(
-        &self,
-        view: &OperationView,
-        width: usize,
-        printed: Printed,
-        out: &mut impl Write,
-    ) {
+    fn finished_step(&self, view: &OperationView, printed: Printed, out: &mut impl Write) {
+        let width = self.width;
         let checks = crate::render::checks::Checks::of(view);
         let rows = checks
             .as_ref()
@@ -335,11 +329,6 @@ impl Screen {
                 let _ = writeln!(out, "{line}");
             }
             let _ = writeln!(out, "{}", step_line(view, width));
-        }
-        if let Some(OperationDetail::Prepared(plan)) = view.detail.as_deref() {
-            for line in crate::render::operations::network_lines(plan) {
-                let _ = writeln!(out, "{:indent$}{line}", "");
-            }
         }
         if self.verbose {
             Self::passed_output(view, out);
@@ -428,11 +417,7 @@ impl Screen {
         let check_block =
             self.chain.is_some() || crate::render::checks::Checks::of(&active.view).is_some();
         let block = if check_block && active.view.kind == OperationKind::Check {
-            let width = self.chain.map_or(
-                crate::render::operations::command_name(OperationKind::Check).len(),
-                step_width,
-            );
-            Some(check_block_lines(active, width, now))
+            Some(check_block_lines(active, self.width, now))
         } else {
             None
         };
@@ -537,10 +522,11 @@ fn check_block_lines(active: &Active, width: usize, now: Instant) -> Vec<String>
     lines
 }
 
-/// The widest command name among a chain's steps, which aligns their lines.
+/// The widest command name among the steps every chain of its kind has.
 fn step_width(chain: Chain) -> usize {
     let widest = match chain {
         Chain::Deploy => OperationKind::Prepare,
+        Chain::Configure => OperationKind::InstallationConfigure,
         Chain::Rollback => OperationKind::RevisionCopy,
         Chain::Prune => OperationKind::RevisionRemove,
     };
@@ -601,8 +587,12 @@ fn summary(view: &OperationView) -> String {
                 "Revision {}, a copy of {}",
                 entry.revision.number, source.number
             ),
+            None if view.kind == OperationKind::InstallationConfigure => {
+                format!("Revision {}", entry.revision.number)
+            }
             None => outcome_text(&view.state),
         },
+        Some(OperationDetail::Settled(_)) => "nothing to change".to_owned(),
         Some(
             OperationDetail::Published(_)
             | OperationDetail::InstallationCreated(_)

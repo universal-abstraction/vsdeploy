@@ -10,18 +10,21 @@ use vsdeploy_domain::{
     InstallationId, InstallationName, LogicalName,
     operation::command::{InstallationCreate, InstallationRemove},
     resource::ResourceState,
+    settings::SettingsInput,
 };
 use vsdeploy_protocol::{
     InstallationDetail, InstallationEntry, InstallationList, InstallationPage,
     InstallationSelector, InstallationShow, PageLimit,
 };
 
+/// Create an Installation; its first Revision starts with `settings`.
 pub async fn create(
     link: &mut Link,
     name: InstallationName,
+    settings: SettingsInput,
     wait: bool,
 ) -> Result<OperationAnswer> {
-    link.run(InstallationCreate { name }, wait).await
+    link.run(InstallationCreate { name, settings }, wait).await
 }
 
 /// The volumes with data that the removal of an Installation deletes for

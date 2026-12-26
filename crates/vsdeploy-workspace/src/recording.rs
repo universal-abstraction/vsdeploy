@@ -1,10 +1,14 @@
 //! The record of a command's operations in the context journal of the
 //! working copy it runs in (D31): what is sent makes the command's context
 //! the current one, and an outcome moves the entry it was sent with,
-//! whichever command learns it (D33).
+//! whichever command learns it (D33). A command that changed nothing gives
+//! the current context back.
 use crate::workdir::context::{Change, Context, ContextError, Journal};
 use std::collections::BTreeSet;
-use vsdeploy_domain::OperationId;
+use vsdeploy_domain::{
+    OperationId,
+    operation::{OperationKind, OperationState},
+};
 use vsdeploy_protocol::OperationView;
 
 #[derive(Debug)]
@@ -15,6 +19,10 @@ pub(crate) struct Recording {
     context: Option<Context>,
     /// The operation the command sent last with `context`.
     sent: Option<OperationId>,
+    /// The entry that was the top before the command.
+    before: Option<u32>,
+    /// An operation of the command made what the context now names.
+    made: bool,
 }
 impl Recording {
     pub(crate) fn new(journal: Journal) -> Self {
@@ -22,6 +30,8 @@ impl Recording {
             journal,
             context: None,
             sent: None,
+            before: None,
+            made: false,
         }
     }
 
@@ -29,6 +39,8 @@ impl Recording {
     pub(crate) fn begin(&mut self, context: Context) {
         self.context = Some(context);
         self.sent = None;
+        self.before = None;
+        self.made = false;
     }
 
     /// The first accepted operation makes the context the current one; a
@@ -41,6 +53,8 @@ impl Recording {
         let change = if self.sent.is_some() {
             Change::Sent { context, operation }
         } else {
+            let entries = self.journal.read()?;
+            self.before = entries.and_then(|entries| entries.top().map(|top| top.serial));
             Change::Use {
                 context,
                 operation: Some(operation),
@@ -52,12 +66,35 @@ impl Recording {
     }
 
     /// Record an outcome in the entry its operation was sent with. What the
-    /// command's own operation made is its context's from here on.
+    /// command's own operation made is its context's from here on; when that
+    /// operation was refused, the command has nothing to be the context for.
     pub(crate) fn learned(&mut self, view: &OperationView) -> Result<(), ContextError> {
-        if let Some(context) = self.journal.learned(view)?
-            && self.sent == Some(view.operation)
-        {
+        let context = self.journal.learned(view)?;
+        if self.sent != Some(view.operation) {
+            return Ok(());
+        }
+        let succeeded = matches!(view.state, OperationState::Succeeded { .. });
+        if let Some(context) = context {
+            let moved = self.context.as_ref().is_some_and(|own| !own.same(&context));
+            // A chain takes back what it made by removing it.
+            self.made =
+                succeeded && view.kind != OperationKind::RevisionRemove && (self.made || moved);
             self.context = Some(context);
+        }
+        if !succeeded && view.state.left_what_runs(view.kind) {
+            self.left_nothing()?;
+        }
+        Ok(())
+    }
+
+    /// The command ended and changed nothing: unless it made something, the
+    /// context is what it was before it.
+    pub(crate) fn left_nothing(&mut self) -> Result<(), ContextError> {
+        if self.made {
+            return Ok(());
+        }
+        if let (Some(from), Some(to)) = (self.context.clone(), self.before.take()) {
+            self.journal.apply(&[Change::Back { from, to }], false)?;
         }
         Ok(())
     }

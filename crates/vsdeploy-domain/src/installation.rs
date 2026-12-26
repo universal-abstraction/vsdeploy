@@ -11,9 +11,12 @@ use crate::{
     resource::{NativeIdentity, Resource, ResourceRecord},
     revision::{Base, Revision},
     rule::RuleError,
-    value::{InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp},
+    settings::{DeclaredSettings, FileChange, InstallationSettings, NextSettings, SettingsOrigin},
+    value::{
+        Digest, InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp,
+    },
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Lifecycle {
@@ -125,6 +128,9 @@ pub struct InstallationRecord {
     /// lower it, so a push is guarded by it (D29).
     pub newest_number: Option<RevisionNumber>,
     pub attention: Option<Attention>,
+    pub settings: SettingsOrigin,
+    /// The code rollbacks left, by the digest of its package.
+    pub rolled_back: BTreeSet<Digest>,
     pub created_by: OperationId,
     pub updated_by: OperationId,
 }
@@ -143,6 +149,8 @@ pub struct Installation {
     latest_revision: Option<RevisionId>,
     newest_number: Option<RevisionNumber>,
     attention: Option<Attention>,
+    settings: SettingsOrigin,
+    rolled_back: BTreeSet<Digest>,
     created_by: OperationId,
     updated_by: OperationId,
 }
@@ -167,6 +175,8 @@ impl Installation {
             latest_revision: None,
             newest_number: None,
             attention: None,
+            settings: SettingsOrigin::default(),
+            rolled_back: BTreeSet::new(),
             created_by: operation,
             updated_by: operation,
         }
@@ -214,6 +224,8 @@ impl Installation {
             latest_revision: record.latest_revision,
             newest_number: record.newest_number,
             attention: record.attention,
+            settings: record.settings,
+            rolled_back: record.rolled_back,
             created_by: record.created_by,
             updated_by: record.updated_by,
         })
@@ -232,6 +244,8 @@ impl Installation {
             latest_revision: self.latest_revision,
             newest_number: self.newest_number,
             attention: self.attention.clone(),
+            settings: self.settings.clone(),
+            rolled_back: self.rolled_back.clone(),
             created_by: self.created_by,
             updated_by: self.updated_by,
         }
@@ -272,6 +286,10 @@ impl Installation {
     }
     pub fn attention(&self) -> Option<&Attention> {
         self.attention.as_ref()
+    }
+    /// Where the settings of its next Revision come from.
+    pub fn settings(&self) -> &SettingsOrigin {
+        &self.settings
     }
     pub fn created_by(&self) -> OperationId {
         self.created_by
@@ -358,6 +376,52 @@ impl Installation {
         self.latest_revision = Some(revision);
         self.newest_number = Some(number);
         Ok(number)
+    }
+
+    /// The settings of the Revision just recorded.
+    pub(crate) fn record_settings(
+        &mut self,
+        revision: RevisionId,
+        before: Option<&InstallationSettings>,
+        next: &NextSettings,
+        declared: &DeclaredSettings,
+    ) {
+        self.settings.revised(revision, before, next, declared);
+    }
+
+    /// Settle the settings its first Revision will have.
+    pub fn begin_settings(
+        &mut self,
+        next: &NextSettings,
+        operation: OperationId,
+    ) -> Result<(), RuleError> {
+        self.touch(operation)?;
+        self.settings.begin(next);
+        Ok(())
+    }
+
+    /// Remember a settings file that changed nothing: its next version is
+    /// compared with this one.
+    pub fn record_delivery(
+        &mut self,
+        file: &FileChange,
+        operation: OperationId,
+    ) -> Result<(), RuleError> {
+        self.touch(operation)?;
+        self.settings.delivered(file);
+        Ok(())
+    }
+
+    /// Code a rollback left runs again only when somebody says so, which
+    /// `allow` does; then it is code like any other.
+    pub fn admit(&mut self, release: &Release, allow: bool) -> Result<(), RuleError> {
+        if self.rolled_back.contains(&release.package()) {
+            if !allow {
+                return Err(RuleError::RolledBack(release.sequence()));
+            }
+            self.rolled_back.remove(&release.package());
+        }
+        Ok(())
     }
 
     fn resource_mut(&mut self, name: &LogicalName) -> Result<&mut Resource, RuleError> {
@@ -474,10 +538,12 @@ impl Installation {
     /// Release, whatever the Promote allows, because its code may now change
     /// the data, and the run intent is Started; the attention of the Promote
     /// stays. A downgrade lowers the baseline only once it is ready
-    /// ([`Installation::complete_promotion`], D36).
+    /// ([`Installation::complete_promotion`], D36). `left` is the code a
+    /// rollback goes back from ([`Installation::admit`]).
     pub fn switch_promotion(
         &mut self,
         release: &Release,
+        left: BTreeSet<Digest>,
         operation: OperationId,
     ) -> Result<(), RuleError> {
         self.ensure_active()?;
@@ -489,6 +555,8 @@ impl Installation {
         self.prepared = None;
         self.baseline = self.baseline.max(Some(release.sequence()));
         self.run_intent = RunIntent::Started;
+        self.rolled_back.extend(left);
+        self.rolled_back.remove(&release.package());
         self.touch(operation)
     }
 
@@ -552,32 +620,41 @@ impl Installation {
         self.touch(operation)
     }
 
-    /// Forget a Revision that is neither active nor prepared; when it was the
-    /// newest, `newest_remaining` (the newest of the others) takes its place.
+    /// Forget a Revision that is not active; when it was the newest,
+    /// `newest_remaining` (the newest of the others) takes its place. A
+    /// prepared one goes only with `prepared`: somebody may be about to
+    /// promote it.
     pub fn remove_revision(
         &mut self,
-        revision: RevisionId,
+        revision: &Revision,
         newest_remaining: Option<RevisionId>,
+        prepared: bool,
         operation: OperationId,
     ) -> Result<(), RuleError> {
+        let id = revision.id();
         let selected = |selection: Option<Selection>| {
-            selection.is_some_and(|selection| selection.revision() == revision)
+            selection.is_some_and(|selection| selection.revision() == id)
         };
         if selected(self.active) {
             return Err(RuleError::RevisionInUse {
-                revision,
+                revision: id,
                 how: "active",
             });
         }
         if selected(self.prepared) {
-            return Err(RuleError::RevisionInUse {
-                revision,
-                how: "prepared",
-            });
+            if !prepared {
+                return Err(RuleError::RevisionInUse {
+                    revision: id,
+                    how: "prepared",
+                });
+            }
+            self.prepared = None;
         }
         self.touch(operation)?;
-        if self.latest_revision == Some(revision) {
+        if self.latest_revision == Some(id) {
             self.latest_revision = newest_remaining;
+            let last = newest_remaining.is_none();
+            self.settings.removed(id, revision.settings(), last);
         }
         Ok(())
     }
@@ -610,6 +687,8 @@ impl Installation {
         self.active = None;
         self.attention = None;
         self.latest_revision = None;
+        self.settings = SettingsOrigin::default();
+        self.rolled_back.clear();
         self.run_intent = RunIntent::Stopped;
         self.updated_by = operation;
         Ok(())

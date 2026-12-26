@@ -25,8 +25,8 @@ Status of web on box/main
 Read it from the bottom: what `config push` would send, what `deploy` would
 take, and what runs. Here `app.env` was edited and Release 7 published, so
 `vsd config push` and `vsd deploy` bring both to the server. A line
-`outdated` means that somebody else pushed a newer Revision, so your push would be
-refused. Without a connection the command still
+`outdated` means that somebody else pushed newer files or another Release, so your
+push would be refused; a changed port does not count. Without a connection the command still
 shows the local copy, and exits 1.
 
 ## What runs now
@@ -156,12 +156,12 @@ variable is named. Then:
 what happens to each service and nothing runs differently yet. If you answer no:
 
 - what runs stays as it is;
-- the Plan stays prepared and checked, and `vsd promote` runs it later, with
-  the `--restart` names you gave to `deploy`, and with `--allow-downgrade` after a
-  rollback; vsd prints the whole command;
-- after a rollback, the copy of the earlier Revision stays the newest
-  Revision, so a plain `vsd deploy` would deploy it; `vsd revision rm N`
-  removes it.
+- after `vsd deploy` the Plan stays prepared and checked, and `vsd promote` runs
+  it later, with the `--restart` names you gave to `deploy`; vsd prints the whole
+  command;
+- a command that made a Revision itself (`rollback`, `installation set`,
+  `deploy --release`) removes it again. Ctrl-C at the question leaves it, and vsd
+  prints the command that drops it.
 
 Without a terminal such a command fails before its first step.
 

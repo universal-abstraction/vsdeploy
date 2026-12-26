@@ -24,10 +24,9 @@ with a Target set up
 ```sh
 vsd context use box/main
 vsd release publish
-vsd installation create web     # the commands below act on it
+vsd installation create web --port app.http=8080   # the commands below act on it
 vsd config init
 vsd config edit                 # settings.json: {"message": "Hello"}
-vsd config edit --settings      # [ports.app] http = 8080
 vsd config push
 vsd deploy
 curl http://127.0.0.1:8080/         # on the server; the port is on 127.0.0.1

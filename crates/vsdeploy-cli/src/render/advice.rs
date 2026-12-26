@@ -4,8 +4,9 @@
 //! environment, which may name others.
 use super::unfinished::Unfinished;
 use crate::error::CliError;
-use vsdeploy_domain::operation::{
-    ControlPhase, OperationKind, OperationState, Phase, PromotePhase,
+use vsdeploy_domain::{
+    OperationId,
+    operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
 };
 use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView};
 use vsdeploy_workspace::{
@@ -29,9 +30,15 @@ pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
         let remedy = "complete deploy/project.toml, then vsd project check";
         return vec![("try", remedy.to_owned())];
     }
-    error.cause().map_or_else(Vec::new, |(cause, steps)| {
-        after(cause, error.chain(), steps)
-    })
+    let Some((cause, steps)) = error.cause() else {
+        return Vec::new();
+    };
+    let mut lines = after(cause, (error.chain(), error.withdrawn()), steps);
+    // A "no" says it in its own words.
+    if error.withdrawn() && !matches!(cause, WorkspaceError::NotConfirmed(_)) {
+        lines.insert(0, ("left", super::unfinished::REMOVED.to_owned()));
+    }
+    lines
 }
 
 /// The advice for a command that ended before its operation did, by Ctrl-C or
@@ -77,19 +84,25 @@ fn unreachable(stage: Stage, trial: &str) -> Vec<(&'static str, String)> {
     vec![("try", remedy)]
 }
 
+fn show(operation: OperationId, then: &str) -> Vec<(&'static str, String)> {
+    vec![("try", format!("vsd operation show {operation}{then}"))]
+}
+
+const UNKNOWN_STORE: &str = "vsd store show -t REMOTE/STORE for a Store that exists, \
+                             vsd store init REMOTE/STORE for a new one";
+
 fn after(
     cause: &WorkspaceError,
-    chain: Option<Chain>,
+    (chain, withdrawn): (Option<Chain>, bool),
     steps: &[OperationAnswer],
 ) -> Vec<(&'static str, String)> {
     match cause {
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
             refused(*code)
         }
-        WorkspaceError::Remote(RemoteError::UnknownStore(_)) => vec![(
-            "try",
-            "vsd store show -t REMOTE/STORE for a Store that exists, vsd store init REMOTE/STORE for a new one".to_owned(),
-        )],
+        WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
+            vec![("try", UNKNOWN_STORE.to_owned())]
+        }
         WorkspaceError::UnpushedChanges { copy, .. } => vec![
             ("try", format!("vsd config push {}", scope(copy))),
             (
@@ -97,16 +110,10 @@ fn after(
                 "--allow-unpushed, which takes the newest Revision without them".to_owned(),
             ),
         ],
-        WorkspaceError::CopyAwaits { operation, .. } => vec![(
-            "try",
-            format!(
-                "vsd operation show {} --wait, then this command again",
-                operation.operation
-            ),
-        )],
-        WorkspaceError::CopyBehind { operation, .. } => {
-            vec![("try", format!("vsd operation show {operation}"))]
+        WorkspaceError::CopyAwaits { operation, .. } => {
+            show(operation.operation, " --wait, then this command again")
         }
+        WorkspaceError::CopyBehind { operation, .. } => show(*operation, ""),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
         WorkspaceError::WaitLost { .. }
@@ -116,7 +123,12 @@ fn after(
         | WorkspaceError::Detached { .. }
         | WorkspaceError::Interrupted { .. } => ended_early(cause, chain, steps),
         WorkspaceError::OperationFailed { operation, target } => {
-            way_on(operation, target, Before::of(steps))
+            let ended = Unfinished {
+                target,
+                chain,
+                steps,
+            };
+            failed(operation, &ended, withdrawn)
         }
         WorkspaceError::Profile(profile) => about_profile(profile),
         // What failed says it all.
@@ -141,8 +153,28 @@ fn after(
         | WorkspaceError::UploadInterrupted
         | WorkspaceError::ChainStopped { .. }
         | WorkspaceError::ForeignSubmission { .. }
+        | WorkspaceError::Rule(_)
         | WorkspaceError::NotConfirmed(_) => Vec::new(),
     }
+}
+
+/// The way on after an operation that failed, and how to take away what a
+/// refused chain left.
+fn failed(
+    operation: &OperationView,
+    ended: &Unfinished<'_>,
+    withdrawn: bool,
+) -> Vec<(&'static str, String)> {
+    let steps = ended.steps;
+    let mut lines = way_on(
+        operation,
+        ended.target,
+        (Before::of(steps), &restarts(steps)),
+    );
+    if operation.state.left_what_runs(operation.kind) && !withdrawn {
+        lines.extend(ended.refused());
+    }
+    lines
 }
 
 fn refused(code: ErrorCode) -> Vec<(&'static str, String)> {
@@ -194,6 +226,7 @@ fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
         )],
         CopyError::Private(_)
         | CopyError::Invalid { .. }
+        | CopyError::OldSettings { .. }
         | CopyError::OtherInstallation { .. }
         | CopyError::Undeclared { .. }
         | CopyError::Io { .. } => Vec::new(),
@@ -215,7 +248,11 @@ fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
 /// What an operation that did not finish left on its Installation, and how to
 /// go on: a Promote or restart stops the application before it starts it, so
 /// where it ended decides what is there now.
-fn way_on(view: &OperationView, target: &Target, before: Before) -> Vec<(&'static str, String)> {
+fn way_on(
+    view: &OperationView,
+    target: &Target,
+    (before, restarts): (Before, &str),
+) -> Vec<(&'static str, String)> {
     let (OperationState::Failed {
         phase: Some(phase), ..
     }
@@ -243,7 +280,7 @@ fn way_on(view: &OperationView, target: &Target, before: Before) -> Vec<(&'stati
         (
             Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
             _,
-        ) => after_the_switch(&on, before),
+        ) => after_the_switch(&on, before, restarts),
         (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
             "try",
             format!("the application is stopped or stopping, run it again: vsd start {on}"),
@@ -261,7 +298,7 @@ fn way_on(view: &OperationView, target: &Target, before: Before) -> Vec<(&'stati
 
 /// Once the old version stopped, a Promote makes the new one the installed
 /// version before it starts it (domain, "Promote records its intent").
-fn after_the_switch(on: &str, before: Before) -> Vec<(&'static str, String)> {
+fn after_the_switch(on: &str, before: Before, restarts: &str) -> Vec<(&'static str, String)> {
     let old = match before {
         Before::Nothing => "",
         Before::AVersion | Before::Unknown => "what ran before is stopped, ",
@@ -280,8 +317,20 @@ fn after_the_switch(on: &str, before: Before) -> Vec<(&'static str, String)> {
         Before::AVersion => "go back to what ran before",
         Before::Unknown => "go back to what ran before, if anything did",
     };
-    lines.push(("or", format!("{back}: vsd rollback {on}")));
+    lines.push(("or", format!("{back}: vsd rollback {on}{restarts}")));
     lines
+}
+
+/// The `--restart` options the Plan of the steps was allowed, which the way
+/// back needs too.
+fn restarts(steps: &[OperationAnswer]) -> String {
+    let plan = steps
+        .iter()
+        .find_map(|step| match step.operation.detail.as_deref() {
+            Some(OperationDetail::Prepared(plan)) => Some(plan),
+            Some(_) | None => None,
+        });
+    plan.map_or_else(String::new, super::unfinished::restarts)
 }
 
 /// Whether the Installation ran a version when its Plan was prepared, as the

@@ -221,6 +221,8 @@ fn mutations_take_yes_and_lists_take_after() {
         "release remove",
         "release prune",
         "installation create",
+        "installation edit",
+        "installation set",
         "installation remove",
         "network create",
         "network remove",

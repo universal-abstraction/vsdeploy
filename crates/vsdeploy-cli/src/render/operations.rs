@@ -9,6 +9,7 @@ use vsdeploy_domain::{
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
     operation::{CheckOutcome, OperationKind, OperationResult, OperationState},
     plan::PublishedPort,
+    settings::{Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
     CheckView, InstallationSummary, NetworkMember, OperationDetail, OperationView, PlanView,
@@ -107,8 +108,8 @@ pub(crate) fn check_lines(view: &OperationView) -> Vec<String> {
 }
 
 /// The word of an action, as planned and as done. With [`why`], the only
-/// place that words the effects of a deploy (D37): no strategy logic here.
-fn verb(action: Action, done: bool) -> &'static str {
+/// place that words the effects of a deploy in a line (D37): no strategy logic here.
+pub(super) fn verb(action: Action, done: bool) -> &'static str {
     match (action, done) {
         (Action::Replace, false) => "replaces",
         (Action::Replace, true) => "replaced",
@@ -195,7 +196,12 @@ pub(crate) fn count(count: impl Into<u64>, word: &str) -> String {
 
 /// "Release 5 (1.0.1)".
 pub(crate) fn release_name(sequence: ReleaseSequence, version: &Version) -> String {
-    format!("Release {sequence} ({version})")
+    format!("Release {}", release_number(sequence, version))
+}
+
+/// "5 (1.0.1)", where the word Release stands next to it already.
+pub(super) fn release_number(sequence: ReleaseSequence, version: &Version) -> String {
+    format!("{sequence} ({version})")
 }
 
 /// "Revision #3"; `wide` adds the ID.
@@ -240,6 +246,14 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             format!("Network {} created{}", network.name, style.on_target())
         }
         OperationDetail::RevisionCreated(entry) => revision_created(view, entry, style),
+        OperationDetail::Settled(settings) => {
+            let values = super::details::settings(settings);
+            format!(
+                "{}: {}",
+                installation(view),
+                joined_or(&values, "nothing to set")
+            )
+        }
         OperationDetail::Prepared(plan) => prepared(view, plan, style),
         OperationDetail::Checked(check) => {
             let outcome = CheckOutcome {
@@ -375,38 +389,51 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
             source.number
         );
     }
+    if view.kind == OperationKind::InstallationConfigure {
+        let changes = entry.changes.iter();
+        let differences: Vec<String> = changes
+            .flat_map(|changes| &changes.settings)
+            .map(difference)
+            .collect();
+        let mut parts = vec![format!("{name} made for {}", installation(view)), release];
+        parts.extend(differences);
+        return parts.join(" · ");
+    }
     let configs = if revision.configs.is_empty() {
         "no configs".to_owned()
     } else {
         let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
         names.join(", ")
     };
-    let mut parts = vec![
-        format!("{name} pushed to {}", installation(view)),
-        release,
-        configs,
-    ];
-    parts.extend(unattached(&entry.unattached));
-    parts.join(" · ")
+    let pushed = format!("{name} pushed to {}", installation(view));
+    [pushed, release, configs].join(" · ")
 }
 
-/// What a deploy of this Plan does to each service, with why, and which ports
-/// it opens: what a person agrees to before its Promote.
-pub(crate) fn planned(plan: &PlanView) -> String {
-    [
-        Some(effects(&plan.effects, false, true)),
-        publishes(&plan.published),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(network_lines(plan))
-    .collect::<Vec<_>>()
-    .join("; ")
+/// "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457".
+pub(super) fn difference(difference: &SettingDifference) -> String {
+    let value = |setting: &Option<Setting>| {
+        setting
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), Setting::value)
+    };
+    format!(
+        "{}: {} → {}",
+        difference.key,
+        value(&difference.before),
+        value(&difference.after)
+    )
 }
 
-/// What a Plan changes about the networks of the Store, and the services
-/// that expect one and join none.
-pub(crate) fn network_lines(plan: &PlanView) -> Vec<String> {
+fn joined_or(values: &[String], none: &str) -> String {
+    if values.is_empty() {
+        none.to_owned()
+    } else {
+        values.join(", ")
+    }
+}
+
+/// What a Plan changes about the networks of the Store.
+fn network_lines(plan: &PlanView) -> Vec<String> {
     let changes = plan.network_changes.iter().map(|change| {
         let (service, network) = (&change.service, &change.network);
         match &change.kind {
@@ -430,7 +457,7 @@ pub(crate) fn network_lines(plan: &PlanView) -> Vec<String> {
             ),
         }
     });
-    changes.chain(unattached(&plan.unattached)).collect()
+    changes.collect()
 }
 
 /// "edge as shop, cart", or "edge" for a member without a name.
@@ -450,7 +477,7 @@ fn named(aliases: &BTreeSet<LogicalName>) -> String {
     }
 }
 
-fn listed(names: impl IntoIterator<Item = impl ToString>) -> String {
+pub(super) fn listed(names: impl IntoIterator<Item = impl ToString>) -> String {
     let names: Vec<String> = names.into_iter().map(|name| name.to_string()).collect();
     names.join(", ")
 }
@@ -468,16 +495,6 @@ fn next_to(members: &[NetworkMember]) -> String {
         )
     });
     format!(" (with {})", listed(who))
-}
-
-/// The reminder of `expects_network`; it refuses nothing.
-fn unattached(services: &[LogicalName]) -> Option<String> {
-    (!services.is_empty()).then(|| {
-        format!(
-            "{} expects a network and joins none: see [networks] in `vsd config edit --settings`",
-            listed(services)
-        )
-    })
 }
 
 /// "publishes 127.0.0.1:8080, 0.0.0.0:9090 (open to other hosts)"; `None`
@@ -544,6 +561,7 @@ fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) ->
         | OperationResult::Network(_)
         | OperationResult::Installation(_)
         | OperationResult::Revision(_)
+        | OperationResult::Configured(_)
         | OperationResult::Prepared(_)
         | OperationResult::Check(_)
         | OperationResult::Selection(_)

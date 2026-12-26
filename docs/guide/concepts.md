@@ -35,20 +35,20 @@ alike. In scripts, use whole IDs or numbers.
 
 Staging and production are two Installations, of one Project, on one or two
 Targets. There are no overlay files: each Installation has its own
-configuration files and its own settings (published ports and shared networks).
+config files and its own installation config (published ports and networks).
 
 Installations are closed to each other. A **network** made in the Store with
-`vsd network create` connects the services you join to it
+`vsd network create` connects the services that name it
 ([shared networks](configuration.md#shared-networks)). A service reaches the
 internet unless its Project says [`internet = false`](projects.md#a-service-without-internet).
 
 ## The context
 
 A command acts on a Target, and most commands on one Installation of it.
-Both are options, the same on every command: `-t REMOTE/STORE` and
-`-i INSTALLATION`. A command's only positional argument is the object the command is
-named after: `vsd revision show 3`, `vsd release remove 2`,
-`vsd installation create web`.
+Both are options: `-t REMOTE/STORE` and `-i INSTALLATION`. A command's only
+positional argument is the object the command is named after: `vsd revision show 3`,
+`vsd release remove 2`. So the `vsd installation …` commands take the Installation
+there and have no `-i`: `vsd installation set web --port app.http=8080`.
 
 You rarely write `-t` and `-i`, because a working copy remembers where its
 commands acted. A value comes, in this order, from
@@ -73,7 +73,9 @@ Revision and the last operation sent there. Every mutation the server
 accepts moves the context to where it acted and to what it made: after
 `release publish` the context has the new Release, after `installation
 create` the new Installation, after `config push` the new Revision. A read
-never moves it: looking at production does not make production current.
+never moves it: looking at production does not make production current. Neither
+does a command that was refused or that you answered with no: the context is
+then what it was before.
 
 Three rules keep this safe:
 
@@ -110,8 +112,10 @@ project directory -- vsd release publish -->  Release R1 (sources, images built 
 ```
 
 - **publish** sends the sources, never images; the server builds them.
-- **config push** sends the Installation's configuration files and settings,
-  which you keep in the working copy under `.vsd/config/` (never committed).
+- **config push** sends the Installation's configuration files, which you keep
+  in the working copy under `.vsd/config/` (never committed).
+- **The installation config** (ports and networks) lives on the server, in
+  every Revision. `vsd installation edit` changes it and deploys the change.
 - **prepare, check, promote** are three separate operations. A failed check
   stops everything before the running version is touched.
 

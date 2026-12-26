@@ -13,7 +13,7 @@ import local_vm
 from vm_experiment_a1 import require
 from vm_suite_features import Commands
 from vm_suite_step3 import profiles
-from vm_suite_step5 import copy_dir, succeeded, write_message, write_settings
+from vm_suite_step5 import copy_dir, succeeded, write_message
 
 TARGET = "vm-sudo/main"
 NAME = "compat"
@@ -63,10 +63,10 @@ def seed(c):
     )
     c.data("context", "use", TARGET)
     release = succeeded(c.data("release", "publish"), "first publish")["Release"]
-    installation = succeeded(c.data("installation", "create", NAME), "create")["Installation"]
+    created = c.data("installation", "create", NAME, "--port", f"app.http={PORT}")
+    installation = succeeded(created, "create")["Installation"]
     c.data("context", "use", TARGET, "-i", NAME)
     c.data("config", "init", "-i", NAME)
-    write_settings(c.root, NAME, PORT)
     write_message(c.root, NAME, LIVE)
     revision = succeeded(c.data("config", "push", "-i", NAME), "first push")["Revision"]
     c.data("deploy", "-i", NAME)

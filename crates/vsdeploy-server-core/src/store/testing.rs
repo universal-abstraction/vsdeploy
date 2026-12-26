@@ -181,6 +181,7 @@ pub(crate) fn installed_in(
     let info = fixture.info();
     let request = InstallationCreate {
         name: name.parse().unwrap(),
+        settings: vsdeploy_domain::settings::SettingsInput::default(),
     };
     let operation = accept(&info, request.into(), Scope::project(info.id, project));
     let installation = Installation::create(

@@ -2,14 +2,17 @@
 //! (D37), start the new Plan, wait until it is ready.
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
-    store::{checks, installations, releases},
+    store::{StoreError, checks, installations, operations, releases, revisions},
 };
+use std::collections::BTreeSet;
+use vsdeploy_backend::{Lifecycle, Work};
 use vsdeploy_domain::{
-    RuleError,
+    Digest, RuleError,
     check::Check,
-    installation::{Promotion, Selection},
+    installation::{Installation, Promotion, Selection},
     operation::{PromotePhase, Promoted, command::Promote},
     plan::Plan,
+    release::Release,
     settings::HostBinding,
 };
 
@@ -27,16 +30,23 @@ struct Promoting {
     allow_downgrade: bool,
 }
 
-impl Promoting {
-    /// The host bindings this Promote adds: what the old version publishes may
-    /// be its own, so whether another program holds it cannot be told.
-    fn new_bindings(&self) -> Vec<HostBinding> {
-        let old = self.old.as_ref().map_or(&[][..], Plan::published);
-        let published = self.plan.published().iter().map(|port| port.binding);
-        published
-            .filter(|new| !old.iter().any(|old| old.binding.conflicts_with(new)))
-            .collect()
-    }
+/// Whether the host still has what a Plan takes from it: its ports and its
+/// networks. A Check asks so that a person hears it before the question, a
+/// Promote again before anything stops. A port the version that runs has is
+/// not asked about: it is its own.
+pub(super) fn host_has_room(
+    lifecycle: &dyn Lifecycle,
+    (plan, old): (&Plan, Option<&Plan>),
+    work: &mut dyn Work,
+) -> Result<(), StepError> {
+    let old = old.map_or(&[][..], Plan::published);
+    let published = plan.published().iter().map(|port| port.binding);
+    let new: Vec<HostBinding> = published
+        .filter(|new| !old.iter().any(|old| old.binding.conflicts_with(new)))
+        .collect();
+    lifecycle.publishable(&new, work)?;
+    lifecycle.networks_usable(plan, work)?;
+    Ok(())
 }
 
 fn promoting(steps: &Steps<'_, '_, Promote>, command: &Promote) -> Result<Promoting, StepError> {
@@ -77,12 +87,8 @@ pub(in crate::operations) fn promote(
     let id = command.installation;
     let volumes = volumes(&promoting.context.installation, &promoting.context.revision);
     deploy.resources.verify(id, &volumes, ports.work)?;
-    deploy
-        .lifecycle
-        .publishable(&promoting.new_bindings(), ports.work)?;
-    deploy
-        .lifecycle
-        .networks_usable(&promoting.plan, ports.work)?;
+    let plans = (&promoting.plan, promoting.old.as_ref());
+    host_has_room(deploy.lifecycle, plans, ports.work)?;
     let by = steps.operation();
     steps.enter_with(PromotePhase::StoppingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
@@ -110,6 +116,38 @@ pub(in crate::operations) fn promote(
         releases::record_start(tx, &promoting.context.release, now, by)?;
         Ok(promoted)
     })
+}
+
+/// The code a Promote of `next` goes back from, by the digest of its package:
+/// of every later Release that ran, however the older one came back. Nothing
+/// when `next` is no older than what runs.
+fn left_behind(
+    db: &rusqlite::Connection,
+    current: &Installation,
+    next: &Release,
+) -> Result<BTreeSet<Digest>, StoreError> {
+    let Some(active) = current.active().map(|selection| selection.revision()) else {
+        return Ok(BTreeSet::new());
+    };
+    let release_of = |id| -> Result<Option<Release>, StoreError> {
+        match revisions::get(db, id)? {
+            Some(revision) => releases::get(db, revision.release_id()),
+            None => Ok(None),
+        }
+    };
+    let later = |release: &Release| release.sequence() > next.sequence();
+    let Some(from) = release_of(active)?.filter(later) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut left = BTreeSet::from([from.package()]);
+    for id in operations::revisions_that_ran(db, current.id())? {
+        left.extend(
+            release_of(id)?
+                .filter(later)
+                .map(|release| release.package()),
+        );
+    }
+    Ok(left)
 }
 
 /// The replace strategy after its first phase: autostart off, the services
@@ -146,7 +184,8 @@ fn replace(
     let release = &promoting.context.release;
     steps.enter_with(PromotePhase::StartingApplication, |tx| {
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
-        current.switch_promotion(release, by)?;
+        let left = left_behind(tx, &current, release)?;
+        current.switch_promotion(release, left, by)?;
         installations::update(tx, &current)?;
         Ok(())
     })?;

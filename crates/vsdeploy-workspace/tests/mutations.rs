@@ -20,12 +20,13 @@ mod tests {
         ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
         operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
+        settings::{Setting, SettingsChange, SettingsInput},
     };
     use vsdeploy_protocol::{ClientRequest, ErrorCode, InstallationSelector, selector::Lookup};
     use vsdeploy_workspace::{
         WorkspaceError,
         config::{self, Push},
-        deploy::{self, Deployable, PromoteOptions},
+        deploy::{self, Deployable, NextRevision, PromoteOptions, Then},
         history, installations,
         interrupt::Interrupt,
         link::{Endpoint, Link},
@@ -207,7 +208,7 @@ mod tests {
         async fn installed(&self, link: &mut Link) -> (ReleaseId, LocalCopy) {
             let release = self.published(link, None).await;
             let name: vsdeploy_domain::InstallationName = "main".parse().unwrap();
-            let created = installations::create(link, name.clone(), false)
+            let created = installations::create(link, name.clone(), settings(None), false)
                 .await
                 .unwrap();
             self.workers_done();
@@ -302,7 +303,7 @@ mod tests {
             wait: true,
             ..Push::default()
         };
-        let pushed = config::push(&mut link, &copy, &installation, push)
+        let pushed = config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
         let state = copy.state().unwrap();
@@ -338,10 +339,10 @@ mod tests {
             wait: true,
             ..Push::default()
         };
-        config::push(&mut link, &copy, &installation, push)
+        config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
-        let (_, opened) = config::edit_settings(&copy).unwrap();
+        let opened = config::edit(&mut link, &copy, None).await.unwrap().opened;
         config::pull(&mut link, &copy, None, false).await.unwrap();
         std::fs::write(&edited.path, "A=old text\n").unwrap();
         for opened in [edited.opened, opened] {
@@ -350,7 +351,7 @@ mod tests {
                 wait: true,
                 ..Push::default()
             };
-            let refused = config::push(&mut link, &copy, &installation, push)
+            let refused = config::push(&mut link, &copy, &installation, push.clone())
                 .await
                 .unwrap_err();
             assert!(
@@ -378,7 +379,13 @@ mod tests {
             ..Push::default()
         };
         let installation = bound(&mut link).await;
-        config::push(&mut link, &copy, &installation, push)
+        config::push(&mut link, &copy, &installation, push.clone())
+            .await
+            .unwrap();
+        let earlier = newest_revision(&mut link).await;
+        std::fs::write(copy.path(&"app.env".parse().unwrap()), "A=2\n").unwrap();
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
         let first = pushed_number(&copy);
@@ -386,7 +393,7 @@ mod tests {
             let mut made = Vec::new();
             for _ in 0..2 {
                 let source = deploy::CopyOf {
-                    revision: newest_revision(&mut link).await,
+                    revision: earlier,
                     newest: bound(&mut link).await.newest_number.unwrap(),
                 };
                 let copied = deploy::revision_copy(&mut link, installation.id, source, true)
@@ -403,7 +410,7 @@ mod tests {
             }
             notes.taken();
             let installation = bound(&mut link).await;
-            let answer = config::push(&mut link, &copy, &installation, push)
+            let answer = config::push(&mut link, &copy, &installation, push.clone())
                 .await
                 .unwrap();
             assert_eq!(operations::succeeded(&answer.operation.operation), !theirs);
@@ -537,7 +544,7 @@ mod tests {
                 wait: true,
                 ..Push::default()
             };
-            let error = config::push(&mut link, &copy, &installation, push)
+            let error = config::push(&mut link, &copy, &installation, push.clone())
                 .await
                 .unwrap_err();
             let sent = machine.tickets().list(true).unwrap().tickets.len() - before;
@@ -561,6 +568,101 @@ mod tests {
         }
     }
 
+    /// The change of port `app.http`, or none.
+    fn settings(host: Option<&str>) -> SettingsInput {
+        let port = host.map(|host| Setting::Port {
+            service: "app".parse().unwrap(),
+            port: "http".parse().unwrap(),
+            host: Some(host.parse().unwrap()),
+        });
+        port.into_iter().collect::<SettingsChange>().into()
+    }
+
+    fn next(release: Option<ReleaseId>, port: &str, then: Then) -> NextRevision {
+        NextRevision {
+            release,
+            settings: settings(Some(port)),
+            then,
+            options: PromoteOptions::default(),
+        }
+    }
+
+    /// Make the Revision and answer the question before its Promote.
+    async fn offered(
+        link: &mut Link,
+        copy: Option<&LocalCopy>,
+        next: NextRevision,
+        agree: bool,
+    ) -> vsdeploy_workspace::Result<deploy::DeployView> {
+        let installation = bound(link).await;
+        let answer = async |_: &vsdeploy_protocol::PlanView| {
+            if agree {
+                Ok(())
+            } else {
+                Err(WorkspaceError::NotConfirmed("no".into()))
+            }
+        };
+        deploy::configure(link, (&installation, copy), next, answer).await
+    }
+
+    /// A Release and a port deployed without the copy: "no" leaves nothing
+    /// of them, neither at the server nor in the copy; "yes" takes the copy
+    /// along, so the next push goes on from it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_change_leaves_nothing_and_an_accepted_one_takes_the_copy_along() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push.clone())
+            .await
+            .unwrap();
+        let second = machine.published(&mut link, None).await;
+        deploy_with(&machine.home(), CheckMode::Pass);
+        let before = copy.state().unwrap();
+        for agree in [false, true] {
+            let next = next(Some(second), "8080", Then::Deploy);
+            let done = offered(&mut link, Some(&copy), next, agree).await;
+            let id = bound(&mut link).await.id;
+            let detail = vsdeploy_workspace::settings::of(&mut link, id)
+                .await
+                .unwrap();
+            let newest = detail.latest_revision.unwrap();
+            let state = copy.state().unwrap();
+            assert!(copy.unpushed().unwrap().is_empty());
+            if agree {
+                assert_eq!(done.unwrap().steps.len(), 4);
+                assert_eq!((newest.release, state.release), (second, second));
+                assert_eq!(state.base.unwrap().number, newest.number);
+                assert!(detail.summary.active.is_some());
+            } else {
+                done.unwrap_err();
+                assert_eq!(newest.release, first);
+                assert_eq!((state.base, state.release), (before.base, before.release));
+                assert!(detail.settings.values.is_empty());
+                assert!(detail.summary.prepared.is_none());
+            }
+        }
+        // Another port, and nobody has to pull before the next push.
+        let next = next(None, "8081", Then::DeployChange);
+        offered(&mut link, None, next, true).await.unwrap();
+        let installation = bound(&mut link).await;
+        config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        assert!(copy.unpushed().unwrap().is_empty());
+        assert_eq!(
+            Some(pushed_number(&copy)),
+            bound(&mut link).await.newest_number
+        );
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
     /// A chain interrupted at its question ends there with the steps that
     /// ran, and a prune with what it removed; neither submits more.
     #[tokio::test(flavor = "multi_thread")]
@@ -576,7 +678,7 @@ mod tests {
             wait: true,
             ..Push::default()
         };
-        config::push(&mut link, &copy, &installation, push)
+        config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
         deploy_with(&machine.home(), CheckMode::Pass);
@@ -798,7 +900,7 @@ mod tests {
             wait: true,
             ..Push::default()
         };
-        config::push(&mut link, &copy, &installation, push)
+        config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
         assert!(copy.unpushed().unwrap().is_empty());
@@ -816,7 +918,7 @@ mod tests {
         assert!(open.iter().all(|ticket| ticket.effect.is_none()));
         // The push for the new Release clears the change.
         let installation = bound(&mut link).await;
-        config::push(&mut link, &copy, &installation, push)
+        config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
         assert!(copy.unpushed().unwrap().is_empty());
@@ -1061,7 +1163,9 @@ mod tests {
         thread.join().unwrap();
         let (mut link, thread) = machine.link_ending("box/main", &[0xff; 64]).await;
         let name: vsdeploy_domain::InstallationName = "main".parse().unwrap();
-        let created = installations::create(&mut link, name, true).await.unwrap();
+        let created = installations::create(&mut link, name, settings(None), true)
+            .await
+            .unwrap();
         assert!(operations::succeeded(&created.operation));
         let operation = created.operation.operation;
         let answer = link.answer(created);
@@ -1090,7 +1194,8 @@ mod tests {
         let submitting = |request: &ClientRequest| matches!(request, ClientRequest::Submit(_));
         let (mut link, thread) = machine.link_cut_at(submitting).await;
         let mut create = async |name: &str| {
-            let created = installations::create(&mut link, name.parse().unwrap(), true).await;
+            let created =
+                installations::create(&mut link, name.parse().unwrap(), settings(None), true).await;
             created.unwrap_err()
         };
         let error = create("one").await;

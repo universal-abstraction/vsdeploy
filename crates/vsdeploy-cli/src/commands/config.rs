@@ -5,7 +5,7 @@ use super::at;
 use crate::{
     confirm::Weight,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, Waiting, Written},
+    options::{Agreed, OnInstallation, Values, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, release_at, release_label, with_revision},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
@@ -13,7 +13,9 @@ use crate::{
 use clap::Subcommand;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use vsdeploy_domain::{ConfigName, InstallationId, ReleaseId, ReleaseRef, RevisionRef};
+use vsdeploy_domain::{
+    ConfigName, InstallationId, ReleaseId, ReleaseRef, RevisionRef, settings::SettingsChange,
+};
 use vsdeploy_protocol::selector::RevisionLookup;
 use vsdeploy_workspace::{
     config::{self, ConfigPushView, InitRelease, Opened, Push},
@@ -39,16 +41,15 @@ pub(crate) enum ConfigCommand {
     },
     /// Open one config of the local copy in your editor
     #[command(after_help = "Examples:\n  vsd config edit\n  \
-                            vsd config edit settings.json --push\n  vsd config edit --settings")]
+                            vsd config edit settings.json --push\n\n\
+                            Ports and networks: `vsd installation edit`.")]
     Edit {
         /// A config the Release declares [default: its only one]
         #[arg(value_name = "CONFIG")]
         config: Option<ConfigName>,
         #[command(flatten)]
         on: OnInstallation,
-        /// Edit the Installation's settings (published ports) instead of a
-        /// config
-        #[arg(long, conflicts_with = "config")]
+        #[arg(long, hide = true)]
         settings: bool,
         /// Push the whole local copy after the editor closes
         #[arg(long)]
@@ -68,6 +69,11 @@ pub(crate) enum ConfigCommand {
         /// this copy's base
         #[arg(long)]
         allow_stale: bool,
+        /// Push for a Release whose code a rollback left
+        #[arg(long)]
+        allow_rolled_back: bool,
+        #[command(flatten)]
+        values: Values,
         #[command(flatten)]
         waiting: Waiting,
         #[command(flatten)]
@@ -109,11 +115,17 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             push,
             agreed,
         } => {
+            if settings {
+                return Err(CliError::Usage(
+                    "the server keeps the ports and networks now: `vsd installation edit` changes \
+                     them"
+                        .into(),
+                ));
+            }
             let editing = Editing {
                 config,
-                settings,
                 push,
-                yes: agreed.yes,
+                agreed,
             };
             edit(&on, editing, ui).await
         }
@@ -121,9 +133,12 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             on,
             release,
             allow_stale,
+            allow_rolled_back,
+            values,
             waiting,
             agreed,
         } => {
+            let change = values.change()?;
             let scope = Scope::installation(&on).object(at(release.as_ref()), Field::Release);
             let mut stage = Stage::open(ui, scope).await?;
             let named = stage.place.release(release.as_ref(), Unwritten::Default);
@@ -132,9 +147,11 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             let sending = Sending {
                 release,
                 allow_stale,
+                allow_rolled_back,
+                change,
                 edited: None,
                 wait: !waiting.no_wait,
-                yes: agreed.yes,
+                agreed,
             };
             let wait = sending.wait;
             let view = send(&mut stage, &copy, &installation, sending).await?;
@@ -209,9 +226,11 @@ async fn pull(
 struct Sending {
     release: Option<Chosen<BoundRelease>>,
     allow_stale: bool,
+    allow_rolled_back: bool,
+    change: SettingsChange,
     edited: Option<Opened>,
     wait: bool,
-    yes: bool,
+    agreed: Agreed,
 }
 
 /// Say what a push acts on, ask if the Target is protected, and send the
@@ -220,7 +239,7 @@ async fn send(
     stage: &mut Stage<'_>,
     copy: &LocalCopy,
     installation: &BoundInstallation,
-    sending: Sending,
+    mut sending: Sending,
 ) -> Result<ConfigPushView> {
     let action = Action {
         command: "config push",
@@ -230,8 +249,16 @@ async fn send(
             value: release_label(&release.value.label),
             origin: release.origin,
         }),
-        yes: sending.yes,
+        yes: sending.agreed.yes,
     };
+    if !sending.agreed.yes {
+        let release = match &sending.release {
+            Some(release) => release.value.id,
+            None => copy.state()?.release,
+        };
+        let change = &mut sending.change;
+        super::settings::ask_new_networks(stage, installation, release, change).await?;
+    }
     let mut context = stage.context(Some(installation));
     if let Some(release) = &sending.release {
         context.release = Some(release_at(&release.value));
@@ -240,6 +267,8 @@ async fn send(
     let push = Push {
         release: sending.release.map(|release| release.value.id),
         allow_stale: sending.allow_stale,
+        allow_rolled_back: sending.allow_rolled_back,
+        change: sending.change,
         edited: sending.edited,
         wait: sending.wait,
     };
@@ -249,9 +278,8 @@ async fn send(
 /// How `config edit` was asked for.
 struct Editing {
     config: Option<ConfigName>,
-    settings: bool,
     push: bool,
-    yes: bool,
+    agreed: Agreed,
 }
 
 /// What `config edit` did.
@@ -268,15 +296,6 @@ pub(crate) struct ConfigEditView {
     pub(crate) push: Option<ConfigPushView>,
 }
 
-/// What `config edit --settings` did.
-#[derive(Debug, Serialize)]
-pub(crate) struct SettingsEditView {
-    pub(crate) installation: InstallationId,
-    pub(crate) path: PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) push: Option<ConfigPushView>,
-}
-
 async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(on)).await?;
     let installation = stage.installation().await?;
@@ -286,23 +305,13 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
         editing.push.then_some(Sending {
             release: None,
             allow_stale: false,
+            allow_rolled_back: false,
+            change: SettingsChange::default(),
             edited: Some(opened),
             wait: true,
-            yes: editing.yes,
+            agreed: editing.agreed,
         })
     };
-    if editing.settings {
-        let (path, opened) = config::edit_settings(&copy)?;
-        run_editor(&path).await?;
-        config::check_settings(&copy)?;
-        let push = pushed(&mut stage, &copy, &installation, sending(opened));
-        let view = SettingsEditView {
-            installation: installation.id,
-            path,
-            push: push.await?,
-        };
-        return stage.finish(view).await;
-    }
     let edited = config::edit(&mut stage.link, &copy, editing.config).await?;
     run_editor(&edited.path).await?;
     let push = pushed(&mut stage, &copy, &installation, sending(edited.opened)).await?;
@@ -352,7 +361,7 @@ fn editor(visual: Option<String>, editor: Option<String>) -> Vec<String> {
         .unwrap_or_else(|| vec!["vi".to_owned()])
 }
 
-async fn run_editor(path: &Path) -> Result<()> {
+pub(super) async fn run_editor(path: &Path) -> Result<()> {
     let words = editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok());
     let (program, arguments) = words
         .split_first()

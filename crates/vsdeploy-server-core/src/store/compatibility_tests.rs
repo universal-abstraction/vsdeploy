@@ -32,23 +32,41 @@ fn count(db: &Connection, table: &str) -> i64 {
     column(db, &format!("SELECT count(*) FROM {table}"))[0]
 }
 
-/// `value` read as a `T` and written again is `value`, besides the networks
-/// of the settings, which 0.8.0 did not have and which are empty.
+/// What the fields hold that 0.8.0 did not have: nothing.
+fn added() -> [(&'static str, &'static str, serde_json::Value); 7] {
+    use serde_json::json;
+    let no_change = json!({"change": [], "file": null});
+    [
+        ("/InstallationCreate", "settings", no_change),
+        ("/RevisionCreate", "allow_rolled_back", json!(false)),
+        ("/RevisionRemove", "prepared", json!(false)),
+        ("/Prepare", "allow_rolled_back", json!(false)),
+        ("", "connections", json!({})),
+        ("", "aliases", json!({})),
+        ("", "networks", json!({})),
+    ]
+}
+
+/// `value` read as a `T` and written again is `value`, besides [`added`]
+/// fields; a stored push had whole settings, which its Revision keeps, where
+/// it has a change now.
 fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::Value) {
     let read: T = serde_json::from_value(value.clone())
         .unwrap_or_else(|error| panic!("{column} of 0.8.0 is not readable: {error}: {value}"));
     let mut written = serde_json::to_value(&read).unwrap();
-    for settings in ["", "/RevisionCreate/settings"] {
-        let object = written
-            .pointer_mut(settings)
-            .and_then(|v| v.as_object_mut());
-        if let Some(object) = object
-            && object.contains_key("ports")
-        {
-            assert_eq!(object.remove("networks"), Some(serde_json::json!({})));
+    for (place, field, nothing) in added() {
+        let object = written.pointer_mut(place).and_then(|v| v.as_object_mut());
+        if let Some(found) = object.and_then(|object| object.remove(field)) {
+            assert_eq!(found, nothing, "{column}: {place}/{field}");
         }
     }
-    assert_eq!(&written, value, "{column} of 0.8.0 changed its meaning");
+    let mut value = value.clone();
+    if let Some(push) = value.pointer_mut("/RevisionCreate") {
+        let push = push.as_object_mut().unwrap();
+        push.remove("settings").unwrap();
+        push.insert("change".to_owned(), serde_json::json!([]));
+    }
+    assert_eq!(written, value, "{column} of 0.8.0 changed its meaning");
 }
 
 /// Check one value of `column`, a JSON column named `table.column`; `false`
@@ -93,7 +111,7 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
     let version = |db: &Connection| schema::version(db).unwrap();
     assert_eq!(version(&Connection::open(database).unwrap()), 11);
     let store = Store::open(&stores, &name()).unwrap();
-    assert_eq!(version(&store.db), 13);
+    assert_eq!(version(&store.db), 14);
     let results: Vec<CheckResult> = column::<String>(&store.db, "SELECT result FROM checks")
         .iter()
         .map(|result| serde_json::from_str(result).unwrap())
@@ -147,7 +165,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 13"),
+        detail.ends_with("schema 11; the next session updates it to 14"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);
@@ -159,7 +177,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let info = Store::restore(&stores, &copy, &backup).unwrap();
     assert_eq!(info, found.info());
     let copy = FoundStore::open(&stores, &copy).unwrap();
-    assert_eq!(copy.schema().unwrap(), 13);
+    assert_eq!(copy.schema().unwrap(), 14);
 }
 
 #[test]
