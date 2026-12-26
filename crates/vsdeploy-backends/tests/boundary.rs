@@ -179,13 +179,14 @@ mod tests {
     /// (`render/`, `output`, `progress`).
     #[test]
     fn the_commands_do_not_decide_by_the_state_of_the_server() {
-        const STATE: [&str; 7] = [
+        const STATE: [&str; 8] = [
             "RunIntent",
             "OperationKind",
             "OperationResult",
             "OperationState",
             "newest_number",
             "latest_revision",
+            "has_revision",
             "came_before",
         ];
         let commands = crates()["vsdeploy-cli"].join("src/commands");

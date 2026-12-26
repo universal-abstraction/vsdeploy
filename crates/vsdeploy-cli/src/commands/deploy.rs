@@ -139,6 +139,15 @@ pub(crate) struct DeployArgs {
     #[command(flatten)]
     agreed: Agreed,
 }
+impl DeployArgs {
+    fn promote_options(self) -> PromoteOptions {
+        PromoteOptions {
+            allow_downgrade: self.allow_downgrade,
+            allow_rolled_back: self.allow_rolled_back,
+            restart: named(self.restart),
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub(crate) struct RollbackArgs {
@@ -387,8 +396,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     }
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
     let mut stage = Stage::open(ui, scope).await?;
-    if args.revision.is_none() && !stage.installation().await?.has_revision() {
-        return deploy_next(stage, args, change).await;
+    if args.revision.is_none() {
+        let installation = stage.installation().await?.id;
+        if deploy::needs_a_revision(&mut stage.link, installation).await? {
+            return deploy_next(stage, args, change).await;
+        }
     }
     let (installation, deployable, origin) =
         to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
@@ -420,11 +432,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let format = stage.format();
     let consent =
         async |plan: &PlanView| consent(&asking, format, &on, Making::Nothing, plan).await;
-    let options = PromoteOptions {
-        allow_downgrade: args.allow_downgrade,
-        allow_rolled_back: args.allow_rolled_back,
-        restart: named(args.restart),
-    };
+    let options = args.promote_options();
     let link = &mut stage.link;
     let view = deploy::deploy(link, &deployable, options, consent).await?;
     if let Some(promote) = view.steps.last() {
@@ -434,7 +442,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
 }
 
 /// `deploy` of something the newest Revision is not: another Release, other
-/// settings, or the first Revision, which starts from the newest Release.
+/// settings, or a Revision where there is none, from the newest Release.
 async fn deploy_next(
     mut stage: Stage<'_>,
     args: DeployArgs,
@@ -476,11 +484,7 @@ async fn deploy_next(
         basis,
         settings: input,
         then: Then::Deploy,
-        options: PromoteOptions {
-            allow_downgrade: args.allow_downgrade,
-            allow_rolled_back: args.allow_rolled_back,
-            restart: named(args.restart),
-        },
+        options: args.promote_options(),
     };
     let (format, on) = (stage.format(), stage.on(&installation));
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Next, plan).await;

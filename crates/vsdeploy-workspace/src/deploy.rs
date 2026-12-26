@@ -347,6 +347,14 @@ pub async fn deploy(
     view.finish(link, Chain::Deploy, result)
 }
 
+/// Whether a `deploy` that names nothing has to make its Revision: there is
+/// none yet, or all were removed. What the server has now counts, not the
+/// newest number, which stays when its Revision is removed (D29).
+pub async fn needs_a_revision(link: &mut Link, installation: InstallationId) -> Result<bool> {
+    let detail = settings::of(link, installation).await?;
+    Ok(detail.latest_revision.is_none())
+}
+
 /// What a new Revision is made from. A `deploy` has it only once nothing of
 /// the local copy is missing on the server, which is why its Release cannot
 /// be said here directly.
@@ -360,8 +368,8 @@ impl Basis {
     pub const NEWEST: Self = Self { release: None };
 
     /// What `deploy` makes a Revision from: the Release `named`, else the one
-    /// of the newest Revision, and the Project's newest Release for the first
-    /// Revision. `copy` must have nothing the server does not have (D30);
+    /// of the newest Revision, and the Project's newest Release where there is
+    /// no Revision. `copy` must have nothing the server does not have (D30);
     /// `None` deploys without it. A Release that is named counts instead of
     /// the copy's.
     pub async fn of_deploy(
@@ -375,8 +383,10 @@ impl Basis {
         }
         let release = match named {
             Some(release) => Some(release),
-            None if installation.has_revision() => None,
-            None => Some(config::newest_release(link).await?),
+            None if needs_a_revision(link, installation.id).await? => {
+                Some(config::newest_release(link).await?)
+            }
+            None => None,
         };
         Ok(Self { release })
     }

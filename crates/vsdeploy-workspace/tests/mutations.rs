@@ -906,8 +906,8 @@ mod tests {
         thread.join().unwrap();
     }
 
-    /// The first Revision has the Project's newest Release, the next ones the
-    /// Release of the newest Revision, and a Release that is named counts for
+    /// A Revision where there is none has the Project's newest Release, the next
+    /// ones the Release of the newest Revision, and a Release that is named counts for
     /// all. Nothing of the copy may be missing on the server, but for the
     /// Release where one is named.
     #[tokio::test(flavor = "multi_thread")]
@@ -916,7 +916,6 @@ mod tests {
         let (mut link, thread) = machine.link().await;
         let (first, copy) = machine.installed(&mut link).await;
         let new = bound(&mut link).await;
-        assert!(!new.has_revision());
         let refused = Basis::of_deploy(&mut link, &new, Some(&copy), None).await;
         assert_eq!(refused.unwrap_err().code(), "unpushed_changes");
         let basis = Basis::of_deploy(&mut link, &new, None, None).await;
@@ -924,7 +923,9 @@ mod tests {
         push_waited(&mut link, &copy).await;
         let second = machine.published(&mut link, Some(&copy)).await;
         let installation = bound(&mut link).await;
-        assert!(installation.has_revision());
+        // `new` was read before the Revision: what the server has now counts.
+        let basis = Basis::of_deploy(&mut link, &new, None, None).await;
+        assert_eq!(basis.unwrap().release(), None);
         let copy = Some(&copy);
         let refused = Basis::of_deploy(&mut link, &installation, copy, None).await;
         assert_eq!(refused.unwrap_err().code(), "unpushed_changes");
@@ -932,6 +933,16 @@ mod tests {
             let basis = Basis::of_deploy(&mut link, &installation, copy, named).await;
             assert_eq!(basis.unwrap().release(), named);
         }
+        // Its number stays when the only Revision is removed (D29).
+        let removal = RevisionRemove {
+            installation: installation.id,
+            revision: newest_revision(&mut link).await,
+            prepared: false,
+        };
+        let removed = link.run(removal, true).await.unwrap();
+        assert!(operations::succeeded(&removed.operation));
+        let basis = Basis::of_deploy(&mut link, &installation, None, None).await;
+        assert_eq!(basis.unwrap().release(), Some(second));
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
