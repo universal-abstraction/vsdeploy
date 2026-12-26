@@ -151,6 +151,13 @@ async fn until_valid<T>(
     }
 }
 
+/// A path as a person would type it here.
+pub(super) fn typed(path: &Path) -> std::path::Display<'_> {
+    let here = std::env::current_dir().ok();
+    let inside = here.and_then(|here| path.strip_prefix(here).ok());
+    inside.unwrap_or(path).display()
+}
+
 /// One line per value, for a person.
 pub(super) fn show(values: &SettingsChange) {
     for setting in values.iter() {
@@ -282,7 +289,7 @@ pub(super) async fn keep_copy(stage: &mut Stage<'_>, id: vsdeploy_domain::Instal
         Ok(None) => {}
         Ok(Some(path)) => eprintln!(
             "A copy of the values is kept in {}, in case the server is lost",
-            path.display()
+            typed(&path)
         ),
         Err(error) => eprintln!("vsd: cannot keep a copy of the values here: {error}"),
     }
@@ -313,7 +320,7 @@ pub(super) async fn edit(
         let (changes, gone) = text::edited(&values, &edited);
         for setting in gone {
             eprintln!(
-                "vsd: {} has no line any more and stays {}; false closes it",
+                "vsd: {} has no line any more and stays {}; write false to take it away",
                 setting.key(),
                 setting.value()
             );
@@ -381,7 +388,7 @@ pub(super) async fn other_file_hint(
         .map(|setting| setting.key().to_string())
         .collect();
     if !differ.is_empty() {
-        let path = path.display();
+        let path = typed(&path);
         eprintln!(
             "vsd: the server has other values than {path} ({}), and this deploys the server's; \
              `vsd deploy --settings {path}` sends the file, `vsd installation export` updates it",

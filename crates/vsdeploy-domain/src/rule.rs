@@ -81,8 +81,9 @@ pub enum RuleError {
         declared: Vec<String>,
     },
     #[error(
-        "somebody changed the server since the file did ({0}); take the server's values into the \
-         file with `vsd installation export`, or repeat with --overwrite"
+        "the server has a value the file did not bring ({0}); keep the server's with `vsd \
+         installation export`, which writes it into the file, or send the file's with \
+         --overwrite"
     )]
     DecidedOnServer(crate::value::Reason),
     #[error(

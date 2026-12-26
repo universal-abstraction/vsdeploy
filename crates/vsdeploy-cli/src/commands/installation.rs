@@ -336,7 +336,7 @@ async fn create(
     let context = stage.context(None);
     stage.begin(&action, context).await?;
     if let Some((path, values)) = &file {
-        eprintln!("Values from {}:", path.display());
+        eprintln!("Values from {}:", settings::typed(path));
         settings::show(values);
     }
     let start = SettingsInput {

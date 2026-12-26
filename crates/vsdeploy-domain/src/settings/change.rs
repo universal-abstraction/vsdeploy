@@ -106,11 +106,14 @@ impl Setting {
             Self::Port { .. } | Self::Aliases { .. } => self.is_default(),
         }
     }
-    /// The value alone, as the options and the text write it.
+    /// The value alone, for people.
     pub fn value(&self) -> String {
         match self {
-            Self::Port { host, .. } => host.map_or_else(|| "false".to_owned(), |h| h.to_string()),
-            Self::Network { connection, .. } => connection.to_string(),
+            Self::Port { host, .. } => host.map_or_else(|| "closed".to_owned(), |h| h.to_string()),
+            Self::Network { connection, .. } => match connection {
+                Connection::Out => "not joined".to_owned(),
+                Connection::Network(name) => name.to_string(),
+            },
             Self::Aliases { names, .. } => names.as_ref().map_or_else(
                 || "the names of project.toml".to_owned(),
                 |names| {

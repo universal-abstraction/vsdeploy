@@ -292,7 +292,7 @@ fn conflict(decided: &[(Setting, Option<Setting>)]) -> Reason {
         .map(|(file, server)| {
             let server = server
                 .as_ref()
-                .map_or_else(|| "false".to_owned(), Setting::value);
+                .map_or_else(|| "nothing".to_owned(), Setting::value);
             format!(
                 "{}: the file says {}, the server has {server}",
                 file.key(),

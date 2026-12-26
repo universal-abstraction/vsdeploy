@@ -95,7 +95,7 @@ const MEMBERS: &[Column<NetworkMember>] = &[
 pub(super) fn connections(settings: &InstallationSettings) -> Vec<String> {
     let all = settings.connections().iter();
     all.map(|(network, connection)| match connection {
-        Connection::Out => format!("{network}: none"),
+        Connection::Out => format!("{network} not joined"),
         Connection::Network(name) if name.as_str() == network.as_str() => network.to_string(),
         Connection::Network(name) => format!("{network} is {name}"),
     })
@@ -105,17 +105,10 @@ pub(super) fn connections(settings: &InstallationSettings) -> Vec<String> {
 /// Every value there is to set, as `KEY: VALUE`.
 pub(super) fn settings(view: &SettingsView) -> Vec<String> {
     let all = vsdeploy_workspace::settings::text::complete(view);
-    let decided = all.iter().filter_map(|setting| match setting {
-        Setting::Port { host: None, .. } => Some(format!("{}: closed", setting.key())),
-        Setting::Network {
-            connection: Connection::Out,
-            ..
-        } => Some(format!("{}: none", setting.key())),
-        Setting::Aliases { names: None, .. } => None,
-        Setting::Port { .. } | Setting::Network { .. } | Setting::Aliases { .. } => {
-            Some(format!("{}: {}", setting.key(), setting.value()))
-        }
-    });
+    let decided = all
+        .iter()
+        .filter(|setting| !matches!(setting, Setting::Aliases { names: None, .. }))
+        .map(|setting| format!("{}: {}", setting.key(), setting.value()));
     let unanswered = view.declared.network_names().into_iter();
     let unanswered = unanswered
         .map(|network| SettingKey::Network(network.clone()))
