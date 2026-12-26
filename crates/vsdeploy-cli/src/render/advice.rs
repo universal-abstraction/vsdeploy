@@ -2,7 +2,7 @@
 //! into commands. They are written out in full, with `-t` and `-i`: a bare
 //! command would take its Target and Installation from the context or the
 //! environment, which may name others.
-use super::unfinished::Unfinished;
+use super::{remedy::Place, unfinished::Unfinished};
 use crate::error::CliError;
 use vsdeploy_domain::{
     OperationId,
@@ -33,12 +33,27 @@ pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
     let Some((cause, steps)) = error.cause() else {
         return Vec::new();
     };
-    let mut lines = after(cause, (error.chain(), error.withdrawn()), steps);
+    let mut lines = remedy(cause);
+    lines.extend(after(cause, (error.chain(), error.withdrawn()), steps));
     // A "no" says it in its own words.
     if error.withdrawn() && !matches!(cause, WorkspaceError::NotConfirmed(_)) {
         lines.insert(0, ("left", super::unfinished::REMOVED.to_owned()));
     }
     lines
+}
+
+/// What the rule that refused says a person can do.
+fn remedy(cause: &WorkspaceError) -> Vec<(&'static str, String)> {
+    let Some(remedy) = cause.remedy() else {
+        return Vec::new();
+    };
+    let installation = if let WorkspaceError::OperationFailed { operation, .. } = cause {
+        operation.installation_name.as_ref()
+    } else {
+        None
+    };
+    let place = Place::new(cause.target(), installation);
+    super::remedy::lines(&remedy, &place)
 }
 
 /// The advice for a command that ended before its operation did, by Ctrl-C or

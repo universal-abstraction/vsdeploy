@@ -311,7 +311,7 @@ fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> Back
     };
     let failed: Vec<&LogicalName> = down.iter().map(|(name, _)| *name).collect();
     BackendError::not_ready(format!(
-        "{subject} did not start or become healthy; see `vsd logs`{}",
+        "{subject} did not start or become healthy{}",
         log_tail(native, units, &failed, work)
     ))
 }
@@ -590,7 +590,7 @@ pub(crate) fn ready(native: &Native, plan: &Plan, work: &mut dyn Work) -> Result
         if active != "active" || later.get("NRestarts") != earlier.get("NRestarts") {
             let tail = log_tail(native, &units, &[name], work);
             return Err(BackendError::not_ready(format!(
-                "service {name} is not ready ({active}); see `vsd logs`{tail}"
+                "service {name} is not ready ({active}){tail}"
             )));
         }
     }

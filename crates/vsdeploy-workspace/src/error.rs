@@ -101,10 +101,16 @@ pub enum WorkspaceError {
         code: ErrorCode,
         message: String,
         candidates: Vec<Candidate>,
+        /// What a person can do about it.
+        remedy: Option<Box<vsdeploy_domain::Remedy>>,
     },
     /// The server refused a submission before recording anything (D27b).
     #[error("{message}")]
-    NotAccepted { code: ErrorCode, message: String },
+    NotAccepted {
+        code: ErrorCode,
+        message: String,
+        remedy: Option<Box<vsdeploy_domain::Remedy>>,
+    },
 
     // How an operation ended, or how following it ended.
     /// A waited-for operation ended without success; the error carries its
@@ -241,10 +247,12 @@ impl From<vsdeploy_client::ClientError> for WorkspaceError {
                 code,
                 message,
                 candidates,
+                remedy,
             } => Self::Server {
                 code,
                 message,
                 candidates,
+                remedy,
             },
             ClientError::InvalidValue(error) => Self::InvalidValue(error),
         }
@@ -309,6 +317,32 @@ impl WorkspaceError {
         | Self::SubmissionInterrupted(sent) = cause
         {
             Some(&sent.target)
+        } else {
+            None
+        }
+    }
+
+    /// A submission the server refused with `reply`.
+    pub(crate) fn not_accepted(reply: vsdeploy_protocol::ErrorReply) -> Self {
+        Self::NotAccepted {
+            code: reply.code,
+            message: reply.message,
+            remedy: reply.remedy,
+        }
+    }
+
+    /// What a person can do about it, as the rule that refused says it.
+    pub fn remedy(&self) -> Option<vsdeploy_domain::Remedy> {
+        let cause = self.parts().0;
+        if let Self::Server { remedy, .. } | Self::NotAccepted { remedy, .. } = cause {
+            remedy.as_deref().cloned()
+        } else if let Self::OperationFailed { operation, .. } = cause
+            && let vsdeploy_domain::operation::OperationState::Failed { remedy, .. } =
+                &operation.state
+        {
+            remedy.clone()
+        } else if let Self::Rule(rule) = cause {
+            rule.remedy()
         } else {
             None
         }

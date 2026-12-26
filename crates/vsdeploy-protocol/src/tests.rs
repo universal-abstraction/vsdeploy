@@ -15,7 +15,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "c3d62bd30aeb87509d2a2d000a122bf4d41ca05210d6041924adcc357628e2a5";
+const MESSAGES_SCHEMA: &str = "cc912932ab29fc7b1da3125bc7997959196ce77f004328245d07ed84600dc630";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -149,7 +149,14 @@ fn message_layout_matches_the_protocol_number() {
         );
         trace!(
             tracer,
-            samples, ErrorCode, ChangedObject, Strategy, AccessClass, OperationKind, SessionEnd
+            samples,
+            ErrorCode,
+            ChangedObject,
+            Strategy,
+            AccessClass,
+            OperationKind,
+            SessionEnd,
+            vsdeploy_domain::Remedy
         );
         trace!(
             tracer,
@@ -600,6 +607,7 @@ fn an_ambiguous_prefix_carries_its_candidates_over_the_wire() {
         created_at: Some(vsdeploy_domain::Timestamp::from_unix_millis(1)),
         name: None,
     });
+    error.remedy = Some(Box::new(vsdeploy_domain::Remedy::PushConfig));
     let reply = ServerMessage::Reply {
         id: RequestId::new(1),
         body: Reply::Error(error),

@@ -236,10 +236,12 @@ impl Link {
                 self.write_context(operation, |recording| recording.accepted(operation));
                 Ok(view)
             }
-            Err(SubmitError::Refused { code, message }) => {
+            Err(SubmitError::Refused(refusal)) => {
                 let at = now();
-                self.write_ticket(ticket, |stored| stored.refuse(code, &message, at));
-                Err(WorkspaceError::NotAccepted { code, message })
+                self.write_ticket(ticket, |stored| {
+                    stored.refuse(refusal.code, &refusal.message, at)
+                });
+                Err(WorkspaceError::not_accepted(*refusal))
             }
             Err(SubmitError::NotSent(error)) => Err(WorkspaceError::SubmissionNotSent {
                 sent,
@@ -337,6 +339,7 @@ impl Link {
                 code: ErrorCode::NotFound,
                 message: format!("operation {operation} is not an operation of this Project"),
                 candidates: Vec::new(),
+                remedy: None,
             });
         }
         self.settle(&view);
@@ -689,7 +692,9 @@ pub fn outcome_text(state: &OperationState) -> String {
             "reported a failed check".into()
         }
         OperationState::Succeeded { .. } => "succeeded".to_owned(),
-        OperationState::Failed { phase: at, error } => format!("{}: {error}", failed_text(*at)),
+        OperationState::Failed {
+            phase: at, error, ..
+        } => format!("{}: {error}", failed_text(*at)),
         OperationState::Interrupted { phase: at } => format!("was interrupted{}", phase(at)),
         OperationState::Unknown { phase: at } => format!("has an unknown outcome{}", phase(at)),
     }

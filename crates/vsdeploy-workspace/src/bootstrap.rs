@@ -57,6 +57,7 @@ async fn store_command(remote: &Remote, target: &Target, args: &[&str]) -> Resul
             code: ErrorCode::VersionMismatch,
             message: other_server(&server, &current, target.remote()),
             candidates: Vec::new(),
+            remedy: None,
         });
     }
     let store = store_facts(remote, args).await?;
@@ -508,6 +509,10 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
             && let Some(problem) = not_in_profile(remote, target.store(), id)
         {
             *finding = Finding::problem(HostFact::Store, problem);
+        } else if finding.fact == HostFact::Store && !finding.ok {
+            let detail = &finding.detail;
+            let detail = format!("{detail}; `vsd store init {target}` makes a new Store");
+            *finding = Finding::problem(HostFact::Store, detail);
         }
     }
     Ok(doctor)

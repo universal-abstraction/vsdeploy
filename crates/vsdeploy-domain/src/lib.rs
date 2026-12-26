@@ -21,6 +21,7 @@ pub mod payload;
 pub mod plan;
 pub mod reference;
 pub mod release;
+pub mod remedy;
 pub mod resource;
 pub mod retention;
 pub mod revision;
@@ -39,6 +40,7 @@ pub use id::{
     ReleaseId, ResourceId, RevisionId, StoreId,
 };
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};
+pub use remedy::Remedy;
 pub use rule::RuleError;
 pub use value::{
     Argv, ConfigName, ContainerUser, Digest, DraftGeneration, EnvName, Hasher, ImageReference,

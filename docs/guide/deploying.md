@@ -221,7 +221,8 @@ or the one it was last taken down to on purpose. Promote refuses a Release
 older (published earlier) than the baseline:
 
 ```text
-Release 2 is older than Release 3, the Installation's baseline; roll back with `vsd rollback`, or deploy with --allow-downgrade
+  reason     Release 2 is older than Release 3, the Installation's baseline
+  try        --allow-downgrade, to go back to its code
 ```
 
 `vsd rollback` and `--allow-downgrade` are the two deliberate ways down, and

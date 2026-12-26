@@ -285,7 +285,7 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let unsafe_directory = refused(&fixture.stores());
     assert_eq!(
         unsafe_directory,
-        "Store main cannot be opened; `vsd doctor` says why"
+        "Store main cannot be opened; the check of the host says why"
     );
 }
 

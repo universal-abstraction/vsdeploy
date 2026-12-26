@@ -413,7 +413,7 @@ Operation
                                        or one Installation of a Project
   access: AccessClass                  scope and access: derived at acceptance
   state: OperationState::{Accepted, Running { phase }, Succeeded { result },
-                          Failed { phase?, error }, Interrupted { phase? },
+                          Failed { phase?, error, remedy? }, Interrupted { phase? },
                           Unknown { phase? }}
   cancel: Option<CancelRequest { by: OperationId, at }>   set by a Cancel while unfinished
   server_version, accepted_at, finished_at

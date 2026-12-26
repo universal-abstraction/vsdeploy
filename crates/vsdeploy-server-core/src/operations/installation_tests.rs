@@ -830,7 +830,7 @@ fn a_missing_number_or_default_says_what_is_missing() {
     );
     assert_eq!(
         message(revision("empty", RevisionLookup::Newest)),
-        "Installation empty has no Revision yet; run `vsd config push` first"
+        "Installation empty has no Revision yet"
     );
     assert_eq!(
         message(revision("main", RevisionLookup::Previous)),
@@ -841,7 +841,7 @@ fn a_missing_number_or_default_says_what_is_missing() {
             installation: vsdeploy_protocol::InstallationSelector::Id(empty),
             plan: PlanLookup::Prepared,
         }),
-        "Installation empty has no prepared Plan; run `vsd prepare` first"
+        "Installation empty has no prepared Plan"
     );
     assert_eq!(
         message(Lookup::Release(ReleaseLookup::Named(

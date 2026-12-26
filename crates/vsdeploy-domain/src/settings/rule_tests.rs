@@ -1,5 +1,6 @@
 //! How a Revision gets its settings, and the rule for a settings file.
 use super::*;
+use crate::Remedy;
 use crate::{
     RevisionId,
     manifest::{ProjectDefinition, ProjectManifest},
@@ -105,9 +106,12 @@ fn unknown_names_and_ports_used_twice_are_refused() {
     );
     assert_eq!(
         refused(network("edge", "edge")),
-        "the Release does not declare network edge; it has none; a new network starts in \
-         deploy/project.toml (`networks = [\"edge\"]` of a service), then `vsd release publish` \
-         and `vsd config push`"
+        "the Release does not declare network edge; it has none"
+    );
+    let edge = none.with(&change([network("edge", "edge")]), &web);
+    assert_eq!(
+        edge.unwrap_err().remedy(),
+        Some(Remedy::DeclareNetwork(name("edge")))
     );
     let twice = change([port("app.http", "8080"), port("app.admin", "0.0.0.0:8080")]);
     assert!(matches!(
@@ -125,9 +129,11 @@ fn every_declared_network_needs_an_answer() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the Release needs network edge and nobody said which network of the server it is; name \
-         one with --network edge=NETWORK, or stay out of it with --network edge=false (in a settings \
-         file: `edge = \"NETWORK\"` or `edge = false` under [networks])"
+        "the Release needs network edge and nobody said which network of the server it is"
+    );
+    assert_eq!(
+        error.remedy(),
+        Some(Remedy::AnswerNetworks(vec![name("edge")]))
     );
     let out = settings(&edge, [network("edge", "false")]);
     assert!(out.membership(&edge).networks.is_empty());
@@ -160,16 +166,18 @@ fn a_service_joins_under_the_projects_names_or_the_installations() {
 fn a_new_release_never_closes_a_port_silently() {
     let old = settings(&project(WEB), [port("app.http", "8080")]);
     let renamed = project("ports = { web = 8080 }");
-    let error = old
-        .with(&SettingsChange::default(), &renamed)
-        .unwrap_err()
-        .to_string();
+    let error = old.with(&SettingsChange::default(), &renamed).unwrap_err();
     assert_eq!(
-        error,
-        "port app.http is published on 127.0.0.1:8080, but the Release has no such port; publish \
-         another one there with --port SERVICE.PORT=127.0.0.1:8080 (it has app.web), or close it \
-         with --port app.http=false (in a settings file: `http = false` under [ports.app])"
+        error.to_string(),
+        "port app.http is published on 127.0.0.1:8080, but the Release has no such port (it has \
+         app.web); publish another one there, or close it"
     );
+    let moving = Remedy::MovePort {
+        service: name("app"),
+        port: name("http"),
+        host: "8080".parse().unwrap(),
+    };
+    assert_eq!(error.remedy(), Some(moving));
     let moved = old
         .with(&change([port("app.web", "8080")]), &renamed)
         .unwrap();

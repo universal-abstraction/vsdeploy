@@ -183,9 +183,19 @@ impl Operation {
         Ok(())
     }
 
-    pub fn fail(&mut self, error: Reason, at: Timestamp) -> Result<(), RuleError> {
+    pub fn fail(
+        &mut self,
+        error: Reason,
+        remedy: Option<crate::Remedy>,
+        at: Timestamp,
+    ) -> Result<(), RuleError> {
         let phase = self.current_phase()?;
-        self.finish(OperationState::Failed { phase, error }, at)
+        let failed = OperationState::Failed {
+            phase,
+            error,
+            remedy,
+        };
+        self.finish(failed, at)
     }
 
     /// Mark an operation found unfinished after the server stopped.

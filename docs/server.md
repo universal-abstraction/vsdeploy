@@ -46,7 +46,10 @@ branch in each `match` of `vsdeploy-backends`, the only crate that names a
 concrete backend. The test `crates/vsdeploy-backends/tests/boundary.rs` guards
 this: it refuses a dependency on a concrete backend in any other crate, and a
 backend's words (`podman`, `linger`, …) in their sources and tests
-([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)).
+([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)). It
+also refuses commands and options of `vsd` outside the CLI and the workspace: a
+rule names a way on as a typed `Remedy`
+([decision 59](decisions.md#d59-the-core-names-a-way-on-the-front-end-its-command)).
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
 so no rule exists twice ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:

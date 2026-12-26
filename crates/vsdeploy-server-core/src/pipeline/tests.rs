@@ -267,7 +267,7 @@ fn a_native_failure_fails_the_operation_after_the_records_changed() {
     artifacts
         .fail
         .set(Some(BackendError::failed("removing an image")));
-    let RunOutcome::Finished(OperationState::Failed { phase, error }) =
+    let RunOutcome::Finished(OperationState::Failed { phase, error, .. }) =
         run(&mut pipeline, operation.id(), &artifacts)
     else {
         panic!("expected a failure");
@@ -351,8 +351,9 @@ fn a_worker_of_another_version_fails_the_operation_without_running_it() {
         Version::new("0.9.0").unwrap(),
     );
     let artifacts = FakeArtifacts::default();
-    let RunOutcome::Finished(OperationState::Failed { phase: None, error }) =
-        run(&mut newer, id, &artifacts)
+    let RunOutcome::Finished(OperationState::Failed {
+        phase: None, error, ..
+    }) = run(&mut newer, id, &artifacts)
     else {
         panic!("nothing ran, so nothing was interrupted");
     };

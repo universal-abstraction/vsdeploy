@@ -4,6 +4,7 @@ use super::{
     Style,
     lists::lifecycle,
     operations::{count, release_name, revision_name},
+    remedy::Place,
     table::{Column, NONE, table, text, time, wide},
 };
 use crate::commands::config::ConfigEditView;
@@ -858,9 +859,16 @@ fn state_rows(
             rows.push(("state", super::lists::state(&view.state)));
             rows.push(("result", super::operations::line(view, style)));
         }
-        OperationState::Failed { phase: at, error } => {
+        OperationState::Failed {
+            phase: at,
+            error,
+            remedy,
+        } => {
             rows.push(("state", format!("failed{}", phase(at))));
             rows.push(("reason", error.to_string()));
+            let place = Place::new(None, view.installation_name.as_ref());
+            let remedy = remedy.iter();
+            rows.extend(remedy.flat_map(|remedy| super::remedy::lines(remedy, &place)));
         }
         OperationState::Interrupted { phase: at } => {
             rows.push(("state", format!("interrupted{}", phase(at))));

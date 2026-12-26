@@ -118,7 +118,7 @@ impl Refusal {
                 if let StoreError::NotFound(_) | StoreError::Schema { .. } = error {
                     error.to_string()
                 } else {
-                    format!("Store {name} cannot be opened; `vsd doctor` says why")
+                    format!("Store {name} cannot be opened; the check of the host says why")
                 }
             }
         }
@@ -172,7 +172,7 @@ fn admit(
             // Clients up to 0.8.0 print `vsd server upgrade` under any such
             // refusal, which would put their older server over this one.
             format!(
-                "upgrade vsd on the client to {version}. Do not run `vsd server upgrade` with \
+                "upgrade vsd on the client to {version}. Do not upgrade the server from \
                  the older vsd: its vsd-server may not open this server's Stores"
             )
         } else {

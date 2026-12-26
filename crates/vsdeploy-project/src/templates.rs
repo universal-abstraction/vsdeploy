@@ -212,7 +212,7 @@ fn publish_pair(
     };
     ProjectName::new(chosen_name.as_str()).map_err(|error| {
         initialization(format!(
-            "the directory's name \"{}\" cannot name the Project: {error}; give a name with --name",
+            "the directory's name \"{}\" cannot name the Project: {error}; give it another name",
             chosen_name.escape_debug()
         ))
     })?;

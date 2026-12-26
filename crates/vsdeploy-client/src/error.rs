@@ -23,6 +23,8 @@ pub enum ClientError {
         code: ErrorCode,
         message: String,
         candidates: Vec<Candidate>,
+        /// What a person can do about it.
+        remedy: Option<Box<vsdeploy_domain::Remedy>>,
     },
     #[error(transparent)]
     InvalidValue(#[from] vsdeploy_domain::ValueError),
@@ -60,8 +62,8 @@ impl ClientError {
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitError {
     /// The server refused it before recording anything (D27b).
-    #[error("{message}")]
-    Refused { code: ErrorCode, message: String },
+    #[error("{}", .0.message)]
+    Refused(Box<vsdeploy_protocol::ErrorReply>),
     /// It did not leave this machine whole, so the server cannot have it.
     #[error("{0}")]
     NotSent(#[source] ClientError),

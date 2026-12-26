@@ -34,6 +34,8 @@ pub struct ErrorReply {
     pub code: ErrorCode,
     pub message: String,
     pub candidates: Vec<crate::selector::Candidate>,
+    /// What a person can do about it.
+    pub remedy: Option<Box<vsdeploy_domain::Remedy>>,
 }
 impl ErrorReply {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -41,6 +43,7 @@ impl ErrorReply {
             code,
             message: message.into(),
             candidates: Vec::new(),
+            remedy: None,
         }
     }
 }

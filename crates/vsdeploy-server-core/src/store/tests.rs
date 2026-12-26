@@ -153,7 +153,7 @@ fn an_operation_round_trips_through_its_record() {
     assert_eq!(loaded.as_ref(), Some(&operation));
 
     operation
-        .fail(Reason::new("build failed").unwrap(), at(30))
+        .fail(Reason::new("build failed").unwrap(), None, at(30))
         .unwrap();
     let mut tx = fixture.store.write().unwrap();
     operations::save_state(&mut tx, &operation).unwrap();
@@ -393,7 +393,9 @@ fn a_transaction_appends_object_changes_before_its_operation_once() {
     let mut operation = publish(&info);
     commit_new(&mut fixture.store, &operation);
     let release = release(1, &operation);
-    operation.fail(Reason::new("x").unwrap(), at(30)).unwrap();
+    operation
+        .fail(Reason::new("x").unwrap(), None, at(30))
+        .unwrap();
 
     let mut tx = fixture.store.write().unwrap();
     operations::save_state(&mut tx, &operation).unwrap();

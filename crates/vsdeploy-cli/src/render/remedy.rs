@@ -1,0 +1,158 @@
+//! The commands and options behind what a rule says a person can do: the core
+//! names the way on ([`Remedy`]), this turns it into words of `vsd`.
+use vsdeploy_domain::{InstallationName, LogicalName, NetworkName, Remedy, settings::HostBinding};
+use vsdeploy_workspace::target::Target;
+
+/// Where the commands act: " -t box/main -i web", each part as far as the
+/// error knows it.
+pub(super) struct Place {
+    store: String,
+    installation: String,
+}
+impl Place {
+    pub(super) fn new(target: Option<&Target>, installation: Option<&InstallationName>) -> Self {
+        let store = target.map_or_else(String::new, |target| format!(" -t {target}"));
+        let on = installation.map_or_else(String::new, |name| format!(" -i {name}"));
+        Self {
+            installation: format!("{store}{on}"),
+            store,
+        }
+    }
+}
+
+const OVERWRITE: &str = "--overwrite, which sends the values of the file anyway";
+
+type Lines = Vec<(&'static str, String)>;
+
+fn one(remedy: impl Into<String>) -> Lines {
+    vec![("try", remedy.into())]
+}
+fn two(remedy: impl Into<String>, other: impl Into<String>) -> Lines {
+    vec![("try", remedy.into()), ("or", other.into())]
+}
+
+/// The `try` and `or` lines of `remedy`.
+pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
+    let Place {
+        store,
+        installation: on,
+    } = place;
+    match remedy {
+        Remedy::CreateNetwork(network) => create_network(network, store),
+        Remedy::DisconnectMembers => two(
+            format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
+            format!("vsd installation rm NAME{store}"),
+        ),
+        Remedy::AnswerNetworks(networks) => answer(networks),
+        Remedy::DeclareNetwork(network) => one(format!(
+            "a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
+             service), then vsd release publish and vsd config push"
+        )),
+        Remedy::MovePort {
+            service,
+            port,
+            host,
+        } => move_port((service, port), *host),
+        Remedy::ChooseAlias => one(
+            "--alias SERVICE.NETWORK=NAME, for another name (in a settings file: \
+             `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
+        ),
+        Remedy::ChooseSettings => two(
+            format!("vsd installation export{on}, which writes the server's into the file"),
+            OVERWRITE,
+        ),
+        Remedy::SendNewestFile => two("deploy the newest commit", OVERWRITE),
+        Remedy::FetchHistory => two(
+            "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
+            OVERWRITE,
+        ),
+        Remedy::SettleRevision(revision) => two(
+            format!("vsd deploy{on}, which starts it"),
+            format!("vsd revision rm {}{on}, which drops it", revision.get()),
+        ),
+        Remedy::AllowRolledBack => two(
+            "a Release with the fix",
+            "--allow-rolled-back, which takes that code again",
+        ),
+        Remedy::AllowDowngrade => one("--allow-downgrade, to go back to its code"),
+        Remedy::AllowRestart(service) => one(format!("--restart {service}, to allow it")),
+        Remedy::AddConfig(config) => one(format!(
+            "vsd config init{on}, which starts {config} from the example of the Release, then \
+             vsd config push{on}"
+        )),
+        Remedy::PullFirst => two(
+            format!("vsd config pull{on}"),
+            "--allow-stale, which keeps these files",
+        ),
+        Remedy::LookAtWhatRuns => one(format!("vsd status{on}, which says what runs")),
+        Remedy::CreateInstallation(name) => one(format!("vsd installation create {name}{store}")),
+        Remedy::PublishRelease => one(format!("vsd release publish{store}")),
+        Remedy::PushConfig => one(format!("vsd config push{on}")),
+        Remedy::Prepare => one(format!("vsd prepare{on}")),
+    }
+}
+
+fn create_network(network: &NetworkName, store: &str) -> Lines {
+    one(format!("vsd network create {network}{store}"))
+}
+
+fn move_port((service, port): (&LogicalName, &LogicalName), host: HostBinding) -> Lines {
+    two(
+        format!("--port SERVICE.PORT={host}, which publishes another one there"),
+        format!(
+            "--port {service}.{port}=false, which closes it (in a settings file: `{port} = \
+             false` under [ports.{service}])"
+        ),
+    )
+}
+
+/// Each network of the Release with its option.
+fn answer(networks: &[LogicalName]) -> Lines {
+    let options = |value: &str| {
+        let options: Vec<String> = networks
+            .iter()
+            .map(|network| format!("--network {network}={value}"))
+            .collect();
+        options.join(" ")
+    };
+    let first = networks.first().map_or("NAME", LogicalName::as_str);
+    two(
+        format!(
+            "{}, with the network of the server it is (in a settings file: \
+             `{first} = \"NETWORK\"` under [networks])",
+            options("NETWORK")
+        ),
+        format!("{}, to stay out of it", options("false")),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command says where it acts as far as the error knows it.
+    #[test]
+    fn a_remedy_is_a_command_for_the_place_of_the_error() {
+        let target = "box/main".parse().unwrap();
+        let name = "web".parse().unwrap();
+        let web = Place::new(Some(&target), Some(&name));
+        assert_eq!(
+            lines(&Remedy::PushConfig, &web),
+            one("vsd config push -t box/main -i web")
+        );
+        assert_eq!(
+            lines(&Remedy::CreateNetwork("edge".parse().unwrap()), &web),
+            one("vsd network create edge -t box/main")
+        );
+        assert_eq!(
+            lines(&Remedy::PushConfig, &Place::new(None, None)),
+            one("vsd config push")
+        );
+        let names = ["edge", "mon"].map(|name| name.parse().unwrap());
+        let answers = lines(&Remedy::AnswerNetworks(names.into()), &web);
+        assert_eq!(
+            answers[1].1,
+            "--network edge=false --network mon=false, to stay out of it"
+        );
+    }
+}

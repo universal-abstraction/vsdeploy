@@ -147,7 +147,7 @@ def remove_first_release(vsd, booted, root, installation, first_release, case):
     # Its sources are the ones the rollback left: back only when asked for.
     refused = vsd("config", "push", "-i", "staging", project=root, check=False)
     case["rolled_back_refused"] = refused.get("error", refused)
-    require("--allow-rolled-back" in json.dumps(refused), f"code a rollback left stays away: {refused}")
+    require("AllowRolledBack" in json.dumps(refused), f"code a rollback left stays away: {refused}")
     pushed = vsd("config", "push", "-i", "staging", "--allow-rolled-back", project=root)
     succeeded(pushed, "push third")
     require(pushed["release"] == third, f"the copy followed the third Release: {pushed}")

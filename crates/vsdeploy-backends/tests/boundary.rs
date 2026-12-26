@@ -109,6 +109,58 @@ mod tests {
         );
     }
 
+    /// The core says what is wrong and names a way on in its own terms
+    /// (`Remedy`); a command or an option of one front end is that one's.
+    #[test]
+    fn the_core_does_not_speak_of_the_commands_of_a_front_end() {
+        let mut found = Vec::new();
+        for (name, path) in crates() {
+            if name == "vsdeploy-cli" || name == "vsdeploy-workspace" {
+                continue;
+            }
+            for file in files(&path.join("src")) {
+                let text = std::fs::read_to_string(&file).unwrap();
+                for (index, line) in text.lines().enumerate() {
+                    let code = !line.trim_start().starts_with("//");
+                    if code && speaks_of_a_command(line) {
+                        let shown = file.strip_prefix(path.parent().unwrap()).unwrap();
+                        found.push(format!("{}:{}: {line}", shown.display(), index + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "commands and options of vsd in the core:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// `` `vsd deploy` `` or one of its options that allows, answers or
+    /// changes something.
+    fn speaks_of_a_command(line: &str) -> bool {
+        const OPTIONS: [&str; 7] = [
+            "--allow-",
+            "--overwrite",
+            "--restart",
+            "--port",
+            "--alias",
+            "--release",
+            "--settings",
+        ];
+        line.contains("`vsd ")
+            || OPTIONS.iter().any(|option| line.contains(option))
+            || line.contains("--network ")
+    }
+
+    #[test]
+    fn a_command_is_found_and_a_name_is_not() {
+        assert!(speaks_of_a_command("run `vsd deploy` first"));
+        assert!(speaks_of_a_command("or --allow-downgrade"));
+        assert!(!speaks_of_a_command("upgrade vsd on the client"));
+        assert!(!speaks_of_a_command("\"--network=none\","));
+    }
+
     /// Every file under `directory`, which may not exist.
     fn files(directory: &Path) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(directory) else {

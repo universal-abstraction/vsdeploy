@@ -10,7 +10,7 @@ use vsdeploy_domain::operation::{
     Prepared, Promoted, RemovedInstallation, RemovedRelease, RemovedRevision,
 };
 use vsdeploy_domain::{
-    InstallationId, LogicalName, ReleaseId, RevisionId,
+    InstallationId, LogicalName, ReleaseId, Remedy, RevisionId,
     config_set::ConfigSet,
     effect::{Action, Cause, Difference, ServiceEffect},
     installation::{Lifecycle, RunIntent},
@@ -291,6 +291,14 @@ fn refusal(state: &OperationState) -> String {
     error.as_str().to_owned()
 }
 
+/// What a refusal says a person can do.
+fn remedy(state: &OperationState) -> Option<Remedy> {
+    let OperationState::Failed { remedy, .. } = state else {
+        panic!("expected a failure, got {state:?}");
+    };
+    remedy.clone()
+}
+
 #[test]
 fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
     let mut deploying = Deploying::new();
@@ -394,7 +402,7 @@ fn a_changed_confirm_service_must_be_named_and_takes_its_dependents_along() {
     let _: CheckOutcome = output(&deploying.check(id, plan));
     let mismatch = refusal(&deploying.promote(id, plan, none()));
     assert!(
-        mismatch.contains("prepared with other --restart services"),
+        mismatch.contains("prepared with other services allowed to restart"),
         "{mismatch}"
     );
     deploying.calls();
@@ -503,7 +511,7 @@ fn a_cancelled_promote_says_in_which_phase_it_stopped_and_who_cancelled_it() {
         let (id, running, next) = deploying.next_version();
         deploying.cancel_during(call);
         let state = deploying.promote(id, next, none());
-        let OperationState::Failed { phase, error } = &state else {
+        let OperationState::Failed { phase, error, .. } = &state else {
             panic!("expected a failure, got {state:?}");
         };
         assert_eq!(*phase, Some(Phase::Promote(stopped_in)));

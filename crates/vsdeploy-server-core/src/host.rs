@@ -35,10 +35,9 @@ pub fn store_findings(
     });
     let store = match found {
         Ok(detail) => Finding::ok(HostFact::Store, detail),
-        Err(StoreError::NotFound(_)) => Finding::problem(
-            HostFact::Store,
-            format!("Store {name} does not exist; `vsd store init REMOTE/{name}` creates it"),
-        ),
+        Err(StoreError::NotFound(_)) => {
+            Finding::problem(HostFact::Store, format!("Store {name} does not exist"))
+        }
         Err(error) => Finding::problem(HostFact::Store, error.to_string()),
     };
     vec![store, free_space(stores.root(name).path())]
@@ -86,19 +85,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_missing_store_and_little_space_say_what_to_do() {
+    fn a_missing_store_and_little_space_are_problems() {
         let home = tempfile::tempdir().unwrap();
         let stores = StoresDir::of_home(home.path());
         let name = StoreName::new("main").unwrap();
         let found = store_findings(&stores, &name, FoundStore::open(&stores, &name));
         assert_eq!(found[0].fact, HostFact::Store);
         assert!(!found[0].ok);
-        assert!(
-            found[0]
-                .detail
-                .as_str()
-                .contains("vsd store init REMOTE/main")
-        );
+        assert_eq!(found[0].detail.as_str(), "Store main does not exist");
         assert_eq!(found[1].fact, HostFact::FreeSpace);
         let little = free_space_of(MIB, Path::new("/srv"));
         assert!(!little.ok && little.detail.as_str().contains("a publish needs 2048 MiB"));

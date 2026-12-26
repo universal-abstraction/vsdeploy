@@ -1308,9 +1308,7 @@ fn a_failed_start_names_the_services_that_did_not_start() {
     let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
     assert_eq!(
         error,
-        BackendError::not_ready(
-            "service web (failed) did not start or become healthy; see `vsd logs`"
-        )
+        BackendError::not_ready("service web (failed) did not start or become healthy")
     );
     drop(fixture.home);
 }
@@ -1366,7 +1364,7 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
     assert_eq!(
         error,
         BackendError::not_ready(
-            "service web (failed) did not start or become healthy; see `vsd logs`; last log \
+            "service web (failed) did not start or become healthy; last log \
              lines: starting | OSError: [Errno 30] Read-only file system: '/var/cache/app'"
         )
     );
@@ -2231,8 +2229,7 @@ fn a_start_has_time_for_every_service_and_names_those_that_did_not_make_it() {
     assert_eq!(
         error,
         BackendError::not_ready(
-            "services db (activating), web (activating) did not start or become healthy; see \
-             `vsd logs`"
+            "services db (activating), web (activating) did not start or become healthy"
         )
     );
     let each: u64 = native.services.values().map(|s| s.start_timeout).sum();

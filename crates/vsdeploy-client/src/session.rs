@@ -128,6 +128,7 @@ impl Session {
                 code,
                 message: format!("the server refused the session: {reason}"),
                 candidates: Vec::new(),
+                remedy: None,
             });
         }
         // A server that does not refuse is still checked: the session goes on
@@ -220,10 +221,7 @@ impl Session {
             // outcome stays unknown.
             Reply::Accepted(view) if expected.matches(&view) => Ok(view),
             Reply::Accepted(view) => Err(SubmitError::Unknown(expected.mismatch(&view))),
-            Reply::NotAccepted(error) => Err(SubmitError::Refused {
-                code: error.code,
-                message: error.message,
-            }),
+            Reply::NotAccepted(error) => Err(SubmitError::Refused(Box::new(error))),
             other @ (Reply::Stored(_)
             | Reply::Status(_)
             | Reply::Changes(_)
@@ -460,6 +458,7 @@ impl Session {
                             code: error.code,
                             message: error.message,
                             candidates: error.candidates,
+                            remedy: error.remedy,
                         }),
                         Reply::Accepted(_)
                         | Reply::Stored(_)
@@ -598,6 +597,7 @@ fn accepted(reply: &HelloReply, expected: StoreId) -> Result<()> {
             code,
             message,
             candidates: Vec::new(),
+            remedy: None,
         })
     };
     if reply.protocol != PROTOCOL {

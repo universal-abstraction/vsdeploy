@@ -98,7 +98,7 @@ impl Pipeline<'_> {
         // stored all the same, and the workspace that stays makes the next
         // recovery try again.
         let settled = match error {
-            StepError::Refused(_) => Ok(()),
+            StepError::Refused(_) | StepError::Rule(_) => Ok(()),
             StepError::Cancelled | StepError::Failed(_) | StepError::Store(_) => {
                 ports.quiescence.settle(id, ports.work)
             }
@@ -120,6 +120,7 @@ impl Pipeline<'_> {
             StepError::Store(StoreError::OutcomeUnknown(_)) => operation.mark_unknown(now),
             StepError::Cancelled
             | StepError::Refused(_)
+            | StepError::Rule(_)
             | StepError::Failed(_)
             | StepError::Store(_) => {
                 let reason = match (error, operation.cancel_request()) {
@@ -128,7 +129,7 @@ impl Pipeline<'_> {
                     }
                     _ => error.to_string(),
                 };
-                operation.fail(Reason::lossy(&reason), now)
+                operation.fail(Reason::lossy(&reason), error.remedy(), now)
             }
         })
     }
@@ -138,7 +139,7 @@ impl Pipeline<'_> {
     /// one cannot be opened is a reason too.
     pub fn fail_unlaunched(&mut self, id: OperationId, reason: &str) -> Result<(), PipelineError> {
         self.end(id, |operation, now| {
-            operation.fail(Reason::lossy(reason), now)
+            operation.fail(Reason::lossy(reason), None, now)
         })?;
         payloads::remove_workspace(self.store.root(), id)?;
         Ok(())
@@ -180,6 +181,7 @@ fn explain(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), StoreError> {
         OperationState::Failed {
             phase: Some(phase),
             error,
+            ..
         } => (*phase, error.clone()),
         OperationState::Interrupted { phase: Some(phase) } => {
             (*phase, Reason::lossy("the server stopped while it ran"))

@@ -263,7 +263,7 @@ fn isolated(podman: NativeCommand, work: &mut dyn Work) -> Result<String, Backen
     let open: Vec<String> = open.iter().map(ToString::to_string).collect();
     Err(BackendError::refused(format!(
         "the network of these Installations is from before 0.9.0 and lets others reach their \
-         services by address; `vsd restart -i ID` closes it: {}",
+         services by address; a restart of each closes it: {}",
         open.join(", ")
     )))
 }
@@ -295,7 +295,7 @@ fn host_findings_at(
         Ok(format!("{} keeps the journal", journal.display()))
     } else {
         Err(BackendError::refused(format!(
-            "no persistent journal, so `vsd logs` refuses; an administrator creates {} and \
+            "no persistent journal, so logs cannot be read; an administrator creates {} and \
              restarts systemd-journald",
             journal.display()
         )))

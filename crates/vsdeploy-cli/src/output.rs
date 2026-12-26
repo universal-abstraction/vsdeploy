@@ -48,6 +48,9 @@ struct ErrorView<'a> {
     operation_id: Option<vsdeploy_domain::OperationId>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     steps: &'a [vsdeploy_workspace::operations::OperationAnswer],
+    /// What a person can do about a refusal, as the rule says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remedy: Option<vsdeploy_domain::Remedy>,
     /// What an ambiguous prefix matched (D27a).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     candidates: &'a [vsdeploy_protocol::selector::Candidate],
@@ -182,6 +185,7 @@ fn failure(error: &CliError) -> Failure<'_> {
             operation: error.operation(),
             operation_id,
             steps: error.steps(),
+            remedy: cause.and_then(WorkspaceError::remedy),
             candidates: error.candidates(),
             taken: error.taken(),
         },
@@ -247,6 +251,7 @@ mod tests {
             state: OperationState::Failed {
                 phase: None,
                 error: Reason::new("cancelled by operation x").unwrap(),
+                remedy: None,
             },
             cancel: None,
             server_version: Version::new("0.8.0").unwrap(),
