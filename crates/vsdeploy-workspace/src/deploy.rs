@@ -7,6 +7,7 @@
 use crate::{
     config,
     error::{Result, WorkspaceError},
+    interrupt::Interrupt,
     link::Link,
     operations::{Mutation, OperationAnswer, into_outcome},
     references::{self, BoundInstallation, BoundRevision},
@@ -539,8 +540,11 @@ impl DeployView {
             revision,
             prepared: true,
         };
-        // An interrupt ended the chain; its cleanup is still to do.
-        let interrupt = std::mem::take(&mut link.interrupt);
+        // An interrupt that ended the chain does not end its cleanup.
+        let interrupt = link.interrupt.clone();
+        if interrupt.raised() {
+            link.interrupt = Interrupt::default();
+        }
         let removed = match link.run(request, true).await {
             Ok(answer) => into_outcome(link.target(), answer),
             Err(error) => Err(error),

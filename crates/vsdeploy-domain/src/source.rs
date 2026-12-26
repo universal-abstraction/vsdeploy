@@ -18,7 +18,7 @@ pub const ARCHIVE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 /// Upper bound of the number of members, the inventory not counted.
 pub const MEMBERS_MAX: usize = 9999;
 /// Upper bound of the encoded inventory: enough for [`MEMBERS_MAX`] members
-/// with paths of 250 characters.
+/// with paths of 250 characters; a generated file takes its path twice.
 pub const INVENTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Archive path of the inventory; no source file may use it.
 pub const INVENTORY_PATH: &str = "vsdeploy-manifest.json";

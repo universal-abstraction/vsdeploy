@@ -186,8 +186,8 @@ digests, the autostart target, the volume guard.
   Project ID, the source (`{"kind": "directory"}` or `{"kind": "git", "revision":
   COMMIT}`), the generated paths and, per member, mode (644 or 755), size and
   SHA-256. Format and limits (128 MiB, 9999 members, 4 MiB inventory, enough for 9999
-  files with paths of 250 characters) are defined
-  once in `crates/vsdeploy-domain/src/source.rs`; the client builds the inventory
+  files with paths of 250 characters; a generated file takes its path twice) are
+  defined once in `crates/vsdeploy-domain/src/source.rs`; the client builds the inventory
   and the server re-validates membership, digests and limits on intake.
 - Server intake (`crates/vsdeploy-server-core/src/intake`) accepts only regular
   members under canonical Project-relative paths, each once, and extracts them as

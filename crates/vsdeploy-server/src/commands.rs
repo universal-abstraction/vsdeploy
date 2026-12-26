@@ -141,9 +141,8 @@ pub(crate) fn store_init(
 /// opens) needs of the host, then the Store's. It never fails for what it
 /// finds; that is the report.
 pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let store = FoundStore::open(&host.stores, name)
-        .ok()
-        .map(|store| store.info());
+    let opened = FoundStore::open(&host.stores, name);
+    let store = opened.as_ref().ok().map(FoundStore::info);
     let backend = store
         .as_ref()
         .map_or(vsdeploy_backends::DEFAULT, |store| store.backend);
@@ -152,6 +151,7 @@ pub(crate) fn doctor(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> 
     findings.extend(vsdeploy_server_core::host::store_findings(
         &host.stores,
         name,
+        opened,
     ));
     print(&HostReport {
         server_version: version()?,

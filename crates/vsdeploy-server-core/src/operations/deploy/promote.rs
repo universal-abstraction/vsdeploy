@@ -192,6 +192,7 @@ fn replace(
     lifecycle.start(&promoting.plan, &promoting.files.refs(), ports.work)?;
     steps.enter(PromotePhase::WaitingForReadiness)?;
     lifecycle.ready(&promoting.plan, ports.work)?;
+    steps.enter(PromotePhase::EnablingAutostart)?;
     lifecycle.autostart(id, instance, true, ports.work)?;
     Ok(())
 }

@@ -197,11 +197,12 @@ belongs to the remote command. The words on stderr only choose the message.
 | 255, later | `ssh` | the SSH connection was lost |
 | 127, 126 | the login shell | there is no `vsd-server`, or no `sudo`, or it may not be executed |
 | 1 with a line of `sudo:` | sudo | sudo did not start `vsd-server` |
-| 254 | vsd | there is no `ssh` on `PATH` |
+| 254 with `vsd: no ssh on PATH` | vsd | there is no `ssh` on `PATH` |
 | any other | `vsd-server` | it ended with an error of its own |
 
-A session the server ends by itself says why in its last message, before the
-exit status matters ([protocol](protocol.md#the-end-of-a-session)).
+A server that ends a session because the client was silent or broke the protocol
+sends the reason as its last message, if it can still write; the client then
+does not look at the exit status ([protocol](protocol.md#the-end-of-a-session)).
 
 Output of a login shell in front of the handshake is recognized too, and the
 error names the shell's startup files.

@@ -356,7 +356,22 @@ fn runs(release: &Release, name: &LogicalName) -> BTreeMap<String, String> {
     fields
 }
 
-/// The fields of [`runs`] that differ, of the services both Releases have.
+/// Bounds of what a Plan's view shows of the manifest, so that it fits a
+/// message whatever the manifest holds.
+const MANIFEST_CHANGES_MAX: usize = 100;
+const MANIFEST_VALUE_BYTES: usize = 1024;
+
+/// A value of the manifest, cut where it is too long to be shown.
+fn shown(value: &str) -> String {
+    if value.len() <= MANIFEST_VALUE_BYTES {
+        return value.to_owned();
+    }
+    let start = &value[..value.floor_char_boundary(MANIFEST_VALUE_BYTES)];
+    format!("{start}… ({} bytes)", value.len())
+}
+
+/// The fields of [`runs`] that differ, of the services both Releases have:
+/// the first [`MANIFEST_CHANGES_MAX`] of them.
 fn manifest_changes(before: &Release, after: &Release) -> Vec<ManifestChange> {
     let services = |release: &Release| -> BTreeSet<LogicalName> {
         let services = release.definition().sections().services();
@@ -371,12 +386,13 @@ fn manifest_changes(before: &Release, after: &Release) -> Vec<ManifestChange> {
                 changes.push(ManifestChange {
                     service: service.clone(),
                     field: field.clone(),
-                    before: old.get(field).cloned(),
-                    after: new.get(field).cloned(),
+                    before: old.get(field).map(|value| shown(value)),
+                    after: new.get(field).map(|value| shown(value)),
                 });
             }
         }
     }
+    changes.truncate(MANIFEST_CHANGES_MAX);
     changes
 }
 

@@ -64,7 +64,7 @@ data      volume   created (vsd-…-data)
 | wanted | what the last start, stop or promote asked for, and when |
 | prepared | a Plan prepared and not yet promoted (only when there is one) |
 | latest | the newest Revision (what `deploy` would prepare) |
-| active, `which did not become ready` | the last Promote started this version, and a service of it never became ready; `attention` says which and why |
+| active, `which did not become ready` | the last Promote started this version, but it did not get ready, or the Promote ended while it started; `attention` says why |
 | attention | set after a Promote that did not finish: why, in which phase and which operation |
 | autostart | whether it comes back after a reboot |
 | network | only for an Installation last started by vsd 0.8.0: other Installations can reach its services by address until `vsd restart` |
@@ -165,8 +165,9 @@ what happens to each service and nothing runs differently yet. If you answer no:
   `deploy --release`) removes it again.
 
 Ctrl-C at the question does the same as a no. Ctrl-C while Prepare or Check
-runs leaves the Revision, because the server is still working on it: vsd prints
-the commands that wait for it, go on and drop it.
+runs leaves everything as it is, because the server is still working on it: vsd
+prints the commands that wait for it and go on, and the one that drops the
+Revision when the command made it.
 
 Without a terminal such a command fails before its first step.
 

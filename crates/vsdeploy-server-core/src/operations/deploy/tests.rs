@@ -994,7 +994,10 @@ fn a_page_of_revisions_continues_after_one_that_is_gone() {
             .map(vsdeploy_domain::revision::Revision::id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(page(RevisionNumber::new(9)), [revisions[1], revisions[0]]);
+    for beyond in [9, u64::MAX] {
+        let all = page(RevisionNumber::new(beyond));
+        assert_eq!(all, [revisions[1], revisions[0]]);
+    }
     assert_eq!(page(RevisionNumber::new(2)), [revisions[0]]);
 }
 

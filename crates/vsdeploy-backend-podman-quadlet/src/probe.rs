@@ -343,10 +343,17 @@ fn containers_of(
             .args(["container", "inspect", CONTAINER_FORMAT])
             .args(names.iter().copied())
             .timeout(PODMAN_PATIENCE)
-            .capture_output();
-        // One that went away meanwhile fails the command, not the others.
+            .capture_output()
+            .keep_log_tail(runtime::MESSAGE_BYTES);
         let completed = run(work, &inspect, "podman container inspect")?;
         found.extend(inspected(&completed.output));
+        // One that went away meanwhile fails the command, not the others.
+        if !completed.success() && !completed.log_tail.contains("no such") {
+            return Err(runtime::unsuccessful(
+                "podman container inspect",
+                &completed,
+            ));
+        }
     }
     Ok(())
 }

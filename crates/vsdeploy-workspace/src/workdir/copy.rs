@@ -725,17 +725,21 @@ impl LocalCopy {
     }
 
     /// Take back what [`LocalCopy::pushed`] did for Revision `number`, which
-    /// was removed again: the copy stands where it stood `before`.
+    /// was removed again: the copy stands where it stood `before`. A Release
+    /// chosen since, by a person or by a publish, stays.
     pub fn unmade(&self, before: &CopyState, number: RevisionNumber) -> Result<(), CopyError> {
         self.update(|state| {
-            let stands = state.base.is_some_and(|base| base.number == number);
-            if stands {
-                state.base = before.base;
+            let Some(made) = state.base.filter(|base| base.number == number) else {
+                return ((), false);
+            };
+            let counted = before.choices + u64::from(made.release != before.release);
+            if state.release == made.release && state.choices == counted {
                 state.release = before.release;
                 state.followed = before.followed;
-                state.pushed.clone_from(&before.pushed);
             }
-            ((), stands)
+            state.base = before.base;
+            state.pushed.clone_from(&before.pushed);
+            ((), true)
         })
         .map(drop)
     }

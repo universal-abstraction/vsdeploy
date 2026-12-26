@@ -122,7 +122,7 @@ fn server_ended(exit: Exit<'_>) -> Failure {
     let says = |program: &str| said.lines().any(|line| line.starts_with(program));
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(said),
-        Some(NO_SSH) => NOT_INSTALLED,
+        Some(NO_SSH) if said.contains(NO_SSH_SAID) => NOT_INSTALLED,
         Some(127) if said.contains("sudo: ") => {
             Failure::starting("sudo is not installed on the server")
         }
@@ -146,7 +146,7 @@ const MISSING: Failure =
 fn shell_ended(exit: Exit<'_>) -> Failure {
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(exit.diagnostics),
-        Some(NO_SSH) => NOT_INSTALLED,
+        Some(NO_SSH) if exit.diagnostics.contains(NO_SSH_SAID) => NOT_INSTALLED,
         Some(_) => Failure::running("a command of the login user failed on the server"),
     }
 }
@@ -162,10 +162,13 @@ pub fn quote(value: &str) -> String {
 /// an ignored signal ignored; it ends when `vsd` closes its input. A process
 /// group of its own would do that too, but then nothing behind `ssh` (a jump
 /// host that asks for a password) could read from the terminal.
-const LAUNCHER: &str = r#"trap '' INT; command -v ssh >/dev/null || exit 254; exec ssh "$@""#;
-/// The exit status of [`LAUNCHER`] without `ssh`; neither `ssh` nor a shell
-/// uses it.
+const LAUNCHER: &str = r#"trap '' INT
+command -v ssh >/dev/null || { echo 'vsd: no ssh on PATH' >&2; exit 254; }
+exec ssh "$@""#;
+/// The exit status of [`LAUNCHER`] without `ssh` and what it says then: a
+/// command on the server may end with the same status.
 const NO_SSH: i32 = 254;
+const NO_SSH_SAID: &str = "vsd: no ssh on PATH";
 const NOT_INSTALLED: Failure =
     Failure::connecting("vsd needs the OpenSSH client, and there is no `ssh` on PATH");
 
@@ -376,6 +379,13 @@ mod tests {
             Stage::Running,
             "error of its own",
         ),
+        (
+            254,
+            "vsd: no ssh on PATH",
+            Stage::Connecting,
+            "needs the OpenSSH client",
+        ),
+        (254, "", Stage::Running, "without a reason"),
         (
             101,
             "thread 'main' panicked",

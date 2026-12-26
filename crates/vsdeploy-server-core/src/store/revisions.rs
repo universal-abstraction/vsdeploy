@@ -179,7 +179,10 @@ pub(crate) fn page(
     before: Option<RevisionNumber>,
     limit: u16,
 ) -> Result<Vec<Revision>, StoreError> {
-    let before = before.map_or(Ok(i64::MAX), |before| encoding::count(RECORD, before.get()))?;
+    // No stored number is higher than what SQLite can hold.
+    let before = before.map_or(i64::MAX, |before| {
+        i64::try_from(before.get()).unwrap_or(i64::MAX)
+    });
     let mut statement = db.prepare_cached(
         "SELECT id FROM revisions WHERE installation_id = ?1 \
          AND number < ?2 ORDER BY number DESC LIMIT ?3",

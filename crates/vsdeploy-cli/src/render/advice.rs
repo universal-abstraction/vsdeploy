@@ -283,6 +283,13 @@ fn way_on(
             Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
             _,
         ) => after_the_switch(&on, before, restarts),
+        (Phase::Promote(PromotePhase::EnablingAutostart), _) => vec![
+            (
+                "installed",
+                "the new version, which runs and became ready; a reboot starts nothing".to_owned(),
+            ),
+            ("try", format!("start it again, which turns on autostart: vsd start {on}")),
+        ],
         (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
             "try",
             format!("the application is stopped or stopping, run it again: vsd start {on}"),

@@ -13,10 +13,15 @@ use vsdeploy_domain::{
 
 const MIB: u64 = 1024 * 1024;
 
-/// Whether the Store opens, and the free space of its file system (of the
-/// nearest directory that exists, when there is no Store yet).
-pub fn store_findings(stores: &StoresDir, name: &StoreName) -> Vec<Finding> {
-    let found = FoundStore::open(stores, name).and_then(|store| {
+/// Whether the Store, as `opened`, can be used, and the free space of its
+/// file system (of the nearest directory that exists, when there is no Store
+/// yet).
+pub fn store_findings(
+    stores: &StoresDir,
+    name: &StoreName,
+    opened: Result<FoundStore, StoreError>,
+) -> Vec<Finding> {
+    let found = opened.and_then(|store| {
         let schema = store.schema()?;
         let update = if i64::from(schema) < SCHEMA {
             format!("; the next session updates it to {SCHEMA}")
@@ -85,7 +90,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let stores = StoresDir::of_home(home.path());
         let name = StoreName::new("main").unwrap();
-        let found = store_findings(&stores, &name);
+        let found = store_findings(&stores, &name, FoundStore::open(&stores, &name));
         assert_eq!(found[0].fact, HostFact::Store);
         assert!(!found[0].ok);
         assert!(

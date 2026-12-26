@@ -142,6 +142,27 @@ fn a_plan_names_another_command_and_backend_setting() {
     assert!(view.reasons.values().all(|reasons| reasons.manifest));
 }
 
+/// A value too long for a message is cut and says so.
+#[test]
+fn a_long_command_is_cut_in_the_view_of_a_plan() {
+    let mut deploying = Deploying::new();
+    let first = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, first, None);
+    deploying.deploy(id, first);
+    let long = "é".repeat(5000);
+    let more = MANIFEST.replace(
+        "\n\n[services.db]",
+        &format!("\ncommand = [\"{long}\"]\n\n[services.db]"),
+    );
+    let second = deploying.publish_of(&more);
+    let second = deploying.push(id, second, None);
+    let view = deploying.planned(id, second, db());
+    let after = view.manifest_changes[0].after.as_ref().unwrap();
+    assert!(after.len() < 1100, "{} bytes", after.len());
+    assert!(after.ends_with("é… (10004 bytes)"), "{after}");
+}
+
 /// A Promote on its own shows what the Prepare answered, and only for the
 /// Plan it can run: another one was compared with what ran before.
 #[test]

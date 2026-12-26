@@ -638,6 +638,10 @@ fn a_promote_records_attention_before_it_stops_and_switches_before_new_code_star
         (attention.phase(), attention.reason().as_str()),
         (phase, "readiness failed")
     );
+    assert!(attention.not_ready());
+    // What fails after the version became ready is something else.
+    let after = Phase::Promote(PromotePhase::EnablingAutostart);
+    assert!(!Attention::new(operation, after, reason()).not_ready());
     // A later start clears it; so would a complete Promote.
     installation.record_started(op()).unwrap();
     assert!(installation.attention().is_none());

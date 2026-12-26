@@ -236,6 +236,30 @@ fn a_copy_stands_on_a_pushed_revision_only_from_the_base_the_push_named() {
     assert_eq!(gone.pushed(&sent, third).unwrap(), Took::NoCopy);
 }
 
+/// A Revision that is removed again takes its base along, not a Release
+/// chosen while the command waited for its answer.
+#[test]
+fn a_removed_revision_leaves_the_release_chosen_since() {
+    let (old, new) = (ReleaseId::generate(), ReleaseId::generate());
+    let third = RevisionNumber::new(3);
+    for chosen in [None, Some(ReleaseId::generate())] {
+        let root = tempfile::tempdir().unwrap();
+        let copy = pulled(root.path(), old);
+        let before = copy.state().unwrap();
+        copy.pushed(&sent(&copy, new), third).unwrap();
+        if let Some(chosen) = chosen {
+            let mut state = copy.state().unwrap();
+            state.release = chosen;
+            state.choices += 1;
+            save(&copy, &state);
+        }
+        copy.unmade(&before, third).unwrap();
+        let state = copy.state().unwrap();
+        assert_eq!(state.base, before.base);
+        assert_eq!(state.release, chosen.unwrap_or(old));
+    }
+}
+
 /// The outcome of a push learned late must not undo the Release the copy
 /// was put on since: by a publish (the update path) or by a person.
 #[test]
