@@ -78,6 +78,16 @@ fn refused(what: &str) -> WorkspaceError {
     WorkspaceError::NotConfirmed(format!("not confirmed; {what}"))
 }
 
+/// A question without an answer yet: one that is given up ends its line, so
+/// what the command says next starts on its own.
+struct Unanswered;
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        let _ = writeln!(std::io::stderr());
+    }
+}
+
 /// Read a person's answer on a thread of its own: the command goes on
 /// pinging the server and can be interrupted meanwhile, and a read that is
 /// given up does not hold the process.
@@ -89,9 +99,10 @@ async fn read_answer() -> std::io::Result<String> {
         let read = std::io::stdin().lock().read_line(&mut line);
         let _ = answered.send(read.map(|_| line));
     });
-    let line = answer
-        .await
-        .map_err(|_| std::io::Error::other("the answer could not be read"))??;
+    let unanswered = Unanswered;
+    let line = answer.await;
+    std::mem::forget(unanswered);
+    let line = line.map_err(|_| std::io::Error::other("the answer could not be read"))??;
     Ok(line.trim().to_owned())
 }
 

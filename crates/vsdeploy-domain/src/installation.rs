@@ -83,10 +83,13 @@ impl Attention {
     pub fn reason(&self) -> &Reason {
         &self.reason
     }
-    /// Whether the Promote started the new version, which is what is
-    /// installed now, and it did not become ready.
+    /// Whether the Promote installed the new version, and it did not become
+    /// ready: a service may fail while it is started or later.
     pub fn not_ready(&self) -> bool {
-        self.phase == Phase::Promote(PromotePhase::WaitingForReadiness)
+        matches!(
+            self.phase,
+            Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness)
+        )
     }
 }
 

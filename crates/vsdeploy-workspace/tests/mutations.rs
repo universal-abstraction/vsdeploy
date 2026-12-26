@@ -18,7 +18,10 @@ mod tests {
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
         ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
-        operation::{OperationKind, OperationResult, OperationState, command::Stop},
+        operation::{
+            OperationKind, OperationResult, OperationState,
+            command::{RevisionRemove, Stop},
+        },
         payload::Payload,
         settings::{Setting, SettingsChange, SettingsInput},
     };
@@ -423,6 +426,61 @@ mod tests {
             );
         }
         assert_eq!(pushed_number(&copy).get(), first.get() + 3);
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// A Revision that was removed again, as after a declined rollback, has
+    /// no files a push could pass over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_does_not_speak_of_a_copy_that_is_gone() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let notes = std::sync::Arc::new(Notes::default());
+        link = link.observed(notes.clone());
+        let (_, copy) = machine.installed(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let mut installation = bound(&mut link).await;
+        let mut pushed = Vec::new();
+        for text in ["A=2\n", "A=3\n"] {
+            std::fs::write(copy.path(&"app.env".parse().unwrap()), text).unwrap();
+            config::push(&mut link, &copy, &installation, push.clone())
+                .await
+                .unwrap();
+            pushed.push(newest_revision(&mut link).await);
+            installation = bound(&mut link).await;
+        }
+        let source = deploy::CopyOf {
+            revision: pushed[0],
+            newest: installation.newest_number.unwrap(),
+        };
+        deploy::revision_copy(&mut link, installation.id, source, true)
+            .await
+            .unwrap();
+        let revision = newest_revision(&mut link).await;
+        let removal = RevisionRemove {
+            installation: installation.id,
+            revision,
+            prepared: false,
+        };
+        let removed = link.run(removal, true).await.unwrap();
+        assert!(operations::succeeded(&removed.operation));
+        notes.taken();
+        let installation = bound(&mut link).await;
+        let answer = config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        assert!(operations::succeeded(&answer.operation.operation));
+        let told = notes.taken();
+        assert!(
+            !told
+                .iter()
+                .any(|note| matches!(note, LocalNote::OverOwnCopy { .. })),
+            "{told:?}"
+        );
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }

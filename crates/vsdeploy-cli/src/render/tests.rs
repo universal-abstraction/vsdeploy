@@ -508,7 +508,7 @@ fn an_installation_that_did_not_become_ready_says_so_first() {
     let reason = |text: &str| vsdeploy_domain::Reason::new(text).unwrap();
     detail.summary.attention = Some(vsdeploy_domain::installation::Attention::new(
         fixed_id::<OperationId>(19),
-        PromotePhase::WaitingForReadiness.into(),
+        PromotePhase::StartingApplication.into(),
         reason("service api (starting) did not start or become healthy"),
     ));
     if let Some(RuntimeView::Observed { unread, .. }) = &mut detail.runtime {
@@ -517,7 +517,7 @@ fn an_installation_that_did_not_become_ready_says_so_first() {
     let (text, _) = both(&detail);
     for line in [
         "Release 5 (1.0.1), which did not become ready\n",
-        "  attention  service api (starting) did not start or become healthy (while waiting",
+        "  attention  service api (starting) did not start or become healthy (while starting",
         "  unknown    some of this could not be read: ps: timed out\n",
     ] {
         assert!(text.contains(line), "{line}{text}");
