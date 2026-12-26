@@ -17,6 +17,9 @@ use std::collections::BTreeSet;
 pub struct SettingsInput {
     pub change: SettingsChange,
     pub file: Option<Delivery>,
+    /// The values the person saw who decided on `change`; one that is not
+    /// there had its default. `None` changes them whatever they are.
+    pub seen: Option<SettingsChange>,
 }
 impl SettingsInput {
     pub fn is_empty(&self) -> bool {
@@ -25,7 +28,11 @@ impl SettingsInput {
 }
 impl From<SettingsChange> for SettingsInput {
     fn from(change: SettingsChange) -> Self {
-        Self { change, file: None }
+        Self {
+            change,
+            file: None,
+            seen: None,
+        }
     }
 }
 
@@ -141,6 +148,9 @@ impl SettingsOrigin {
         input: &SettingsInput,
         definition: &ProjectDefinition,
     ) -> Result<NextSettings, RuleError> {
+        if let Some(seen) = &input.seen {
+            self.still_as(seen, newest, &input.change)?;
+        }
         let declared = DeclaredSettings::of(definition);
         let file = input.file.as_ref();
         let file = file
@@ -164,6 +174,23 @@ impl SettingsOrigin {
             file,
             copied: false,
         })
+    }
+    /// The values `change` names are the ones the person saw.
+    fn still_as(
+        &self,
+        seen: &SettingsChange,
+        newest: Option<&InstallationSettings>,
+        change: &SettingsChange,
+    ) -> Result<(), RuleError> {
+        let now = newest.map_or_else(|| self.initial.clone(), InstallationSettings::values);
+        let mut keys = change.iter().map(Setting::key);
+        match keys.find(|key| !same(seen.get(key), now.get(key))) {
+            None => Ok(()),
+            Some(key) => Err(RuleError::SettingChangedMeanwhile {
+                now: now.get(&key).cloned().map(Box::new),
+                key,
+            }),
+        }
     }
     /// The values the server has: those of `newest` and the waiting ones.
     fn known(&self, newest: &InstallationSettings) -> SettingsChange {

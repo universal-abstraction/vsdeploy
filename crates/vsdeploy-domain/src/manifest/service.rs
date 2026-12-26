@@ -143,7 +143,6 @@ pub struct Service {
     cap_add: BTreeSet<Capability>,
     ports: BTreeMap<LogicalName, u16>,
     networks: BTreeMap<LogicalName, BTreeSet<LogicalName>>,
-    expects_network: bool,
     internet: bool,
     depends_on: BTreeSet<LogicalName>,
     healthcheck: Option<HealthCheck>,
@@ -199,11 +198,6 @@ impl Service {
     /// Which network of the Store each one is, the Installation says.
     pub fn networks(&self) -> &BTreeMap<LogicalName, BTreeSet<LogicalName>> {
         &self.networks
-    }
-    /// What Releases published before there was [`Self::networks`] have
-    /// instead: a reminder, which a new Release may not use.
-    pub fn expects_network(&self) -> bool {
-        self.expects_network
     }
     /// Whether it may open connections to the internet and to the host. One
     /// that may not still talks to the services of its Installation and to
@@ -352,7 +346,6 @@ pub(super) fn service(
         cap_add: cap_add?,
         ports: ports?,
         networks: networks?,
-        expects_network: raw.expects_network.unwrap_or(false),
         internet: raw.internet.unwrap_or(true),
         depends_on: depends_on?.into_iter().collect(),
         healthcheck: healthcheck?,

@@ -40,7 +40,7 @@ pub enum ClientRequest {
         content: vsdeploy_domain::payload::Content,
     },
     /// A mutation; its content was put before, it carries no bytes.
-    Submit(Submission),
+    Submit(Box<Submission>),
     Status {
         operation: OperationId,
     },

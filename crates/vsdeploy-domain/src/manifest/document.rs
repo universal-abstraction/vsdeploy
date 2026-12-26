@@ -190,8 +190,6 @@ pub(super) struct Service {
     #[serde(default)]
     pub(super) ports: BTreeMap<String, u16>,
     pub(super) networks: Option<Networks>,
-    /// What Releases published before `networks` have instead.
-    pub(super) expects_network: Option<bool>,
     pub(super) internet: Option<bool>,
     #[serde(default)]
     pub(super) depends_on: Vec<String>,

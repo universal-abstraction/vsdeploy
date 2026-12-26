@@ -130,11 +130,6 @@ pub struct InstallationSettings {
     connections: BTreeMap<LogicalName, Connection>,
     #[serde(default)]
     aliases: Aliases,
-    /// What each service joins in a Revision made before Releases declared
-    /// their networks; empty in every other one. The stored name is the one
-    /// those Revisions have.
-    #[serde(default, rename = "networks")]
-    attached: Networks,
 }
 impl InstallationSettings {
     pub fn ports(&self) -> &Ports {
@@ -157,7 +152,7 @@ impl InstallationSettings {
     }
     /// The networks of the Store the services of a Release join.
     pub fn networks(&self, declared: &DeclaredSettings) -> Networks {
-        let mut joined = self.attached.clone();
+        let mut joined = Networks::new();
         for (service, networks) in &declared.networks {
             for (network, names) in networks {
                 let Some(Connection::Network(target)) = self.connections.get(network) else {
@@ -217,8 +212,6 @@ impl InstallationSettings {
     ) -> Result<Self, RuleError> {
         let declared = DeclaredSettings::of(definition);
         let mut next = self.carried(&declared);
-        let services = definition.sections().services();
-        next.attached.retain(|name, _| services.contains_key(name));
         for setting in change.iter() {
             next.set(setting, &declared)?;
         }
@@ -237,22 +230,7 @@ impl InstallationSettings {
             networks.retain(|name, _| of_service.is_some_and(|all| all.contains_key(name)));
         }
         next.aliases.retain(|_, networks| !networks.is_empty());
-        if !names.is_empty() {
-            next.answer_attached(&names);
-        }
         next
-    }
-    /// The first Release with declared networks: one that is called what the
-    /// joined network is called is that network.
-    fn answer_attached(&mut self, names: &BTreeSet<&LogicalName>) {
-        let attached = std::mem::take(&mut self.attached);
-        for joined in attached.values().flat_map(BTreeMap::keys) {
-            let same = names.iter().find(|name| name.as_str() == joined.as_str());
-            if let Some(name) = same {
-                let answer = Connection::Network(joined.clone());
-                self.connections.entry((*name).clone()).or_insert(answer);
-            }
-        }
     }
     fn set(&mut self, setting: &Setting, declared: &DeclaredSettings) -> Result<(), RuleError> {
         let key = setting.key();
@@ -363,7 +341,7 @@ impl InstallationSettings {
     }
     /// The values that differ in `after`.
     pub fn differences(&self, after: &Self) -> Vec<SettingDifference> {
-        let (old, new) = (self.answers(), after.answers());
+        let (old, new) = (self.values(), after.values());
         let keys: BTreeSet<SettingKey> = old.iter().chain(new.iter()).map(Setting::key).collect();
         keys.into_iter()
             .filter_map(|key| {
@@ -371,20 +349,6 @@ impl InstallationSettings {
                 (before != after).then_some(SettingDifference { key, before, after })
             })
             .collect()
-    }
-    /// The decided values as a person reads them: the networks an older
-    /// Revision joined by hand are answers, too.
-    pub fn answers(&self) -> SettingsChange {
-        let mut all = self.values();
-        for joined in self.attached.values().flat_map(BTreeMap::keys) {
-            if let Ok(network) = LogicalName::new(joined.as_str()) {
-                all.extend([Setting::Network {
-                    network,
-                    connection: Connection::Network(joined.clone()),
-                }]);
-            }
-        }
-        all
     }
 }
 

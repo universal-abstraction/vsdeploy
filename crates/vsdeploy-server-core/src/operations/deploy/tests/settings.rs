@@ -24,6 +24,7 @@ fn file(host: &str) -> SettingsInput {
             commit: None,
             overwrite: false,
         }),
+        seen: None,
     }
 }
 
@@ -147,6 +148,31 @@ fn a_taken_port_leaves_no_revision_behind() {
 }
 
 /// Changing a port must not start code that nobody has tried yet.
+/// Two people change the port they both saw; the second one hears of it, also
+/// before the first Revision.
+#[test]
+fn a_change_of_a_value_somebody_else_changed_is_refused() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let seen = |seen: &str, host: &str| SettingsInput {
+        change: [port(host)].into_iter().collect(),
+        file: None,
+        seen: Some([port(seen)].into_iter().collect()),
+    };
+    output::<Configured>(&deploying.configure(id, None, seen("false", "8080")));
+    let refused = refusal(&deploying.configure(id, None, seen("false", "8081")));
+    assert!(refused.contains("is 127.0.0.1:8080 now"), "{refused}");
+    deploying.push(id, release, Some("8080"));
+    made(&deploying.configure(id, None, seen("8080", "8081")));
+    let refused = refusal(&deploying.configure(id, None, seen("8080", "8082")));
+    assert!(refused.contains("is 127.0.0.1:8081 now"), "{refused}");
+    assert_eq!(
+        deploying.settings(id).values(),
+        [port("8081")].into_iter().collect()
+    );
+}
+
 #[test]
 fn a_change_does_not_start_a_release_that_waits() {
     let mut deploying = Deploying::new();

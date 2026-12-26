@@ -192,28 +192,70 @@ fn an_answer_goes_with_the_network_the_release_drops() {
     assert!(without.values().is_empty());
 }
 
-/// Revisions of a server that attached services by hand: read as they are,
-/// and an answer once a Release declares the network by the same name.
+/// The settings of 0.8.0 had only ports; what is written now has nothing that
+/// no published version ever wrote.
 #[test]
-fn settings_of_older_servers_still_mean_the_same() {
+fn the_stored_form_reads_0_8_0_and_has_no_remnants() {
     let old: InstallationSettings = serde_json::from_str("{\"ports\":{}}").unwrap();
     assert_eq!(old, InstallationSettings::default());
-    let attached: InstallationSettings =
-        serde_json::from_str("{\"ports\":{},\"networks\":{\"app\":{\"edge\":[\"shop\"]}}}")
-            .unwrap();
-    let web = project(WEB);
-    let kept = attached
-        .with(&change([port("app.http", "8080")]), &web)
-        .unwrap();
-    let networks = &kept.membership(&web).networks;
-    assert_eq!(networks[&name("app")].len(), 1);
-    let edge = project(EDGE);
-    let answered = kept.with(&SettingsChange::default(), &edge).unwrap();
     assert_eq!(
-        answered.values(),
-        change([port("app.http", "8080"), network("edge", "edge")])
+        serde_json::to_string(&old).unwrap(),
+        "{\"ports\":{},\"connections\":{},\"aliases\":{}}"
     );
-    assert_eq!(kept.differences(&answered), []);
+}
+
+/// A change somebody decided on values they saw holds only while the server
+/// has those; one without them is what the server shall have, whatever it has.
+#[test]
+fn a_change_is_refused_when_its_value_changed_since_it_was_seen() {
+    let definition = project(EDGE);
+    let origin = SettingsOrigin::default();
+    let now = settings(
+        &definition,
+        [port("app.http", "8081"), network("edge", "proxy")],
+    );
+    let take = |values: SettingsChange, seen: Option<SettingsChange>| {
+        let input = SettingsInput {
+            change: values,
+            file: None,
+            seen,
+        };
+        origin.next(Some(&now), &input, &definition)
+    };
+    let to_8082 = || change([port("app.http", "8082")]);
+    let stale = change([port("app.http", "8080"), network("edge", "proxy")]);
+    assert_eq!(
+        take(to_8082(), Some(stale.clone()))
+            .unwrap_err()
+            .to_string(),
+        "port app.http was changed meanwhile and is 127.0.0.1:8081 now; nothing was changed, \
+         look at it and repeat the command"
+    );
+    // What was not seen as decided has its default: a closed port.
+    assert!(take(to_8082(), Some(SettingsChange::default())).is_err());
+    take(to_8082(), Some(now.values())).unwrap();
+    take(to_8082(), None).unwrap();
+    // Another value that changed is no reason to refuse this one.
+    take(change([aliases("app.edge", &["x"])]), Some(stale)).unwrap();
+    // A closed port that is written out is the one that is missing.
+    let closed = change([port("app.http", "false")]);
+    let input = SettingsInput {
+        change: to_8082(),
+        file: None,
+        seen: Some(closed),
+    };
+    let nothing = InstallationSettings::default();
+    let answered = nothing.with(&change([network("edge", "false")]), &definition);
+    origin
+        .next(Some(&answered.unwrap()), &input, &definition)
+        .unwrap();
+    // Before the first Revision the values that wait for it count.
+    let first = SettingsInput {
+        seen: Some(change([port("app.http", "8080")])),
+        change: change([port("app.http", "8082"), network("edge", "proxy")]),
+        file: None,
+    };
+    assert!(origin.next(None, &first, &definition).is_err());
 }
 
 fn commit(letter: char) -> GitCommit {
@@ -228,6 +270,7 @@ fn file<const N: usize>(values: [Setting; N]) -> SettingsInput {
             commit: None,
             overwrite: false,
         }),
+        seen: None,
     }
 }
 
@@ -477,6 +520,7 @@ fn a_file_alone_leads_out_of_a_rollback_over_a_rename() {
                 commit: None,
                 overwrite: false,
             }),
+            seen: None,
         };
         server.take(&input).unwrap();
         assert_eq!(server.now.values(), change([port("app.front", front)]));

@@ -167,7 +167,7 @@ pub(super) fn settings(
     Ok(SettingsView {
         values: newest.map_or_else(
             || origin.initial().clone(),
-            |newest| newest.settings().answers(),
+            |newest| newest.settings().values(),
         ),
         waiting: origin.waiting().clone(),
         declared: release

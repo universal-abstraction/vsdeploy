@@ -280,7 +280,7 @@ async fn set(on: &OnInstallation, change: SettingsChange, how: &Changing, ui: &U
     let mut stage = Stage::open(ui, Scope::installation(on)).await?;
     let installation = stage.installation().await?;
     let detail = values_of(&mut stage.link, installation.id).await?;
-    let view = settings::change(&mut stage, &installation, &detail, change, how).await?;
+    let view = settings::change(&mut stage, &installation, &detail, change.into(), how).await?;
     stage.finish(view).await
 }
 
@@ -342,6 +342,7 @@ async fn create(
     let start = SettingsInput {
         change,
         file: file.map(|(path, values)| delivery(&path, values, None, false)),
+        seen: None,
     };
     let answer = installations::create(&mut stage.link, name, start, wait).await?;
     if let OperationState::Succeeded {

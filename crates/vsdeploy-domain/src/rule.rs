@@ -2,7 +2,7 @@
 use crate::{
     id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
     release::GitCommit,
-    settings::{HostBinding, SettingKey},
+    settings::{HostBinding, Setting, SettingKey},
     value::{
         ConfigName, DraftGeneration, InstallationName, LogicalName, ProjectName, ReleaseSequence,
     },
@@ -58,6 +58,16 @@ pub enum RuleError {
     NetworkUndecided(Vec<LogicalName>),
     #[error("{0} is given twice")]
     SettingTwice(SettingKey),
+    #[error(
+        "{key} was changed meanwhile and is {} now; nothing was changed, look at it and repeat \
+         the command",
+        now.as_ref().map_or_else(|| "not set".to_owned(), |now| now.value())
+    )]
+    SettingChangedMeanwhile {
+        key: SettingKey,
+        /// The value it has; `None` where there is none to decide.
+        now: Option<Box<Setting>>,
+    },
     #[error(
         "the Release does not declare {key}; it has {}{}",
         if declared.is_empty() { "none".to_owned() } else { declared.join(", ") },

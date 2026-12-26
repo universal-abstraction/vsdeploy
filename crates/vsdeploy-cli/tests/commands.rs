@@ -1169,6 +1169,33 @@ mod tests {
         assert!(shown.contains("port app.http: 127.0.0.1:3458"), "{shown}");
     }
 
+    /// Somebody else changes the port while the editor is open: theirs stays.
+    #[test]
+    fn an_edit_does_not_undo_what_somebody_else_changed_meanwhile() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let create = ["installation", "create", "web", "--port", "app.http=3456"];
+        bench.ok(&[&create[..], &["--network", "edge=proxy"]].concat());
+        let editor = bench.root().join("bin/change");
+        let script = format!(
+            "#!/bin/sh\n{} installation set --port app.http=4000 --yes || exit 1\n\
+             sed -i s/3456/3457/ \"$1\"\n",
+            env!("CARGO_BIN_EXE_vsd")
+        );
+        std::fs::write(&editor, script).unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let editor = [("EDITOR", editor.to_str().unwrap())];
+        let output = bench.run(&["-C", "app", "installation", "edit", "--yes"], &editor);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("port app.http was changed meanwhile and is 127.0.0.1:4000 now"),
+            "{stderr}"
+        );
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("port app.http: 127.0.0.1:4000"), "{shown}");
+    }
+
     /// One command for a pipeline: a Release and the file of the Installation.
     /// What somebody changed on the server since is not overwritten.
     #[test]
