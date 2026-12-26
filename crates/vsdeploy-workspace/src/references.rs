@@ -25,6 +25,14 @@ pub struct BoundInstallation {
     pub newest_number: Option<RevisionNumber>,
 }
 
+impl BoundInstallation {
+    /// Without one there is nothing to deploy as it is: the first `deploy`
+    /// makes it.
+    pub fn has_revision(&self) -> bool {
+        self.newest_number.is_some()
+    }
+}
+
 /// A Release with its number and version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRelease {

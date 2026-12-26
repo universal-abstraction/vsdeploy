@@ -174,6 +174,37 @@ mod tests {
         }
     }
 
+    /// What a command does with the state it finds is decided in the domain
+    /// and the workspace, for every front end: the CLI only shows the state
+    /// (`render/`, `output`, `progress`).
+    #[test]
+    fn the_commands_do_not_decide_by_the_state_of_the_server() {
+        const STATE: [&str; 7] = [
+            "RunIntent",
+            "OperationKind",
+            "OperationResult",
+            "OperationState",
+            "newest_number",
+            "latest_revision",
+            "came_before",
+        ];
+        let commands = crates()["vsdeploy-cli"].join("src/commands");
+        let files = files(&commands);
+        assert!(files.len() > 10, "the commands moved: correct their path");
+        let mut found = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for word in STATE.iter().filter(|word| text.contains(**word)) {
+                found.push(format!("{}: {word}", file.display()));
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "rules in the commands of the CLI:\n{}",
+            found.join("\n")
+        );
+    }
+
     /// Every file under `directory`, which may not exist.
     fn files(directory: &Path) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(directory) else {
