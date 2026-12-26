@@ -471,8 +471,8 @@ Lifecycles kept by these tables:
   `payloads/configs/INSTALLATION_ID/` before the transaction that inserts the
   resources it reserves, the Revision with its configs and bindings, and the
   Installation's new `latest_revision`, in that order.
-- **Revision removal.** `revision remove` refuses the active and the prepared
-  Revision. One transaction moves `latest_revision` to the newest other
+- **Revision removal.** `revision remove` refuses the active Revision, and
+  a prune also the prepared one. One transaction moves `latest_revision` to the newest other
   Revision when it named the removed one, then deletes the Checks of the
   Revision's Plans and the Checks that name one of them as running when they
   were made, the Plans with their ports and networks, the configs and bindings, and the

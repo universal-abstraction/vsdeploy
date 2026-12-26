@@ -258,16 +258,15 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
 }
 
 /// [`not_promoted`] of a chain that made the newest Revision, which a plain
-/// `vsd deploy` would take. The prepared Revision cannot be removed, so it
-/// goes only once a Prepare of another Revision replaced its Plan.
+/// `vsd deploy` would take.
 fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
     let promote = promote(plan, on, Some(made));
     let on = scope(on);
     format!(
         "{NOT_RUN}; Revision {number}, which this command made, is now the newest Revision and \
-         its Plan stays prepared and checked: `{promote}` runs it. To drop it instead, prepare \
-         another Revision (`vsd prepare {on} --revision N`), then `vsd revision rm {} {on}`",
+         its Plan stays prepared and checked: `{promote}` runs it, `vsd revision rm {} {on}` \
+         drops it",
         number.get()
     )
 }

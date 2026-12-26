@@ -148,13 +148,14 @@ impl Revision {
         }
         let definition = new.release.definition();
         let settings = &new.settings.settings;
-        settings.check(&DeclaredSettings::of(definition))?;
+        let asked = DeclaredSettings::of(definition);
+        settings.check(&asked)?;
         attachment::check_names(&settings.membership(definition), &[])?;
         let mut candidate = installation.clone();
         let resources = new.release.definition().sections().resources();
         let bindings = candidate.reserve_resources(resources, new_resource_id, new.operation)?;
         let number = candidate.record_revision(new.id, new.base, new.operation)?;
-        candidate.record_settings(new.id, new.settings_before.as_ref(), &new.settings);
+        candidate.record_settings(new.id, new.settings_before.as_ref(), &new.settings, &asked);
         let revision = Self::restore(RevisionRecord {
             id: new.id,
             installation_id: installation.id(),

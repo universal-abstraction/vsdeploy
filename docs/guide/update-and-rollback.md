@@ -133,7 +133,9 @@ removed again.
 
 The code you went back from does not come back by accident: a push or a deploy
 of that Release is refused. Publish the fix as a new Release;
-`--allow-rolled-back` runs the old code again on purpose.
+`--allow-rolled-back` runs the old code again on purpose. The server remembers the
+ports and networks that only the newer Release has, so the fix does not ask for
+them again.
 
 The check guards the old version too, and the services that differ are
 stopped and started in their earlier form. Volumes are untouched: the old code
@@ -174,7 +176,7 @@ A push you will never deploy (a wrong password, a typo) can go:
 vsd revision rm 7
 ```
 
-Only the active and the prepared Revision are refused. When the removed one
+Only the active Revision is refused. When the removed one
 was the newest, the newest of the others takes its place, so a plain `vsd
 deploy` deploys that. Its Plans and Checks go with it, and so do its
 configuration files on the server, unless another Revision has the same

@@ -73,12 +73,15 @@ pub struct NextSettings {
     pub settings: InstallationSettings,
     /// What the file of the command brought.
     pub file: Option<FileChange>,
+    /// Whether they are the ones of an earlier Revision.
+    copied: bool,
 }
 impl From<InstallationSettings> for NextSettings {
     fn from(settings: InstallationSettings) -> Self {
         Self {
             settings,
             file: None,
+            copied: true,
         }
     }
 }
@@ -112,8 +115,11 @@ pub struct SettingsOrigin {
     /// The values for the first Revision; unused while there is one.
     initial: SettingsChange,
     file: FileState,
+    /// Values for what the newest Release does not have and an earlier one
+    /// did: they wait for a Release that has it again.
+    waiting: SettingsChange,
     /// The state before the newest Revision, for its removal.
-    before: Option<(RevisionId, FileState)>,
+    before: Option<(RevisionId, FileState, SettingsChange)>,
 }
 impl SettingsOrigin {
     pub fn initial(&self) -> &SettingsChange {
@@ -126,7 +132,7 @@ impl SettingsOrigin {
 
     /// The settings of the next Revision, for the Release of `definition`:
     /// those of `newest`, or the initial values before there is one, with
-    /// what `input` changes.
+    /// the ones that waited for this Release and what `input` changes.
     pub fn next(
         &self,
         newest: Option<&InstallationSettings>,
@@ -143,10 +149,25 @@ impl SettingsOrigin {
             .map_or_else(SettingsChange::default, |file| file.change.clone());
         change.extend(input.change.iter().cloned());
         let settings = match newest {
-            Some(newest) => newest.with(&change, definition)?,
+            Some(newest) => {
+                let mut all = self.waiting.clone();
+                all.retain(|setting| declared.declares(&setting.key()));
+                all.extend(change.iter().cloned());
+                newest.with(&all, definition)?
+            }
             None => self.first(&change, &declared, definition)?,
         };
-        Ok(NextSettings { settings, file })
+        Ok(NextSettings {
+            settings,
+            file,
+            copied: false,
+        })
+    }
+    /// The values the server has: those of `newest` and the waiting ones.
+    fn known(&self, newest: &InstallationSettings) -> SettingsChange {
+        let mut all = self.waiting.clone();
+        all.extend(newest.values().iter().cloned());
+        all
     }
     fn first(
         &self,
@@ -178,7 +199,7 @@ impl SettingsOrigin {
         newest: Option<&InstallationSettings>,
         declared: &DeclaredSettings,
     ) -> Result<FileChange, RuleError> {
-        let current = newest.map_or_else(|| self.initial.clone(), InstallationSettings::values);
+        let current = newest.map_or_else(|| self.initial.clone(), |newest| self.known(newest));
         let last = delivery.commit.as_ref().map(|commit| &commit.last);
         if last.is_some_and(|last| last.commit() != self.file.commit.as_ref()) {
             return Err(RuleError::FileDeliveredMeanwhile);
@@ -246,22 +267,33 @@ impl SettingsOrigin {
         }
     }
 
-    /// A new Revision has the settings `after`. What differs from the ones
-    /// before and did not come from a file, somebody decided here.
+    /// A new Revision has the settings `next`, for a Release that has
+    /// `declared`. What differs from the ones before and did not come from a
+    /// file, somebody decided here.
     pub(crate) fn revised(
         &mut self,
         revision: RevisionId,
         before: Option<&InstallationSettings>,
         next: &NextSettings,
+        declared: &DeclaredSettings,
     ) {
-        self.before = Some((revision, self.file.clone()));
+        self.before = Some((revision, self.file.clone(), self.waiting.clone()));
         if let Some(before) = before {
+            // A port the Release has no more was closed or replaced on
+            // purpose, unless a copy left it.
+            let left = before.values();
+            let left = left
+                .iter()
+                .filter(|setting| next.copied || !matches!(setting, Setting::Port { .. }));
+            self.waiting.extend(left.cloned());
             let changed = before
                 .differences(&next.settings)
                 .into_iter()
                 .map(|d| d.key);
             self.file.touched.extend(changed);
         }
+        self.waiting
+            .retain(|setting| !declared.declares(&setting.key()));
         if let Some(file) = &next.file {
             self.delivered(file);
         }
@@ -276,8 +308,9 @@ impl SettingsOrigin {
         settings: &InstallationSettings,
         last: bool,
     ) {
-        if let Some((_, file)) = self.before.take_if(|(id, _)| *id == revision) {
+        if let Some((_, file, waiting)) = self.before.take_if(|(id, ..)| *id == revision) {
             self.file = file;
+            self.waiting = waiting;
         }
         if last {
             self.initial = settings.values();

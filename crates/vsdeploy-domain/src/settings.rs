@@ -198,10 +198,11 @@ impl InstallationSettings {
         });
         ports.chain(connections).chain(aliases).collect()
     }
-    /// These settings with `change`, for the Release of `definition`: how every Revision gets its settings. What the Release no longer
-    /// declares goes; a published port only once another one takes its place
-    /// or it is closed on purpose, so that a renamed port never closes
-    /// silently. A network without an answer is refused.
+    /// These settings with `change`, for the Release of `definition`: how
+    /// every Revision gets its settings. What the Release no longer declares
+    /// goes; a published port only once another one takes its place or it is
+    /// closed on purpose, so that a renamed port never closes silently. A
+    /// network without an answer is refused.
     pub fn with(
         &self,
         change: &SettingsChange,

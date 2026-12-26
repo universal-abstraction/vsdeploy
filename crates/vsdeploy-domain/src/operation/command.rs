@@ -56,7 +56,7 @@ impl Command for ReleaseRemove {
 pub struct RevisionRemove {
     pub installation: InstallationId,
     pub revision: RevisionId,
-    /// Also when it is prepared: a deploy somebody declined leaves nothing.
+    /// Also when it is prepared; its Plan goes with it.
     #[serde(default)]
     pub prepared: bool,
 }

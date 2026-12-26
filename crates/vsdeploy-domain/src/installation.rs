@@ -11,7 +11,7 @@ use crate::{
     resource::{NativeIdentity, Resource, ResourceRecord},
     revision::{Base, Revision},
     rule::RuleError,
-    settings::{FileChange, InstallationSettings, NextSettings, SettingsOrigin},
+    settings::{DeclaredSettings, FileChange, InstallationSettings, NextSettings, SettingsOrigin},
     value::{
         Digest, InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp,
     },
@@ -384,8 +384,9 @@ impl Installation {
         revision: RevisionId,
         before: Option<&InstallationSettings>,
         next: &NextSettings,
+        declared: &DeclaredSettings,
     ) {
-        self.settings.revised(revision, before, next);
+        self.settings.revised(revision, before, next, declared);
     }
 
     /// Settle the settings its first Revision will have.

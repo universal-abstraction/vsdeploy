@@ -262,8 +262,7 @@ fn a_chain_cut_off_at_its_question_says_what_becomes_of_the_revision_it_made() {
         for part in [
             "Revision #4, which this command made, is now the newest Revision",
             &format!("`{promote}` runs it"),
-            "prepare another Revision (`vsd prepare -t box/main -i web --revision N`), then \
-             `vsd revision rm 4 -t box/main -i web`",
+            "`vsd revision rm 4 -t box/main -i web` drops it",
         ] {
             assert!(left.contains(part), "{left}");
         }

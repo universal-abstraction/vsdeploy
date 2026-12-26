@@ -244,10 +244,33 @@ impl Server {
     }
     fn take(&mut self, input: &SettingsInput) -> Result<NextSettings, RuleError> {
         let next = self.origin.next(Some(&self.now), input, &self.definition)?;
-        self.origin
-            .revised(RevisionId::generate(), Some(&self.now), &next);
+        self.origin.revised(
+            RevisionId::generate(),
+            Some(&self.now),
+            &next,
+            &self.declared(),
+        );
         self.now = next.settings.clone();
         Ok(next)
+    }
+    fn declared(&self) -> DeclaredSettings {
+        DeclaredSettings::of(&self.definition)
+    }
+    /// A rollback to a Revision with other settings and another Release.
+    fn copy(&mut self, settings: InstallationSettings, definition: ProjectDefinition) {
+        self.definition = definition;
+        let declared = self.declared();
+        let next = settings.into();
+        self.origin
+            .revised(RevisionId::generate(), Some(&self.now), &next, &declared);
+        self.now = next.settings;
+    }
+    fn release(&mut self, definition: ProjectDefinition) -> Result<(), RuleError> {
+        self.definition = definition;
+        self.take(&SettingsInput::default()).map(drop)
+    }
+    fn deliver_all<const N: usize>(&mut self, values: [Setting; N]) -> Result<(), RuleError> {
+        self.take(&file(values)).map(drop)
     }
     fn deliver(&mut self, http: &str) -> Result<NextSettings, RuleError> {
         self.take(&file([port("app.http", http)]))
@@ -373,10 +396,54 @@ fn a_removed_revision_takes_its_delivery_along() {
             &server.definition,
         )
         .unwrap();
-    server.origin.revised(id, Some(&before), &next);
+    let declared = server.declared();
+    server.origin.revised(id, Some(&before), &next, &declared);
     server.origin.removed(id, &next.settings, false);
     server.deliver("2000").unwrap();
     assert_eq!(server.http(), "2000");
+}
+
+/// A rollback goes back whole; the fixed Release after it does not ask again
+/// for what the one before was told.
+#[test]
+fn what_an_older_release_does_not_have_waits_for_the_next_that_does() {
+    const OLD: &str = "ports = { http = 8080 }";
+    const NEW: &str = "ports = { http = 8080, admin = 9090 }\nnetworks = { edge = [\"shop\"] }";
+    let mut server = Server::new(project(OLD));
+    server.set("1000");
+    let old = server.now.clone();
+    server.definition = project(NEW);
+    let news = [
+        port("app.admin", "2000"),
+        network("edge", "proxy"),
+        aliases("app.edge", &["blog"]),
+    ];
+    server.take(&change(news.clone()).into()).unwrap();
+    let new = server.now.clone();
+    server.copy(old.clone(), project(OLD));
+    assert_eq!(server.now, old);
+    server.set("1001");
+    server.release(project(NEW)).unwrap();
+    assert_eq!(
+        server.now,
+        new.with(&change([port("app.http", "1001")]), &project(NEW))
+            .unwrap()
+    );
+
+    // The same with a file, whose value is still the server's.
+    server.deliver_all(news.clone()).unwrap();
+    server.copy(old, project(OLD));
+    server.definition = project(NEW);
+    server.deliver_all(news).unwrap();
+    assert_eq!(server.now, new);
+
+    // Closed by the one who brought a Release without it: it stays closed.
+    server.definition = project(OLD);
+    server
+        .take(&change([port("app.admin", "false")]).into())
+        .unwrap();
+    server.release(project(NEW)).unwrap();
+    assert_eq!(server.now.binding(&name("app"), &name("admin")), None);
 }
 
 #[test]

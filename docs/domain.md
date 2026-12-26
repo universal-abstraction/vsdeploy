@@ -249,8 +249,8 @@ Revision
 
 A Revision means exactly "this Release with this configuration, these settings
 and these resource bindings, for this Installation". It is never edited; a change
-is a new Revision. A Revision that is neither active nor prepared may be removed
-(`revision remove`); when it was the newest, the newest of the others takes its
+is a new Revision. A Revision that is not active may be removed, a prepared one
+only by its name (`revision remove`); when it was the newest, the newest of the others takes its
 place for `deploy`. Its number is never given again, and the Installation's
 newest number, which guards pushes, does not go down. A removed Revision
 cannot be rolled back to; operations that named it keep its ID.
@@ -302,6 +302,9 @@ The Installation keeps two things between its Revisions:
   A new value replaces the one the file gave before. One that would replace a
   value decided on the server, or a file older than the one delivered last, is
   refused unless the command overwrites.
+  It also keeps the values for what an earlier Release had and the newest does
+  not, as after a rollback: a Release that has the port or the network again
+  takes them.
 - `rolled_back`: the package digests of the Releases a rollback went back from.
   A Revision with one of them is refused unless the command allows it, which
   takes it off the list. A copy of a Revision is admitted by itself.
@@ -468,7 +471,7 @@ submitting the operation again after an interruption is safe.
 | `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
 | `revision copy` (`RevisionCopy`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
 | `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade ([decision 11](decisions.md#d11-only-the-client-chains-operations), [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | | | |
-| `revision remove` (`RevisionRemove`; not the active or prepared one) | M | Installation | — | refused once it is gone; its files go with the next removal |
+| `revision remove` (`RevisionRemove { prepared }`; not the active one, and the prepared one only with `prepared`) | M | Installation | — | refused once it is gone; its files go with the next removal |
 | `release prune`, `revision prune` | client shortcuts: the shared retention rule (`retention`), then one ordinary remove per dropped entry, oldest first, stopping at the first that fails ([decision 11](decisions.md#d11-only-the-client-chains-operations)) | | | |
 | `revision list`, `show` | R | Installation | views, with the Release and whether active, prepared or newest | — |
 | `revision config get` (`config pull`) | P | Installation | file bodies | — |

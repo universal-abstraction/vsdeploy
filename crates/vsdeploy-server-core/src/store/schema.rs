@@ -243,7 +243,7 @@ CREATE INDEX plan_networks_network ON plan_networks(network_id);
 /// from, and the code its rollbacks left. Schema 14.
 const SETTINGS: &str = "
 ALTER TABLE installations ADD COLUMN settings TEXT NOT NULL
-  DEFAULT '{\"initial\":[],\"file\":{\"values\":[],\"commit\":null,\"touched\":[]},\"before\":null}';
+  DEFAULT '{\"initial\":[],\"file\":{\"values\":[],\"commit\":null,\"touched\":[]},\"waiting\":[],\"before\":null}';
 ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 ";
 

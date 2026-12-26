@@ -250,8 +250,8 @@ that `release`, and the commit of the settings file `delivered` last.
 
 `allow_rolled_back` on `InstallationConfigure`, `RevisionCreate` and `Prepare`
 admits code that a rollback left. `RevisionRemove.prepared` also removes a
-prepared Revision with its Plan; a chain uses it for the Revision it made when a
-person declines. `ConfigDownload` and `RevisionSummary` carry the Revision's
+prepared Revision with its Plan: `revision remove` sends it, and a chain for the
+Revision it made when a person declines; a prune does not. `ConfigDownload` and `RevisionSummary` carry the Revision's
 settings. `RevisionCreate.allow_stale` pushes although a
 Revision with other files or another Release was created since `base` ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)).
 
