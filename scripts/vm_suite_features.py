@@ -535,31 +535,28 @@ def f12(c):
 
 
 def f13(c):
-    """The CI recipe of the guide, twice, on a checkout without .vsd/: the
-    scope comes from the environment, and no command creates a journal."""
+    """The CI recipe of the guide, twice, on a checkout without .vsd/ and Git:
+    the scope comes from the environment, and no command creates a journal."""
     previous_revision = None
     scope = {"VSD_TARGET": TARGET, "VSD_INSTALLATION": NAME}
     for attempt in (1, 2):
         root = c.directory / f"ci-{attempt}"
         shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
         require(not (root / ".vsd").exists(), "CI copy must start without .vsd")
+        c.cli("installation", "export", NAME, project=root, env=scope)
+        c.cli("project", "check", project=root, env=scope)
         release = whole(c.cli("release", "publish", "-q", project=root, env=scope)[0])
-        c.cli("config", "pull", project=root, env=scope)
-        pushed, _ = result(
-            c.cli("config", "push", "--release", release, project=root, env=scope),
-            rf"Revision #\d+ pushed to {NAME} · Release \d+ .+",
-        )
-        deployed(c.cli("deploy", "--yes", project=root, env=scope))
+        file = f"deploy/installations/{NAME}.toml"
+        send = ("deploy", "--release", release, "--settings", file, "--yes")
+        deployed(c.cli(*send, project=root, env=scope))
         c.cli("revision", "prune", "--keep", "5", "--yes", project=root, env=scope)
         c.cli("release", "prune", "--keep", "3", "--yes", project=root, env=scope)
         require(not (root / ".vsd/context.toml").exists(), "a CI job must not create a context journal")
         active = c.data("installation", "show", project=root, env=scope)["summary"]["active"]
         revision = active["selection"]["revision"]
         require(
-            active["release"] == release
-            and revision != previous_revision
-            and pushed.startswith(f"Revision #{active['revision_number']} "),
-            "CI should activate the Revision it just pushed with its new Release",
+            active["release"] == release and revision != previous_revision,
+            "CI should activate a new Revision with the Release it just published",
         )
         previous_revision = revision
 
