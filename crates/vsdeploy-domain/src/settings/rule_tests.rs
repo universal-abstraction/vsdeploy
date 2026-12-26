@@ -105,7 +105,9 @@ fn unknown_names_and_ports_used_twice_are_refused() {
     );
     assert_eq!(
         refused(network("edge", "edge")),
-        "the Release does not declare network edge; it has none"
+        "the Release does not declare network edge; it has none; a new network starts in \
+         deploy/project.toml (`networks = [\"edge\"]` of a service), then `vsd release publish` \
+         and `vsd config push`"
     );
     let twice = change([port("app.http", "8080"), port("app.admin", "0.0.0.0:8080")]);
     assert!(matches!(
@@ -124,7 +126,8 @@ fn every_declared_network_needs_an_answer() {
     assert_eq!(
         error.to_string(),
         "the Release needs network edge and nobody said which network of the server it is; name \
-         one with --network edge=NETWORK, or stay out of it with --network edge=false"
+         one with --network edge=NETWORK, or stay out of it with --network edge=false (in a settings \
+         file: `edge = \"NETWORK\"` or `edge = false` under [networks])"
     );
     let out = settings(&edge, [network("edge", "false")]);
     assert!(out.membership(&edge).networks.is_empty());
@@ -165,7 +168,7 @@ fn a_new_release_never_closes_a_port_silently() {
         error,
         "port app.http is published on 127.0.0.1:8080, but the Release has no such port; publish \
          another one there with --port SERVICE.PORT=127.0.0.1:8080 (it has app.web), or close it \
-         with --port app.http=false"
+         with --port app.http=false (in a settings file: `http = false` under [ports.app])"
     );
     let moved = old
         .with(&change([port("app.web", "8080")]), &renamed)
@@ -332,19 +335,13 @@ fn the_first_file_does_not_replace_what_was_decided_before() {
         .take(&change([port("app.http", "1000"), network("edge", "proxy")]).into())
         .unwrap();
     assert!(server.deliver("2000").is_err());
-    // The same values are no conflict, and names the Release lacks are said.
-    let next = server
-        .take(&file([
-            port("app.http", "1000"),
-            network("edge", "proxy"),
-            network("mail", "mail"),
-            network("old", "false"),
-        ]))
-        .unwrap();
-    assert_eq!(
-        next.file.unwrap().unknown,
-        [SettingKey::Network(name("mail"))]
-    );
+    // The same values are no conflict; a name the Release lacks may be off.
+    let same = |more| [port("app.http", "1000"), network("edge", "proxy"), more];
+    for mistake in [network("mail", "mail"), port("app.htpp", "3000")] {
+        let refused = server.deliver_all(same(mistake)).unwrap_err();
+        assert!(matches!(refused, RuleError::SettingNotDeclared { .. }));
+    }
+    server.deliver_all(same(network("old", "false"))).unwrap();
     server.deliver("2000").unwrap();
 }
 
@@ -444,6 +441,69 @@ fn what_an_older_release_does_not_have_waits_for_the_next_that_does() {
         .unwrap();
     server.release(project(NEW)).unwrap();
     assert_eq!(server.now.binding(&name("app"), &name("admin")), None);
+}
+
+/// A service was renamed, the rollback brought the old name back on another
+/// port: the file with the fix is enough, whatever it says about the old one.
+#[test]
+fn a_file_alone_leads_out_of_a_rollback_over_a_rename() {
+    const OLD: &str = "ports = { web = 8080 }";
+    const NEW: &str = "ports = { front = 8080 }";
+    let rolled_back = || {
+        let mut server = Server::new(project(OLD));
+        server.deliver_all([port("app.web", "3500")]).unwrap();
+        let old = server.now.clone();
+        server.definition = project(NEW);
+        let renamed = [port("app.front", "3540"), port("app.web", "false")];
+        server.deliver_all(renamed).unwrap();
+        server.copy(old, project(OLD));
+        server.definition = project(NEW);
+        server
+    };
+    for (front, file) in [
+        ("3540", vec![port("app.front", "3540")]),
+        ("3500", vec![port("app.front", "3500")]),
+        ("3999", vec![port("app.front", "3999")]),
+        (
+            "3540",
+            vec![port("app.front", "3540"), port("app.web", "false")],
+        ),
+    ] {
+        let mut server = rolled_back();
+        let input = SettingsInput {
+            change: SettingsChange::default(),
+            file: Some(Delivery {
+                values: file.into_iter().collect(),
+                commit: None,
+                overwrite: false,
+            }),
+        };
+        server.take(&input).unwrap();
+        assert_eq!(server.now.values(), change([port("app.front", front)]));
+    }
+}
+
+/// A rollback decides about no single value: the file it left behind still
+/// brings nothing new, and the next value of the file replaces what came
+/// back. What a person set before stays theirs.
+#[test]
+fn a_file_goes_on_after_a_rollback() {
+    let mut server = Server::new(project(WEB));
+    server.deliver("1000").unwrap();
+    let old = server.now.clone();
+    server.deliver("2000").unwrap();
+    server.copy(old, project(WEB));
+    let next = server.deliver("2000").unwrap();
+    assert_eq!(next.file.unwrap().kept, [port("app.http", "2000")]);
+    assert_eq!(server.http(), "1000");
+    server.deliver("3000").unwrap();
+    assert_eq!(server.http(), "3000");
+
+    server.set("4000");
+    let own = server.now.clone();
+    server.set("5000");
+    server.copy(own, project(WEB));
+    assert!(server.deliver("6000").is_err());
 }
 
 #[test]

@@ -300,7 +300,18 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     }
     let settings = settings(&detail.settings);
     if !settings.is_empty() {
-        rows.push(("config", joined(settings)));
+        let mut config = joined(settings);
+        let runs = summary
+            .active
+            .as_ref()
+            .map(|active| active.selection.revision());
+        // The values are the newest Revision's, which may not run.
+        if let (Some(runs), Some(newest)) = (runs, &detail.latest_revision)
+            && runs != newest.id
+        {
+            config = format!("{config} (of Revision {}, not deployed)", newest.number);
+        }
+        rows.push(("config", config));
     }
     if let Some(revision) = &detail.latest_revision {
         rows.push(("latest", revision_name(revision.number, revision.id, style)));

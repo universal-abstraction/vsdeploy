@@ -81,6 +81,9 @@ fn first_plan() -> PlanView {
         release: fixed_id::<ReleaseId>(2),
         release_sequence: ReleaseSequence::new(2),
         release_version: Version::new("1.3.0").unwrap(),
+        source: vsdeploy_domain::release::SourceProvenance::Directory,
+        baseline: None,
+        other_code: None,
         configs: names(&["app.env", "db-password"]),
         volumes: names(&["data"]),
         prepared_against: None,
@@ -108,6 +111,7 @@ fn next_plan() -> PlanView {
             release: first.release,
             release_sequence: first.release_sequence,
             release_version: first.release_version.clone(),
+            source: vsdeploy_domain::release::SourceProvenance::Directory,
             run_intent: RunIntent::Started,
             published: first.published.clone(),
             networks: Vec::new(),
@@ -134,7 +138,7 @@ fn drawn_on(command: &str, plan: &PlanView, canvas: Canvas) -> String {
         target: "box/main".parse().unwrap(),
         name: "web".parse().unwrap(),
     };
-    table(command, &on, plan, canvas)
+    table((command, &on), plan, false, canvas)
 }
 
 fn deploy(plan: &PlanView) -> String {
@@ -244,6 +248,7 @@ Rollback of web on box/main: Revision #6 → #7 (copy of #5)
   SERVICE        ACTION          WHY
   app            replaces        app.env, legacy.env, port http
 
+  ! Files go back (app.env), volumes do not: a password changed in a database since stays changed
   Down during the switch: app"
     );
 }
@@ -257,6 +262,44 @@ fn an_older_release_leaves_the_data_where_it_is() {
     assert!(deploy(&plan).contains(warning), "{}", deploy(&plan));
     plan.volumes.clear();
     assert!(!deploy(&plan).contains("older"));
+}
+
+/// A rollback that brings no other code says which one would.
+#[test]
+fn a_rollback_to_the_same_code_names_the_code_before_it() {
+    let mut plan = next_plan();
+    plan.copied_from = Some(RevisionNumber::new(5));
+    assert!(!drawn_on("Rollback", &plan, WIDE).contains("Same code"));
+    plan.other_code = Some(RevisionNumber::new(3));
+    let shown = drawn_on("Rollback", &plan, WIDE);
+    let line = "Same code as now. For the code before it: vsd rollback 3 -t box/main -i web";
+    assert!(shown.contains(line), "{shown}");
+}
+
+/// Every way to see that a Release is older, and none for a rollback, which
+/// says so in its title.
+#[test]
+fn older_code_over_newer_is_said() {
+    let shown = |plan: &PlanView, earlier| {
+        let on = InstallationOn {
+            target: "box/main".parse().unwrap(),
+            name: "web".parse().unwrap(),
+        };
+        table(("Deploy", &on), plan, earlier, WIDE)
+    };
+    let mut plan = next_plan();
+    assert!(!shown(&plan, false).contains("Older code"));
+    let line = "! Older code replaces newer: 2 (1.3.0) → 2 (1.3.0), its commit came before";
+    assert!(shown(&plan, true).contains(line));
+    plan.release_sequence = ReleaseSequence::new(3);
+    plan.release_version = Version::new("1.2.9").unwrap();
+    let line = "! Older code replaces newer: 2 (1.3.0) → 3 (1.2.9), by its version";
+    assert!(shown(&plan, false).contains(line));
+    plan.release_sequence = ReleaseSequence::new(1);
+    let line = "! Older code replaces newer: 2 (1.3.0) → 1 (1.2.9), published before it";
+    assert!(shown(&plan, true).contains(line));
+    plan.copied_from = Some(RevisionNumber::new(5));
+    assert!(!shown(&plan, true).contains("Older code"));
 }
 
 #[test]

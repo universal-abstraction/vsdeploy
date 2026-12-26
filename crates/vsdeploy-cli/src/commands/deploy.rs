@@ -17,11 +17,15 @@ use crate::{
     run::{Action, Stage, release_label, revision_label, with_revision},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
 };
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{
     IdPrefix, LogicalName, ReleaseRef, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
+    release::SourceProvenance,
     settings::SettingsChange,
 };
 use vsdeploy_project as project;
@@ -35,6 +39,7 @@ use vsdeploy_workspace::{
     references::{self, BoundInstallation, BoundPlan},
     releases,
     target::InstallationOn,
+    workdir::git::came_before,
 };
 
 #[derive(clap::Args)]
@@ -306,6 +311,20 @@ pub(super) enum Making {
     Change,
 }
 
+/// Whether the Release to deploy is of a commit before the one that runs, as
+/// a job of an old commit publishes it again under a new number.
+fn earlier_commit(root: Option<&Path>, plan: &PlanView) -> bool {
+    let old = plan.replaces.as_ref().map(|old| &old.source);
+    match (root, &plan.source, old) {
+        (
+            Some(root),
+            SourceProvenance::Git { commit: new },
+            Some(SourceProvenance::Git { commit: old }),
+        ) => came_before(root, new, old),
+        _ => false,
+    }
+}
+
 /// The one way to a Promote: the table of the Plan, then the question if the
 /// command asks one. The table is shown also when nothing is asked, so a log
 /// has it too; the JSON and ID forms show it only with a question. `command`
@@ -318,9 +337,10 @@ async fn agreed_on(
     declined: &str,
 ) -> vsdeploy_workspace::Result<()> {
     if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
+        let earlier = earlier_commit(asking.root.as_deref(), plan);
         eprintln!(
             "\n{}",
-            render::plan::table(command, on, plan, output::canvas())
+            render::plan::table((command, on), plan, earlier, output::canvas())
         );
     }
     asking.ask_after(declined).await
@@ -434,7 +454,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
 
 /// `deploy` of something the newest Revision is not: another Release, other
 /// settings, or the first Revision, which starts from the newest Release.
-async fn deploy_next(mut stage: Stage<'_>, args: DeployArgs, change: SettingsChange) -> Result<()> {
+async fn deploy_next(
+    mut stage: Stage<'_>,
+    args: DeployArgs,
+    mut change: SettingsChange,
+) -> Result<()> {
     let named_release = stage
         .place
         .release(args.release.as_ref(), Unwritten::Default);
@@ -445,6 +469,13 @@ async fn deploy_next(mut stage: Stage<'_>, args: DeployArgs, change: SettingsCha
         deploy::nothing_unpushed(link, &installation, &copy, release.is_some()).await?;
     }
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
+    if let Some(release) = &release
+        && args.settings.is_none()
+        && !args.agreed.yes
+    {
+        let release = release.value.id;
+        settings::ask_new_networks(&mut stage, &installation, release, &mut change).await?;
+    }
     let (file, overwrite) = (args.settings.as_deref(), args.overwrite);
     let input = settings::input(file, overwrite, change, &detail.settings)?;
     let action = Action {
@@ -649,6 +680,7 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let asking = stage.asking(&action);
     asking.possible()?;
     let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
+    deploy::no_downgrade(&view, args.allow_downgrade)?;
     let on = stage.on(&installation);
     agreed_on(&asking, stage.format(), ("Promote", &on), &view, UNCHANGED).await?;
     let context = stage.context(Some(&installation));

@@ -97,8 +97,6 @@ pub struct FileChange {
     /// Values the server has differently since the file delivered them; the
     /// file did not change, so the server's stay.
     pub kept: Vec<Setting>,
-    /// Values for names the Release does not declare.
-    pub unknown: Vec<SettingKey>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +122,10 @@ pub struct SettingsOrigin {
 impl SettingsOrigin {
     pub fn initial(&self) -> &SettingsChange {
         &self.initial
+    }
+    /// The values that wait for a Release that has their names again.
+    pub fn waiting(&self) -> &SettingsChange {
+        &self.waiting
     }
     /// The commit of the settings file delivered last.
     pub fn delivered_commit(&self) -> Option<&GitCommit> {
@@ -192,7 +194,9 @@ impl SettingsOrigin {
     /// What a settings file changes, value by value (docs/domain.md,
     /// Settings file). A file that says what it said last brings nothing new,
     /// so the server's value stays. A new value of the file replaces the one
-    /// the file gave before, never one somebody decided on the server.
+    /// the file gave before, never one somebody decided on the server. A name
+    /// the Release does not have is a mistake, except to say that it is off:
+    /// that closes a port the Release before had, and else says nothing.
     fn brought_by(
         &self,
         delivery: &Delivery,
@@ -209,8 +213,9 @@ impl SettingsOrigin {
         for setting in delivery.values.iter() {
             let key = setting.key();
             if !declared.declares(&key) {
-                if !setting.is_off() {
-                    found.unknown.push(key);
+                declared.expects(setting)?;
+                if newest.is_some_and(|newest| newest.publishes(&key)) {
+                    found.change.extend([setting.clone()]);
                 }
                 continue;
             }
@@ -227,7 +232,8 @@ impl SettingsOrigin {
             }
             let own = self.file.touched.contains(&key) || (last.is_none() && server.is_some());
             if own && !delivery.overwrite {
-                decided.push((setting.clone(), server.cloned()));
+                let waits = newest.is_some_and(|newest| newest.values().get(&key).is_none());
+                decided.push((setting.clone(), server.cloned(), waits));
                 continue;
             }
             found.change.extend([setting.clone()]);
@@ -269,7 +275,8 @@ impl SettingsOrigin {
 
     /// A new Revision has the settings `next`, for a Release that has
     /// `declared`. What differs from the ones before and did not come from a
-    /// file, somebody decided here.
+    /// file, somebody decided here; a rollback decides about no single value,
+    /// so the next new value of a file replaces what it brought back.
     pub(crate) fn revised(
         &mut self,
         revision: RevisionId,
@@ -286,11 +293,16 @@ impl SettingsOrigin {
                 .iter()
                 .filter(|setting| next.copied || !matches!(setting, Setting::Port { .. }));
             self.waiting.extend(left.cloned());
-            let changed = before
-                .differences(&next.settings)
-                .into_iter()
-                .map(|d| d.key);
-            self.file.touched.extend(changed);
+            if next.copied {
+                let back = next.settings.values();
+                let given = &self.file.values;
+                self.file
+                    .touched
+                    .retain(|key| !same(back.get(key), given.get(key)));
+            } else {
+                let changed = before.differences(&next.settings).into_iter();
+                self.file.touched.extend(changed.map(|d| d.key));
+            }
         }
         self.waiting
             .retain(|setting| !declared.declares(&setting.key()));
@@ -318,16 +330,21 @@ impl SettingsOrigin {
     }
 }
 
-/// `app.http: the file says 4000, the server has 127.0.0.1:3456`, each.
-fn conflict(decided: &[(Setting, Option<Setting>)]) -> Reason {
+/// `app.http: the file says 4000, the server has 127.0.0.1:3456`, each; the
+/// last says that the value waits for a Release that has the name again.
+fn conflict(decided: &[(Setting, Option<Setting>, bool)]) -> Reason {
     let lines: Vec<String> = decided
         .iter()
-        .map(|(file, server)| {
-            let server = server
-                .as_ref()
-                .map_or_else(|| "nothing".to_owned(), Setting::value);
+        .map(|(file, server, waits)| {
+            let server = match server {
+                None => "has nothing".to_owned(),
+                Some(server) if *waits => {
+                    format!("keeps {} from an earlier Release", server.value())
+                }
+                Some(server) => format!("has {}", server.value()),
+            };
             format!(
-                "{}: the file says {}, the server has {server}",
+                "{}: the file says {}, the server {server}",
                 file.key(),
                 file.value()
             )

@@ -416,8 +416,8 @@ fn a_release_older_than_the_baseline_needs_the_override_which_moves_the_baseline
     );
     assert_eq!(
         refused.to_string(),
-        "Release 1 is older than Release 3, the Installation's baseline; roll back with \
-         `vsd rollback`, or deploy with --allow-downgrade"
+        "Release 1 is older than Release 3, the Installation's baseline; repeat with \
+         --allow-downgrade to go back to its code"
     );
     let allowed = Promotion {
         allow_downgrade: true,

@@ -261,24 +261,39 @@ the context holds for staging.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID
   --follow` streams its log until it ends, from any machine with the Project.
 
-A CI checkout keeps no configuration copy and no context (both live in
-`.vsd/`, which is not committed), so the job names its scope in the
-environment, pulls the newest Revision's files, pushes them with the new
-Release and deploys. No command of the job creates a context journal, and
-nothing is asked: without a terminal a command that would ask fails, so the
-ones that change what runs or remove take `--yes`. The Installation was
-configured once before from a workstation (`config init`, edit, `config
-push`); a `config init` in CI would start from the examples and be refused
-as stale from the second run on.
+### A CI job
 
 ```sh
 export VSD_TARGET=box/main VSD_INSTALLATION=staging
-release=$(vsd release publish -q)
-vsd config pull
-vsd config push --release "$release"
-vsd deploy --yes
+vsd project check
+release=$(vsd release publish --git-ref HEAD -q)
+vsd deploy --release "$release" --settings deploy/installations/staging.toml --yes
 vsd revision prune --keep 5 --yes && vsd release prune --keep 3 --yes
 ```
 
-The pulled files are private (mode 0600 in `.vsd/`); the job's workspace
-should be discarded after it, as CI runners do.
+- The deploy takes the config files the server has, so the job needs no
+  passwords. Leave `--settings` out when you keep no
+  [settings file in Git](configuration.md#keep-it-in-git).
+- Clone with the whole history (`fetch-depth: 0` of actions/checkout): vsd compares
+  the commits of the settings file and, with `--git-ref`, of the code with the ones it
+  got last.
+- A checkout has no `.vsd/`, so the job names its scope in the environment. Without a
+  terminal a command that would ask fails, so the ones that change what runs or
+  remove take `--yes`.
+- A job of an old commit that you run again deploys the old code as a new Release.
+  The table in its log says `Older code replaces newer`. To go back, use `vsd
+  rollback`.
+
+A new server needs these steps once, from a workstation; the file in Git brings the
+ports and networks, you bring the passwords:
+
+```sh
+vsd release publish
+vsd network create proxy
+vsd installation create staging    # reads deploy/installations/staging.toml
+vsd config init                    # then edit the files in .vsd/config/
+vsd config push
+vsd deploy
+```
+
+The same `config push` is needed when a new Release declares another config file.

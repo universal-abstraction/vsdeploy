@@ -1,7 +1,7 @@
 //! `vsd project`: the Project directory itself, without a server. A new
 //! Project gets the context journal of its working copy (D31).
 use crate::{
-    error::Result,
+    error::{CliError, Result},
     output,
     progress::Ui,
     render::{self, Render},
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::manifest::BackendKind;
 use vsdeploy_project::{self as project, ProjectError};
-use vsdeploy_workspace::{ProjectId, workdir::WorkingCopy};
+use vsdeploy_workspace::{ProjectId, settings, workdir::WorkingCopy};
 
 /// Which bytes of the Project a command captures.
 #[derive(Args, Clone)]
@@ -146,6 +146,25 @@ fn start_journal(root: &Path, done: &project::Initialization) {
     }
 }
 
+/// The sources as `project check` takes them, with the files of the
+/// Installations: those are no sources, so only the ones of the directory
+/// belong to its manifest.
+async fn checked(source: Source) -> Result<project::Inspection> {
+    let root = root()?;
+    let as_it_is = source.git_ref.is_none();
+    let inspection = project::inspect(root.clone(), source.into(), manifest_definitions()).await?;
+    if inspection.configuration.status != project::ConfigurationStatus::Configured {
+        return Err(ProjectError::Configuration(Box::new(inspection.configuration)).into());
+    }
+    if as_it_is {
+        let problems = settings::problems(&root, &inspection.declared)?;
+        if !problems.is_empty() {
+            return Err(CliError::Usage(problems.join("\n")));
+        }
+    }
+    Ok(inspection)
+}
+
 pub(crate) async fn run(command: ProjectCommand, ui: &Ui) -> Result<()> {
     let format = ui.format;
     match command {
@@ -193,14 +212,7 @@ pub(crate) async fn run(command: ProjectCommand, ui: &Ui) -> Result<()> {
             };
             output::result(&view, format)
         }
-        ProjectCommand::Check { source } => {
-            let inspection =
-                project::inspect(root()?, source.into(), manifest_definitions()).await?;
-            if inspection.configuration.status != project::ConfigurationStatus::Configured {
-                return Err(ProjectError::Configuration(Box::new(inspection.configuration)).into());
-            }
-            output::result(&inspection, format)
-        }
+        ProjectCommand::Check { source } => output::result(&checked(source).await?, format),
         ProjectCommand::Files { source } => {
             let inspection =
                 project::inspect(root()?, source.into(), manifest_definitions()).await?;

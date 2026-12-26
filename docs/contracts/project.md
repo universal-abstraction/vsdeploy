@@ -298,7 +298,8 @@ network. Any other table or type is refused.
   create NAME`, by any command that names it with `--settings`, and by a plain
   `deploy` to say that it differs. `installation export` writes it in place and
   keeps comments. The directory never belongs to the sources of a Release,
-  whatever `[sources]` selects.
+  whatever `[sources]` selects. `project check` refuses a file there that does
+  not fit the manifest.
 - `--settings FILE` in a Git work tree also sends the file's last commit. A
   file from a commit that does not follow the one delivered last is refused
   if it would change something.

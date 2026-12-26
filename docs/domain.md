@@ -301,11 +301,14 @@ The Installation keeps two things between its Revisions:
   server since. A value of a file that says what it said last changes nothing.
   A new value replaces the one the file gave before. One that would replace a
   value decided on the server, or a file older than the one delivered last, is
-  refused unless the command overwrites.
+  refused unless the command overwrites. A name the Release does not declare is
+  refused; `false` for a port only the newest Revision still publishes closes it.
+  A value a rollback brought back is not a change of somebody's.
   It also keeps the values for what an earlier Release had and the newest does
   not, as after a rollback: a Release that has the port or the network again
   takes them.
-- `rolled_back`: the package digests of the Releases a rollback went back from.
+- `rolled_back`: the package digests of the later Releases that ran, from the
+  Promote of an older one on, whether a rollback or `--allow-downgrade` brought it.
   A Revision with one of them is refused unless the command allows it, which
   takes it off the list. A copy of a Revision is admitted by itself.
 

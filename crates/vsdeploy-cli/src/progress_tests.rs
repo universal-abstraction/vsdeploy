@@ -133,6 +133,7 @@ fn an_interrupted_command_exits_with_130() {
         let chain = WorkspaceError::ChainStopped {
             chain: Chain::Deploy,
             steps: Vec::new(),
+            withdrawn: false,
             source: Box::new(end(id)),
         };
         for error in [end(id), chain] {
@@ -165,6 +166,7 @@ fn a_negative_check_keeps_its_successful_server_state_and_returns_exit_three() {
     let chain = CliError::from(WorkspaceError::ChainStopped {
         chain: Chain::Deploy,
         steps: vec![OperationAnswer { operation: check }],
+        withdrawn: false,
         source: Box::new(error),
     });
     assert_eq!(chain.code(), "check_failed");
@@ -207,6 +209,9 @@ fn a_finished_deploy_step_is_one_readable_line() {
         release: crate::render::fixed_id::<ReleaseId>(38),
         release_sequence: ReleaseSequence::new(5),
         release_version: Version::new("1.0.1").unwrap(),
+        source: vsdeploy_domain::release::SourceProvenance::Directory,
+        baseline: None,
+        other_code: None,
         configs: std::collections::BTreeSet::new(),
         volumes: std::collections::BTreeSet::new(),
         prepared_against: None,

@@ -107,7 +107,10 @@ about each problem ([install](install.md#5-create-a-store)).
 | `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
 | `the name shop is taken: it means service … on network edge; …` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
-| `a rollback left the code of Release 2; …` | a rollback went back from this code. Publish the fix, or say `--allow-rolled-back` to run it again |
+| `this Installation went back from the code of Release 2, …` | a rollback or a deploy with `--allow-downgrade` left this code. Publish the fix, or say `--allow-rolled-back` to run it again |
+| `the Release does not declare port app.htpp; it has app.http` | a typo in the command or the settings file, or a Release from before the change of `project.toml`: `vsd release publish`, then `vsd config push` or `vsd deploy --release N`. `vsd project check` finds typos in `deploy/installations/` |
+| `required config app.env is missing` | a new Installation has no config files yet: `vsd config init`, edit, `vsd config push` |
+| `the last settings file came from commit …, which this repository does not have` | the clone is shallow: `git fetch --unshallow`, or `fetch-depth: 0` of actions/checkout |
 | `network X is used by …` | `vsd network rm` counts stopped services too: take them off with `vsd installation set --network edge=false`, or remove their Installations |
 | `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
@@ -117,7 +120,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `service S (…) did not start or become healthy; see vsd logs` or `service S is not ready (…); see vsd logs` | the new version did not start properly: [when Promote fails](deploying.md#when-promote-fails) |
 | `the running version changed since the check, check again` | someone promoted or started in between; `vsd check`, then promote |
 | `the latest Check of Plan … did not pass, or there is none` | run `vsd check` first |
-| `Plan … is not the prepared Plan` / `the Installation has no prepared Plan` | another Prepare replaced it; prepare again |
+| `Plan … is not the prepared Plan any more …` / `the Installation has no prepared Plan any more …` | another command replaced it while you looked at the question. Nothing of yours ran: `vsd status` says what runs, then repeat the command |
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |

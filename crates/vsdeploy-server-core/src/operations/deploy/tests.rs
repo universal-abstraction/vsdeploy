@@ -313,7 +313,17 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
     assert_eq!(stored.published().len(), 1);
     let checked: CheckOutcome = output(&deploying.check(id, plan));
     assert!(checked.passed);
-    assert_eq!(deploying.calls(), ["verify 1", "check with 1 configs"]);
+    // A Check asks the host first: a person hears of a taken port before the
+    // question.
+    assert_eq!(
+        deploying.calls(),
+        [
+            "listen 127.0.0.1:8080".to_owned(),
+            format!("networks of {plan}"),
+            "verify 1".to_owned(),
+            "check with 1 configs".to_owned(),
+        ]
+    );
     let _: Promoted = output(&deploying.promote(id, plan, none()));
     assert_eq!(
         deploying.calls(),
@@ -331,8 +341,18 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
     assert_eq!(installation.active().unwrap().plan(), plan);
     assert_eq!(installation.run_intent(), RunIntent::Started);
     assert!(installation.attention().is_none());
-    // A second deploy that changes only the application stops it first and
-    // keeps the database (D23).
+}
+
+/// A deploy that changes only the application stops it first and keeps the
+/// database (D23).
+#[test]
+fn a_second_deploy_stops_only_what_changes_and_before_it_starts() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, Some("8080"));
+    let plan = deploying.deploy(id, revision);
+    deploying.calls();
     let unchanged = deploying.push(id, release, Some("8080"));
     let same = deploying.deploy(id, unchanged);
     assert!(

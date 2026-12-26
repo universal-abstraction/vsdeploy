@@ -234,7 +234,10 @@ Then, once per server and Store:
     /// so the next `vsd deploy` continues from it, and its Release is the
     /// baseline the following deploys are compared with.
     #[command(after_help = "Examples:\n  vsd rollback\n  \
-                            vsd rollback 4      (its number from `vsd revision list`)")]
+                            vsd rollback 4      (its number from `vsd revision list`)\n\n\
+                            A Revision goes back whole: its code, files, ports and networks. For\n\
+                            older code with the files and ports of now:\n  \
+                            vsd deploy --release 3 --allow-downgrade")]
     Rollback(RollbackArgs),
 
     /// Show what runs, what is prepared and what is not deployed or pushed

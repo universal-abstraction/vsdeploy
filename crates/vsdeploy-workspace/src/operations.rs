@@ -399,6 +399,12 @@ impl Link {
         self.write_context(view.operation, |recording| recording.learned(view));
     }
 
+    /// The command whose last operation is `operation` changed nothing: the
+    /// current context is again what it was before the command.
+    pub(crate) fn left_nothing(&mut self, operation: OperationId) {
+        self.write_context(operation, Recording::left_nothing);
+    }
+
     /// Write to the context journal. Failing to never fails the command: it
     /// is told once and the journal is left alone (D31).
     fn write_context(

@@ -136,8 +136,9 @@ impl Values {
 }
 
 /// `KEY=VALUE`; `None` is `KEY=false`.
-fn assignment(text: &str) -> Result<(&str, Option<&str>), String> {
-    let (key, value) = text.split_once('=').ok_or("expected NAME=VALUE")?;
+fn assignment<'a>(text: &'a str, example: &str) -> Result<(&'a str, Option<&'a str>), String> {
+    let split = text.split_once('=');
+    let (key, value) = split.ok_or_else(|| format!("expected NAME=VALUE, as {example}"))?;
     Ok((key, Some(value).filter(|value| *value != "false")))
 }
 
@@ -154,7 +155,7 @@ fn logical(text: &str) -> Result<LogicalName, String> {
 }
 
 fn port(text: &str) -> Result<Setting, String> {
-    let (key, host) = assignment(text)?;
+    let (key, host) = assignment(text, "app.http=8080")?;
     let (service, port) = pair(key)?;
     let host = host.map(host_binding).transpose()?;
     Ok(Setting::Port {
@@ -170,7 +171,7 @@ pub(crate) fn host_binding(text: &str) -> Result<HostBinding, String> {
 }
 
 fn network(text: &str) -> Result<Setting, String> {
-    let (key, network) = assignment(text)?;
+    let (key, network) = assignment(text, "edge=proxy")?;
     let connection = match network {
         None => Connection::Out,
         Some(name) => {
@@ -184,7 +185,7 @@ fn network(text: &str) -> Result<Setting, String> {
 }
 
 fn alias(text: &str) -> Result<Setting, String> {
-    let (key, names) = assignment(text)?;
+    let (key, names) = assignment(text, "app.edge=shop")?;
     let (service, network) = pair(key)?;
     let names = names
         .map(|names| {

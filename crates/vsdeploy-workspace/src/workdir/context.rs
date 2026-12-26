@@ -231,6 +231,10 @@ pub enum Change {
         to: Context,
         operation: OperationId,
     },
+    /// A command that acted in `from` changed nothing: the entry with the
+    /// serial `to`, which was the top before it, is the top again, unless
+    /// another choice was made meanwhile.
+    Back { from: Context, to: u32 },
     /// A removed object is cleared from every entry, and entries that
     /// become equal merge.
     Forget(Forgotten),
@@ -352,6 +356,15 @@ impl Entries {
                     }
                 }
                 self.record_learned(*operation);
+            }
+            Change::Back { from, to } => {
+                let before = self.entries.iter().position(|entry| entry.serial == *to);
+                if self.position(from) == Some(0)
+                    && let Some(before) = before
+                {
+                    let entry = self.entries.remove(before);
+                    self.entries.insert(0, entry);
+                }
             }
             Change::Forget(forgotten) => self.forget(*forgotten),
         }
@@ -552,7 +565,7 @@ fn after(from: &Context, changes: &[Change]) -> Context {
                     context.revision = None;
                 }
             }
-            Change::Use { .. } | Change::Raise(_) | Change::Sent { .. } => {}
+            Change::Use { .. } | Change::Raise(_) | Change::Sent { .. } | Change::Back { .. } => {}
         }
     }
     context

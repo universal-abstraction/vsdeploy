@@ -148,6 +148,13 @@ impl InstallationSettings {
     pub fn binding(&self, service: &LogicalName, port: &LogicalName) -> Option<HostBinding> {
         self.ports.get(service)?.get(port).copied()
     }
+    /// Whether `key` is a published port.
+    fn publishes(&self, key: &SettingKey) -> bool {
+        match key {
+            SettingKey::Port { service, port } => self.binding(service, port).is_some(),
+            SettingKey::Network(_) | SettingKey::Aliases { .. } => false,
+        }
+    }
     /// The networks of the Store the services of a Release join.
     pub fn networks(&self, declared: &DeclaredSettings) -> Networks {
         let mut joined = self.attached.clone();
@@ -215,7 +222,7 @@ impl InstallationSettings {
         for setting in change.iter() {
             next.set(setting, &declared)?;
         }
-        next.settle_ports(&declared)?;
+        next.settle_ports(self, &declared)?;
         next.check(&declared)?;
         Ok(next)
     }
@@ -250,16 +257,9 @@ impl InstallationSettings {
     fn set(&mut self, setting: &Setting, declared: &DeclaredSettings) -> Result<(), RuleError> {
         let key = setting.key();
         if !declared.declares(&key) {
-            let known = match &key {
-                SettingKey::Port { service, port } => self.binding(service, port).is_some(),
-                SettingKey::Network(_) | SettingKey::Aliases { .. } => false,
-            };
             // Closing a port the Release dropped is how it goes.
-            if !(known && setting.is_off()) {
-                return Err(RuleError::SettingNotDeclared {
-                    declared: declared.names_like(&key),
-                    key,
-                });
+            if !(self.publishes(&key) && setting.is_off()) {
+                return Err(declared.lacks(key));
             }
         }
         match setting.clone() {
@@ -283,8 +283,13 @@ impl InstallationSettings {
         Ok(())
     }
     /// A published port the Release does not declare goes when a declared one
-    /// is published in its place.
-    fn settle_ports(&mut self, declared: &DeclaredSettings) -> Result<(), RuleError> {
+    /// takes its place: one on the same address, or one that was closed
+    /// `before` and is published now, for each that goes.
+    fn settle_ports(
+        &mut self,
+        before: &Self,
+        declared: &DeclaredSettings,
+    ) -> Result<(), RuleError> {
         let mut dropped = Vec::new();
         for (service, ports) in &self.ports {
             for (port, host) in ports {
@@ -301,10 +306,13 @@ impl InstallationSettings {
             put(&mut self.ports, service.clone(), port.clone(), None);
         }
         let published: Vec<HostBinding> = self.bindings().map(|(.., host)| host).collect();
-        match dropped
-            .iter()
-            .find(|(.., host, _)| !published.contains(host))
-        {
+        dropped.retain(|(.., host, _)| !published.contains(host));
+        let opened = self
+            .bindings()
+            .filter(|(service, port, _)| before.binding(service, port).is_none())
+            .filter(|(.., host)| before.bindings().all(|(.., old)| old != *host))
+            .count();
+        match dropped.get(opened) {
             None => Ok(()),
             Some((service, port, host, key)) => Err(RuleError::PortDropped {
                 service: service.clone(),
@@ -338,10 +346,7 @@ impl InstallationSettings {
             .map(Setting::key)
             .find(|key| !declared.declares(key))
         {
-            return Err(RuleError::SettingNotDeclared {
-                declared: declared.names_like(&key),
-                key,
-            });
+            return Err(declared.lacks(key));
         }
         let undecided = self.undecided(declared);
         if !undecided.is_empty() {

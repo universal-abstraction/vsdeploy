@@ -547,6 +547,9 @@ pub struct InstallationDetail {
 pub struct SettingsView {
     /// The values that are decided.
     pub values: SettingsChange,
+    /// Values for ports and networks only another Release has: they count again
+    /// once one of its Revisions follows.
+    pub waiting: SettingsChange,
     /// What there is to settle: what the Release of the newest Revision
     /// declares, or the Project's newest Release before the first.
     pub declared: DeclaredSettings,

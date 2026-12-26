@@ -20,7 +20,9 @@ use vsdeploy_domain::{
     revision::Revision,
 };
 
-use super::{Context, active_plan, context, deploy, gone, missing, plan_of, volumes};
+use super::{
+    Context, active_plan, context, deploy, gone, plan_of, promote::host_has_room, volumes,
+};
 use crate::operations::{configs::Files, sharing};
 
 pub(in crate::operations) fn prepare(
@@ -225,18 +227,22 @@ pub(in crate::operations) fn check(
 ) -> Result<(), StepError> {
     let deploy = deploy(ports)?;
     let id = command.installation;
-    let (plan, context) = steps.read(|db| {
-        let plan = plan_of(db, id, command.plan)?;
-        let context = match &plan {
-            Ok(plan) => context(db, id, plan.revision_id())?,
-            Err(_) => Err(missing("the Plan")),
+    let (plan, context, runs) = steps.read(|db| {
+        let plan = match plan_of(db, id, command.plan)? {
+            Ok(plan) => plan,
+            Err(error) => return Ok(Err(error)),
         };
-        Ok((plan, context))
-    })?;
-    let (plan, context) = (plan?, context?);
+        let context = match context(db, id, plan.revision_id())? {
+            Ok(context) => context,
+            Err(error) => return Ok(Err(error)),
+        };
+        let runs = active_plan(db, &context.installation)?;
+        Ok(Ok((plan, context, runs)))
+    })??;
     if context.installation.prepared().map(|s| s.plan()) != Some(plan.id()) {
         return Err(RuleError::NotPrepared(plan.id()).into());
     }
+    host_has_room(deploy.lifecycle, (&plan, runs.as_ref()), ports.work)?;
     steps.enter(CheckPhase::RunningChecks)?;
     let volumes = volumes(&context.installation, &context.revision);
     deploy.resources.verify(id, &volumes, ports.work)?;

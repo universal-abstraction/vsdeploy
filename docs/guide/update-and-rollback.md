@@ -103,6 +103,9 @@ vsd revision list
 vsd rollback 4
 ```
 
+A second `vsd rollback` goes forward again: the Revision that ran before is then
+the one you just left. To go further back, name the number.
+
 The list comes newest first. Each row has the Revision's number, its Release,
 what it changed against the Revision before it, and whether it is `active`
 (runs now), `prepared`, `latest` (the newest, what a plain `deploy` takes) or
@@ -126,21 +129,30 @@ Before the Promote, vsd shows what changes against what runs now, and which
 services go down ([the plan table](../contracts/cli-output.md#the-plan-table)).
 Read the `Release` row: `same code` means that this rollback does not take
 back a fault in the code, because only a port, a network or a file changed
-since. Name an earlier Revision then.
+since. The line under the table then names the command for the code before it:
 
-If you say no to the question, what runs keeps running and the copy is
+```text
+  Same code as now. For the code before it: vsd rollback 3 -t box/main -i web
+```
+
+If you say no to the question, or the server refuses the rollback before it stops
+anything (a port that is taken now), what runs keeps running and the copy is
 removed again.
 
 The code you went back from does not come back by accident: a push or a deploy
-of that Release is refused. Publish the fix as a new Release;
-`--allow-rolled-back` runs the old code again on purpose. The server remembers the
-ports and networks that only the newer Release has, so the fix does not ask for
-them again.
+of that Release is refused, also when you only wanted to change a port or a
+network. Publish the fix as a new Release; `--allow-rolled-back` runs the code
+you left on purpose. The server remembers the ports and networks that only the newer
+Release has, so the fix does not ask for them again. A port that both Releases have
+stays as the rollback set it.
 
 The check guards the old version too, and the services that differ are
 stopped and started in their earlier form. Volumes are untouched: the old code
 runs on today's data. If the newer Release migrated the data in a way the old
-code cannot read, restore the data first or fix forward instead.
+code cannot read, restore the data first or fix forward instead. The same goes
+for a password you changed in the database: the old password file comes back,
+the database keeps the new password. Go back with [the old code and today's
+files](#roll-back-the-code-and-keep-the-configuration) then.
 
 **After a rollback** the local copy in `.vsd/` still holds the configuration
 you rolled back from, and the command says so. Choose one:
@@ -166,7 +178,8 @@ vsd deploy --release 5 --allow-downgrade      # the old Release, by its number
 ```
 
 This makes a new Revision with the old code and the config files, ports and
-networks of today. Use it when the old code can read today's files.
+networks of today. Use it when the old code can read today's files. The Releases
+you leave are guarded as after a rollback.
 
 ## Remove a bad Revision
 

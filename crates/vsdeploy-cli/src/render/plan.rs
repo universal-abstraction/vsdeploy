@@ -43,8 +43,14 @@ const LAST_COLUMN: usize = 16;
 const INDENT: &str = "  ";
 const GAP: &str = "  ";
 
-/// The table of a Plan; `command` is what the person ran ("Deploy").
-pub(crate) fn table(command: &str, on: &InstallationOn, plan: &PlanView, canvas: Canvas) -> String {
+/// The table of a Plan; `command` is what the person ran ("Deploy"),
+/// `earlier` whether the commit of its Release came before the one that runs.
+pub(crate) fn table(
+    (command, on): (&str, &InstallationOn),
+    plan: &PlanView,
+    earlier: bool,
+    canvas: Canvas,
+) -> String {
     let columns = canvas.columns;
     let mut lines: Vec<(Tone, String)> = Vec::new();
     let title = format!("{command} of {} on {}: {}", on.name, on.target, step(plan));
@@ -59,7 +65,7 @@ pub(crate) fn table(command: &str, on: &InstallationOn, plan: &PlanView, canvas:
     } else {
         lines.extend(drawn(&[changes, services], columns).into_iter().map(plain));
     }
-    let notes = notes(plan, on);
+    let notes = notes(plan, on, earlier);
     if !notes.is_empty() {
         lines.push(plain(String::new()));
     }
@@ -389,9 +395,17 @@ fn changed(
 
 /// The lines under the table: who is met on a network, then what is easy to
 /// regret, then what goes down.
-fn notes(plan: &PlanView, on: &InstallationOn) -> Vec<(Tone, String)> {
+fn notes(plan: &PlanView, on: &InstallationOn, earlier: bool) -> Vec<(Tone, String)> {
     let mut notes: Vec<(Tone, String)> = met(plan).into_iter().map(plain).collect();
-    notes.extend(warnings(plan).into_iter().map(|line| {
+    if let Some(number) = plan.other_code {
+        notes.push(plain(format!(
+            "Same code as now. For the code before it: vsd rollback {} -t {} -i {}",
+            number.get(),
+            on.target,
+            on.name
+        )));
+    }
+    notes.extend(warnings(plan, earlier).into_iter().map(|line| {
         let line = format!("! {line}");
         (Tone::Warning, line)
     }));
@@ -451,7 +465,7 @@ fn neighbour(member: &NetworkMember) -> String {
 }
 
 /// What is easy to overlook and hard to take back.
-fn warnings(plan: &PlanView) -> Vec<String> {
+fn warnings(plan: &PlanView, earlier: bool) -> Vec<String> {
     let old = plan.replaces.as_ref();
     let mut warnings = Vec::new();
     for port in &plan.published {
@@ -467,6 +481,26 @@ fn warnings(plan: &PlanView) -> Vec<String> {
             ));
         }
     }
+    if let Some(old) = old
+        && plan.copied_from.is_none()
+        && let Some(why) = older(plan, old, earlier)
+    {
+        warnings.push(format!(
+            "Older code replaces newer: {} → {}, {why}",
+            release_number(old.release_sequence, &old.release_version),
+            release_number(plan.release_sequence, &plan.release_version)
+        ));
+    }
+    let files = old.filter(|_| plan.copied_from.is_some() && !plan.volumes.is_empty());
+    if let Some(files) = files.map(|old| &old.changed_configs)
+        && !files.is_empty()
+    {
+        warnings.push(format!(
+            "Files go back ({}), volumes do not: a password changed in a database since stays \
+             changed",
+            listed(files)
+        ));
+    }
     if old.is_some_and(|old| plan.release_sequence < old.release_sequence)
         && !plan.volumes.is_empty()
     {
@@ -480,6 +514,20 @@ fn warnings(plan: &PlanView) -> Vec<String> {
         warnings.push(format!("Stops for good: {}", listed(&dropped)));
     }
     warnings
+}
+
+/// How it is known that a Release is older than the one that runs. A rollback
+/// says so itself; a job that publishes an old commit again does not.
+fn older(plan: &PlanView, old: &ReplacedPlan, earlier: bool) -> Option<&'static str> {
+    if plan.release_sequence < old.release_sequence {
+        Some("published before it")
+    } else if earlier {
+        Some("its commit came before")
+    } else if plan.release_version.precedes(&old.release_version) {
+        Some("by its version")
+    } else {
+        None
+    }
 }
 
 /// Tables under each other with common columns, a blank line between them.

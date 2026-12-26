@@ -11,6 +11,7 @@ fn view(values: &str) -> SettingsView {
     let networks = BTreeMap::from([(name("edge"), BTreeSet::from([name("vikunja")]))]);
     SettingsView {
         values: parse(values).unwrap(),
+        waiting: SettingsChange::default(),
         declared: DeclaredSettings {
             ports: BTreeMap::from([(name("app"), ports)]),
             networks: BTreeMap::from([(name("app"), networks)]),

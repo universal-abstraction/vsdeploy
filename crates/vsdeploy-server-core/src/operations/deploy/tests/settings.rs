@@ -2,6 +2,7 @@
 //! and its Release, and what a rollback leaves.
 use super::*;
 use vsdeploy_domain::{
+    ReleaseSequence, RevisionNumber,
     operation::{
         Configured, RemovedRevision,
         command::{InstallationConfigure, RevisionCopy, RevisionRemove},
@@ -52,7 +53,20 @@ impl Deploying {
             newest: self.get(installation).newest_number().unwrap(),
         };
         let copied = output(&self.run(copy, None));
-        let plan = prepared(&self.prepare(installation, copied, none()));
+        self.deploy_older(installation, copied);
+        copied
+    }
+    /// Deploy a Revision whatever the age of its Release; its Plan as it was
+    /// shown before.
+    fn deploy_older(
+        &mut self,
+        installation: InstallationId,
+        revision: RevisionId,
+    ) -> vsdeploy_protocol::PlanView {
+        let plan = prepared(&self.prepare(installation, revision, none()));
+        let vsdeploy_protocol::OperationDetail::Prepared(view) = self.detail() else {
+            panic!("expected a Plan");
+        };
         let _: CheckOutcome = output(&self.check(installation, plan));
         let promote = Promote {
             installation,
@@ -61,7 +75,7 @@ impl Deploying {
             restart: none(),
         };
         let _: Promoted = output(&self.run(promote, None));
-        copied
+        view
     }
     fn http(&self, id: InstallationId) -> Option<u16> {
         let settings = self.settings(id);
@@ -181,7 +195,7 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
         let refused = refusal(&again);
         assert!(refused.contains("--allow-rolled-back"), "{refused}");
         let refused = refusal(&deploying.prepare(id, *revision, none()));
-        assert!(refused.contains("a rollback left the code"), "{refused}");
+        assert!(refused.contains("went back from the code"), "{refused}");
     }
     // A change of the port goes on with the code that runs.
     made(&deploying.set(id, "8083"));
@@ -197,6 +211,62 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
     };
     let revision = made(&deploying.run(allowed, None));
     prepared(&deploying.prepare(id, revision, none()));
+}
+
+/// Older code put back by `deploy --release N --allow-downgrade` guards
+/// against the code it replaces as a rollback does, and going forward again
+/// takes the guard away without putting one on the older code.
+#[test]
+fn code_a_downgrade_left_is_not_deployed_by_the_way() {
+    let mut deploying = Deploying::new();
+    let good = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, good, Some("8080"));
+    deploying.deploy(id, first);
+    let bad = deploying.publish_of(&other_code("2"));
+    let second = made(&deploying.configure(id, Some(bad), SettingsInput::default()));
+    deploying.deploy(id, second);
+    let port_change = made(&deploying.set(id, "8081"));
+    deploying.deploy(id, port_change);
+
+    let back = made(&deploying.configure(id, Some(good), SettingsInput::default()));
+    let view = deploying.deploy_older(id, back);
+    assert_eq!(view.baseline.map(ReleaseSequence::get), Some(2));
+    assert_eq!(deploying.http(id), Some(8081), "the values of now");
+    let refused = refusal(&deploying.configure(id, Some(bad), SettingsInput::default()));
+    assert!(refused.contains("--allow-rolled-back"), "{refused}");
+
+    deploying.roll_back(id, second);
+    made(&deploying.configure(id, Some(good), SettingsInput::default()));
+}
+
+/// A rollback to the code that runs already names the Revision that ran last
+/// with other code; the target stays the one that was asked for.
+#[test]
+fn a_rollback_to_the_same_code_names_the_other_one() {
+    let mut deploying = Deploying::new();
+    let good = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, good, Some("8080"));
+    deploying.deploy(id, first);
+    let bad = deploying.publish_of(&other_code("2"));
+    let second = made(&deploying.configure(id, Some(bad), SettingsInput::default()));
+    let view = deploying.deploy_older(id, second);
+    assert_eq!((view.other_code, view.baseline), (None, None));
+    let third = made(&deploying.set(id, "8081"));
+    let view = deploying.deploy_older(id, third);
+    assert_eq!(
+        view.other_code, None,
+        "a change of a port goes back nowhere"
+    );
+    let copy = RevisionCopy {
+        installation: id,
+        from: second,
+        newest: deploying.get(id).newest_number().unwrap(),
+    };
+    let copied = output(&deploying.run(copy, None));
+    let view = deploying.deploy_older(id, copied);
+    assert_eq!(view.other_code.map(RevisionNumber::get), Some(1));
 }
 
 #[test]

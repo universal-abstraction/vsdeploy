@@ -248,11 +248,10 @@ fn begin(
 }
 
 fn configured(next: &NextSettings, revision: Option<RevisionId>) -> Configured {
-    let file = next.file.clone().unwrap_or_default();
+    let kept = next.file.as_ref().map(|file| file.kept.clone());
     Configured {
         revision,
-        kept: file.kept,
-        unknown: file.unknown,
+        kept: kept.unwrap_or_default(),
     }
 }
 

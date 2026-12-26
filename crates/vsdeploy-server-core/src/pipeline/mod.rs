@@ -128,7 +128,10 @@ impl std::fmt::Display for Missing {
             Self::Operation(id) => write!(f, "operation {id} not found"),
             Self::Release(id) => write!(f, "Release {id} not found"),
             Self::Installation(id) => write!(f, "Installation {id} not found"),
-            Self::InstallationName(name) => write!(f, "Installation {name} not found"),
+            Self::InstallationName(name) => write!(
+                f,
+                "Installation {name} not found; `vsd installation create {name}` makes it"
+            ),
             Self::Revision(id) => write!(f, "Revision {id} not found"),
             Self::Network(id) => write!(f, "network {id} not found"),
             Self::NetworkName(name) => write!(

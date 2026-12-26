@@ -45,10 +45,10 @@ internet unless its Project says [`internet = false`](projects.md#a-service-with
 ## The context
 
 A command acts on a Target, and most commands on one Installation of it.
-Both are options, the same on every command: `-t REMOTE/STORE` and
-`-i INSTALLATION`. A command's only positional argument is the object the command is
-named after: `vsd revision show 3`, `vsd release remove 2`,
-`vsd installation create web`.
+Both are options: `-t REMOTE/STORE` and `-i INSTALLATION`. A command's only
+positional argument is the object the command is named after: `vsd revision show 3`,
+`vsd release remove 2`. So the `vsd installation …` commands take the Installation
+there and have no `-i`: `vsd installation set web --port app.http=8080`.
 
 You rarely write `-t` and `-i`, because a working copy remembers where its
 commands acted. A value comes, in this order, from
@@ -73,7 +73,9 @@ Revision and the last operation sent there. Every mutation the server
 accepts moves the context to where it acted and to what it made: after
 `release publish` the context has the new Release, after `installation
 create` the new Installation, after `config push` the new Revision. A read
-never moves it: looking at production does not make production current.
+never moves it: looking at production does not make production current. Neither
+does a command that was refused or that you answered with no: the context is
+then what it was before.
 
 Three rules keep this safe:
 

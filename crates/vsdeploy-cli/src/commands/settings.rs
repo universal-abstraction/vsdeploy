@@ -11,15 +11,16 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
-    InstallationName, LogicalName, NetworkName,
+    InstallationName, LogicalName, NetworkName, ReleaseId,
     installation::RunIntent,
     operation::{OperationKind, OperationResult, OperationState},
-    settings::{Connection, Setting, SettingKey, SettingsChange, SettingsInput},
+    settings::{Connection, DeclaredSettings, Setting, SettingKey, SettingsChange, SettingsInput},
 };
-use vsdeploy_protocol::{InstallationDetail, PlanView, SettingsView};
+use vsdeploy_protocol::{InstallationDetail, NetworkDetail, PlanView, SettingsView};
 use vsdeploy_workspace::{
     WorkspaceError,
     deploy::{self, DeployView, NextRevision, PromoteOptions, Then},
+    networks,
     references::BoundInstallation,
     settings::{self, Draft, text},
 };
@@ -94,6 +95,38 @@ pub(super) async fn ask(
             });
         }
     }
+    answers.extend(ask_networks(stage, declared, given).await?);
+    Ok(answers.into_iter().collect())
+}
+
+/// Before a Revision of `release`: ask which networks of the server the ones
+/// are that no option and no earlier answer names, if a person can be asked.
+/// Without an answer the server refuses the Revision.
+pub(super) async fn ask_new_networks(
+    stage: &mut Stage<'_>,
+    installation: &BoundInstallation,
+    release: ReleaseId,
+    change: &mut SettingsChange,
+) -> Result<()> {
+    if !confirm::terminal() {
+        return Ok(());
+    }
+    let (declared, mut known) =
+        settings::for_release(&mut stage.link, installation.id, release).await?;
+    known.extend(change.iter().cloned());
+    let answers = ask_networks(stage, &declared, &known).await?;
+    change.extend(answers);
+    Ok(())
+}
+
+/// Ask for every declared network `given` does not answer, and for other
+/// names where another Installation has the Project's there.
+async fn ask_networks(
+    stage: &mut Stage<'_>,
+    declared: &DeclaredSettings,
+    given: &SettingsChange,
+) -> Result<Vec<Setting>> {
+    let mut answers = Vec::new();
     let mut existing = None;
     for network in declared.network_names() {
         if given.get(&SettingKey::Network(network.clone())).is_some() {
@@ -103,12 +136,59 @@ pub(super) async fn ask(
             Some(names) => names,
             None => existing.insert(settings::networks(&mut stage.link).await?),
         };
+        let connection = ask_network(network, names).await?;
+        if let Connection::Network(target) = &connection {
+            let detail = networks::show(&mut stage.link, target.clone()).await?;
+            answers.extend(ask_aliases(network, declared, given, &detail).await?);
+        }
         answers.push(Setting::Network {
             network: network.clone(),
-            connection: ask_network(network, names).await?,
+            connection,
         });
     }
-    Ok(answers.into_iter().collect())
+    Ok(answers)
+}
+
+/// Two services by one name on one network would share the traffic: the
+/// server refuses that, so the second one gets a name of its own here.
+async fn ask_aliases(
+    network: &LogicalName,
+    declared: &DeclaredSettings,
+    given: &SettingsChange,
+    there: &NetworkDetail,
+) -> Result<Vec<Setting>> {
+    let mut answers = Vec::new();
+    for (service, networks) in &declared.networks {
+        let key = SettingKey::Aliases {
+            service: service.clone(),
+            network: network.clone(),
+        };
+        let (Some(names), None) = (networks.get(network), given.get(&key)) else {
+            continue;
+        };
+        let taken = names.iter().find_map(|name| {
+            let mut members = there.members.iter();
+            let member = members.find(|member| member.aliases.contains(name))?;
+            Some((name, member))
+        });
+        let Some((name, member)) = taken else {
+            continue;
+        };
+        let prompt = format!(
+            "On {} the name {name} is Installation {}'s: what is {service} called there (for \
+             example {name}-2)?",
+            there.summary.name, member.installation_name
+        );
+        let own = until_valid(&prompt, |answer| {
+            LogicalName::new(answer).map_err(|error| error.to_string())
+        });
+        answers.push(Setting::Aliases {
+            service: service.clone(),
+            network: network.clone(),
+            names: Some([own.await?].into()),
+        });
+    }
+    Ok(answers)
 }
 
 async fn ask_network(network: &LogicalName, existing: &[NetworkName]) -> Result<Connection> {
@@ -228,6 +308,7 @@ pub(super) async fn change(
     let on = (installation, Some(&copy));
     let view = deploy::configure(link, on, next, consent).await?;
     changed(stage, installation, &view).await;
+    file_left_behind(stage, installation).await;
     if then == Then::Keep && made_a_revision(&view) {
         eprintln!("Not deployed yet: `vsd deploy` does it");
     }
@@ -267,14 +348,12 @@ pub(super) async fn changed(
         {
             for setting in &done.kept {
                 eprintln!(
-                    "vsd: {} stays as the server has it: it was changed there, and the file \
-                     still says {}. `vsd installation export` brings the file up to date",
+                    "vsd: {} stays as the server has it: a command or a rollback changed it \
+                     there since the file brought {}. --overwrite sends the file's value again, \
+                     `vsd installation export` writes the server's into the file",
                     setting.key(),
                     setting.value()
                 );
-            }
-            for key in &done.unknown {
-                eprintln!("vsd: the file names {key}, which this Release does not declare");
             }
         }
     }
@@ -348,12 +427,13 @@ pub(super) async fn edit(
     }
 }
 
-/// Whether the server refused the values themselves, so another text helps.
+/// Whether the server refused the change and nothing of it is left, so another
+/// text helps.
 fn refused_change(error: &CliError) -> bool {
     matches!(
         error.cause(),
         Some((WorkspaceError::OperationFailed { operation, .. }, _))
-            if operation.kind == OperationKind::InstallationConfigure
+            if operation.kind == OperationKind::InstallationConfigure || error.withdrawn()
     )
 }
 
@@ -369,15 +449,15 @@ async fn again(error: CliError) -> Result<()> {
     }
 }
 
-/// Say that the Project's file of the Installation has other values than
-/// the ones a plain deploy takes.
-pub(super) async fn other_file_hint(
+/// The Project's file of the Installation and what it says otherwise than the
+/// server, if anything.
+async fn other_file(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
-) -> Result<()> {
+) -> Result<Option<(PathBuf, String)>> {
     let path = settings::file_of(stage.site.copy()?.root(), &installation.name);
     let Some(file) = settings::read(&path)? else {
-        return Ok(());
+        return Ok(None);
     };
     let detail = settings::of(&mut stage.link, installation.id).await?;
     let server = text::complete(&detail.settings);
@@ -387,13 +467,35 @@ pub(super) async fn other_file_hint(
         .filter(|setting| detail.settings.declared.declares(&setting.key()))
         .map(|setting| setting.key().to_string())
         .collect();
-    if !differ.is_empty() {
+    Ok((!differ.is_empty()).then(|| (path, differ.join(", "))))
+}
+
+/// Say that the Project's file of the Installation has other values than
+/// the ones a plain deploy takes.
+pub(super) async fn other_file_hint(
+    stage: &mut Stage<'_>,
+    installation: &BoundInstallation,
+) -> Result<()> {
+    if let Some((path, differ)) = other_file(stage, installation).await? {
         let path = typed(&path);
         eprintln!(
-            "vsd: the server has other values than {path} ({}), and this deploys the server's; \
-             `vsd deploy --settings {path}` sends the file, `vsd installation export` updates it",
-            differ.join(", ")
+            "vsd: the server has other values than {path} ({differ}), and this deploys the \
+             server's; `vsd deploy --settings {path}` sends the file, `vsd installation export` \
+             updates it"
         );
     }
     Ok(())
+}
+
+/// After a change at the server: the file a person keeps in Git does not know
+/// it. The change stands, so a file that cannot be read is no error here.
+async fn file_left_behind(stage: &mut Stage<'_>, installation: &BoundInstallation) {
+    match other_file(stage, installation).await {
+        Ok(Some((path, differ))) => eprintln!(
+            "vsd: {} still says otherwise ({differ}); `vsd installation export` updates it",
+            typed(&path)
+        ),
+        Ok(None) => {}
+        Err(error) => eprintln!("vsd: cannot compare the settings file here: {error}"),
+    }
 }

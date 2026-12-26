@@ -9,7 +9,7 @@ use crate::{
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, attachment,
+    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber, attachment,
     check::Check,
     installation::{Installation, RunIntent, Selection},
     manifest::{Artifact, ArtifactSource},
@@ -168,6 +168,7 @@ pub(super) fn settings(
             || origin.initial().clone(),
             |newest| newest.settings().answers(),
         ),
+        waiting: origin.waiting().clone(),
         declared: release
             .as_ref()
             .map_or_else(DeclaredSettings::default, |release| {
@@ -331,6 +332,7 @@ fn replaced(
         release: before.release.id(),
         release_sequence: before.release.sequence(),
         release_version: before.release.definition().version().clone(),
+        source: before.release.source().clone(),
         run_intent,
         published: before.plan.published().to_vec(),
         networks: before.plan.networks().to_vec(),
@@ -389,6 +391,29 @@ fn neighbours(
     Ok(neighbours)
 }
 
+/// The Revision that ran last with other code than `release`.
+fn ran_with_other_code(
+    db: &Connection,
+    installation: &Installation,
+    after: &PlanOf<'_>,
+    before: Option<&PlanOf<'_>>,
+) -> Result<Option<RevisionNumber>, PipelineError> {
+    let release = after.release;
+    let same_code = before.is_some_and(|before| before.release.package() == release.package());
+    if !same_code || after.revision.copied_from().is_none() {
+        return Ok(None);
+    }
+    for ran in operations::runs(db, installation.id())? {
+        let Some(revision) = revisions::get(db, ran)? else {
+            continue;
+        };
+        if self::release(db, revision.release_id())?.package() != release.package() {
+            return Ok(Some(revision.number()));
+        }
+    }
+    Ok(None)
+}
+
 /// A Plan with what its Promote does to each service, as it recorded when
 /// it was prepared (D37); `created` are the volumes its Prepare created.
 pub(super) fn plan_view(
@@ -415,7 +440,8 @@ pub(super) fn plan_view(
         revision: &revision,
         release: &release,
     };
-    let run_intent = load_installation(db, plan.installation_id())?.run_intent();
+    let installation = load_installation(db, plan.installation_id())?;
+    let baseline = installation.baseline();
     let reasons = plan
         .effects()
         .keys()
@@ -434,10 +460,14 @@ pub(super) fn plan_view(
         release: release.id(),
         release_sequence: release.sequence(),
         release_version: release.definition().version().clone(),
+        source: release.source().clone(),
+        baseline: baseline.filter(|baseline| *baseline > release.sequence()),
+        other_code: ran_with_other_code(db, &installation, &after, before.as_ref())?,
         configs: revision.config().keys().cloned().collect(),
         volumes: revision.bindings().keys().cloned().collect(),
         prepared_against: plan.prepared_against(),
-        replaces: compared.map(|(before, configs)| replaced(before, configs, run_intent)),
+        replaces: compared
+            .map(|(before, configs)| replaced(before, configs, installation.run_intent())),
         effects: plan.effects().clone(),
         reasons,
         published: plan.published().to_vec(),

@@ -42,6 +42,9 @@ fn plan_view(effects: Effects) -> PlanView {
         release: fixed_id::<ReleaseId>(8),
         release_sequence: ReleaseSequence::new(5),
         release_version: Version::new("1.0.1").unwrap(),
+        source: vsdeploy_domain::release::SourceProvenance::Directory,
+        baseline: None,
+        other_code: None,
         configs: std::collections::BTreeSet::new(),
         volumes: std::collections::BTreeSet::new(),
         prepared_against: None,
@@ -370,6 +373,7 @@ fn settings_view() -> vsdeploy_protocol::SettingsView {
         ]
         .into_iter()
         .collect(),
+        waiting: vsdeploy_domain::settings::SettingsChange::default(),
         declared,
         release: Some(ReleaseSequence::new(5)),
         delivered: None,
@@ -408,7 +412,6 @@ fn a_change_of_the_installation_config_shows_the_values_before_and_after() {
         OperationResult::Configured(vsdeploy_domain::operation::Configured {
             revision: Some(revision),
             kept: Vec::new(),
-            unknown: Vec::new(),
         }),
     );
     let mut entry = created_revision(view.operation, revision);
@@ -877,6 +880,7 @@ fn way_on(view: OperationView, steps: Vec<OperationAnswer>) -> Vec<String> {
         WorkspaceError::ChainStopped {
             chain: vsdeploy_workspace::deploy::Chain::Deploy,
             steps,
+            withdrawn: false,
             source: Box::new(failed),
         }
     };

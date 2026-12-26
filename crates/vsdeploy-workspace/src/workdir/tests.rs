@@ -3,7 +3,7 @@ use super::*;
 use crate::workdir::context::{Change, Context};
 use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::Path};
-use vsdeploy_domain::StoreId;
+use vsdeploy_domain::{StoreId, release::GitCommit};
 
 fn git(root: &Path, args: &[&str]) {
     let output = super::git::git_in(root).args(args).output().unwrap();
@@ -274,4 +274,35 @@ fn git_runs_for_the_working_copys_repository_only() {
     ] {
         assert!(removed.iter().any(|name| name == variable), "{variable}");
     }
+}
+
+#[test]
+fn a_repository_says_which_commit_came_before() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q"]);
+    let commit = |message| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let make = [
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            message,
+        ];
+        git(root, &[&who[..], &make].concat());
+        let head = super::git::git_in(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head = String::from_utf8(head.stdout).unwrap();
+        head.trim().parse::<GitCommit>().unwrap()
+    };
+    let (first, second) = (commit("one"), commit("two"));
+    assert!(super::git::came_before(root, &first, &second));
+    assert!(!super::git::came_before(root, &second, &first));
+    assert!(!super::git::came_before(root, &first, &first));
+    let unknown: GitCommit = "0123456789012345678901234567890123456789".parse().unwrap();
+    assert!(!super::git::came_before(root, &unknown, &second));
 }

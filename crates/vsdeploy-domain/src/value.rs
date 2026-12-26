@@ -333,6 +333,19 @@ text_value! {
     ImageReference = "image reference", image_reference;
 }
 
+impl Version {
+    /// Whether both are plain numbers (`1.10` or `v1.9.2`) and this one is the
+    /// lower. The text is a label: nothing is said about any other form.
+    pub fn precedes(&self, other: &Self) -> bool {
+        let numbers = |version: &Self| -> Option<Vec<u64>> {
+            let text = version.as_str();
+            let text = text.strip_prefix('v').unwrap_or(text);
+            text.split('.').map(|part| part.parse().ok()).collect()
+        };
+        matches!((numbers(self), numbers(other)), (Some(own), Some(other)) if own < other)
+    }
+}
+
 impl MountPath {
     /// Whether one of the paths lies inside the other or both are equal.
     pub fn overlaps(&self, other: &Self) -> bool {
@@ -921,6 +934,20 @@ mod tests {
         assert_eq!(DraftGeneration::new(u64::MAX).next(), None);
         assert_eq!(InstanceIndex::FIRST.get(), 0);
         assert!(ReleaseSequence::new(2) > ReleaseSequence::new(1));
+    }
+
+    #[test]
+    fn only_versions_of_plain_numbers_have_an_order() {
+        let precedes = |one: &str, other: &str| {
+            Version::new(one)
+                .unwrap()
+                .precedes(&Version::new(other).unwrap())
+        };
+        assert!(precedes("1.9.0", "v1.10.0"));
+        assert!(!precedes("1.10.0", "1.9.0"));
+        assert!(!precedes("1.0.0", "1.0.0"));
+        assert!(!precedes("1.0.0-rc1", "1.0.0"));
+        assert!(!precedes("nightly", "stable"));
     }
 
     #[test]

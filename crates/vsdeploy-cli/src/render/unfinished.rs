@@ -64,6 +64,22 @@ impl Unfinished<'_> {
         left
     }
 
+    /// The server refused a step, and the Revision the chain made could not
+    /// be removed again: a plain deploy would take it.
+    pub(super) fn refused(self) -> Vec<Line> {
+        let Some((plan, on)) = self.plan().filter(|_| self.made().is_some()) else {
+            return Vec::new();
+        };
+        let number = plan.revision_number;
+        let left = format!(
+            "nothing runs differently; Revision {number}, which this command made, is now the \
+             newest Revision: `vsd revision rm {} {}` drops it",
+            number.get(),
+            scope(&on)
+        );
+        vec![("left", left)]
+    }
+
     /// What the finished steps of a chain leave when nothing else was sent.
     pub(super) fn left(self) -> Vec<Line> {
         if !self.deploys() {
@@ -241,7 +257,7 @@ fn promote(plan: &PlanView, on: &InstallationOn, made: Option<Made>) -> String {
     )
 }
 
-fn restarts(plan: &PlanView) -> String {
+pub(super) fn restarts(plan: &PlanView) -> String {
     plan.restart.iter().fold(String::new(), |words, service| {
         format!("{words} --restart {service}")
     })

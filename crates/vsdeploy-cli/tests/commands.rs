@@ -379,7 +379,7 @@ mod tests {
     /// Release it deploys, and goes on; what a publish leaves out does not
     /// count.
     fn code_that_is_not_published_is_named(bench: &Bench) {
-        let warning = "is not the code of Release 1 (1.0.0), which this deploys";
+        let warning = "is not the code of Release 2 (1.0.0), which this deploys";
         let deploy = ["deploy", "--yes", "--allow-unpushed"];
         std::fs::write(bench.app().join(".vsd/note"), "private").unwrap();
         let stderr = bench.refused(&deploy);
@@ -396,8 +396,8 @@ mod tests {
     }
 
     /// D36: a rollback copies the Revision it goes back to as the newest and
-    /// deploys the copy; the copy is the context's Revision although this
-    /// server's backend then deploys nothing.
+    /// deploys the copy; as this server's backend deploys nothing, the copy
+    /// is removed again and the context stays where it was.
     fn a_rollback_starts_with_a_copy(bench: &Bench) {
         let stderr = bench.refused(&["rollback", "1", "--yes"]);
         assert!(
@@ -414,8 +414,9 @@ mod tests {
             stderr.contains("Error [operation_failed]: rollback stopped: prepare of web"),
             "{stderr}"
         );
+        assert!(stderr.contains("is removed again"), "{stderr}");
         let (stdout, _) = bench.ok(&["context"]);
-        assert!(stdout.contains("revision      Revision #3\n"), "{stdout}");
+        assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
     }
 
     /// D31: a command that changes what runs or removes asks when a value
@@ -901,6 +902,8 @@ mod tests {
         let (stdout, _) = bench.ok(&["operation", "show", failed, "-o", "json"]);
         assert_eq!(recorded_check(&stdout), (Some(false), None), "{stdout}");
 
+        // The refused rollback took its copy and the Plan of it away.
+        bench.ok(&["prepare"]);
         let (code, stdout, stderr) = outcome(bench, &["check", "-o", "json"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
         let check_failed = Some("check_failed".to_owned());
@@ -1156,7 +1159,11 @@ mod tests {
         let send = ["deploy", "--release", "2", "--settings", path, "--yes"];
         let (_, stderr) = bench.ok(&send);
         assert!(stderr.contains("Revision #1 → #2"), "{stderr}");
-        bench.ok(&["installation", "set", "--port", "app.http=4000", "--yes"]);
+        let (_, stderr) = bench.ok(&["installation", "set", "--port", "app.http=4000", "--yes"]);
+        assert!(
+            stderr.contains("web.toml still says otherwise (port app.http)"),
+            "{stderr}"
+        );
         // The same file again brings nothing new and takes nothing away.
         let (_, stderr) = bench.ok(&send);
         assert!(
@@ -1172,6 +1179,154 @@ mod tests {
         bench.ok(&[&send[..], &["--overwrite"]].concat());
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("port app.http: 127.0.0.1:3458"), "{shown}");
+    }
+
+    /// What the current context is about.
+    fn installation_of_context(bench: &Bench) -> String {
+        let (shown, _) = bench.ok(&["context"]);
+        let line = shown.lines().find(|line| line.contains("installation"));
+        let name = line.and_then(|line| line.split_whitespace().last());
+        name.unwrap_or_default().to_owned()
+    }
+
+    /// A command that is refused leaves nothing: the context stays where the
+    /// person works, and no Revision waits for the next deploy.
+    #[test]
+    fn a_refused_change_leaves_nothing_behind() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let create = |name, port, network| {
+            bench.ok(&[
+                "installation",
+                "create",
+                name,
+                "--port",
+                port,
+                "--network",
+                network,
+                "--yes",
+            ]);
+            configs(&bench);
+            bench.ok(&["deploy", "--yes"]);
+        };
+        create("web", "app.http=3456", "edge=proxy");
+        create("staging", "app.http=3457", "edge=false");
+        let newest_of_web = || {
+            let (list, _) = bench.ok(&["revision", "list", "-i", "web"]);
+            let first = list.lines().nth(1);
+            let number = first.and_then(|line| line.split_whitespace().next());
+            number.unwrap_or_default().to_owned()
+        };
+        let set = |port| ["installation", "set", "web", "--port", port, "--yes"];
+        let stderr = bench.refused(&set("app.http=3457"));
+        assert!(stderr.contains("already published"), "{stderr}");
+        assert_eq!(installation_of_context(&bench), "staging");
+        assert_eq!(newest_of_web(), "#1");
+        // The host is asked before the question: no table for what cannot be.
+        let stderr = bench.refused(&set("app.http=6666"));
+        assert!(stderr.contains("6666 is in use"), "{stderr}");
+        assert!(
+            stderr.contains("the Revision this command made is removed again"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("Change of web"), "{stderr}");
+        assert_eq!(installation_of_context(&bench), "staging");
+        assert_eq!(newest_of_web(), "#1");
+
+        bench.ok(&["release", "publish"]);
+        let to = |release| ["deploy", "-i", "web", "--release", release, "--yes"];
+        bench.ok(&to("2"));
+        bench.ok(&["context", "use", "-i", "staging"]);
+        let stderr = bench.refused(&to("1"));
+        assert!(stderr.contains("--allow-downgrade"), "{stderr}");
+        assert!(!stderr.contains("Deploy of web"), "{stderr}");
+        assert_eq!(installation_of_context(&bench), "staging");
+        assert!(stderr.contains("is removed again"), "{stderr}");
+        // A number is not given twice: the refused change was #2.
+        assert_eq!(newest_of_web(), "#3");
+        // Said so, it says what it does, and becomes the context.
+        let (_, stderr) = bench.ok(&[&to("1")[..], &["--allow-downgrade"]].concat());
+        assert!(
+            stderr.contains("Older code replaces newer: 2 (1.0.0) → 1 (1.0.0)"),
+            "{stderr}"
+        );
+        assert_eq!(installation_of_context(&bench), "web");
+    }
+
+    /// A name the Release does not have stops the command before it changes
+    /// anything, and `project check` finds it without a server.
+    #[test]
+    fn a_mistake_in_a_settings_file_stops_before_anything_changes() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let file = bench.app().join("deploy/installations/web.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let write = |port: &str| {
+            let text = format!("[networks]\nedge = \"proxy\"\n\n[ports.app]\n{port}\n");
+            std::fs::write(&file, text).unwrap();
+        };
+        let mistake = "the Release does not declare port app.htpp; it has app.http";
+        write("htpp = 3456");
+        let stderr = bench.refused(&["installation", "create", "web", "--yes"]);
+        assert!(stderr.contains(mistake), "{stderr}");
+        let stderr = bench.refused(&["project", "check"]);
+        assert!(
+            stderr.contains(&format!(
+                "invalid input: deploy/installations/web.toml: {mistake}"
+            )),
+            "{stderr}"
+        );
+        write("http = 3456");
+        bench.ok(&["project", "check"]);
+        bench.ok(&["installation", "create", "web", "--yes"]);
+        configs(&bench);
+        bench.ok(&["deploy", "--yes"]);
+        write("htpp = 3457");
+        let path = file.to_str().unwrap();
+        let stderr = bench.refused(&["deploy", "--settings", path, "--yes"]);
+        assert!(stderr.contains(mistake), "{stderr}");
+        let (list, _) = bench.ok(&["revision", "list"]);
+        assert!(!list.contains("#2"), "{list}");
+    }
+
+    /// A Release that needs one more network: the push asks which one it is.
+    /// A name another Installation has there is asked for, too.
+    #[test]
+    fn a_new_network_is_asked_for_where_it_is_needed() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let create = ["installation", "create", "web", "--port", "app.http=3456"];
+        bench.ok(&[&create[..], &["--network", "edge=proxy"]].concat());
+        configs(&bench);
+        bench.ok(&["deploy", "--yes"]);
+        let answers = "3457\nproxy\nshop-staging";
+        let create = ["installation", "create", "staging"];
+        let (code, shown) = on_terminal(&bench, &create, answers);
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(
+            shown.contains("On proxy the name shop is Installation web's"),
+            "{shown}"
+        );
+
+        bench.ok(&["context", "use", "-i", "web"]);
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("[\"shop\"] }", "[\"shop\"], mail = [\"shop\"] }");
+        std::fs::write(&manifest, text).unwrap();
+        bench.ok(&["network", "create", "mail"]);
+        let stderr = bench.refused(&["installation", "set", "--network", "mail=mail", "--yes"]);
+        assert!(stderr.contains("vsd release publish"), "{stderr}");
+        bench.ok(&["release", "publish"]);
+        let (code, shown) = on_terminal(&bench, &["config", "push"], "");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(
+            shown.contains("Network mail: which network of the server is it?"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Network edge"), "{shown}");
+        bench.ok(&["deploy", "--yes"]);
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("network mail: mail"), "{shown}");
     }
 
     /// `installation create` on a terminal asks for every open value.

@@ -257,6 +257,18 @@ fn ignored(root: &Path) -> Result<bool, PrivateError> {
     }
 }
 
+/// Whether the repository of `root` says that `earlier` came before `later`.
+/// It says nothing about commits it does not have.
+pub fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool {
+    earlier != later
+        && git_in(root)
+            .args(["merge-base", "--is-ancestor"])
+            .args([earlier.as_str(), later.as_str()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
 /// The commit a file is delivered from, with what the repository says about
 /// `last`, the commit delivered before. `None` for a file that is not in a
 /// commit as it is now: nobody can say which of two such files is newer.

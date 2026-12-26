@@ -118,6 +118,11 @@ impl CliError {
         self.workspace().and_then(WorkspaceError::chain)
     }
 
+    /// Whether that chain removed the Revision it had made.
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.workspace().is_some_and(WorkspaceError::withdrawn)
+    }
+
     /// The steps of a chain that stopped.
     pub(crate) fn steps(&self) -> &[OperationAnswer] {
         self.cause().map_or(&[], |(_, steps)| steps)

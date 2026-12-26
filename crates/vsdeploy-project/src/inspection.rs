@@ -11,6 +11,7 @@ use vsdeploy_domain::{
     RelativePath,
     manifest::{Artifact, ArtifactSource, MANIFEST_PATH, PrepareStep},
     release::SourceProvenance,
+    settings::DeclaredSettings,
 };
 
 #[derive(Debug, Serialize)]
@@ -22,6 +23,9 @@ pub struct Inspection {
     pub configuration: ConfigurationReport,
     /// The captured Git commit, if a revision was selected.
     pub revision: Option<String>,
+    /// What an Installation of these sources has to settle.
+    #[serde(skip)]
+    pub declared: DeclaredSettings,
 }
 
 pub async fn inspect(root: PathBuf, options: SourceOptions, checks: Checks) -> Result<Inspection> {
@@ -44,6 +48,7 @@ pub async fn inspect(root: PathBuf, options: SourceOptions, checks: Checks) -> R
         let manifest = capture.project.manifest();
         Ok(Inspection {
             project_id: capture.project_id,
+            declared: DeclaredSettings::of_services(manifest.sections().services()),
             name: manifest.sections().name().to_string(),
             application_version: manifest.version().map(ToString::to_string),
             revision: match &capture.source {

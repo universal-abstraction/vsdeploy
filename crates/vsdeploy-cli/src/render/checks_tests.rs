@@ -120,6 +120,7 @@ fn error_of(view: OperationView, chain: bool) -> crate::error::CliError {
         WorkspaceError::ChainStopped {
             chain: Chain::Deploy,
             steps: vec![OperationAnswer { operation: view }],
+            withdrawn: false,
             source: Box::new(failed),
         }
     } else {

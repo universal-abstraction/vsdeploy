@@ -16,6 +16,7 @@ use vsdeploy_domain::{
     id::CheckId,
     installation::RunIntent,
     plan::PublishedPort,
+    release::SourceProvenance,
 };
 
 /// The detail of a succeeded operation, by what its result names. Removals
@@ -66,6 +67,13 @@ pub struct PlanView {
     pub release: ReleaseId,
     pub release_sequence: ReleaseSequence,
     pub release_version: Version,
+    pub source: SourceProvenance,
+    /// The Installation's baseline when its Release is older: a Promote then
+    /// needs to say so (D36).
+    pub baseline: Option<ReleaseSequence>,
+    /// Of a copy with the code that runs already: the Revision that ran last
+    /// with other code.
+    pub other_code: Option<RevisionNumber>,
     /// The configs the Revision has.
     pub configs: BTreeSet<ConfigName>,
     /// The volumes its services keep data in.
@@ -101,6 +109,7 @@ pub struct ReplacedPlan {
     pub release: ReleaseId,
     pub release_sequence: ReleaseSequence,
     pub release_version: Version,
+    pub source: SourceProvenance,
     /// What the Installation is asked to do when the server answers: after
     /// `stop` nothing of this version runs, and a Promote starts every
     /// service, also one its effects keep.

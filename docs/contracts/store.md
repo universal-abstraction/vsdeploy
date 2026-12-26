@@ -259,7 +259,7 @@ CREATE TABLE installations (
   newest_number INTEGER CHECK (newest_number >= 1),  -- the newest RevisionNumber given;
                                    -- removals do not lower it; a push names it
   settings TEXT NOT NULL DEFAULT …,  -- JSON SettingsOrigin: the first values, what a file delivered
-  rolled_back TEXT NOT NULL DEFAULT '[]',  -- JSON: package digests a rollback left
+  rolled_back TEXT NOT NULL DEFAULT '[]',  -- JSON: package digests older code replaced
   CHECK (latest_revision IS NULL OR newest_number IS NOT NULL),
   CHECK ((prepared_revision IS NULL) = (prepared_plan IS NULL)),
   CHECK ((active_revision IS NULL) = (active_plan IS NULL)),

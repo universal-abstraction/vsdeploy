@@ -216,7 +216,7 @@ Error [wait_lost]: deploy stopped: the wait for check of web on box/main was cut
 | Line | Meaning |
 | --- | --- |
 | `operation` | the operation that was running, with its last known state |
-| `left` | for `deploy` and `rollback`: whether the Promote was started, and what the finished steps left |
+| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped nothing is left: the Revision the command made is removed again ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)) |
 | `try`, `then` | the command that finds out, and the one that goes on |
 | `or` | what to do when the server never got the operation |
 
@@ -361,8 +361,12 @@ Continue? [y/N]
   changed, `needs app` for one that only waits for another, and `how vsd
   runs it` when nothing of the Project changed, as after an upgrade of vsd.
 - **`!` marks what is easy to regret:** a port that opens to other hosts, a
-  service that stops for good, and an older Release, whose volumes keep the
-  data they have now.
+  service that stops for good, older code over newer (published before it, from
+  an earlier commit or with a lower version), an older Release, whose volumes
+  keep the data they have now, and config files a rollback brings back beside such
+  volumes.
+- **`Same code as now`** under the table of a rollback names the command for the
+  Revision that ran last with other code.
 - **Last, next to the question, what goes down.** Services that keep running
   are one line, and a number when there are more than six. After `vsd stop`
   every service starts, and the table says that.

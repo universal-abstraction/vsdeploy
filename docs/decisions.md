@@ -776,8 +776,12 @@ is that operation), `vsd operation log` or `vsd operation list`. A further opera
 prune) stays with its entry and does not raise it again. A finish whose
 entry is no longer the top, because another terminal chose meanwhile, is
 recorded below the top and does not take that choice back. An operation that
-was not accepted writes nothing; one that failed after acceptance records
-the operation but moves nothing else. An entry keeps one operation, the last
+was not accepted writes nothing. One that failed after acceptance records
+the operation. A command that ends without a change, because its first
+operation was refused or its chain took back the Revision it had made (D58),
+puts the entry that was the top before it back on top, unless another
+terminal chose meanwhile: a command that did nothing must not send the next
+one to another Installation. An entry keeps one operation, the last
 sent with it: the outcome of an earlier one that nobody waited for is not
 recorded once another operation was sent with the same entry. Failing to write the
 journal never fails the command; it warns. Only creating a Project and `vsd
@@ -1122,8 +1126,8 @@ D9.
   it pushed, not whichever is newest by then. It refuses a downgrade and
   names `vsd rollback`.
 
-A declined rollback keeps its copy as the
-newest Revision, and the guide says how to drop it. A downgrade sets the
+A rollback that is declined, or refused before anything stops, removes its
+copy again (D58). A downgrade sets the
 baseline only once it is ready. One whose readiness fails leaves the
 baseline where it was, so a Release between them still needs the flag; a
 second try of the same downgrade needs it again (`vsd rollback` says so by
@@ -1645,18 +1649,32 @@ which ports and networks there are to set.
   `false`.
 - **A change starts no other code.** While a newer Release waits for its first
   deploy, a change of a port is refused instead of taking that Release along.
-  A Revision that a person declines at the question is removed again.
+- **A change that does not happen leaves nothing.** The Revision that
+  `rollback`, `deploy --release`, `installation set` or `edit` made for itself is
+  removed again when a person says no, or when the server refuses it before
+  anything stopped. It stays when the server may still be working on it; the
+  error then says how to remove it. A Revision from `config push` always
+  stays: the push was the command. A Check asks the host for the ports and
+  networks before the question, so nobody agrees to what cannot happen.
 - **A rollback is whole.** It repeats one earlier Revision: Release, config
   files, ports and networks. The table before the question says what goes back.
   Nothing is merged, so what runs is always one Revision somebody can name.
-- **Code that a rollback left does not return by accident.** The Installation
-  remembers the packages of the Releases a rollback went back from. A push or a
-  deploy of one is refused without `--allow-rolled-back`.
+  When the copy has the code that runs already, the table names the Revision
+  that ran last with other code; the target stays what was asked for.
+- **Code that was left does not return by accident.** When older code
+  replaces newer code, by a rollback or by `--allow-downgrade`, the Installation
+  remembers the packages of all later Releases that ran. A push or a deploy of
+  one is refused without `--allow-rolled-back`.
+- **An older commit in a new Release is said, not refused.** A job run again
+  publishes old code under a new number. The table says so when the commit came
+  before the one that runs, as far as the local repository knows, or when the
+  version is lower.
 - **A file in Git is optional and never the truth.** `installation create` reads
   `deploy/installations/NAME.toml` for the first values; later a file counts only
   when a command names it. The server remembers what the file said last and who
   changed a value since. So a file that says nothing new changes nothing, and
-  one that would undo somebody's change is refused without `--overwrite`. The
+  one that would undo somebody's change is refused without `--overwrite`. A name
+  the Release does not declare is an error before anything changes. The
   directory is never part of a Release: a port of one server is not a version
   of the application.
 

@@ -213,8 +213,8 @@ objects use:
 | `Installation` | `InstallationCreated(InstallationSummary)` |
 | `Network` | `NetworkCreated(NetworkSummary)` |
 | `Revision` | `RevisionCreated(RevisionEntry)` with its `changes`: a push, or a copy with `copied_from` |
-| `Configured { revision, kept, unknown }` | `RevisionCreated(RevisionEntry)` when a Revision was made, else `Settled(SettingsView)` |
-| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers); `replaces`, the version it was prepared against (its Revision's number, Release, `run_intent` now, published ports, networks, the names of its `configs` and of the `changed_configs`), and for each service `reasons` (`configs` it reads that differ, `manifest` when its section there differs, `waits_for`, the services whose change restarts it); names only, no digest of a file |
+| `Configured { revision, kept }` | `RevisionCreated(RevisionEntry)` when a Revision was made, else `Settled(SettingsView)` |
+| `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers); `replaces`, the version it was prepared against (its Revision's number, Release, `run_intent` now, published ports, networks, the names of its `configs` and of the `changed_configs`), and for each service `reasons` (`configs` it reads that differ, `manifest` when its section there differs, `waits_for`, the services whose change restarts it); the `source` of both Releases; `baseline`, the Installation's when the Release is older than it; `other_code`, for a copy with the code that runs already, the number of the Revision that ran last with other code; names only, no digest of a file |
 | `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut. All runs of one view carry at most 256 KiB of output, the checks that failed first and then the newest; the operation log has the rest |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
@@ -242,16 +242,17 @@ changes the installation config, the Release or both, over the newest Revision
 (`Port { service, port, host }`, `Network { network, connection }`,
 `Aliases { service, network, names }`), and a settings file with its values,
 its commit and `overwrite`. The result names the Revision, if one was made, the
-values of the file that did not replace the server's (`kept`) and the ones for
-names the Release does not have (`unknown`). `InstallationCreate` has the same
+values of the file that did not replace the server's (`kept`). `InstallationCreate` has the same
 `settings`, `RevisionCreate` a `change`. A `SettingsView` has the `values`, what
 the Release of the newest Revision (or the Project's newest) has `declared`,
-that `release`, and the commit of the settings file `delivered` last.
+that `release`, the commit of the settings file `delivered` last, and the values
+`waiting` for names only another Release has.
 
 `allow_rolled_back` on `InstallationConfigure`, `RevisionCreate` and `Prepare`
 admits code that a rollback left. `RevisionRemove.prepared` also removes a
 prepared Revision with its Plan: `revision remove` sends it, and a chain for the
-Revision it made when a person declines; a prune does not. `ConfigDownload` and `RevisionSummary` carry the Revision's
+Revision it made when a person declines or the server refuses it before
+anything stopped; a prune does not. `ConfigDownload` and `RevisionSummary` carry the Revision's
 settings. `RevisionCreate.allow_stale` pushes although a
 Revision with other files or another Release was created since `base` ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)).
 

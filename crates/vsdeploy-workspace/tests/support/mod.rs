@@ -133,6 +133,9 @@ fn store_name() -> StoreName {
 /// file says ([`CheckMode`]).
 pub(crate) const DEPLOY_FILE: &str = "fake-deploy";
 
+/// The port another program of the fake deploy backend's host has.
+const TAKEN_PORT: u16 = 6666;
+
 /// How the fake deploy backend's Check answers: the declared checks it
 /// reports, as the real backend would report them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,9 +363,12 @@ impl Lifecycle for FakeDeploy {
     }
     fn publishable(
         &self,
-        _: &[vsdeploy_domain::settings::HostBinding],
+        bindings: &[vsdeploy_domain::settings::HostBinding],
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
+        if bindings.iter().any(|binding| binding.port() == TAKEN_PORT) {
+            return Err(BackendError::refused(format!("{TAKEN_PORT} is in use")));
+        }
         Ok(())
     }
     fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {

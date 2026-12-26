@@ -150,6 +150,9 @@ pub(crate) struct Asking {
     pub(crate) target: String,
     /// "deploy of web on prod/main": what needs the confirmation.
     pub(crate) what: String,
+    /// The Project's directory: its Git may know which of two commits came
+    /// first.
+    pub(crate) root: Option<std::path::PathBuf>,
 }
 
 /// What a refusal leaves when the question comes before anything is done.

@@ -16,7 +16,7 @@ use crate::{
 use serde::Serialize;
 use std::collections::BTreeSet;
 use vsdeploy_domain::{
-    InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber,
+    InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber, RuleError,
     logs::{LogCursor, LogFilter},
     operation::{
         OperationRequest, OperationResult, OperationState,
@@ -73,6 +73,7 @@ impl Chain {
     pub(crate) fn stopped(
         self,
         mut steps: Vec<OperationAnswer>,
+        withdrawn: bool,
         error: WorkspaceError,
     ) -> WorkspaceError {
         if let Some(view) = error.operation() {
@@ -83,8 +84,22 @@ impl Chain {
         WorkspaceError::ChainStopped {
             chain: self,
             steps,
+            withdrawn,
             source: Box::new(error),
         }
+    }
+}
+
+/// Refuse a Plan its Promote would refuse for the age of its Release (D36),
+/// so that nobody agrees to something that then does not happen.
+pub fn no_downgrade(plan: &PlanView, allowed: bool) -> Result<()> {
+    match plan.baseline {
+        Some(baseline) if !allowed => Err(RuleError::Downgrade {
+            baseline,
+            requested: plan.release_sequence,
+        }
+        .into()),
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -277,6 +292,23 @@ pub async fn restart(
 pub struct DeployView {
     pub installation: InstallationId,
     pub steps: Vec<OperationAnswer>,
+    /// The Revision the chain made for itself is removed again.
+    #[serde(skip)]
+    withdrawn: bool,
+}
+
+/// Whether a chain ended before anything ran differently: a person said no,
+/// or the server refused a step or ended it before it touched what runs.
+fn nothing_of_it_ran(error: &WorkspaceError) -> bool {
+    if let WorkspaceError::OperationFailed { operation, .. } = error {
+        return operation.state.left_what_runs(operation.kind);
+    }
+    matches!(
+        error,
+        WorkspaceError::NotConfirmed(_)
+            | WorkspaceError::NotAccepted { .. }
+            | WorkspaceError::Rule(_)
+    )
 }
 
 /// Prepare a Revision, check the Plan and, once `consent` agrees, promote
@@ -291,9 +323,10 @@ pub async fn deploy(
     let mut view = DeployView {
         installation: revision.installation,
         steps: Vec::new(),
+        withdrawn: false,
     };
     let result = view.run(link, revision.id, options, consent).await;
-    view.finish(Chain::Deploy, result)
+    view.finish(link, Chain::Deploy, result)
 }
 
 /// A new Revision from the server's newest one: another Release, other
@@ -317,9 +350,10 @@ pub enum Then {
     Keep,
 }
 
-/// Make a Revision and deploy it. When `consent` declines, the Revision is
-/// removed again and the copy, which goes along with it, stands where it
-/// stood: an unwanted change waits for nobody.
+/// Make a Revision and deploy it. When `consent` declines or the server
+/// refuses it before anything stopped, the Revision is removed again and the
+/// copy, which goes along with it, stands where it stood: an unwanted change
+/// waits for nobody.
 pub async fn configure(
     link: &mut Link,
     (installation, copy): (&BoundInstallation, Option<&LocalCopy>),
@@ -333,17 +367,18 @@ pub async fn configure(
     let mut view = DeployView {
         installation: installation.id,
         steps: Vec::new(),
+        withdrawn: false,
     };
     let result = view
         .make_and_run(link, (installation, copy), next, consent)
         .await;
-    view.finish(chain, result)
+    view.finish(link, chain, result)
 }
 
 /// Go back to an earlier Revision (D36): it is copied as the Installation's
 /// newest Revision and the copy is prepared, checked and promoted, so what
 /// runs afterwards is the newest Revision and a plain `deploy` continues
-/// from it. A copy that `consent` declines is removed again.
+/// from it. A copy of which nothing ran is removed again.
 /// The Promote allows a downgrade: going back is what was asked for.
 pub async fn rollback(
     link: &mut Link,
@@ -355,6 +390,7 @@ pub async fn rollback(
     let mut view = DeployView {
         installation,
         steps: Vec::new(),
+        withdrawn: false,
     };
     let options = PromoteOptions {
         allow_downgrade: true,
@@ -363,16 +399,22 @@ pub async fn rollback(
         restart,
     };
     let result = view.roll_back(link, source, options, consent).await;
-    view.finish(Chain::Rollback, result)
+    view.finish(link, Chain::Rollback, result)
 }
 
 impl DeployView {
     /// A step that did not succeed is the chain's last step and its error.
-    fn finish(self, chain: Chain, result: Result<()>) -> Result<Self> {
-        match result {
-            Ok(()) => Ok(self),
-            Err(error) => Err(chain.stopped(self.steps, error)),
+    /// One that changed nothing does not make its context the current one.
+    fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
+        let Err(error) = result else {
+            return Ok(self);
+        };
+        if let Some(last) = self.steps.last()
+            && nothing_of_it_ran(&error)
+        {
+            link.left_nothing(last.operation.operation);
         }
+        Err(chain.stopped(self.steps, self.withdrawn, error))
     }
 
     /// One waited-for step; a step that does not succeed ends the chain.
@@ -408,7 +450,7 @@ impl DeployView {
             ));
         };
         let run = self.run(link, revision, options, consent).await;
-        self.unless_declined(link, revision, run).await.map(drop)
+        self.unless_it_ran(link, revision, run).await
     }
 
     async fn make_and_run(
@@ -465,33 +507,43 @@ impl DeployView {
         if !made {
             return run;
         }
-        let declined = self.unless_declined(link, revision, run).await;
-        if let (Err(WorkspaceError::NotConfirmed(_)), Some(copy), Some(before), Some(number)) =
-            (&declined, copy, &before, number)
+        let run = self.unless_it_ran(link, revision, run).await;
+        if let (true, Some(copy), Some(before), Some(number)) =
+            (self.withdrawn, copy, &before, number)
         {
             copy.unmade(before, number)?;
         }
-        declined
+        run
     }
 
-    /// Remove the Revision the chain made when a person said no to it. The
-    /// removal is no step of the chain; one that fails is its error.
-    async fn unless_declined(
-        &self,
+    /// Remove the Revision the chain made when nothing of it ran: a change
+    /// that was declined or refused waits for nobody. The removal is no step
+    /// of the chain. One that fails is the error of a chain that was
+    /// declined; a refusal stays the chain's error, and the Revision stays.
+    async fn unless_it_ran(
+        &mut self,
         link: &mut Link,
         revision: RevisionId,
         run: Result<()>,
     ) -> Result<()> {
-        if let Err(WorkspaceError::NotConfirmed(_)) = &run {
-            let request = RevisionRemove {
-                installation: self.installation,
-                revision,
-                prepared: true,
-            };
-            let answer = link.run(request, true).await?;
-            into_outcome(link.target(), answer)?;
+        let Err(error) = &run else { return run };
+        if !nothing_of_it_ran(error) {
+            return run;
         }
-        run
+        let request = RevisionRemove {
+            installation: self.installation,
+            revision,
+            prepared: true,
+        };
+        let removed = match link.run(request, true).await {
+            Ok(answer) => into_outcome(link.target(), answer),
+            Err(error) => Err(error),
+        };
+        self.withdrawn = removed.is_ok();
+        match (removed, error) {
+            (Err(failed), WorkspaceError::NotConfirmed(_)) => Err(failed),
+            (Ok(_) | Err(_), _) => run,
+        }
     }
 
     async fn run(
@@ -514,6 +566,7 @@ impl DeployView {
             ));
         };
         let plan = plan.clone();
+        no_downgrade(&plan, options.allow_downgrade)?;
         let check = Check {
             installation,
             plan: plan.plan,

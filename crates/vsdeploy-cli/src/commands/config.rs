@@ -239,7 +239,7 @@ async fn send(
     stage: &mut Stage<'_>,
     copy: &LocalCopy,
     installation: &BoundInstallation,
-    sending: Sending,
+    mut sending: Sending,
 ) -> Result<ConfigPushView> {
     let action = Action {
         command: "config push",
@@ -251,6 +251,14 @@ async fn send(
         }),
         yes: sending.agreed.yes,
     };
+    if !sending.agreed.yes {
+        let release = match &sending.release {
+            Some(release) => release.value.id,
+            None => copy.state()?.release,
+        };
+        let change = &mut sending.change;
+        super::settings::ask_new_networks(stage, installation, release, change).await?;
+    }
     let mut context = stage.context(Some(installation));
     if let Some(release) = &sending.release {
         context.release = Some(release_at(&release.value));

@@ -741,3 +741,30 @@ fn a_merge_keeps_an_operation_still_to_be_learned() {
         "the push is still learned"
     );
 }
+
+/// A command that changed nothing gives the top back, unless somebody chose
+/// another context while it ran.
+#[test]
+fn the_top_goes_back_when_a_command_changed_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let journal = journal(directory.path());
+    journal.create().unwrap();
+    let prod = Place::new("prod");
+    let web = prod.with(Some(&installation("web")), 5, 3);
+    let staging = prod.with(Some(&installation("staging")), 5, 1);
+    let back = Change::Back {
+        from: staging.clone(),
+        to: 1,
+    };
+    journal.apply(&[used(web)], false).unwrap();
+    journal.apply(&[used(staging)], false).unwrap();
+    let entries = journal
+        .apply(std::slice::from_ref(&back), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(serials(&entries), [1, 2]);
+    // The top is somebody else's choice now.
+    let other = Place::new("staging").context;
+    let entries = journal.apply(&[used(other), back], false);
+    assert_eq!(serials(&entries.unwrap().unwrap()), [3, 1, 2]);
+}

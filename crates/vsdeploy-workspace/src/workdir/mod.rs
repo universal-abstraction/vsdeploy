@@ -6,7 +6,7 @@
 pub mod context;
 pub mod copy;
 pub mod following;
-pub(crate) mod git;
+pub mod git;
 mod old_settings;
 
 use crate::{

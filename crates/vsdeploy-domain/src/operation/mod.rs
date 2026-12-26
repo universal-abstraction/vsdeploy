@@ -23,7 +23,7 @@ use crate::{
     },
     installation::Selection,
     payload::Content,
-    settings::{Setting, SettingKey},
+    settings::Setting,
     value::{
         InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, Timestamp, Version,
     },
@@ -319,6 +319,28 @@ impl OperationKind {
         }
     }
 
+    /// Whether an operation of this kind changes what runs once its first
+    /// phase began; the others change records and files only.
+    fn touches_what_runs(self) -> bool {
+        match self {
+            Self::Promote | Self::Start | Self::Stop | Self::Restart | Self::InstallationRemove => {
+                true
+            }
+            Self::ReleasePublish
+            | Self::ReleaseRemove
+            | Self::InstallationCreate
+            | Self::InstallationConfigure
+            | Self::RevisionCreate
+            | Self::RevisionCopy
+            | Self::RevisionRemove
+            | Self::Prepare
+            | Self::Check
+            | Self::NetworkCreate
+            | Self::NetworkRemove
+            | Self::Cancel => false,
+        }
+    }
+
     /// What a success of this kind does to whether the Installation runs:
     /// `Some(true)` it started, `Some(false)` it stopped, `None` neither.
     pub fn run_change(self) -> Option<bool> {
@@ -359,8 +381,6 @@ pub struct Configured {
     /// Values of the settings file the server has differently since the file
     /// delivered them, which stay the server's.
     pub kept: Vec<Setting>,
-    /// Names of the settings file the Release does not declare.
-    pub unknown: Vec<SettingKey>,
 }
 
 /// A recorded Check and whether it passed.
@@ -509,6 +529,19 @@ pub enum OperationState {
     Unknown {
         phase: Option<Phase>,
     },
+}
+impl OperationState {
+    /// Whether an operation of `kind` is over and everything runs as it did
+    /// before it. An unknown outcome says neither.
+    pub fn left_what_runs(&self, kind: OperationKind) -> bool {
+        match self {
+            Self::Accepted | Self::Running { .. } | Self::Unknown { .. } => false,
+            Self::Succeeded { .. } => !kind.touches_what_runs(),
+            Self::Failed { phase, .. } | Self::Interrupted { phase } => {
+                phase.is_none() || !kind.touches_what_runs()
+            }
+        }
+    }
 }
 
 #[cfg(test)]

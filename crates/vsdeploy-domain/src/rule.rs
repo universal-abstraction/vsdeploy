@@ -48,19 +48,20 @@ pub enum RuleError {
     NetworkMissing(crate::value::NetworkName),
     #[error(
         "the Release needs {} {} and nobody said which network of the server {} is; name one \
-         with --network {}=NETWORK, or stay out of it with --network {}=false",
+         with --network {first}=NETWORK, or stay out of it with --network {first}=false (in a \
+         settings file: `{first} = \"NETWORK\"` or `{first} = false` under [networks])",
         if .0.len() == 1 { "network" } else { "networks" },
         names(.0),
         if .0.len() == 1 { "it" } else { "each" },
-        .0.first().map_or("NAME", LogicalName::as_str),
-        .0.first().map_or("NAME", LogicalName::as_str)
+        first = .0.first().map_or("NAME", LogicalName::as_str)
     )]
     NetworkUndecided(Vec<LogicalName>),
     #[error("{0} is given twice")]
     SettingTwice(SettingKey),
     #[error(
-        "the Release does not declare {key}; it has {}",
-        if declared.is_empty() { "none".to_owned() } else { declared.join(", ") }
+        "the Release does not declare {key}; it has {}{}",
+        if declared.is_empty() { "none".to_owned() } else { declared.join(", ") },
+        how_to_declare(key)
     )]
     SettingNotDeclared {
         key: SettingKey,
@@ -70,7 +71,8 @@ pub enum RuleError {
     #[error(
         "port {service}.{port} is published on {host}, but the Release has no such port; \
          publish another one there with --port SERVICE.PORT={host}{}, or close it with \
-         --port {service}.{port}=false",
+         --port {service}.{port}=false (in a settings file: `{port} = false` under \
+         [ports.{service}])",
         if declared.is_empty() { String::new() } else { format!(" (it has {})", declared.join(", ")) }
     )]
     PortDropped {
@@ -102,15 +104,16 @@ pub enum RuleError {
     FileDeliveredMeanwhile,
     #[error(
         "Release {waiting} waits in Revision {revision} and was never deployed, so this change \
-         would start it; run `vsd deploy` first, or remove it with `vsd revision remove {revision}`"
+         would start it; run `vsd deploy` first, or drop it with `vsd revision rm {}`",
+        .revision.get()
     )]
     ReleaseWaiting {
         waiting: ReleaseSequence,
         revision: crate::value::RevisionNumber,
     },
     #[error(
-        "a rollback left the code of Release {0}; deploy a Release with the fix, or repeat with \
-         --allow-rolled-back to run it again"
+        "this Installation went back from the code of Release {0}, so that code does not return by \
+         itself; deploy a Release with the fix, or repeat with --allow-rolled-back"
     )]
     RolledBack(ReleaseSequence),
     #[error(transparent)]
@@ -128,7 +131,10 @@ pub enum RuleError {
     GenerationExhausted,
     #[error("config {0} is not in the Draft")]
     ConfigAbsent(ConfigName),
-    #[error("required config {0} is missing")]
+    #[error(
+        "required config {0} is missing; `vsd config init` starts it from the example of the \
+         Release, then `vsd config push` sends it"
+    )]
     RequiredConfigMissing(ConfigName),
     #[error("config {0} is not declared by the Release")]
     ConfigNotDeclared(ConfigName),
@@ -167,9 +173,15 @@ pub enum RuleError {
         revision: RevisionId,
         how: &'static str,
     },
-    #[error("the Installation has no prepared Plan")]
+    #[error(
+        "the Installation has no prepared Plan any more: another command deployed or removed it \
+         meanwhile; `vsd status` says what runs"
+    )]
     NothingPrepared,
-    #[error("Plan {0} is not the prepared Plan")]
+    #[error(
+        "Plan {0} is not the prepared Plan any more: another command prepared or deployed \
+         meanwhile; `vsd status` says what runs, then repeat this command"
+    )]
     NotPrepared(PlanId),
     #[error("the latest Check of Plan {0} did not pass, or there is none")]
     NotChecked(PlanId),
@@ -177,7 +189,7 @@ pub enum RuleError {
     ActiveChanged,
     #[error(
         "Release {requested} is older than Release {baseline}, the Installation's baseline; \
-         roll back with `vsd rollback`, or deploy with --allow-downgrade"
+         repeat with --allow-downgrade to go back to its code"
     )]
     Downgrade {
         /// The Release the Installation compares with (D36).
@@ -236,6 +248,17 @@ fn stale_base(
              Revision"
         ),
         (None, None) => "the configuration and the Installation agree".to_owned(),
+    }
+}
+
+/// The way of a network into a Release, which its name alone does not tell.
+fn how_to_declare(key: &SettingKey) -> String {
+    match key {
+        SettingKey::Network(network) => format!(
+            "; a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
+             service), then `vsd release publish` and `vsd config push`"
+        ),
+        SettingKey::Port { .. } | SettingKey::Aliases { .. } => String::new(),
     }
 }
 

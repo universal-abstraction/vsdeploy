@@ -17,7 +17,7 @@ use vsdeploy_domain::{
     InstallationId, InstallationName, NetworkName, ReleaseId,
     manifest::INSTALLATIONS_PATH,
     release::GitCommit,
-    settings::{Delivery, SettingsChange},
+    settings::{DeclaredSettings, Delivery, Setting, SettingsChange},
 };
 use vsdeploy_protocol::{
     InstallationDetail, InstallationSelector, InstallationShow, NetworkList, PageLimit,
@@ -53,6 +53,40 @@ pub fn read(path: &Path) -> Result<Option<SettingsChange>> {
         .transpose()
 }
 
+/// Every settings file of the Project at `root` that cannot be delivered with
+/// a Release that has `declared`, with what is wrong.
+pub fn problems(root: &Path, declared: &DeclaredSettings) -> Result<Vec<String>> {
+    let directory = root.join(INSTALLATIONS_PATH);
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(&directory, error)),
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "toml")
+    });
+    paths.sort();
+    let mut problems = Vec::new();
+    for path in paths {
+        let Some(text) = read_text(&path)? else {
+            continue;
+        };
+        let name = path.strip_prefix(root).unwrap_or(&path).display();
+        match text::parse(&text) {
+            Ok(values) => problems.extend(values.iter().filter_map(|setting| {
+                let wrong = declared.expects(setting).err()?;
+                Some(format!("{name}: {wrong}"))
+            })),
+            Err(reason) => problems.push(format!("{name}: {reason}")),
+        }
+    }
+    Ok(problems)
+}
+
 /// A settings file as a command delivers it. `delivered` is the commit the
 /// server got one from last.
 pub fn delivery(
@@ -86,10 +120,32 @@ pub async fn of_new(link: &mut Link) -> Result<Option<SettingsView>> {
     let release = releases::show(link, release).await?;
     Ok(Some(SettingsView {
         values: SettingsChange::default(),
+        waiting: SettingsChange::default(),
         declared: release.declared,
         release: Some(release.summary.sequence),
         delivered: None,
     }))
+}
+
+/// What a Revision of `release` declares, and the values the Installation has
+/// for it already.
+pub async fn for_release(
+    link: &mut Link,
+    installation: InstallationId,
+    release: ReleaseId,
+) -> Result<(DeclaredSettings, SettingsChange)> {
+    let declared = releases::show(link, release).await?.declared;
+    let SettingsView {
+        mut values,
+        waiting,
+        ..
+    } = of(link, installation).await?.settings;
+    let more = waiting
+        .iter()
+        .filter(|one| values.get(&one.key()).is_none());
+    let more: Vec<Setting> = more.cloned().collect();
+    values.extend(more);
+    Ok((declared, values))
 }
 
 /// The Project's newest Release.

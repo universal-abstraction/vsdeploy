@@ -3,7 +3,7 @@
 //! the edited text and a file. What a change does not name stays.
 use super::HostBinding;
 use crate::{
-    manifest::ProjectDefinition,
+    manifest::{ProjectDefinition, Service},
     rule::RuleError,
     value::{LogicalName, NetworkName},
 };
@@ -206,7 +206,9 @@ pub struct DeclaredSettings {
 }
 impl DeclaredSettings {
     pub fn of(definition: &ProjectDefinition) -> Self {
-        let services = definition.sections().services();
+        Self::of_services(definition.sections().services())
+    }
+    pub fn of_services(services: &BTreeMap<LogicalName, Service>) -> Self {
         let ports = services.iter().filter(|(_, s)| !s.ports().is_empty());
         let networks = services.iter().filter(|(_, s)| !s.networks().is_empty());
         Self {
@@ -233,6 +235,21 @@ impl DeclaredSettings {
                 .networks
                 .get(service)
                 .is_some_and(|networks| networks.contains_key(network)),
+        }
+    }
+    /// A value for a name the Release does not have is a mistake, except that
+    /// it is off: there is nothing to turn off.
+    pub fn expects(&self, setting: &Setting) -> Result<(), RuleError> {
+        let key = setting.key();
+        if setting.is_off() || self.declares(&key) {
+            return Ok(());
+        }
+        Err(self.lacks(key))
+    }
+    pub(super) fn lacks(&self, key: SettingKey) -> RuleError {
+        RuleError::SettingNotDeclared {
+            declared: self.names_like(&key),
+            key,
         }
     }
     /// The names a value of the kind of `key` can have, as the options write

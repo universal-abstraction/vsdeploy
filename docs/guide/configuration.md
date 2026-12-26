@@ -69,9 +69,13 @@ http = 8080  # port 8080 of the container
 edge = "proxy"  # api as shop
 ```
 
+Another name on the network, for example for a staging Installation beside
+production, is a table of its own: `[aliases.api]` with `edge = ["shop-staging"]`.
+
 Save it, and vsd makes a Revision with the same Release and the same config
 files, shows [what changes](../contracts/cli-output.md#the-plan-table) and
-asks before it deploys it. If you say no, the Revision is removed again. While
+asks before it deploys it. If you say no, or the server refuses the change (a
+port that is taken), the Revision is removed again. While
 the Installation is stopped or was never deployed, the change waits for the
 next deploy. `--no-deploy` makes it wait too.
 
@@ -109,11 +113,17 @@ values. Then either `vsd installation export` takes the server's value into
 the file, or `--overwrite` sends the file's. A plain `vsd deploy` says when
 the file and the server differ.
 
-A CI job needs one command for a Release with its ports and networks:
+- A line you delete from the file changes nothing on the server. Write `false` to
+  close a port or leave a network.
+- A name the Release does not have stops the command before anything changes.
+  `vsd project check` finds it without a server.
+- After you renamed a service or a port, write the new name with its value; add the
+  old name with `false` if the server still has it, as after a rollback.
+- Of two files from Git, the newer commit counts, so the clone needs its history
+  (`fetch-depth: 0` of actions/checkout).
 
-```sh
-vsd deploy -t box/main -i web --release 12 --settings deploy/installations/web.toml
-```
+A CI job sends the file with the Release, in one command
+([the whole job](recipes.md#scripts-and-ci)).
 
 vsd also keeps a copy of the server's values in
 `.vsd/installations/box/main/web.toml` after each change. It never reads that
