@@ -441,8 +441,9 @@ def f9(c):
 
 
 def port_error(c):
-    original = c.data("installation", "show", NAME)
-    port = original["runtime"]["Observed"]["services"]["app"]["ports"][0]["binding"].rsplit(":", 1)[-1]
+    port = c.data("installation", "show", NAME)["runtime"]["Observed"]["services"]["app"]["ports"][0][
+        "binding"
+    ].rsplit(":", 1)[-1]
     _, err = c.cli("installation", "create", "same-port", "--port", f"app.http={port}", expected=1)
     matches(
         err,
@@ -450,18 +451,13 @@ def port_error(c):
         "reason",
         "operation",
         "log",
-        f"127.0.0.1:{port} is already published by Installation",
-        original["summary"]["id"],
+        f"127.0.0.1:{port} is already published by Installation {NAME} of Project ",
     )
     operation = re.search(rf"(?m)^\s+operation\s+({ID})\b", err)
     require(operation, f"expected full operation ID: {err}")
-    state = c.data("operation", "show", operation[1])["operation"]["state"]["Failed"]
-    # The line of what the command acts on comes first; the headline follows.
-    headline = next(line for line in err.splitlines() if line.startswith("Error ["))
-    require(
-        (" failed while " in headline) == (state["phase"] is not None),
-        f"headline phase differs from operation state: {err}",
-    )
+    require("Failed" in c.data("operation", "show", operation[1])["operation"]["state"], "the server has it")
+    # The refusal came before any work: the headline names no phase.
+    require(" failed while " not in err, f"headline without a phase: {err}")
 
 
 def manifest_errors(c):
