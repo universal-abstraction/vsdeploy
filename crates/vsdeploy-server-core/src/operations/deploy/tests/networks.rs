@@ -142,7 +142,7 @@ fn a_service_joins_leaves_and_comes_back_with_its_revision() {
 
     // Prepared, not promoted: already a member that holds the network.
     let members = deploying.shown("edge").members;
-    let state = |member: &vsdeploy_protocol::NetworkMember| {
+    let state = |member: &vsdeploy_domain::network::NetworkMember| {
         (member.installation_name.to_string(), member.prepared)
     };
     assert_eq!(

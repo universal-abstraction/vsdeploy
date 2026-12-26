@@ -6,9 +6,9 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use vsdeploy_domain::{
     InstallationId, ProjectId, ReleaseId, RevisionId, RevisionNumber,
+    change::ChangedObject,
     revision::{CopiedFrom, Revision, RevisionRecord},
 };
-use vsdeploy_protocol::ChangedObject;
 
 const RECORD: &str = "revision";
 

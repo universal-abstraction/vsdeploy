@@ -50,6 +50,8 @@ backend's words (`podman`, `linger`, …) in their sources and tests
 also refuses commands and options of `vsd` outside the CLI and the workspace: a
 rule names a way on as a typed `Remedy`
 ([decision 59](decisions.md#d59-the-core-names-a-way-on-the-front-end-its-command)).
+And the Store (`store/`) does not name the protocol: its records are of the
+domain, and `queries/` makes the views of the wire from them.
 
 The client side takes its ID types and manifest parser from `vsdeploy-domain`,
 so no rule exists twice ([decision 4](decisions.md#d4-a-rust-server-with-shared-crates)). [decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries) splits it:

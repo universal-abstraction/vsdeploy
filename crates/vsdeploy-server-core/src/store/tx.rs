@@ -5,8 +5,7 @@
 use super::{StoreError, encoding, schema};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::ops::Deref;
-use vsdeploy_domain::{OperationId, ProjectId, StoreId};
-use vsdeploy_protocol::ChangedObject;
+use vsdeploy_domain::{OperationId, ProjectId, StoreId, change::ChangedObject};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Change {

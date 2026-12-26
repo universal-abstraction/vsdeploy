@@ -12,6 +12,7 @@ use crate::error::Result;
 use vsdeploy_domain::{
     installation::Attention,
     manifest::{OnChange, Storage},
+    network::NetworkMember,
     resource::ResourceState,
     settings::{Connection, InstallationSettings, Setting, SettingKey},
     status::{Health, LastExit, RunState},
@@ -20,8 +21,8 @@ use vsdeploy_project::{
     ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
 };
 use vsdeploy_protocol::{
-    ConfigChanges, InstallationDetail, NetworkDetail, NetworkMember, ReleaseDetail, ReleaseUseKind,
-    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
+    ConfigChanges, InstallationDetail, NetworkDetail, ReleaseDetail, ReleaseUseKind, ResourceView,
+    RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
 };
 use vsdeploy_workspace::{
     bootstrap::{Installation, StoreAnswer},

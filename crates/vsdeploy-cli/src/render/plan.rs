@@ -10,9 +10,10 @@ use vsdeploy_domain::{
     attachment::NetworkChangeKind,
     effect::{Action, Cause, Difference, ServiceEffect},
     installation::RunIntent,
+    network::NetworkMember,
     settings::HostBinding,
 };
-use vsdeploy_protocol::{NetworkMember, PlanView, ReplacedPlan};
+use vsdeploy_protocol::{PlanView, ReplacedPlan};
 use vsdeploy_workspace::target::InstallationOn;
 
 /// What the table is drawn on.

@@ -161,6 +161,19 @@ mod tests {
         assert!(!speaks_of_a_command("\"--network=none\","));
     }
 
+    /// What the Store keeps outlives a protocol: its records are of the domain,
+    /// and the queries make the views of the wire from them.
+    #[test]
+    fn the_store_does_not_know_the_protocol() {
+        let store = crates()["vsdeploy-server-core"].join("src/store");
+        let files = files(&store);
+        assert!(files.len() > 10, "the Store moved: correct its path");
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("vsdeploy_protocol"), "{}", file.display());
+        }
+    }
+
     /// Every file under `directory`, which may not exist.
     fn files(directory: &Path) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(directory) else {

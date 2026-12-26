@@ -6,6 +6,7 @@ use vsdeploy_domain::{
     ConfigName, InstallationId, InstallationName, LogicalName, OperationId, PlanId, ProjectId,
     ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Timestamp, Version,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
+    network::NetworkMember,
     operation::{
         AccessClass, OperationKind, OperationResult, OperationState, PromotePhase,
         RemovedInstallation, Scope,
@@ -14,8 +15,8 @@ use vsdeploy_domain::{
     settings::{Connection, InstallationSettings, Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
-    CancelledOperation, InstallationDetail, NetworkDetail, NetworkMember, OperationDetail,
-    OperationView, PlanView, RevisionEntry, RevisionSummary, RuntimeView,
+    CancelledOperation, InstallationDetail, NetworkDetail, OperationDetail, OperationView,
+    PlanView, RevisionEntry, RevisionSummary, RuntimeView,
 };
 use vsdeploy_workspace::{link::Answer, operations::OperationAnswer};
 

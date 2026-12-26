@@ -6,6 +6,7 @@
     reason = "a resource spec is two one-variant hooks today (docs/extensions.md); maps of them keep the shape later variants fill"
 )]
 pub mod attachment;
+pub mod change;
 pub mod check;
 pub mod config_set;
 pub mod draft;

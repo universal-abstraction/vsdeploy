@@ -10,11 +10,12 @@ use crate::{
 use vsdeploy_backend::BackendError;
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId, ProjectId, ReleaseId, ReleaseSequence, Version,
+    change::ChangedObject,
     operation::{OperationResult, OperationState, command::ReleasePublish},
     payload::Payload,
     release::ArtifactIdentity,
 };
-use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit, Submission};
+use vsdeploy_protocol::Submission;
 
 struct Publish {
     fixture: Fixture,
@@ -135,10 +136,8 @@ fn a_publish_builds_every_artifact_and_records_the_release_with_its_project() {
             .as_str(),
         "fixture"
     );
-    let all = PageLimit::new(500).unwrap();
-    let objects: Vec<_> = changes::page(&snapshot, PROJECT, ChangeCursor::START, all)
+    let objects: Vec<_> = changes::page(&snapshot, PROJECT, 0, 500)
         .unwrap()
-        .records
         .into_iter()
         .map(|record| record.object)
         .collect();
