@@ -46,6 +46,9 @@ impl Unfinished<'_> {
             (OperationKind::Promote, Some((plan, on))) => {
                 format!("`{}`", promote(plan, &on, self.made()))
             }
+            (OperationKind::RevisionRemove, Some((plan, on))) if self.deploys() => {
+                format!("`{}`", remove(plan, &on))
+            }
             _ => "run this command again".to_owned(),
         };
         lines.push((
@@ -129,7 +132,9 @@ impl Unfinished<'_> {
             return None;
         }
         Some(match (kind, self.plan()) {
-            (OperationKind::Promote, _) => return None,
+            // Nothing follows a Promote, or the removal of a Revision that
+            // was not agreed to.
+            (OperationKind::Promote | OperationKind::RevisionRemove, _) => return None,
             (OperationKind::Check, Some((plan, on))) => format!(
                 "once it passed, `{}` runs it",
                 promote(plan, &on, self.made())
@@ -215,7 +220,7 @@ fn downgrade(made: Option<Made>) -> &'static str {
     }
 }
 
-/// What a chain leaves that made its Revision and got a "no".
+/// What a chain leaves that made its Revision and got no agreement to it.
 pub(crate) const REMOVED: &str =
     "nothing runs differently, and the Revision this command made is removed again";
 
@@ -278,12 +283,18 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
 fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
     let promote = promote(plan, on, Some(made));
-    let on = scope(on);
+    let remove = remove(plan, on);
     format!(
         "{NOT_RUN}; Revision {number}, which this command made, is now the newest Revision and \
-         its Plan stays prepared and checked: `{promote}` runs it, `vsd revision rm {} {on}` \
-         drops it",
-        number.get()
+         its Plan stays prepared and checked: `{promote}` runs it, `{remove}` drops it"
+    )
+}
+
+fn remove(plan: &PlanView, on: &InstallationOn) -> String {
+    format!(
+        "vsd revision rm {} {}",
+        plan.revision_number.get(),
+        scope(on)
     )
 }
 

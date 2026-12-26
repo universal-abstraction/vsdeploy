@@ -297,8 +297,9 @@ pub struct DeployView {
     withdrawn: bool,
 }
 
-/// Whether a chain ended before anything ran differently: a person said no,
-/// or the server refused a step or ended it before it touched what runs.
+/// Whether a chain ended before anything ran differently: a person said no or
+/// interrupted it while none of its operations was sent or running, or the
+/// server refused a step or ended it before it touched what runs.
 fn nothing_of_it_ran(error: &WorkspaceError) -> bool {
     if let WorkspaceError::OperationFailed { operation, .. } = error {
         return operation.state.left_what_runs(operation.kind);
@@ -306,6 +307,7 @@ fn nothing_of_it_ran(error: &WorkspaceError) -> bool {
     matches!(
         error,
         WorkspaceError::NotConfirmed(_)
+            | WorkspaceError::Interrupted { .. }
             | WorkspaceError::NotAccepted { .. }
             | WorkspaceError::Rule(_)
     )
@@ -350,8 +352,9 @@ pub enum Then {
     Keep,
 }
 
-/// Make a Revision and deploy it. When `consent` declines or the server
-/// refuses it before anything stopped, the Revision is removed again and the
+/// Make a Revision and deploy it. When `consent` declines, the command is
+/// interrupted instead of an answer, or the server refuses the Revision
+/// before anything stopped, the Revision is removed again and the
 /// copy, which goes along with it, stands where it stood: an unwanted change
 /// waits for nobody.
 pub async fn configure(
@@ -519,7 +522,8 @@ impl DeployView {
     /// Remove the Revision the chain made when nothing of it ran: a change
     /// that was declined or refused waits for nobody. The removal is no step
     /// of the chain. One that fails is the error of a chain that was
-    /// declined; a refusal stays the chain's error, and the Revision stays.
+    /// declined or interrupted; a refusal stays the chain's error, and the
+    /// Revision stays.
     async fn unless_it_ran(
         &mut self,
         link: &mut Link,
@@ -535,13 +539,18 @@ impl DeployView {
             revision,
             prepared: true,
         };
+        // An interrupt ended the chain; its cleanup is still to do.
+        let interrupt = std::mem::take(&mut link.interrupt);
         let removed = match link.run(request, true).await {
             Ok(answer) => into_outcome(link.target(), answer),
             Err(error) => Err(error),
         };
+        link.interrupt = interrupt;
         self.withdrawn = removed.is_ok();
         match (removed, error) {
-            (Err(failed), WorkspaceError::NotConfirmed(_)) => Err(failed),
+            (Err(failed), WorkspaceError::NotConfirmed(_) | WorkspaceError::Interrupted { .. }) => {
+                Err(failed)
+            }
             (Ok(_) | Err(_), _) => run,
         }
     }

@@ -116,6 +116,8 @@ fn after(
         WorkspaceError::CopyBehind { operation, .. } => show(*operation, ""),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
+        // Nothing is left of the Revision; `of` says so.
+        WorkspaceError::Interrupted { .. } if withdrawn => Vec::new(),
         WorkspaceError::WaitLost { .. }
         | WorkspaceError::SubmissionNotSent { .. }
         | WorkspaceError::SubmissionUnknown { .. }

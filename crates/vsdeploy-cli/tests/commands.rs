@@ -945,7 +945,17 @@ mod tests {
     /// its question with `answer`: its exit code and what the terminal
     /// showed.
     fn on_terminal(bench: &Bench, args: &[&str], answer: &str) -> (Option<i32>, String) {
-        use std::io::Write as _;
+        on_terminal_after(bench, args, "", &format!("{answer}\n"))
+    }
+
+    /// [`on_terminal`], typing `keys` once the terminal shows `prompt`.
+    fn on_terminal_after(
+        bench: &Bench,
+        args: &[&str],
+        prompt: &str,
+        keys: &str,
+    ) -> (Option<i32>, String) {
+        use std::io::{Read as _, Write as _};
         let root = bench.root();
         let vsd = env!("CARGO_BIN_EXE_vsd");
         // `script` hands the line to a shell: every word quoted, so a path
@@ -977,14 +987,24 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(format!("{answer}\n").as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        (output.status.code(), texts(&output).0)
+        let mut screen = child.stdout.take().unwrap();
+        let mut shown = Vec::new();
+        while !String::from_utf8_lossy(&shown).contains(prompt) {
+            let mut buffer = [0; 4096];
+            let read = screen.read(&mut buffer).unwrap();
+            assert!(
+                read > 0,
+                "no {prompt:?}: {}",
+                String::from_utf8_lossy(&shown)
+            );
+            shown.extend_from_slice(&buffer[..read]);
+        }
+        let mut keyboard = child.stdin.take().unwrap();
+        keyboard.write_all(keys.as_bytes()).unwrap();
+        screen.read_to_end(&mut shown).unwrap();
+        drop(keyboard);
+        let shown = String::from_utf8(shown).unwrap().replace("\r\n", "\n");
+        (child.wait().unwrap().code(), shown)
     }
 
     /// A rollback whose Promote is declined leaves nothing: its copy is
@@ -1015,6 +1035,18 @@ mod tests {
         );
         let (list, _) = bench.ok(&["revision", "list"]);
         assert!(!list.contains("\n#3 "), "the copy is gone: {list}");
+        // Ctrl-C at the question reaches every process of the terminal, `ssh`
+        // among them, and leaves as little.
+        let ctrl_c = on_terminal_after(&bench, &["rollback", "1"], "Continue? [y/N]", "\x03");
+        let (code, shown) = ctrl_c;
+        assert_eq!(code, Some(130), "{shown}");
+        assert!(shown.contains("Error [wait_interrupted]"), "{shown}");
+        assert!(
+            shown.contains("the Revision this command made is removed again"),
+            "{shown}"
+        );
+        let (list, _) = bench.ok(&["revision", "list"]);
+        assert!(!list.contains("\n#4 "), "the copy is gone: {list}");
         bench.ok(&["prepare", "--revision", "2"]);
         // A Promote on its own shows the same table before its question, and
         // declined it leaves everything as it was.

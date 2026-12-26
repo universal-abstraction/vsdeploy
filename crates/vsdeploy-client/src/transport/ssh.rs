@@ -127,6 +127,7 @@ fn server_ended(exit: Exit<'_>) -> Failure {
     }
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(said),
+        Some(NO_SSH) => NOT_INSTALLED,
         Some(127) if said.contains("sudo: ") => {
             Failure::starting("sudo is not installed on the server")
         }
@@ -150,6 +151,7 @@ const MISSING: Failure =
 fn shell_ended(exit: Exit<'_>) -> Failure {
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(exit.diagnostics),
+        Some(NO_SSH) => NOT_INSTALLED,
         Some(_) => Failure::running("a command of the login user failed on the server"),
     }
 }
@@ -158,6 +160,19 @@ fn shell_ended(exit: Exit<'_>) -> Failure {
 pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+
+/// Starts `ssh` with the arguments after its name. Ctrl-C in a terminal
+/// reaches every process of the command, and an `ssh` that ends at it takes
+/// the session along before `vsd` can finish or say anything. OpenSSH leaves
+/// an ignored signal ignored; it ends when `vsd` closes its input. A process
+/// group of its own would do that too, but then nothing behind `ssh` (a jump
+/// host that asks for a password) could read from the terminal.
+const LAUNCHER: &str = r#"trap '' INT; command -v ssh >/dev/null || exit 254; exec ssh "$@""#;
+/// The exit status of [`LAUNCHER`] without `ssh`; neither `ssh` nor a shell
+/// uses it.
+const NO_SSH: i32 = 254;
+const NOT_INSTALLED: Failure =
+    Failure::connecting("vsd needs the OpenSSH client, and there is no `ssh` on PATH");
 
 /// Reaches the vsd server of one host over OpenSSH.
 #[derive(Clone, Debug)]
@@ -238,7 +253,8 @@ impl Ssh {
     }
 
     fn spawn(&self, command: &str, classify: Classify) -> Result<Connection> {
-        let child = Command::new("ssh")
+        let child = Command::new("sh")
+            .args(["-c", LAUNCHER, "ssh"])
             .args(self.args())
             .arg(command)
             .stdin(Stdio::piped())
@@ -247,9 +263,7 @@ impl Ssh {
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| {
-                ClientError::Transport(format!(
-                    "cannot start `ssh` ({error}); vsd needs the OpenSSH client on PATH"
-                ))
+                ClientError::Transport(format!("cannot start `sh`, which starts `ssh`: {error}"))
             })?;
         Connection::from_child(child, classify)
     }

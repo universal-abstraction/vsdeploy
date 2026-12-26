@@ -587,25 +587,34 @@ mod tests {
         }
     }
 
+    /// What a person does at the question before a Promote.
+    enum Answered<'a> {
+        Yes,
+        No,
+        /// Raises the interrupt of the link.
+        CtrlC(&'a Interrupt),
+    }
+
     /// Make the Revision and answer the question before its Promote.
     async fn offered(
         link: &mut Link,
         copy: Option<&LocalCopy>,
         next: NextRevision,
-        agree: bool,
+        answered: Answered<'_>,
     ) -> vsdeploy_workspace::Result<deploy::DeployView> {
         let installation = bound(link).await;
-        let answer = async |_: &vsdeploy_protocol::PlanView| {
-            if agree {
-                Ok(())
-            } else {
-                Err(WorkspaceError::NotConfirmed("no".into()))
+        let answer = async |_: &vsdeploy_protocol::PlanView| match &answered {
+            Answered::Yes => Ok(()),
+            Answered::No => Err(WorkspaceError::NotConfirmed("no".into())),
+            Answered::CtrlC(interrupt) => {
+                interrupt.raise();
+                std::future::pending().await
             }
         };
         deploy::configure(link, (&installation, copy), next, answer).await
     }
 
-    /// A Release and a port deployed without the copy: "no" leaves nothing
+    /// A Release and a port deployed without the copy: "no" or Ctrl-C leaves nothing
     /// of them, neither at the server nor in the copy; "yes" takes the copy
     /// along, so the next push goes on from it.
     #[tokio::test(flavor = "multi_thread")]
@@ -624,9 +633,19 @@ mod tests {
         let second = machine.published(&mut link, None).await;
         deploy_with(&machine.home(), CheckMode::Pass);
         let before = copy.state().unwrap();
-        for agree in [false, true] {
+        let interrupt = Interrupt::default();
+        for (answered, code) in [
+            (Answered::No, Some("not_confirmed")),
+            (Answered::CtrlC(&interrupt), Some("wait_interrupted")),
+            (Answered::Yes, None),
+        ] {
+            // An interrupt that was raised stays so: each command has its own.
+            link = link.interruptible(match code {
+                Some(_) => interrupt.clone(),
+                None => Interrupt::default(),
+            });
             let next = next(Some(second), "8080", Then::Deploy);
-            let done = offered(&mut link, Some(&copy), next, agree).await;
+            let done = offered(&mut link, Some(&copy), next, answered).await;
             let id = bound(&mut link).await.id;
             let detail = vsdeploy_workspace::settings::of(&mut link, id)
                 .await
@@ -634,13 +653,14 @@ mod tests {
             let newest = detail.latest_revision.unwrap();
             let state = copy.state().unwrap();
             assert!(copy.unpushed().unwrap().is_empty());
-            if agree {
+            if code.is_none() {
                 assert_eq!(done.unwrap().steps.len(), 4);
                 assert_eq!((newest.release, state.release), (second, second));
                 assert_eq!(state.base.unwrap().number, newest.number);
                 assert!(detail.summary.active.is_some());
             } else {
-                done.unwrap_err();
+                assert_eq!(Some(done.unwrap_err().code()), code);
+                link = link.interruptible(Interrupt::default());
                 assert_eq!(newest.release, first);
                 assert_eq!((state.base, state.release), (before.base, before.release));
                 assert!(detail.settings.values.is_empty());
@@ -649,7 +669,7 @@ mod tests {
         }
         // Another port, and nobody has to pull before the next push.
         let next = next(None, "8081", Then::DeployChange);
-        offered(&mut link, None, next, true).await.unwrap();
+        offered(&mut link, None, next, Answered::Yes).await.unwrap();
         let installation = bound(&mut link).await;
         config::push(&mut link, &copy, &installation, push)
             .await
