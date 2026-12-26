@@ -4,7 +4,9 @@ use super::*;
 use crate::{pipeline::PipelineError, queries::answer};
 use vsdeploy_domain::RuleError;
 use vsdeploy_domain::{RevisionNumber, operation::command::RevisionCopy};
-use vsdeploy_protocol::{OperationDetail, PlanShow, PlanView, QueryResult, Reasons};
+use vsdeploy_protocol::{
+    ManifestChange, OperationDetail, PlanShow, PlanView, QueryResult, Reasons,
+};
 
 fn name(text: &str) -> LogicalName {
     LogicalName::new(text).unwrap()
@@ -42,7 +44,7 @@ impl Deploying {
         let OperationDetail::Prepared(plan) = self.detail() else {
             panic!("expected a Plan");
         };
-        plan
+        *plan
     }
 }
 
@@ -105,6 +107,60 @@ fn a_plan_is_compared_with_the_version_that_runs() {
     assert_eq!(old.run_intent, RunIntent::Stopped);
     assert_eq!(old.release, view.release);
     assert!(old.changed_configs.is_empty());
+}
+
+/// What decides which program a service runs is told by name and value, the
+/// backend's own settings as well, which the core does not read.
+#[test]
+fn a_plan_names_another_command_and_backend_setting() {
+    let mut deploying = Deploying::new();
+    let first = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, first, None);
+    deploying.deploy(id, first);
+    let more = MANIFEST.replace(
+        "\n\n[services.db]",
+        "\ncommand = [\"serve\", \"all of it\"]\n\n[services.db]",
+    ) + "\n[deployments.podman-quadlet]\nschema = 2\n\
+         [deployments.podman-quadlet.services.db.container]\nEntrypoint = \"/bin/db\"\n";
+    let second = deploying.publish_of(&more);
+    let second = deploying.push(id, second, None);
+    let view = deploying.planned(id, second, db());
+    let set = |service: &str, field: &str, after: &str| ManifestChange {
+        service: name(service),
+        field: field.to_owned(),
+        before: None,
+        after: Some(after.to_owned()),
+    };
+    assert_eq!(
+        view.manifest_changes,
+        [
+            set("app", "command", r#"["serve", "all of it"]"#),
+            set("db", "container.Entrypoint", "/bin/db"),
+        ]
+    );
+    assert!(view.reasons.values().all(|reasons| reasons.manifest));
+}
+
+/// A value too long for a message is cut and says so.
+#[test]
+fn a_long_command_is_cut_in_the_view_of_a_plan() {
+    let mut deploying = Deploying::new();
+    let first = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, first, None);
+    deploying.deploy(id, first);
+    let long = "é".repeat(5000);
+    let more = MANIFEST.replace(
+        "\n\n[services.db]",
+        &format!("\ncommand = [\"{long}\"]\n\n[services.db]"),
+    );
+    let second = deploying.publish_of(&more);
+    let second = deploying.push(id, second, None);
+    let view = deploying.planned(id, second, db());
+    let after = view.manifest_changes[0].after.as_ref().unwrap();
+    assert!(after.len() < 1100, "{} bytes", after.len());
+    assert!(after.ends_with("é… (10004 bytes)"), "{after}");
 }
 
 /// A Promote on its own shows what the Prepare answered, and only for the

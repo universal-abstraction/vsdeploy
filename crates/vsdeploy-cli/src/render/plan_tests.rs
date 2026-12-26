@@ -6,7 +6,7 @@ use vsdeploy_domain::{
     attachment::{Attachment, NetworkChange, changes as network_changes},
     plan::PublishedPort,
 };
-use vsdeploy_protocol::Reasons;
+use vsdeploy_protocol::{ManifestChange, Reasons};
 
 const WIDE: Canvas = Canvas {
     columns: Some(100),
@@ -92,6 +92,7 @@ fn first_plan() -> PlanView {
         reasons: BTreeMap::new(),
         published: vec![port("app", "127.0.0.1:3457")],
         networks: Vec::new(),
+        manifest_changes: Vec::new(),
         network_changes: Vec::new(),
         neighbours: BTreeMap::new(),
         restart: BTreeSet::new(),
@@ -421,6 +422,31 @@ fn a_changed_definition_names_the_manifest_or_vsd() {
     };
     reason(&mut plan, "app", manifest);
     assert!(deploy(&plan).contains("  app      replaces  project.toml\n"));
+}
+
+/// What decides which program runs is never only "project.toml".
+#[test]
+fn another_command_or_container_setting_is_shown_before_and_after() {
+    let mut plan = next_plan();
+    let change = |field: &str, before: Option<&str>, after: Option<&str>| ManifestChange {
+        service: "app".parse().unwrap(),
+        field: field.to_owned(),
+        before: before.map(str::to_owned),
+        after: after.map(str::to_owned),
+    };
+    plan.manifest_changes = vec![
+        change("command", Some(r#"["serve"]"#), Some(r#"["work"]"#)),
+        change("container.Entrypoint", None, Some("/bin/sh")),
+        change("container.ShmSize", Some("64m"), None),
+    ];
+    let shown = deploy(&plan);
+    for line in [
+        "  Command (app)               [\"serve\"]  [\"work\"]\n",
+        "  container.Entrypoint (app)  not set    /bin/sh\n",
+        "  container.ShmSize (app)     64m        not set",
+    ] {
+        assert!(shown.contains(line), "{line}{shown}");
+    }
 }
 
 /// Every affected service has its line; the many others are a number.

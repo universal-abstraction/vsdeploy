@@ -121,15 +121,17 @@ pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
 async fn list(on: &OnInstallation, limit: u16, after: Option<RevisionRef>, ui: &Ui) -> Result<()> {
     let limit = PageLimit::new(limit)?;
     let mut stage = Stage::open(ui, Scope::installation(on)).await?;
-    // The row a page continues after is found with the Installation.
     let (installation, before) = match after {
-        Some(row) => {
+        // A number needs no lookup: its Revision may have been removed since.
+        Some(RevisionRef::Number(number)) => (stage.installation().await?, Some(number)),
+        // The row a page continues after is found with the Installation.
+        Some(row @ RevisionRef::Id(_)) => {
             let row = Chosen {
                 value: RevisionLookup::Named(row),
                 origin: Origin::Written,
             };
             let (installation, revision) = stage.revision(row).await?;
-            (installation, Some(revision.id))
+            (installation, Some(revision.label.number))
         }
         None => (stage.installation().await?, None),
     };

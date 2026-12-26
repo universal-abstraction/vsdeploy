@@ -28,13 +28,16 @@ impl std::fmt::Display for ConfigurationStatus {
     }
 }
 
-/// What is wrong with a manifest or, when nothing is, advice about it: the
-/// status says which of the two `diagnostics` holds.
+/// What a manifest is missing or gets wrong or, when it is complete, what to
+/// know about it.
 #[derive(Clone, Debug, Serialize)]
 pub struct ConfigurationReport {
     pub status: ConfigurationStatus,
     pub missing: Vec<String>,
-    pub diagnostics: Vec<String>,
+    /// What a publish would refuse; empty when the status is `Configured`.
+    pub problems: Vec<String>,
+    /// What refuses nothing; empty while there is a problem.
+    pub advice: Vec<String>,
 }
 
 impl ConfigurationReport {
@@ -42,7 +45,8 @@ impl ConfigurationReport {
     /// solved.
     pub(crate) fn refuse(&mut self, problems: Vec<String>) {
         self.status = ConfigurationStatus::Invalid;
-        self.diagnostics = problems;
+        self.problems = problems;
+        self.advice.clear();
     }
 }
 
@@ -53,7 +57,7 @@ pub fn configuration_problem(report: &ConfigurationReport) -> String {
     if !report.missing.is_empty() {
         parts.push(format!("missing {}", report.missing.join(", ")));
     }
-    parts.extend(report.diagnostics.iter().cloned());
+    parts.extend(report.problems.iter().cloned());
     parts.join("; ")
 }
 
@@ -75,11 +79,10 @@ impl Authoring {
     pub fn manifest(&self) -> &ProjectManifest {
         &self.manifest
     }
-    /// Missing fields of the manifest; once none is missing, the
-    /// diagnostics are advice that refuses nothing.
+    /// Missing fields of the manifest; once none is missing, advice about it.
     pub fn report(&self) -> ConfigurationReport {
         let missing = self.manifest.missing();
-        let (status, diagnostics) = if missing.is_empty() {
+        let (status, advice) = if missing.is_empty() {
             let advice = self.manifest.sections().warnings();
             (ConfigurationStatus::Configured, advice)
         } else {
@@ -88,7 +91,8 @@ impl Authoring {
         ConfigurationReport {
             status,
             missing,
-            diagnostics,
+            problems: Vec::new(),
+            advice,
         }
     }
     /// Files every source snapshot must contain.

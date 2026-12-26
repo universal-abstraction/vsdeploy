@@ -17,8 +17,9 @@ use std::{
 pub const ARCHIVE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 /// Upper bound of the number of members, the inventory not counted.
 pub const MEMBERS_MAX: usize = 9999;
-/// Upper bound of the encoded inventory.
-pub const INVENTORY_MAX_BYTES: usize = 1024 * 1024;
+/// Upper bound of the encoded inventory: enough for [`MEMBERS_MAX`] members
+/// with paths of 250 characters; a generated file takes its path twice.
+pub const INVENTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Archive path of the inventory; no source file may use it.
 pub const INVENTORY_PATH: &str = "vsdeploy-manifest.json";
 const SCHEMA: u32 = 3;
@@ -31,7 +32,7 @@ pub enum InventoryError {
     TooMany,
     #[error(
         "the list of {files} source files takes {bytes} bytes; it may take at most \
-         {INVENTORY_MAX_BYTES} (1 MiB), which is about 6800 files with paths of 50 characters"
+         {INVENTORY_MAX_BYTES} (4 MiB); select fewer files or give them shorter paths"
     )]
     ListTooLarge { files: usize, bytes: usize },
     #[error("{RESERVED_MANIFEST_DIRECTORY}/ is reserved: the source {0} cannot be published")]
@@ -395,7 +396,7 @@ mod tests {
             .map(|i| (path(&format!("f{i}")), entry))
             .collect();
         assert_eq!(new(many, vec![]).unwrap_err(), InventoryError::TooMany);
-        let long = |i: usize| path(&format!("{i:05}{}", "x".repeat(200)));
+        let long = |i: usize| path(&format!("{i:05}{}", "x".repeat(1000)));
         let listed = (0..5000).map(|i| (long(i), entry)).collect();
         let refused = new(listed, vec![]).unwrap().encode().unwrap_err();
         assert!(

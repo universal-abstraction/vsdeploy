@@ -1579,6 +1579,9 @@ nobody looked at.
 - **vsd never connects again by itself** and never submits the next step of a
   chain after a lost connection. `deploy`, `rollback` and the prunes stop where
   they are, as they do after Ctrl-C.
+- **Ctrl-C is not a lost connection.** `ssh` does not end at it, so vsd still
+  learns how far the operation came. At a question it means no: the Revision the
+  command made is removed.
 - **The operation that was accepted goes on.** It belongs to the server (D5), and
   its outcome is recorded.
 - **The error says what the person needs:** that the connection was lost and, if

@@ -339,6 +339,19 @@ impl BackendDeployment {
     pub fn section(&self) -> &str {
         &self.section
     }
+    /// What the section says about one service, for a person to compare: every
+    /// value under `services.NAME` with its dotted key ("container.ShmSize").
+    /// Nothing here knows what a key means.
+    pub fn of_service(&self, service: &LogicalName) -> BTreeMap<String, String> {
+        let section = toml::from_str::<toml::Table>(&self.section).unwrap_or_default();
+        let mut found = BTreeMap::new();
+        if let Some(toml::Value::Table(services)) = section.get("services")
+            && let Some(value) = services.get(service.as_str())
+        {
+            flatten("", value, &mut found);
+        }
+        found
+    }
     /// The section as the backend's type `T`, read from the manifest as it
     /// was written: an error names the file, line, column and field, as the
     /// manifest's own errors do ("deploy/project.toml:28:1:
@@ -357,6 +370,33 @@ impl BackendDeployment {
             .ok_or_else(|| format!("{MANIFEST_PATH}: no [deployments.{}]", self.kind.key()))
     }
 }
+
+/// The values under `value` by their dotted keys; texts without quotes.
+fn flatten(key: &str, value: &toml::Value, found: &mut BTreeMap<String, String>) {
+    match value {
+        toml::Value::Table(table) => {
+            for (name, value) in table {
+                let key = if key.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{key}.{name}")
+                };
+                flatten(&key, value, found);
+            }
+        }
+        toml::Value::String(text) => {
+            found.insert(key.to_owned(), text.clone());
+        }
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_)
+        | toml::Value::Array(_) => {
+            found.insert(key.to_owned(), value.to_string());
+        }
+    }
+}
+
 /// Two sections are the same when they say the same, however written.
 impl PartialEq for BackendDeployment {
     fn eq(&self, other: &Self) -> bool {

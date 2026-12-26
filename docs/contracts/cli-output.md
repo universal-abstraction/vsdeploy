@@ -133,7 +133,7 @@ everywhere, `--version` on `vsd` itself.
 | 1 | it did not: an error, a refusal, a failed operation, an unreachable server |
 | 2 | the command line is invalid (clap's usage errors) |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
-| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted. A second Ctrl-C ends vsd at once |
+| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted but the removal of a Revision the command made, as after a "no". A second Ctrl-C ends vsd at once |
 
 `json` documents carry the same outcome; the exit code never contradicts them.
 
@@ -174,8 +174,8 @@ Error [not_found]: no Revision 3f9c2a1b in this Installation
 
 Problems of the manifest or of the sources that are found together get a
 `problem` line each; the JSON `message` joins them with `; `. A result that
-shows a complete manifest names its advice `warning`; in JSON both are
-`diagnostics`, and the `status` tells them apart.
+shows a complete manifest names its advice `warning`. In JSON they are
+`problems` and `advice`; one of the two is always empty.
 
 An operation is named by its command, Installation and Target, and by the
 phase it failed in when one had started (a refusal before any phase, such as
@@ -355,7 +355,9 @@ Continue? [y/N]
   when it is the same one), then only the ports, networks and configuration
   files that differ. A port without a host address is `closed`. Of a file
   the table says which Revision has it, or `changed`, `new` or `none`, never
-  what is in it.
+  what is in it. Another `command` or backend setting of a service, such as
+  `container.Entrypoint`, is shown before and after as `project.toml` has it
+  (`not set` when it has none).
 - **Every service the Promote touches, and why:** `image`, the names of its
   changed files, ports and networks, `project.toml` when its section there
   changed, `needs app` for one that only waits for another, and `how vsd
@@ -559,7 +561,7 @@ TUI will use the same ordered rows.
 | List | `text` columns | `wide` adds |
 | --- | --- | --- |
 | `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
-| `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
+| `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`, or `not ready, see show` when the new version runs but did not become ready) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
 | `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |

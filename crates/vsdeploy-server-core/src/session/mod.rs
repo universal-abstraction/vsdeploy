@@ -52,9 +52,9 @@ pub enum SessionError {
     Store(#[from] StoreError),
 }
 impl SessionError {
-    /// What the client learns from the process's exit status, if this is one
-    /// of the reasons the protocol names.
-    pub fn end(&self) -> Option<SessionEnd> {
+    /// What the client is told; an error of the stream itself or of the
+    /// Store has no words for it.
+    fn end(&self) -> Option<SessionEnd> {
         match self {
             Self::Idle => Some(SessionEnd::Idle),
             Self::Codec(_) | Self::Protocol(_) => Some(SessionEnd::Violation),
@@ -206,7 +206,12 @@ pub fn serve<W: Write>(
         looked: None,
     };
     // Uploads still open when the session ends go with their files.
-    server.run()
+    let ended = server.run();
+    if let Some(end) = ended.as_ref().err().and_then(SessionError::end) {
+        // The client may be gone; this process still reports the reason.
+        let _ = server.connection.send(&ServerMessage::Closing(end));
+    }
+    ended
 }
 
 struct Server<'a, W> {

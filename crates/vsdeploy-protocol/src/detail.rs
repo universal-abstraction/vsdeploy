@@ -2,19 +2,19 @@
 //! by the server from its records when it answers, with the same views the
 //! queries of those objects use.
 use crate::{
-    InstallationSummary, NetworkMember, NetworkSummary, OperationView, ReleaseDetail,
-    RevisionEntry, SettingsView,
+    InstallationSummary, NetworkMember, NetworkSummary, ReleaseDetail, RevisionEntry, SettingsView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, LogicalName, NetworkName, PlanId, ReleaseId, ReleaseSequence, RevisionId,
-    RevisionNumber, Timestamp, Version,
+    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, PlanId, ReleaseId,
+    ReleaseSequence, RevisionId, RevisionNumber, Timestamp, Version,
     attachment::{Attachment, NetworkChange},
     check::{CheckName, CheckRun},
     effect::Effects,
     id::CheckId,
     installation::RunIntent,
+    operation::{OperationKind, OperationState},
     plan::PublishedPort,
     release::SourceProvenance,
 };
@@ -34,7 +34,7 @@ pub enum OperationDetail {
     RevisionCreated(RevisionEntry),
     /// A change of the settings that made no Revision: the settings now.
     Settled(SettingsView),
-    Prepared(PlanView),
+    Prepared(Box<PlanView>),
     Checked(CheckView),
     /// A Check operation that has no verdict (yet): the checks the Release
     /// declares and those that ended (D40).
@@ -48,10 +48,20 @@ pub enum OperationDetail {
     },
     Stopped(InstallationSummary),
     /// The operation a cancel was recorded on.
-    Cancelled(Box<OperationView>),
+    Cancelled(CancelledOperation),
     NetworkCreated(NetworkSummary),
     /// The object the result names was removed since.
     Gone,
+}
+
+/// The operation a cancel was recorded on, in the state it had when the
+/// server answered: enough to name it and to say what may follow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelledOperation {
+    pub operation: OperationId,
+    pub kind: OperationKind,
+    pub state: OperationState,
+    pub installation_name: Option<InstallationName>,
 }
 
 /// A Plan with what its Promote does to each service and why, as recorded
@@ -86,6 +96,10 @@ pub struct PlanView {
     /// What the effects do not say about their causes, for every service of
     /// `effects`.
     pub reasons: BTreeMap<LogicalName, Reasons>,
+    /// What decides which program its services run, and how, where the
+    /// version it was prepared against has it otherwise: only of the
+    /// services both have.
+    pub manifest_changes: Vec<ManifestChange>,
     pub published: Vec<PublishedPort>,
     /// The networks of the Store its services join.
     pub networks: Vec<Attachment>,
@@ -123,12 +137,24 @@ pub struct ReplacedPlan {
     pub changed_configs: BTreeSet<ConfigName>,
 }
 
+/// One field of a service in the manifest that says what it runs: its
+/// `command`, or a setting of its own for the backend, such as
+/// `container.Entrypoint`. The values are as the manifest writes them; `None`
+/// where the image or the backend decides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestChange {
+    pub service: LogicalName,
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 /// Why a Promote touches one service, by the names a person knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reasons {
     /// The configs it reads that were added, changed or removed.
     pub configs: BTreeSet<ConfigName>,
-    /// Its section of the manifest is another one.
+    /// What the manifest says about it is something else.
     pub manifest: bool,
     /// The services it waits for (`depends_on`) that do not simply keep
     /// running.

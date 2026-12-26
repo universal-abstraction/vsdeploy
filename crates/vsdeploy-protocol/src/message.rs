@@ -1,7 +1,7 @@
 //! Messages after the handshake, and their encoding into frames.
 use crate::{
     ChangePage, CodecError, ErrorReply, Frame, Hello, HelloReply, OperationView, PageLimit,
-    Submission, frame::append_message,
+    SessionEnd, Submission, frame::append_message,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use vsdeploy_domain::{OperationId, ProjectId};
@@ -63,8 +63,13 @@ pub enum ClientRequest {
 )]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    Reply { id: RequestId, body: Reply },
+    Reply {
+        id: RequestId,
+        body: Reply,
+    },
     Pong(u32),
+    /// The last message of a session the server ends by itself.
+    Closing(SessionEnd),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

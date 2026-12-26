@@ -1,8 +1,6 @@
 //! The OpenSSH transport: `ssh` as a child process whose standard input and
 //! output carry the session (docs/contracts/transport.md, T1 and T2).
-use super::{
-    AbsolutePath, Account, Classify, Connection, Exit, Failure, Launch, Transport, ended_by_server,
-};
+use super::{AbsolutePath, Account, Classify, Connection, Exit, Failure, Launch, Transport};
 use crate::error::{ClientError, Result};
 use std::{num::NonZeroU16, process::Stdio};
 use tokio::process::Command;
@@ -122,11 +120,9 @@ fn ssh_failed(said: &str) -> Failure {
 fn server_ended(exit: Exit<'_>) -> Failure {
     let said = exit.diagnostics;
     let says = |program: &str| said.lines().any(|line| line.starts_with(program));
-    if let Some(failure) = ended_by_server(exit.status) {
-        return failure;
-    }
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(said),
+        Some(NO_SSH) if said.contains(NO_SSH_SAID) => NOT_INSTALLED,
         Some(127) if said.contains("sudo: ") => {
             Failure::starting("sudo is not installed on the server")
         }
@@ -150,6 +146,7 @@ const MISSING: Failure =
 fn shell_ended(exit: Exit<'_>) -> Failure {
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(exit.diagnostics),
+        Some(NO_SSH) if exit.diagnostics.contains(NO_SSH_SAID) => NOT_INSTALLED,
         Some(_) => Failure::running("a command of the login user failed on the server"),
     }
 }
@@ -158,6 +155,22 @@ fn shell_ended(exit: Exit<'_>) -> Failure {
 pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+
+/// Starts `ssh` with the arguments after its name. Ctrl-C in a terminal
+/// reaches every process of the command, and an `ssh` that ends at it takes
+/// the session along before `vsd` can finish or say anything. OpenSSH leaves
+/// an ignored signal ignored; it ends when `vsd` closes its input. A process
+/// group of its own would do that too, but then nothing behind `ssh` (a jump
+/// host that asks for a password) could read from the terminal.
+const LAUNCHER: &str = r#"trap '' INT
+command -v ssh >/dev/null || { echo 'vsd: no ssh on PATH' >&2; exit 254; }
+exec ssh "$@""#;
+/// The exit status of [`LAUNCHER`] without `ssh` and what it says then: a
+/// command on the server may end with the same status.
+const NO_SSH: i32 = 254;
+const NO_SSH_SAID: &str = "vsd: no ssh on PATH";
+const NOT_INSTALLED: Failure =
+    Failure::connecting("vsd needs the OpenSSH client, and there is no `ssh` on PATH");
 
 /// Reaches the vsd server of one host over OpenSSH.
 #[derive(Clone, Debug)]
@@ -238,7 +251,8 @@ impl Ssh {
     }
 
     fn spawn(&self, command: &str, classify: Classify) -> Result<Connection> {
-        let child = Command::new("ssh")
+        let child = Command::new("sh")
+            .args(["-c", LAUNCHER, "ssh"])
             .args(self.args())
             .arg(command)
             .stdin(Stdio::piped())
@@ -247,9 +261,7 @@ impl Ssh {
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| {
-                ClientError::Transport(format!(
-                    "cannot start `ssh` ({error}); vsd needs the OpenSSH client on PATH"
-                ))
+                ClientError::Transport(format!("cannot start `sh`, which starts `ssh`: {error}"))
             })?;
         Connection::from_child(child, classify)
     }
@@ -368,6 +380,13 @@ mod tests {
             "error of its own",
         ),
         (
+            254,
+            "vsd: no ssh on PATH",
+            Stage::Connecting,
+            "needs the OpenSSH client",
+        ),
+        (254, "", Stage::Running, "without a reason"),
+        (
             101,
             "thread 'main' panicked",
             Stage::Running,
@@ -386,21 +405,6 @@ mod tests {
             assert!(failure.message.contains(message), "{said}: {failure}");
             assert!(!failure.message.contains("secret"), "{failure}");
             assert!(!failure.message.contains("/usr/local/bin"), "{failure}");
-        }
-    }
-
-    /// The server's own reasons reach the person through its exit status.
-    #[test]
-    fn a_session_the_server_ended_says_why() {
-        for (end, message) in [
-            (vsdeploy_protocol::SessionEnd::Idle, "heard nothing"),
-            (vsdeploy_protocol::SessionEnd::Violation, "does not allow"),
-        ] {
-            let failure = server_ended(Exit {
-                status: Some(i32::from(end.status())),
-                diagnostics: "vsd-server: any words",
-            });
-            assert!(failure.message.contains(message), "{failure}");
         }
     }
 

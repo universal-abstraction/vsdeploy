@@ -33,6 +33,7 @@ fn plan() -> PlanView {
         effects: std::collections::BTreeMap::new(),
         published: Vec::new(),
         networks: Vec::new(),
+        manifest_changes: Vec::new(),
         network_changes: Vec::new(),
         neighbours: std::collections::BTreeMap::new(),
         restart: ["db".parse().unwrap()].into(),
@@ -50,7 +51,7 @@ fn step(kind: OperationKind, finished: bool) -> OperationAnswer {
     let detail = if !finished {
         None
     } else if kind == OperationKind::Prepare {
-        Some(OperationDetail::Prepared(plan()))
+        Some(OperationDetail::Prepared(Box::new(plan())))
     } else if kind == OperationKind::InstallationConfigure {
         let revision = crate::render::fixed_id::<RevisionId>(61);
         let entry = crate::render::tests::created_revision(id(), revision);
@@ -148,6 +149,23 @@ fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
             "{at:?}: {shown}"
         );
     }
+    // What the chain made is the newest Revision until somebody decides.
+    for (ran, at) in [
+        (&[InstallationConfigure][..], Prepare),
+        (&[InstallationConfigure, Prepare], Check),
+    ] {
+        let lines = cut_off(Chain::Configure, ran, at);
+        let then = line(&lines, "then");
+        assert!(then.contains("`vsd revision rm "), "{at:?}: {then}");
+        assert!(
+            then.contains(" -t box/main -i web` drops"),
+            "{at:?}: {then}"
+        );
+    }
+    // The removal after a "no" is cut off: nothing goes on from there.
+    let ran = [InstallationConfigure, Prepare, Check];
+    let removal = cut_off(Chain::Configure, &ran, OperationKind::RevisionRemove);
+    assert_eq!(line(&removal, "then"), "");
     let prune = cut_off(Chain::Prune, &[], OperationKind::ReleaseRemove);
     assert_eq!(prune.len(), 1, "a prune has no Promote: {prune:?}");
 }
@@ -241,10 +259,11 @@ fn a_declined_promote_says_what_the_chain_left() {
     );
 }
 
-/// A chain cut off at its question leaves the Revision it made, which a plain
-/// deploy would take next: the message says how to run it and how to drop it.
+/// A chain whose connection is lost at its question leaves the Revision it
+/// made, which a plain deploy would take next: the message says how to run it
+/// and how to drop it.
 #[test]
-fn a_chain_cut_off_at_its_question_says_what_becomes_of_the_revision_it_made() {
+fn a_chain_that_ends_at_its_question_says_what_becomes_of_the_revision_it_made() {
     let target = target();
     for (chain, made, promote) in [
         (
@@ -255,12 +274,13 @@ fn a_chain_cut_off_at_its_question_says_what_becomes_of_the_revision_it_made() {
         (Chain::Rollback, OperationKind::RevisionCopy, PROMOTE_BACK),
     ] {
         let ran = [made, OperationKind::Prepare, OperationKind::Check];
-        let left = Unfinished {
+        let steps = ran.map(|kind| step(kind, true));
+        let ended = Unfinished {
             target: &target,
             chain: Some(chain),
-            steps: &ran.map(|kind| step(kind, true)),
-        }
-        .left();
+            steps: &steps,
+        };
+        let left = ended.not_sent();
         let left = line(&left, "left");
         for part in [
             "Revision #4, which this command made, is now the newest Revision",

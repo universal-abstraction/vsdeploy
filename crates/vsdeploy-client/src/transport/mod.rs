@@ -17,7 +17,6 @@ use tokio::{
     process::{Child, ChildStderr},
     task::JoinHandle,
 };
-use vsdeploy_protocol::SessionEnd;
 
 /// Bytes of a transport's diagnostics kept to say why it failed; they are
 /// classified, never shown.
@@ -89,19 +88,6 @@ pub struct Exit<'a> {
 
 /// How a transport reads the end of its carrier.
 pub type Classify = fn(Exit<'_>) -> Failure;
-
-/// Why a server that ran ended before its client did, by the exit status it
-/// gave. Every transport passes that on, so this is the same for all.
-pub(crate) fn ended_by_server(status: Option<i32>) -> Option<Failure> {
-    Some(match SessionEnd::of(status?)? {
-        SessionEnd::Idle => Failure::running(
-            "the server heard nothing from this machine for a minute and ended the session",
-        ),
-        SessionEnd::Violation => Failure::running(
-            "the server ended the session: it received what the protocol does not allow",
-        ),
-    })
-}
 
 /// The words that start the server binary as the runtime account (D18).
 #[derive(Clone, Debug, PartialEq, Eq)]

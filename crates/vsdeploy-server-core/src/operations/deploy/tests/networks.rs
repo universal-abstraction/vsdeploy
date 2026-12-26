@@ -102,7 +102,7 @@ impl Deploying {
         let OperationDetail::Prepared(plan) = self.detail() else {
             panic!("expected a Plan");
         };
-        plan
+        *plan
     }
     /// The networks the last prepared Plan changes: service, network, kind.
     fn changes(&self) -> Vec<(String, String, NetworkChangeKind)> {

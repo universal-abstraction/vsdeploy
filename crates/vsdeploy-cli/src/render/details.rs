@@ -269,6 +269,16 @@ pub(super) fn attention(attention: &Attention, style: &Style<'_>) -> String {
     )
 }
 
+/// What is installed now, and whether it became ready.
+fn installed(summary: &vsdeploy_protocol::InstallationSummary, style: &Style<'_>) -> String {
+    let active = running(summary, style);
+    if summary.attention.as_ref().is_some_and(Attention::not_ready) {
+        format!("{active}, which did not become ready")
+    } else {
+        active
+    }
+}
+
 fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     let summary = &detail.summary;
     let header = format!(
@@ -279,7 +289,7 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     );
     let wanted = super::lists::wanted(summary);
     let mut rows = vec![
-        ("active", running(summary, style)),
+        ("active", installed(summary, style)),
         (
             "state",
             detail
@@ -331,6 +341,7 @@ fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
     let RuntimeView::Observed {
         autostart,
         isolated,
+        unread,
         ..
     } = runtime
     else {
@@ -342,9 +353,14 @@ fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
             "open to other Installations by address, as before 0.9.0; `vsd restart` closes it";
         ("network", text.to_owned())
     });
+    let unread = unread.as_ref().map(|reason| {
+        let text = format!("some of this could not be read: {reason}");
+        ("unknown", text)
+    });
     [("autostart", autostart.to_owned())]
         .into_iter()
         .chain(open)
+        .chain(unread)
         .collect()
 }
 
@@ -713,12 +729,6 @@ pub(crate) fn kept_because(described: Option<&Described>) -> &'static str {
 
 /// What a configuration is missing or gets wrong, one line each.
 fn configuration(report: &ConfigurationReport) -> Vec<(&'static str, String)> {
-    // A complete manifest has no problem, only advice.
-    let label = if report.status == ConfigurationStatus::Configured {
-        "warning"
-    } else {
-        "problem"
-    };
     let mut rows = vec![("manifest", report.status.to_string())];
     rows.extend(
         report
@@ -726,11 +736,12 @@ fn configuration(report: &ConfigurationReport) -> Vec<(&'static str, String)> {
             .iter()
             .map(|field| ("missing", field.clone())),
     );
+    let problems = report.problems.iter().map(|text| ("problem", text));
+    let advice = report.advice.iter().map(|text| ("warning", text));
     rows.extend(
-        report
-            .diagnostics
-            .iter()
-            .map(|diagnostic| (label, diagnostic.clone())),
+        problems
+            .chain(advice)
+            .map(|(label, text)| (label, text.clone())),
     );
     rows
 }

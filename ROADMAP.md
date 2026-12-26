@@ -80,15 +80,14 @@ release may change a published format; the
   what the local configuration copy is based on, side by side.
 - **`vsd remote list/show/example`:** the local profiles, shown without SSH.
 - **`vsd version` answers without the server.**
+- **Honest availability.** The table before a deploy says which services go down,
+  `vsd installation show` says when a version did not become ready, and Ctrl-C at
+  the question leaves no Revision behind.
 - **A core without Podman.** Only the backend and the registry of backends name
   it, which prepares [0.12](#012).
 
 ### Still open
 
-- **Honest availability.** The Plan preview says when a deploy interrupts a
-  service, and `vsd installation show` shows a failed readiness as such ([#20](https://github.com/universal-abstraction/vsdeploy/issues/20)).
-- **One more protocol change** before the release, with everything that needs a
-  new message in it ([#33](https://github.com/universal-abstraction/vsdeploy/issues/33)).
 - **The release itself:** the [release
   qualification](docs/native-testing.md#release-qualification), the tag and the
   first published archive. Until then vsd is built from source.
@@ -250,7 +249,6 @@ release is chosen: the fix can land in any minor release.
 
 | Debt | Issue | Planned |
 | --- | --- | --- |
-| Changes that need a new message wait for one protocol version | [#33](https://github.com/universal-abstraction/vsdeploy/issues/33) | [0.9](#09) |
 | The setup of a server lives in the crate of the local state | [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | [0.10](#010) |
 | Rules of the backend port that only the Podman backend knows | [#35](https://github.com/universal-abstraction/vsdeploy/issues/35) | [0.12](#012) |
 | An image in `RUN --mount=…,from=` is not pinned | [#39](https://github.com/universal-abstraction/vsdeploy/issues/39) | [0.13](#013) |

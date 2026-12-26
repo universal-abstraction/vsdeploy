@@ -514,9 +514,9 @@ async fn every_template_scaffolds_a_configured_project_that_bundles() {
             "{name}"
         );
         assert!(
-            created.configuration.diagnostics.is_empty(),
+            created.configuration.advice.is_empty(),
             "{name}: {:?}",
-            created.configuration.diagnostics
+            created.configuration.advice
         );
         let inspected = project::inspect(root.clone(), SourceOptions::default(), checks())
             .await

@@ -46,6 +46,9 @@ impl Unfinished<'_> {
             (OperationKind::Promote, Some((plan, on))) => {
                 format!("`{}`", promote(plan, &on, self.made()))
             }
+            (OperationKind::RevisionRemove, Some((plan, on))) if self.deploys() => {
+                format!("`{}`", remove(plan, &on))
+            }
             _ => "run this command again".to_owned(),
         };
         lines.push((
@@ -129,11 +132,16 @@ impl Unfinished<'_> {
             return None;
         }
         Some(match (kind, self.plan()) {
-            (OperationKind::Promote, _) => return None,
-            (OperationKind::Check, Some((plan, on))) => format!(
-                "once it passed, `{}` runs it",
-                promote(plan, &on, self.made())
-            ),
+            // Nothing follows a Promote, or the removal of a Revision that
+            // was not agreed to.
+            (OperationKind::Promote | OperationKind::RevisionRemove, _) => return None,
+            (OperationKind::Check, Some((plan, on))) => {
+                let promote = promote(plan, &on, self.made());
+                let drops = self.made().map_or_else(String::new, |_| {
+                    format!("; `{}` drops the Revision", remove(plan, &on))
+                });
+                format!("once it passed, `{promote}` runs it{drops}")
+            }
             (OperationKind::RevisionCopy, _) => self.to_the_made(Made::Copy),
             (OperationKind::InstallationConfigure, _) => self.to_the_made(Made::Next),
             _ if let Some(made) = self.made() => self.to_the_made(made),
@@ -149,9 +157,18 @@ impl Unfinished<'_> {
             .iter()
             .find_map(|step| step.operation.installation_name.as_ref())
             .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
+        let number = self
+            .steps
+            .iter()
+            .find_map(|step| match step.operation.detail.as_deref() {
+                Some(OperationDetail::RevisionCreated(entry)) => Some(entry.revision.number),
+                _ => None,
+            })
+            .map_or_else(|| "NUMBER".to_owned(), |number| number.get().to_string());
+        let on = format!("-t {} -i {name}", self.target);
         format!(
-            "`vsd deploy -t {} -i {name}{}` deploys it; add the --restart options of this command",
-            self.target,
+            "`vsd deploy {on}{}` deploys it, with the --restart options of this command; \
+             `vsd revision rm {number} {on}` drops it",
             downgrade(Some(made))
         )
     }
@@ -167,7 +184,7 @@ impl Unfinished<'_> {
                 target: self.target.clone(),
                 name: view.installation_name.clone()?,
             };
-            Some((plan, on))
+            Some((&**plan, on))
         })
     }
 
@@ -215,7 +232,7 @@ fn downgrade(made: Option<Made>) -> &'static str {
     }
 }
 
-/// What a chain leaves that made its Revision and got a "no".
+/// What a chain leaves that made its Revision and got no agreement to it.
 pub(crate) const REMOVED: &str =
     "nothing runs differently, and the Revision this command made is removed again";
 
@@ -278,12 +295,18 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
 fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
     let promote = promote(plan, on, Some(made));
-    let on = scope(on);
+    let remove = remove(plan, on);
     format!(
         "{NOT_RUN}; Revision {number}, which this command made, is now the newest Revision and \
-         its Plan stays prepared and checked: `{promote}` runs it, `vsd revision rm {} {on}` \
-         drops it",
-        number.get()
+         its Plan stays prepared and checked: `{promote}` runs it, `{remove}` drops it"
+    )
+}
+
+fn remove(plan: &PlanView, on: &InstallationOn) -> String {
+    format!(
+        "vsd revision rm {} {}",
+        plan.revision_number.get(),
+        scope(on)
     )
 }
 

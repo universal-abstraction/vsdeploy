@@ -119,7 +119,7 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
         );
         details.extend(
             report
-                .diagnostics
+                .problems
                 .iter()
                 .map(|problem| ("problem", problem.clone())),
         );

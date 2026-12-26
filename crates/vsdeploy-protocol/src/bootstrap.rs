@@ -34,6 +34,8 @@ pub struct StoreNames {
 #[serde(deny_unknown_fields)]
 pub struct HostReport {
     pub server_version: vsdeploy_domain::Version,
+    /// The ID of the Store it was asked about, if that Store opens.
+    pub store: Option<StoreId>,
     pub findings: Vec<vsdeploy_domain::host::Finding>,
 }
 
@@ -149,7 +151,7 @@ mod tests {
         );
         pinned::<StoreNames>(r#"{"stores":["main"]}"#);
         pinned::<HostReport>(
-            r#"{"server_version":"0.9.0","findings":[{"fact":"server","ok":true,"detail":"d"}]}"#,
+            r#"{"server_version":"0.9.0","store":"018f0000-0000-7000-8000-000000000001","findings":[{"fact":"server","ok":true,"detail":"d"}]}"#,
         );
         pinned::<HostPreparation>(r#"{"in_place":["a"],"commands":["b"]}"#);
         pinned::<PrepareAnswer>(r#"{"ready":{"in_place":[],"commands":[]}}"#);

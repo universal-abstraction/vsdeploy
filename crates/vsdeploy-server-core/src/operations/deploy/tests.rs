@@ -919,6 +919,7 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     let Some(RuntimeView::Observed {
         autostart,
         isolated: Some(true),
+        unread: None,
         services,
     }) = &detail.runtime
     else {
@@ -977,6 +978,29 @@ fn logs_need_the_backend(
     assert!(without.is_err(), "logs need the backend");
 }
 
+/// A page continues after a number that no Revision has, as one does whose
+/// last Revision was removed since.
+#[test]
+fn a_page_of_revisions_continues_after_one_that_is_gone() {
+    use vsdeploy_domain::RevisionNumber;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revisions = [(); 2].map(|()| deploying.push(id, release, None));
+    let db = deploying.fixture.store.read().unwrap();
+    let page = |before| {
+        let page = crate::store::revisions::page(&db, id, Some(before), 10).unwrap();
+        page.iter()
+            .map(vsdeploy_domain::revision::Revision::id)
+            .collect::<Vec<_>>()
+    };
+    for beyond in [9, u64::MAX] {
+        let all = page(RevisionNumber::new(beyond));
+        assert_eq!(all, [revisions[1], revisions[0]]);
+    }
+    assert_eq!(page(RevisionNumber::new(2)), [revisions[0]]);
+}
+
 #[test]
 fn revisions_come_newest_first_with_their_place_in_the_installation() {
     use crate::queries::answer;
@@ -1004,7 +1028,7 @@ fn revisions_come_newest_first_with_their_place_in_the_installation() {
     let newest = &page.revisions[0];
     assert_eq!(newest.revision.id, second);
     assert!(newest.latest && !newest.active && !newest.prepared);
-    assert_eq!(page.next, Some(second));
+    assert_eq!(page.next, Some(newest.revision.number));
     let QueryResult::Revisions(rest) = ask(RevisionList {
         installation: id,
         limit: limit(10),

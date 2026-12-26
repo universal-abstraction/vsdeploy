@@ -83,6 +83,14 @@ impl Attention {
     pub fn reason(&self) -> &Reason {
         &self.reason
     }
+    /// Whether the Promote installed the new version, and it did not become
+    /// ready: a service may fail while it is started or later.
+    pub fn not_ready(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness)
+        )
+    }
 }
 
 /// Facts a Promote is checked against.

@@ -646,6 +646,7 @@ impl vsdeploy_backend::Observation for FakeDeploy {
                     services,
                     autostart: true,
                     isolated: Some(true),
+                    unread: None,
                 };
                 (plan.id(), status)
             })

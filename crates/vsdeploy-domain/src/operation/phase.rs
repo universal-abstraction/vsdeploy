@@ -39,6 +39,8 @@ pub enum PromotePhase {
     StoppingApplication,
     StartingApplication,
     WaitingForReadiness,
+    /// The new version is ready; it is to come back after a reboot.
+    EnablingAutostart,
 }
 
 /// Phases of start, stop and restart.
@@ -94,6 +96,7 @@ impl std::fmt::Display for Phase {
             | Self::Control(ControlPhase::Starting) => "starting the application",
             Self::Promote(PromotePhase::WaitingForReadiness)
             | Self::Control(ControlPhase::WaitingForReadiness) => "waiting for readiness",
+            Self::Promote(PromotePhase::EnablingAutostart) => "turning on autostart",
             Self::Removal(RemovalPhase::RemovingRuntime) => "removing the runtime",
             Self::Removal(RemovalPhase::RemovingData) => "removing data",
             Self::Removal(RemovalPhase::RemovingNetwork) => "removing the network",

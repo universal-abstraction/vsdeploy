@@ -159,9 +159,16 @@ pub(crate) fn observe(
         .flat_map(|(_, native_plan)| native_plan.services.values())
         .map(|service| service.container.as_str())
         .collect();
-    let containers = containers(native, &wanted, work);
+    let mut containers = BTreeMap::new();
+    let read = containers_of(native, &wanted, work, &mut containers);
     let podman = native.podman().timeout(PODMAN_PATIENCE);
-    let isolation = networks::isolation(podman, work).unwrap_or_default();
+    let isolation = networks::isolation(podman, work);
+    let unread = [read.as_ref().err(), isolation.as_ref().err()]
+        .into_iter()
+        .flatten()
+        .next()
+        .map(ToString::to_string);
+    let isolation = isolation.unwrap_or_default();
     let mut shown = shown.iter();
     let mut observed = BTreeMap::new();
     for (plan, native_plan) in &rendered {
@@ -180,6 +187,7 @@ pub(crate) fn observe(
             services,
             autostart: target.get("UnitFileState") == "enabled",
             isolated: isolation.get(&plan.installation_id()).copied(),
+            unread: unread.clone(),
         };
         observed.insert(plan.id(), status);
     }
@@ -308,43 +316,46 @@ const CONTAINER_FORMAT: &str = concat!(
     r#""Digest":{{json (index .Config.Labels "io.vsdeploy.digest")}}}"#,
 );
 
-/// Those of the containers `wanted` that exist, by name: `podman ps -a` tells
-/// which do, `podman container inspect` reads them. What Podman does not
-/// answer in time is left out.
-fn containers(
+/// Add to `found` those of the containers `wanted` that exist, by name:
+/// `podman ps -a` tells which do, `podman container inspect` reads them.
+/// `found` keeps what was read before Podman stopped answering.
+fn containers_of(
     native: &Native,
     wanted: &BTreeSet<&str>,
     work: &mut dyn Work,
-) -> BTreeMap<String, Container> {
+    found: &mut BTreeMap<String, Container>,
+) -> Result<(), BackendError> {
     let list = native
         .podman()
         .args(["ps", "--all", "--format={{.Names}}"])
         .arg(format!("--filter=label={STORE_LABEL}={}", native.store))
         .timeout(PODMAN_PATIENCE)
         .capture_output();
-    let Ok(listed) = work.run(&list) else {
-        return BTreeMap::new();
-    };
+    let listed = runtime::succeed(work, &list, "podman ps")?;
     let listed = String::from_utf8_lossy(&listed.output);
     let names: Vec<&str> = listed
         .lines()
         .filter(|name| wanted.contains(name))
         .collect();
-    let mut found = BTreeMap::new();
     for names in names.chunks(INSPECTED_AT_ONCE) {
         let inspect = native
             .podman()
             .args(["container", "inspect", CONTAINER_FORMAT])
             .args(names.iter().copied())
             .timeout(PODMAN_PATIENCE)
-            .capture_output();
-        // One that went away meanwhile fails the command, not the others.
-        let Ok(completed) = work.run(&inspect) else {
-            break;
-        };
+            .capture_output()
+            .keep_log_tail(runtime::MESSAGE_BYTES);
+        let completed = run(work, &inspect, "podman container inspect")?;
         found.extend(inspected(&completed.output));
+        // One that went away meanwhile fails the command, not the others.
+        if !completed.success() && !completed.log_tail.contains("no such") {
+            return Err(runtime::unsuccessful(
+                "podman container inspect",
+                &completed,
+            ));
+        }
     }
-    found
+    Ok(())
 }
 
 /// The lines of [`CONTAINER_FORMAT`], by container name.

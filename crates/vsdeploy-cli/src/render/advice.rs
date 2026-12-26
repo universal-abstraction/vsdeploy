@@ -116,6 +116,8 @@ fn after(
         WorkspaceError::CopyBehind { operation, .. } => show(*operation, ""),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
+        // Nothing is left of the Revision; `of` says so.
+        WorkspaceError::Interrupted { .. } if withdrawn => Vec::new(),
         WorkspaceError::WaitLost { .. }
         | WorkspaceError::SubmissionNotSent { .. }
         | WorkspaceError::SubmissionUnknown { .. }
@@ -281,6 +283,13 @@ fn way_on(
             Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
             _,
         ) => after_the_switch(&on, before, restarts),
+        (Phase::Promote(PromotePhase::EnablingAutostart), _) => vec![
+            (
+                "installed",
+                "the new version, which runs and became ready; a reboot starts nothing".to_owned(),
+            ),
+            ("try", format!("start it again, which turns on autostart: vsd start {on}")),
+        ],
         (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
             "try",
             format!("the application is stopped or stopping, run it again: vsd start {on}"),
@@ -330,7 +339,7 @@ fn restarts(steps: &[OperationAnswer]) -> String {
             Some(OperationDetail::Prepared(plan)) => Some(plan),
             Some(_) | None => None,
         });
-    plan.map_or_else(String::new, super::unfinished::restarts)
+    plan.map_or_else(String::new, |plan| super::unfinished::restarts(plan))
 }
 
 /// Whether the Installation ran a version when its Plan was prepared, as the

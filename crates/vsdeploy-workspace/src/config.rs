@@ -258,25 +258,30 @@ impl Opened {
 
 /// The Revision number a push names: the copy's base, or the newest one
 /// when only this machine's own copies and changes of the settings were made
-/// since. The server refuses
-/// a push that names another than the newest (D29).
+/// since. The server refuses a push that names another than the newest (D29).
+/// With the newest of those copies whose files the push does not have.
 pub(crate) async fn base_to_name(
     link: &mut Link,
     installation: &BoundInstallation,
     base: Option<RevisionNumber>,
-) -> Result<Option<RevisionNumber>> {
-    match (base, installation.newest_number) {
-        (Some(base), Some(newest)) => {
-            let own = |entry: &RevisionEntry, link: &Link| {
-                same_files(entry)
-                    || entry.revision.copied_from.is_some()
-                        && link.tickets().holds(entry.revision.created_by)
-            };
-            let all = only_since(link, installation.id, (base, newest), own).await?;
-            Ok(Some(if all { newest } else { base }))
-        }
-        (_, None) | (None, _) => Ok(base),
+) -> Result<(Option<RevisionNumber>, Option<RevisionNumber>)> {
+    let (Some(from), Some(newest)) = (base, installation.newest_number) else {
+        return Ok((base, None));
+    };
+    let Some(since) = made_since(link, installation.id, (from, newest)).await? else {
+        return Ok((base, None));
+    };
+    let own_copy = |entry: &RevisionEntry| {
+        entry.revision.copied_from.is_some() && link.tickets().holds(entry.revision.created_by)
+    };
+    if !since
+        .iter()
+        .all(|entry| same_files(entry) || own_copy(entry))
+    {
+        return Ok((base, None));
     }
+    let passed_over = since.iter().find(|entry| !same_files(entry));
+    Ok((Some(newest), passed_over.map(|entry| entry.revision.number)))
 }
 
 /// Whether a Revision has the files and the Release of the one before it: a
@@ -308,7 +313,8 @@ pub(crate) async fn goes_along(
         return Ok(None);
     };
     let numbers = (base.number, newest);
-    if !only_since(link, installation.id, numbers, |entry, _| same_files(entry)).await? {
+    let since = made_since(link, installation.id, numbers).await?;
+    if !since.is_some_and(|since| since.iter().all(same_files)) {
         return Ok(None);
     }
     let effect = LocalEffect::Pushed {
@@ -336,36 +342,35 @@ async fn configs_for(
     ConfigSet::new(files).map_err(input)
 }
 
-/// Whether `accepted` takes every Revision since `base`, up to the newest
-/// number given (D29). One that was removed again counts for nothing; a
-/// Revision made after it no longer says what it changed.
-async fn only_since(
+/// The Revisions since `base` up to the newest number given, newest first
+/// (D29); `None` when they are more than one page. One that was removed again
+/// is not among them.
+async fn made_since(
     link: &mut Link,
     installation: InstallationId,
     (base, newest): (RevisionNumber, RevisionNumber),
-    accepted: impl Fn(&RevisionEntry, &Link) -> bool,
-) -> Result<bool> {
+) -> Result<Option<Vec<RevisionEntry>>> {
     if base == newest {
-        return Ok(true);
+        return Ok(Some(Vec::new()));
     }
     let since = newest.get().saturating_sub(base.get());
     let Some(limit) = u16::try_from(since)
         .ok()
         .and_then(|since| PageLimit::new(since).ok())
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let query = RevisionList {
         installation,
         limit,
         before: None,
     };
-    let (page, _) = link.ask(query).await?;
-    let mut since = page.revisions.iter().filter(|entry| {
+    let (mut page, _) = link.ask(query).await?;
+    page.revisions.retain(|entry| {
         let number = entry.revision.number;
         base < number && number <= newest
     });
-    Ok(since.all(|entry| accepted(entry, link)))
+    Ok(Some(page.revisions))
 }
 
 /// Send the whole copy as a new Revision for its Release, naming the
@@ -403,8 +408,7 @@ pub async fn push(
         copy: placement,
         files: digests(configs.files()),
     };
-    let base = base_to_name(link, installation, sent.base).await?;
-    let own_copy = base.filter(|_| base != sent.base);
+    let (base, own_copy) = base_to_name(link, installation, sent.base).await?;
     let request = RevisionCreate {
         installation: installation.id,
         release: state.release,

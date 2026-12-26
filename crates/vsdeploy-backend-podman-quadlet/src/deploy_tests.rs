@@ -1177,6 +1177,54 @@ fn observation_reads_every_plan_in_four_commands_from_structured_sources() {
     drop(fixture.home);
 }
 
+/// A Podman that does not answer leaves facts out and says so; the states,
+/// which systemd tells, are there all the same.
+#[test]
+fn observation_says_why_facts_are_missing() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    for (silent, isolated) in [("podman ps", Some(false)), ("podman network ls", None)] {
+        let mut host = observing_host(&fixture);
+        let mut work = Script::new(|line: &str| {
+            if line.starts_with(silent) {
+                Err(RunError::TimedOut)
+            } else {
+                host(line)
+            }
+        });
+        let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
+        let status = &observed[&plan.id()];
+        assert_eq!(status.isolated, isolated);
+        let reason = status.unread.as_deref().unwrap();
+        assert!(reason.contains(silent), "{reason}");
+        let db = &status.services[&LogicalName::new("db").unwrap()];
+        assert_eq!(db.state, vsdeploy_domain::status::RunState::Running);
+        assert_eq!(db.facts.health.is_none(), silent == "podman ps");
+    }
+    // An inspection that fails, and one that misses a container that went
+    // away since it was listed.
+    for (said, unread) in [
+        ("Error: database is locked\n", true),
+        ("Error: no such container web\n", false),
+    ] {
+        let mut host = observing_host(&fixture);
+        let mut work = Script::new(|line: &str| {
+            let mut completed = host(line)?;
+            if line.starts_with("podman container inspect") {
+                completed.code = Some(125);
+                completed.log_tail = said.to_owned();
+            }
+            Ok(completed)
+        });
+        let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
+        assert_eq!(observed[&plan.id()].unread.is_some(), unread, "{said}");
+    }
+    let mut work = Script::new(observing_host(&fixture));
+    let observed = fixture.runtime.observe(&[&plan], &mut work).unwrap();
+    assert_eq!(observed[&plan.id()].unread, None);
+    drop(fixture.home);
+}
+
 #[test]
 fn removal_reads_network_labels_as_podman_prints_them() {
     let fixture = Fixture::new();

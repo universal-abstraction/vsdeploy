@@ -161,7 +161,8 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     assert_eq!(found.schema().unwrap(), 11);
     let backup = home.path().join("backup.tar");
     found.backup(&backup).unwrap();
-    let findings = crate::host::store_findings(&stores, &name());
+    let findings =
+        crate::host::store_findings(&stores, &name(), FoundStore::open(&stores, &name()));
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(

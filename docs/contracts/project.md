@@ -22,7 +22,7 @@ discovery, initialization and source capture; the copies under `.vsd/` are
 | --- | --- |
 | `vsd -C DIR project init --name NAME` | Adds identity and a minimal, incomplete manifest to the current directory (or `DIR`), also inside another Project, which it names on stderr. The identity file is written first; an identity-only result can be completed later with the same UUID. Existing files are never replaced. |
 | `vsd project scaffold DEST --template NAME --backend podman-quadlet` | Copies a repository example (`examples/NAME`, with its README) into an absent destination with a fresh identity. The templates and what each shows are listed by `vsd help project scaffold` and in the [guide](../guide/examples.md). |
-| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port)) and prints the manifest's warnings as `diagnostics` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. It lists every problem it finds in one run, up to 30, and applies the limits of the archive. |
+| `vsd project check` / `project files` | Local validation and the list of selected source files. No SSH, no build, no preparation. `check` refuses what publication would refuse: it runs the server's `Definitions` check (backend section and Containerfile rules of [server](../server.md#backend-port)) and prints the manifest's warnings as `advice` with the same code; inputs a prepare step still has to generate are checked by `bundle` after that step. It lists every problem it finds in one run, up to 30, and applies the limits of the archive. |
 | `vsd project bundle --file FILE` | Builds the source archive locally. |
 | `vsd release publish` | Builds the source archive, uploads it and waits while the server builds the images and records the Release. |
 
@@ -185,9 +185,9 @@ digests, the autostart target, the volume guard.
 - The archive carries the inventory `vsdeploy-manifest.json` (schema 3): the
   Project ID, the source (`{"kind": "directory"}` or `{"kind": "git", "revision":
   COMMIT}`), the generated paths and, per member, mode (644 or 755), size and
-  SHA-256. Format and limits (128 MiB, 9999 members, 1 MiB inventory, which about 6800
-  files with paths of 50 characters fill) are defined
-  once in `crates/vsdeploy-domain/src/source.rs`; the client builds the inventory
+  SHA-256. Format and limits (128 MiB, 9999 members, 4 MiB inventory, enough for 9999
+  files with paths of 250 characters; a generated file takes its path twice) are
+  defined once in `crates/vsdeploy-domain/src/source.rs`; the client builds the inventory
   and the server re-validates membership, digests and limits on intake.
 - Server intake (`crates/vsdeploy-server-core/src/intake`) accepts only regular
   members under canonical Project-relative paths, each once, and extracts them as

@@ -120,8 +120,8 @@ in addition to the running version. Nothing has stopped until then. Then, in thi
 5. turns on autostart for reboots and clears the attention.
 
 The **active** Plan is the installed one, not necessarily a healthy one:
-from step 3 on, a failed Promote leaves the new Plan active. `vsd installation show` reads `state` and
-`attention` next to it.
+from step 3 on, a failed Promote leaves the new Plan active. `vsd installation show`
+then says next to it `which did not become ready`, and `attention` says why.
 
 A service that is stopped is down between step 2 and the end of step 4: the replace
 strategy never runs old and new code side by side. Expect a few seconds plus

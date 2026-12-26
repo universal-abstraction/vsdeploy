@@ -585,7 +585,7 @@ def f14(c):
         c.data("installation", "show", "unhealthy", project=root)["summary"]["attention"] is not None,
         "a failed Promote should set the attention",
     )
-    matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "yes, see show")
+    matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "not ready, see show")
     manifest.write_text(original)
     healthy = whole(c.cli("release", "publish", "-q", project=root)[0])
     c.cli("config", "push", "-i", "unhealthy", "--release", healthy, project=root)
