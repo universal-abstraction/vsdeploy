@@ -73,7 +73,7 @@ ProjectDefinition
       ArtifactSource::Image(ImageReference)    REGISTRY/PATH[:TAG]@sha256:DIGEST
   services: Map<LogicalName, Service { on_change, artifact, command, user, environment,
       env_file, configs, volumes, tmpfs, read_only, cap_add, ports, depends_on,
-      healthcheck, stop_grace_period, limits, expects_network, internet }>
+      healthcheck, stop_grace_period, limits, networks, internet }>
       OnChange::{Restart, Confirm}
   configs: Map<ConfigName, ConfigSpec { example: RelativePath, required, secret_hint }>
   resources: Map<LogicalName, ResourceSpec { storage: Storage, management: Management }>
@@ -88,8 +88,12 @@ ProjectDefinition
 - `OnChange` ([decision 23](decisions.md#d23-what-a-deploy-does-to-each-service); `on_change` in the manifest, default `restart`) is what a
   deploy may do to a service whose definition changed: replace it, or, with
   `Confirm` (a database), refuse until the deploy names it.
-- `expects_network` only asks for a reminder: a service with it that the settings
-  attach to no network is named by the push and the Plan as `unattached`.
+- `networks` declares names of the Project for networks of the Store, each with
+  the names the service has there: `Map<LogicalName, Set<alias>>`. Which network
+  that is, the settings of the Installation say
+  ([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)). A
+  stored Release may still have `expects_network` of an earlier build; it is
+  read and means nothing.
 - `internet = false` ([decision 57](decisions.md#d57-a-service-can-be-kept-from-the-internet))
   keeps a service from opening connections outside its Installation and its
   networks of the Store. The core only states it; how is the backend's.
@@ -235,7 +239,9 @@ Revision
   config: Map<ConfigName, Digest>
   bindings: Map<LogicalName, ResourceId>         resources this Release uses
   settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>>,
-                                                 networks: Map<service, Map<NetworkName, Set<alias>>> }
+                                                 connections: Map<network of the Project, NetworkName or none>,
+                                                 aliases: Map<service, Map<network of the Project, Set<alias>>>,
+                                                 attached: networks of a Revision made before Releases declared them }
   derived_from: Option<RevisionId>               the newest Revision when it was created
   copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats
   created_at, created_by: OperationId
@@ -271,20 +277,43 @@ binding is reachable only inside the Installation's network. Prepare refuses a
 binding that the active or prepared Plan of another Installation of the Store
 already uses; Promote refuses a new port that something else on the host holds,
 before anything stops ([decision 46](decisions.md#d46-what-can-be-known-before-the-stop-is-checked-before-it)).
-They also hold which networks of the Store a service joins and the names it has
-there (an empty set for a member that only calls others). A push or a copy is
-refused when a service or a network does not exist
+They also say which network of the Store each network of the Release is, or that
+the Installation stays out of it, and other names for a service there than the
+ones the manifest gives. Every declared network needs an answer; a Revision
+without one is refused, and so is a network that does not exist
 ([Network](#network-aggregate)). Later per-Installation values (routes) join
 the settings.
+
+A change of settings (`SettingsChange`) holds single values; what it does not name
+stays. `InstallationConfigure { installation, release, settings,
+allow_rolled_back }` applies one to the newest Revision and makes the next
+one, with the same config files and the named Release or the same one
+([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)).
+Nothing to change makes no Revision. Without a named Release it is refused
+while the newest Revision holds another package than the active one, because a
+change of a port must not start code that never ran.
+
+The Installation keeps two things between its Revisions:
+
+- `SettingsOrigin`: the values for its first Revision (from
+  `InstallationCreate`), and the **settings file**: each value a file delivered
+  last, the commit it came from, and which values somebody changed on the
+  server since. A value of a file that says what it said last changes nothing.
+  A new value replaces the one the file gave before. One that would replace a
+  value decided on the server, or a file older than the one delivered last, is
+  refused unless the command overwrites.
+- `rolled_back`: the package digests of the Releases a rollback went back from.
+  A Revision with one of them is refused unless the command allows it, which
+  takes it off the list. A copy of a Revision is admitted by itself.
 
 One rule creates every Revision from a complete set of configuration files, in one
 transaction: every required config is present, every file is declared by the
 Release, Resources for new names are reserved. In the first release the set comes
-from `config push` (`RevisionCreate { installation, release, configs, base,
-allow_stale }`): `base` is the Installation's newest Revision number when the
+from `config push` (`RevisionCreate { installation, release, configs, change, base,
+allow_stale, allow_rolled_back }`): `base` is the Installation's newest Revision number when the
 user's copy was taken or last pushed (none for a copy that did not start from
-a Revision), and the push is refused if a Revision was created since, unless
-`allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
+a Revision), and the push is refused if a Revision with another Release or other files was
+created since, unless `allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
 same rule. The files of a push travel as a configuration set, a typed value in
 `vsdeploy-domain` ([protocol](contracts/protocol.md#configuration-set));
 `derived_from` is the Installation's newest Revision before the push.
@@ -465,7 +494,7 @@ Store creation and server installation are separate bootstrap commands.
 | `Remote` | connection, access mode and runtime user, server binary, listed Stores (each with its ID and whether it is `protected`, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `~/.config/vsdeploy/remotes/` |
 | `UserConfig` | the person's settings: `confirm` ([decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `~/.config/vsdeploy/config.toml` |
 | `Journal` (the context, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | entries newest first: a Target with its Store ID and under it an Installation, a Release, a Revision and the last operation sent there; each with a permanent serial | `.vsd/context.toml` |
-| `LocalCopy` | one Installation's config files and settings, the Release they are for and the Revision they started from ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `.vsd/config/REMOTE/STORE/NAME/` and `NAME.toml`, `NAME.settings.toml` next to it |
+| `LocalCopy` | one Installation's config files, the Release they are for and the Revision they started from ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) | `.vsd/config/REMOTE/STORE/NAME/` and `NAME.toml` next to it; `.vsd/installations/REMOTE/STORE/NAME.toml` is a copy of the server's settings vsd only writes |
 | `OperationTicket` | OperationId, Target and Store ID, kind, request digest, created_at, attempts, state (`pending`, `accepted`, `refused`; [decision 27c](decisions.md#d27c-tickets-record-their-attempts-and-are-marked-not-deleted)), and what the operation changes on this machine once it succeeds, until that is applied ([decision 33](decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries)); written before each send | `$XDG_STATE_HOME/vsdeploy/tickets/OPERATION_ID.json` (default `~/.local/state`), mode 0600 |
 
 Server-side models reach the client only as read views decoded by the protocol.

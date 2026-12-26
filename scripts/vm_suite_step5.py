@@ -59,11 +59,6 @@ def copy_dir(root, name):
     return root / ".vsd/config/vm-sudo/main" / name
 
 
-def write_settings(root, name, port):
-    path = copy_dir(root, name).parent / f"{name}.settings.toml"
-    path.write_text(f"[ports.app]\nhttp = {port}\n")
-
-
 def write_message(root, name, message):
     path = copy_dir(root, name) / "settings.json"
     path.write_text(json.dumps({"message": message}))
@@ -82,10 +77,9 @@ def single(vsd, directory):
     vsd("project", "scaffold", root, "--template", "single", "--backend", "podman-quadlet")
     vsd("context", "use", "vm-sudo/main", project=root)
     succeeded(vsd("release", "publish", project=root), "publish single")
-    created = vsd("installation", "create", "web", project=root)
+    created = vsd("installation", "create", "web", "--port", f"app.http={PORT}", project=root)
     installation = succeeded(created, "create web")["Installation"]
     vsd("config", "init", "-i", "web", project=root)
-    write_settings(root, "web", PORT)
     write_message(root, "web", "first")
     succeeded(vsd("config", "push", "-i", "web", project=root), "push")
     return root, installation
@@ -194,12 +188,8 @@ def wait_for(booted, port, expected, timeout=300):
 
 
 def port_taken(vsd, root, report):
-    succeeded(vsd("installation", "create", "web-2", project=root), "create web-2")
-    vsd("config", "init", "-i", "web-2", project=root)
-    write_settings(root, "web-2", PORT)
-    write_message(root, "web-2", "other")
-    succeeded(vsd("config", "push", "-i", "web-2", project=root), "push web-2")
-    refused = vsd("prepare", "-i", "web-2", project=root, check=False)
+    port = f"app.http={PORT}"
+    refused = vsd("installation", "create", "web-2", "--port", port, project=root, check=False)
     report["port_taken"] = refused.get("error", refused)
     require("already published" in json.dumps(refused), f"the same host port is refused: {refused}")
 
@@ -218,9 +208,9 @@ def web_db(vsd, booted, directory, report):
     vsd("project", "scaffold", root, "--template", "web-sqlite", "--backend", "podman-quadlet")
     vsd("context", "use", "vm-sudo/main", project=root)
     succeeded(vsd("release", "publish", project=root), "publish web-sqlite")
-    installation = succeeded(vsd("installation", "create", "db", project=root), "create db")["Installation"]
+    created = vsd("installation", "create", "db", "--port", f"app.http={DB_PORT}", project=root)
+    installation = succeeded(created, "create db")["Installation"]
     vsd("config", "init", "-i", "db", project=root)
-    write_settings(root, "db", DB_PORT)
     write_message(root, "db", "stateful")
     succeeded(vsd("config", "push", "-i", "db", project=root), "push db")
     deploy(vsd, root, "db")

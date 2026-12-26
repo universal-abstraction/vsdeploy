@@ -35,10 +35,9 @@ with a Target set up
 vsd project bundle --file ../site.tar && tar -tf ../site.tar   # see public/ appear
 vsd context use box/main
 vsd release publish
-vsd installation create www           # the commands below act on it
+vsd installation create www --port web.http=8081   # the commands below act on it
 vsd config init
 vsd config edit site.conf             # e.g. add_header X-Installation "www"
-vsd config edit --settings            # [ports.web] http = 8081
 vsd config push
 vsd deploy
 curl -i http://127.0.0.1:8081/            # on the server

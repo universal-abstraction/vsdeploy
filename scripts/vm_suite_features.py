@@ -24,7 +24,7 @@ from pathlib import Path
 import formats
 import vm_suite_step3 as suite
 from vm_experiment_a1 import require
-from vm_suite_step5 import copy_dir, write_message, write_settings
+from vm_suite_step5 import copy_dir, write_message
 
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SHORT = r"[0-9a-f]{8}"
@@ -105,10 +105,12 @@ class Commands:
         )
 
     def installation(self, name, port, project=True, initial_push=True):
-        installation = whole(self.cli("installation", "create", name, "-q", project=project)[0])
+        created = self.cli(
+            "installation", "create", name, "--port", f"app.http={port}", "-q", project=project
+        )
+        installation = whole(created[0])
         self.cli("config", "init", "-i", name, project=project)
         root = self.root if project is True else project
-        write_settings(root, name, port)
         write_message(root, name, name)
         if initial_push:
             self.cli("config", "push", "-i", name, project=project)
@@ -165,10 +167,12 @@ def f1(c):
 
 def f2(c):
     """One result line per command; deploy steps on stderr; --no-wait prints 8 hex digits."""
-    result(c.cli("installation", "create", NAME), rf"Installation {NAME} created on {TARGET} · {SHORT}")
+    result(
+        c.cli("installation", "create", NAME, "--port", f"app.http={PORT}"),
+        rf"Installation {NAME} created on {TARGET} · {SHORT}",
+    )
     c.installation_id = whole(c.cli("installation", "show", NAME, "-q")[0])
     c.cli("config", "init", "-i", NAME, "--release", c.first)
-    write_settings(c.root, NAME, PORT)
     write_message(c.root, NAME, "first")
     result(c.cli("config", "push", "-i", NAME), rf"Revision #1 pushed to {NAME} · Release \d+ .+")
     result(c.cli("release", "publish"), rf"Release \d+ .+ published on {TARGET} · {SHORT} · .+")
@@ -323,12 +327,12 @@ def f6(c):
     )
     c.cli("context", "use", TARGET, project=root)
     c.cli("release", "publish", project=root)
-    identifier = whole(c.cli("installation", "create", "postgres", "-q", project=root)[0])
+    created = c.cli("installation", "create", "postgres", "--port", "api.http=18204", "-q", project=root)
+    identifier = whole(created[0])
     c.cli("config", "init", "-i", "postgres", project=root)
     copy = copy_dir(root, "postgres")
     (copy / "db-password").write_text("vm-feature-password-1\n")
     (copy / "app.env").write_text("GREETING=VM feature check\n")
-    (copy.parent / "postgres.settings.toml").write_text("[ports.api]\nhttp = 18204\n")
     c.cli("config", "push", "-i", "postgres", project=root)
     c.cli("deploy", "-i", "postgres", project=root)
     units, _ = c.guest(
@@ -415,29 +419,34 @@ def f8(c):
 
 
 def f9(c):
-    """Unpushed changes refuse a deploy; --allow-unpushed and --revision deploy."""
+    """Unpushed changes refuse a deploy; --allow-unpushed and --revision deploy.
+    A new port needs no push."""
     write_message(c.root, NAME, "unpushed change")
     _, err = c.cli("deploy", "-i", NAME, expected=1)
     matches(err, "Error [unpushed_changes]", "settings.json")
-    write_message(c.root, NAME, "second")
-    write_settings(c.root, NAME, 18205)
-    _, err = c.cli("deploy", "-i", NAME, expected=1)
-    matches(err, "Error [unpushed_changes]", "the settings")
     deployed(c.cli("deploy", "-i", NAME, "--allow-unpushed"))
     newest = c.data("revision", "ls", "-i", NAME)["revisions"][0]["revision"]["id"]
     deployed(c.cli("deploy", "-i", NAME, "--revision", newest, "--allow-downgrade"))
-    c.cli("config", "push", "-i", NAME)
-    deployed(c.cli("deploy", "-i", NAME))
+    _, err = changed = c.cli("installation", "set", NAME, "--port", "app.http=18205")
+    deployed(changed)
+    require(
+        re.search(rf"Port app.http +127.0.0.1:{PORT} +127.0.0.1:18205", err),
+        f"expected the port before and after: {err!r}",
+    )
+    require(
+        (copy_dir(c.root, NAME) / "settings.json").read_text() == '{"message": "unpushed change"}',
+        "the change leaves the copy alone",
+    )
+    write_message(c.root, NAME, "second")
 
 
 def port_error(c):
     original = c.data("installation", "show", NAME)
     port = original["runtime"]["Observed"]["services"]["app"]["ports"][0]["binding"].rsplit(":", 1)[-1]
-    c.installation("same-port", port)
-    _, err = c.cli("prepare", "-i", "same-port", expected=1)
+    _, err = c.cli("installation", "create", "same-port", "--port", f"app.http={port}", expected=1)
     matches(
         err,
-        f"Error [operation_failed]: prepare of same-port on {TARGET} failed",
+        f"Error [operation_failed]: installation create on {TARGET} failed",
         "reason",
         "operation",
         "log",
@@ -772,9 +781,15 @@ def f18(c):
     c.cli("installation", "remove", "checked", "--yes", "-t", TARGET, project=root)
 
 
-def write_networks(c, name, networks):
-    lines = "".join(f"{network} = {json.dumps(names)}\n" for network, names in networks.items())
-    (copy_dir(c.root, name).parent / f"{name}.settings.toml").write_text(f"[networks.app]\n{lines}")
+def joining(networks):
+    """The options that join these networks, each named after the one of the
+    server, and leave the others the Project declares."""
+    options = []
+    for network in ("edge", "mon"):
+        options += ["--network", f"{network}={network if network in networks else 'false'}"]
+        if network in networks:
+            options += ["--alias", f"app.{network}={networks[network]}"]
+    return options
 
 
 def f19(c):
@@ -794,28 +809,33 @@ def f19(c):
         code = f"import urllib.request; urllib.request.urlopen('http://{address}:8080/', timeout=5)"
         return python(name, code, expected=expected)
 
-    def member(name, networks, message=None):
-        installations[name] = whole(c.cli("installation", "create", name, "-q")[0])
+    def member(name, networks):
+        created = c.cli("installation", "create", name, *joining(networks), "-q")
+        installations[name] = whole(created[0])
         c.cli("config", "init", "-i", name)
-        write_message(c.root, name, message or name)
-        write_networks(c, name, networks)
+        write_message(c.root, name, name)
+        c.cli("config", "push", "-i", name)
+        return c.cli("deploy", "-i", name)[1]
 
     installations = {}
-    c.cli("network", "create", "edge")
+    manifest = c.root / "deploy/project.toml"
+    before = manifest.read_text()
+    head = "[services.app]\n"
+    manifest.write_text(before.replace(head, head + 'networks = { edge = ["app"], mon = ["app"] }\n'))
+    try:
+        c.cli("release", "publish", "-q")
+    finally:
+        manifest.write_text(before)
     c.cli("network", "create", "mon")
+    _, err = c.cli("installation", "create", "shop", *joining({"edge": "shop"}), expected=1)
+    matches(err, "network edge does not exist", "vsd network create edge")
+    c.cli("network", "create", "edge")
     # An application on each of two networks, and a caller on both.
-    member("shop", {"egde": ["shop"]})
-    _, err = c.cli("config", "push", "-i", "shop", expected=1)
-    matches(err, "network egde does not exist", "vsd network create egde")
-    write_networks(c, "shop", {"edge": ["shop"]})
-    member("blog", {"mon": ["blog"]})
-    member("caller", {"edge": [], "mon": []})
+    member("shop", {"edge": "shop"})
+    member("blog", {"mon": "blog"})
+    err = member("caller", {"edge": "caller", "mon": "caller"})
+    matches(err, "joined as caller", "On edge already: app of ", "On mon already: app of ")
     member("outsider", {})
-    for name in installations:
-        c.cli("config", "push", "-i", name)
-        _, err = c.cli("deploy", "-i", name)
-        if name == "caller":
-            matches(err, "app joins edge (with app of ", "app joins mon (with app of ")
     opens("caller", "shop")
     opens("caller", "blog")
     python("caller", "import socket; socket.create_connection(('docker.io', 443), 10)")
@@ -831,9 +851,7 @@ def f19(c):
         opens("outsider", address, expected=1)
 
     # One name means one service; the refusal changes nothing that runs.
-    write_networks(c, "blog", {"mon": ["blog"], "edge": ["shop"]})
-    c.cli("config", "push", "-i", "blog")
-    _, err = c.cli("prepare", "-i", "blog", expected=1)
+    _, err = c.cli("installation", "set", "blog", *joining({"mon": "blog", "edge": "shop"}), expected=1)
     matches(err, "the name shop is taken", "on network edge")
     opens("caller", "blog")
 
@@ -845,19 +863,17 @@ def f19(c):
     require(container("caller") == before, "a deploy of shop must not restart the caller")
     opens("caller", "shop")
 
-    # In use it stays; a rollback to before the attachment says who leaves.
+    # In use it stays, until nobody joins it.
     _, err = c.cli("network", "remove", "edge", "--yes", "-t", TARGET, expected=1)
     matches(err, "network edge is used by")
     shown = c.data("network", "show", "edge")["members"]
     require(
         sorted((entry["installation_name"], entry["aliases"]) for entry in shown)
-        == [("caller", []), ("shop", ["shop"])],
+        == [("caller", ["caller"]), ("shop", ["shop"])],
         f"members of edge: {shown}",
     )
-    write_networks(c, "shop", {})
-    c.cli("config", "push", "-i", "shop")
-    _, err = c.cli("deploy", "-i", "shop")
-    matches(err, "app leaves edge (shop)")
+    _, err = c.cli("installation", "set", "shop", "--network", "edge=false")
+    require(re.search(r"Network edge \(app\) +joined as shop +not joined", err), f"it says who leaves: {err}")
     opens("caller", "shop", expected=1)
 
     # Removing a member, also the last one of a network, removes no network.
@@ -897,17 +913,13 @@ def f20(c):
     def connect(host):
         return f"import socket; socket.create_connection(({host!r}, 443), 10)"
 
-    def published(service, port):
-        settings = copy_dir(c.root, "closed").parent / "closed.settings.toml"
-        settings.write_text(f'[ports.{service}]\nhttp = "127.0.0.1:{port}"\n')
-
     try:
         manifest.write_text(before + "\n" + app.replace(head, "[services.inner]\ninternet = false\n"))
         c.cli("release", "publish", "-q")
-        installation = whole(c.cli("installation", "create", "closed", "-q")[0])
+        created = c.cli("installation", "create", "closed", "--port", "inner.http=18090", "-q")
+        installation = whole(created[0])
         c.cli("config", "init", "-i", "closed")
         write_message(c.root, "closed", "closed")
-        published("inner", 18090)
         c.cli("config", "push", "-i", "closed")
         c.cli("deploy", "-i", "closed")
         for _ in range(2):

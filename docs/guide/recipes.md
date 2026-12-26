@@ -99,10 +99,8 @@ Ingress with TLS and domains is [planned](../../ROADMAP.md#015). Until then, pub
 reverse proxy in front of it, installed and run by the administrator, for
 example Caddy, which gets certificates by itself:
 
-```toml
-# settings of the Installation
-[ports.web]
-http = "127.0.0.1:8081"
+```sh
+vsd installation set --port web.http=127.0.0.1:8081
 ```
 
 ```caddyfile
@@ -149,29 +147,25 @@ user = "65532:65532"
 environment = { TUNNEL_TOKEN_FILE = "/config/tunnel-token", TUNNEL_METRICS = "127.0.0.1:20241" }
 configs = { "tunnel-token" = "/config/tunnel-token" }
 healthcheck = { test = ["cloudflared", "tunnel", "ready"], start_period = "30s" }
-expects_network = true
+networks = ["edge"]             # it only calls others
 limits = { memory = "256m" }
 ```
 
-```toml
-# settings of the tunnel's Installation (vsd config edit --settings)
-[networks.cloudflared]
-edge = []                      # it only calls others
-```
-
-Put the token of a tunnel managed in the Cloudflare dashboard into
+`vsd installation create main` asks which network of the server `edge` is;
+Enter takes the one with the same name. Then put the token of a tunnel managed in the Cloudflare dashboard into
 `tunnel-token` (`vsd config edit tunnel-token`), then `vsd config push` and
 `vsd deploy`.
 
-Each application joins with a name of its own:
+Each application says in its manifest what the others call it there:
 
 ```toml
-# settings of the application's Installation
-[networks.web]
-edge = ["shop"]
+# deploy/project.toml of the application
+[services.web]
+networks = { edge = ["shop"] }
 ```
 
-After its `vsd config push` and `vsd deploy`, enter `http://shop:8080` as the
+After its next `vsd release publish`, `vsd config push --network edge=edge` and
+`vsd deploy`, enter `http://shop:8080` as the
 service of a public hostname in the Cloudflare dashboard, where `8080` is the
 container's port. The tunnel is not restarted, now or at later deploys of the
 application. While the application is stopped the tunnel answers with an

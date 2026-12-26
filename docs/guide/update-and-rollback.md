@@ -94,7 +94,8 @@ configuration, unless someone removed it (`revision rm`, `revision prune`).
 vsd rollback
 ```
 
-goes back to the Revision that ran before the one that runs now. To choose
+goes back to the Revision that ran before the one that runs now, as a whole:
+its code, its config files, its ports and its networks. To choose
 another one:
 
 ```sh
@@ -109,7 +110,7 @@ what it changed against the Revision before it, and whether it is `active`
 
 A rollback does not move the Installation back in its history. It creates a
 new Revision that is a **copy** of the one you chose (the same Release,
-configuration and settings; nothing is uploaded) and deploys the copy:
+config files, ports and networks; nothing is uploaded) and deploys the copy:
 Prepare, Check and Promote run as for any deploy. `revision list` shows the
 copy as `copy of #4`. So after a rollback:
 
@@ -124,14 +125,15 @@ copy as `copy of #4`. So after a rollback:
 Before the Promote, vsd shows what changes against what runs now, and which
 services go down ([the plan table](../contracts/cli-output.md#the-plan-table)).
 Read the `Release` row: `same code` means that this rollback does not take
-back a fault in the code, because only settings or files changed since. Name
-an earlier Revision then.
+back a fault in the code, because only a port, a network or a file changed
+since. Name an earlier Revision then.
 
-If you decline the rollback's Promote, the existing services keep running.
-The copy is now the newest Revision and its Plan stays prepared. A plain
-`vsd deploy` would take it. To drop copy #6 while #5 is still active, run
-`vsd prepare --revision 5`, then `vsd revision rm 6`. Use the numbers shown
-by `vsd revision list` for your Installation.
+If you say no to the question, what runs keeps running and the copy is
+removed again.
+
+The code you went back from does not come back by accident: a push or a deploy
+of that Release is refused. Publish the fix as a new Release;
+`--allow-rolled-back` runs the old code again on purpose.
 
 The check guards the old version too, and the services that differ are
 stopped and started in their earlier form. Volumes are untouched: the old code
@@ -155,15 +157,14 @@ look at its Plan with `vsd prepare` first.
 
 ### Roll back the code and keep the configuration
 
-Push the copy for the old Release and deploy:
+Deploy the old Release:
 
 ```sh
-vsd config push --release 5      # the old Release, by its number
-vsd deploy --allow-downgrade
+vsd deploy --release 5 --allow-downgrade      # the old Release, by its number
 ```
 
-This creates a new Revision (old code, current configuration); use it when the
-configuration did not change between the two versions.
+This makes a new Revision with the old code and the config files, ports and
+networks of today. Use it when the old code can read today's files.
 
 ## Remove a bad Revision
 
@@ -205,4 +206,4 @@ are your rollback window.
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
-| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, settings, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |
+| `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |

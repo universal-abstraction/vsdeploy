@@ -81,13 +81,16 @@ about each problem ([install](install.md#5-create-a-store)).
 | --- | --- |
 | `the local copy of web on box/main does not exist yet` | `vsd config pull` when the Installation has a Revision, else `vsd config init` |
 | `unpushed_changes`: `the local copy of web on box/main has changes that were not pushed (app.env)` | `vsd config push`, then deploy; or `--allow-unpushed` to deploy the newest Revision without them. `(the Release)` is what a publish leaves: the copy follows the new Release until it is pushed |
-| `… is the copy of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` and `NAME.settings.toml` beside it away, then `vsd config init` for a new Installation, or `vsd config pull` if it already has a Revision |
+| `… is the copy of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` beside it away, then `vsd config init` for a new Installation, or `vsd config pull` if it already has a Revision |
 | `not_found`, with a line `taken  the Installation from the context (@7)` | a value of the context no longer exists on the server (removed from another machine): name it, or choose again with `vsd context use` |
 | `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |
 | `config X is not declared by the Release` | the copy has a file the Release does not declare: remove it, or move the copy to the right Release |
-| `services.S.ports.P is not declared by the Release` | the settings name a port the manifest does not have |
-| `network X does not exist; create it with …` | a typo in the `[networks]` settings, or the network was not made in this Store yet: `vsd network ls` |
-| `the settings attach service S to a network, but the Release has no such service` | the table is named after the service of the manifest: `[networks.web]` |
+| `the Release does not declare port S.P; it has …` | a typo in `--port`, or the manifest has no such port |
+| `network X does not exist; create it with …` | a typo in `--network`, or the network was not made in this Store yet: `vsd network ls` |
+| `the Release needs network edge and nobody said which network of the server it is; …` | answer with `--network edge=NAME`, or `=false` to stay out; `vsd installation edit` lists what the Release needs ([shared networks](configuration.md#shared-networks)) |
+| `services.S.expects_network: name the network the service needs instead` | write `networks = ["edge"]`, or `networks = { edge = ["shop"] }` with the name others use, and publish again |
+| `NAME.settings.toml has ports or networks that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
+| `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
 | `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
 | `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
@@ -98,14 +101,14 @@ about each problem ([install](install.md#5-create-a-store)).
 
 | Message | Cause and fix |
 | --- | --- |
-| `Installation web has no Revision yet; run vsd config push first` | push a configuration |
+| `Installation web has no Revision yet; run vsd config push first` | push the config files; an application without any needs no push |
 | `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
-| `127.0.0.1:8080 is already published by Installation …` | choose another host port in the settings |
+| `127.0.0.1:8080 is already published by Installation …` | choose another host port: `vsd installation set --port S.P=HOST` |
 | `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
-| `the name shop is taken: it means service … on network edge; …` | another service has this name on the network: choose another in the settings |
+| `the name shop is taken: it means service … on network edge; …` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
-| `X expects a network and joins none …` (a warning) | the manifest has `expects_network = true` and the settings attach the service to no network ([shared networks](configuration.md#shared-networks)) |
-| `network X is used by …` | `vsd network rm` counts stopped services too: take them out of the `[networks]` settings, push and deploy, or remove their Installations |
+| `a rollback left the code of Release 2; …` | a rollback went back from this code. Publish the fix, or say `--allow-rolled-back` to run it again |
+| `network X is used by …` | `vsd network rm` counts stopped services too: take them off with `vsd installation set --network edge=false`, or remove their Installations |
 | `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
 | `Plan … was prepared with other --restart services` | prepare and promote with the same `--restart` names, or use `vsd deploy` |
@@ -131,7 +134,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | a service restarts in a loop | `vsd logs --service S -v` (its output and every exit and restart); `vsd installation show` (the `state` line and the services table) |
 | "Read-only file system" in the logs or at the end of a Promote error | add a `tmpfs` for that path ([recipes](recipes.md#nginx-and-other-images-that-write-to-their-file-system)) |
 | "Permission denied" on a volume or config | set `user` to the UID the program runs as |
-| nothing answers on the port | the settings bind `127.0.0.1` by default; test on the server, or bind another address |
+| nothing answers on the port | a port binds `127.0.0.1` by default; test on the server, or bind another address |
 | `vsd logs` refuses: no persistent journal | create `/var/log/journal` and restart `systemd-journald` |
 | a service does not come back after a reboot | it was stopped (`wanted stopped` in `installation show`), or its last Promote did not become ready |
 

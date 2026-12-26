@@ -1,19 +1,24 @@
 # Configuration and secrets
 
-Everything that differs between Installations, or must stay out of the
-published sources, is configuration: files the manifest declares under
-`[configs]`, and settings (the published ports and the shared networks). You
-edit them locally and send the whole set with `vsd config push`; the server stores it as a new
-Revision.
+What differs between Installations comes in two parts:
 
-## The local copy
+- **The application's config files**, which the manifest declares under
+  `[configs]`. They hold passwords and options of your program. You edit them
+  locally and send the whole set with `vsd config push`.
+- **The installation config**: on which port of the server each port is
+  published, and which network of the server each network of the Project is.
+  The server keeps it; `vsd installation edit` changes it.
+
+Every change of either is a new Revision, and a Revision has both. So a
+rollback brings back the ports and networks of the earlier Revision too.
+
+## The config files
 
 For each Installation, the working copy keeps:
 
 ```text
-.vsd/config/box/main/web/                one file per config, mode 0600
-.vsd/config/box/main/web.toml            which Release the files are for and which Revision they started from
-.vsd/config/box/main/web.settings.toml   published ports and shared networks
+.vsd/config/box/main/web/        one file per config, mode 0600
+.vsd/config/box/main/web.toml    which Release the files are for and which Revision they started from
 ```
 
 The directory is named after the Installation (`web` here), under its
@@ -29,8 +34,7 @@ copy.
 | --- | --- |
 | `vsd config init` | writes the Release's example for every config that is missing; never replaces a file. A new copy is for the context's Release, else the Project's newest; an existing copy keeps its own, and `--release N` moves it to another Release. Examples go only into a copy of their own Release, also when a pull moves the copy meanwhile. |
 | `vsd config edit [NAME]` | opens one config in `$VISUAL`, else `$EDITOR`, else `vi` (`code --wait` works). NAME may be left out when the Release declares one config. Afterwards it says whether the file differs from the last pushed Revision. `--push` pushes right after, unless a `config pull` or another choice of Release changed the copy while the editor was open. |
-| `vsd config edit --settings` | opens the settings file instead. |
-| `vsd config push` | sends every file and the settings as a new Revision for the copy's Release and records it as the copy's base. `--release N` sends them for another Release; the copy then follows it. `--no-wait` returns once the server accepted the push; the copy stands on the new Revision when a later command learns the outcome. |
+| `vsd config push` | sends every file as a new Revision, with the ports and networks the server has, for the copy's Release and records it as the copy's base. `--release N` sends them for another Release; the copy then follows it. `--no-wait` returns once the server accepted the push; the copy stands on the new Revision when a later command learns the outcome. |
 | `vsd config pull` | replaces the copy with the newest Revision's files (`--revision N` for another). Refuses while you have unpushed changes, unless `--discard-local`. |
 
 They act on the context's Installation; `-i NAME` names another one. The
@@ -39,26 +43,98 @@ a `vsd release publish` moves the copy of the context's Installation to the
 new Release ([update the code](update-and-rollback.md#update-the-code)).
 
 A push is refused when a required config is missing, when a file is not
-declared by the Release, when a port name is not declared, or when a network
-of the settings does not exist.
+declared by the Release, or when the Release needs a network nobody has
+answered yet; `--network` on the push answers it.
+
+## The installation config
+
+The manifest says what the application needs: a port with a name, a network
+with a name. The installation config says what that is on this server.
+
+```sh
+vsd installation create web      # asks for each port and each network
+vsd installation edit            # all values in your editor
+vsd installation set --port api.http=8081
+vsd installation show            # the line `config` has the values
+```
+
+`edit` opens a text with every port and network of the Release, so there is
+nothing to look up:
+
+```toml
+[ports.api]
+http = 8080  # port 8080 of the container
+
+[networks]
+edge = "proxy"  # api as shop
+```
+
+Save it, and vsd makes a Revision with the same Release and the same config
+files, shows [what changes](../contracts/cli-output.md#the-plan-table) and
+asks before it deploys it. If you say no, the Revision is removed again. While
+the Installation is stopped or was never deployed, the change waits for the
+next deploy. `--no-deploy` makes it wait too.
+
+`set` changes the values you name and leaves the others. Its options also work
+on `installation create`, `config push` and `deploy`:
+
+| Option | What it says |
+| --- | --- |
+| `--port api.http=8080` | publish the port; `=false` closes it |
+| `--network edge=proxy` | the Project's network `edge` is the server's network `proxy`; `=false` stays out of it |
+| `--alias api.edge=shop,cart` | the names of `api` on `edge` in this Installation; `=false` goes back to the ones of the manifest |
+
+A line you delete in the editor changes nothing. Closing a port takes
+`false`, so nothing closes by mistake.
+
+### Keep it in Git
+
+The server has the values, so a file is optional. If you want them reviewed
+or want to start new servers from them, put a file into the Project:
+
+```sh
+vsd installation export          # writes deploy/installations/web.toml
+```
+
+- `vsd installation create web` reads that file by itself and starts with its
+  values.
+- After that vsd reads it only when you name it:
+  `vsd deploy --settings deploy/installations/web.toml`.
+- It is not part of a Release, so changing it does not change your code's
+  version.
+
+`vsd deploy --settings` sends only what is new in the file. If somebody
+changed the same value on the server in the meantime, it stops and names both
+values. Then either `vsd installation export` takes the server's value into
+the file, or `--overwrite` sends the file's. A plain `vsd deploy` says when
+the file and the server differ.
+
+A CI job needs one command for a Release with its ports and networks:
+
+```sh
+vsd deploy -t box/main -i web --release 12 --settings deploy/installations/web.toml
+```
+
+vsd also keeps a copy of the server's values in
+`.vsd/installations/box/main/web.toml` after each change. It never reads that
+file. It is for the day the server is lost: `vsd installation create web
+--settings FILE` on a new one starts with them.
 
 ## Published ports
 
 The manifest names container ports (`ports = { http = 8080 }` on service
-`api`). Each Installation decides where they appear on the host:
+`api`). The installation config decides where they appear on the server:
 
-```toml
-# web.settings.toml
-[ports.api]
-http = 8080                    # 127.0.0.1:8080
-# http = "0.0.0.0:8080"        # every address of the host
-# http = "10.0.0.5:8080"       # one address
+```sh
+vsd installation set --port api.http=8080            # 127.0.0.1:8080
+vsd installation set --port api.http=0.0.0.0:8080    # every address of the server
+vsd installation set --port api.http=10.0.0.5:8080   # one address
 ```
 
-- Without a binding a port is reachable only inside the Installation.
+- A closed port is reachable only inside the Installation.
 - The default address is `127.0.0.1`: put a reverse proxy in front for the
   outside world ([recipes](recipes.md#a-domain-with-tls)).
-- Prepare refuses a host port that another Installation of the Store already
+- vsd refuses a host port that another Installation of the Store already
   uses (`127.0.0.1:8080 is already published by Installation …`); `0.0.0.0`
   takes the port of every IPv4 address, `[::]` of every address. A new port
   that something else on the host uses is refused by Promote before the running
@@ -71,26 +147,31 @@ http = 8080                    # 127.0.0.1:8080
 ## Shared networks
 
 An Installation is closed: other Installations reach neither its names nor its
-addresses. To let services of different Installations talk to each other,
-make a network in the Store and join the services to it, as with an external
-network in Compose:
+addresses. To let services of different Installations talk to each other, make
+a network on the server and connect them to it, as with an external network in
+Compose.
 
-```sh
-vsd network create edge
-```
+The manifest names the network the service needs, and what the others call the
+service there:
 
 ```toml
-# web.settings.toml
-[networks.api]
-edge = ["shop"]                # the others on edge open http://shop:8080
+[services.api]
+networks = { edge = ["shop"] }   # the others on edge open http://shop:8080
 ```
 
-Then `vsd config push` and `vsd deploy`. The deploy says what changes:
-`api joins edge as shop (with cloudflared of tunnel/main)`.
+`networks = ["edge"]` is for a service that only calls others. The name `edge`
+is the Project's own; each Installation says which network of the server it is:
 
-- The table is named after the service. Each line in it is a network and the
-  names the service has there. `edge = []` joins without a name, for a
-  service that only calls others.
+```sh
+vsd network create proxy
+vsd installation create web --network edge=proxy
+```
+
+vsd asks for it when you leave the option out. An Installation that does not
+answer cannot be deployed, so no service starts without a network it needs.
+The deploy lists the network with its other changes: `Network proxy (api)
+joined as shop`.
+
 - Others use the **container's** port (`8080`), not a host port. Nothing has to
   be published. The program must listen on `0.0.0.0`, not on `127.0.0.1`.
 - The service stays in its own Installation's network, so it still reaches
@@ -104,11 +185,13 @@ Then `vsd config push` and `vsd deploy`. The deploy says what changes:
   `db`). A name must mean one service for everyone who sees it, so Prepare
   refuses one that another service on the network has, and one that a member
   already uses for a service of its own Installation.
-- Joining and leaving restarts only the service whose settings changed. The
-  others on the network keep running and find it by name after every deploy.
-- The attachment is part of the Revision. A rollback to a Revision from before
-  it takes the service off the network; the deploy says `api leaves edge
-  (shop)`.
+- Two Installations of one Project, such as staging and production, have the
+  same name for the service. Give each its own network, or another name with
+  `--alias api.edge=shop-staging`.
+- Joining and leaving restarts only the service it is about. The others on the
+  network keep running and find it by name after every deploy.
+- The network is part of the Revision. A rollback to a Revision from before it
+  takes the service off the network; the table before the question says so.
 
 | Command | What it does |
 | --- | --- |
@@ -119,10 +202,6 @@ Then `vsd config push` and `vsd deploy`. The deploy says what changes:
 
 They act on a Target and work outside a Project with `-t box/main`. Removing an
 Installation leaves the network and its other members as they are.
-
-If an application makes little sense without a shared network, say so in the
-manifest with [`expects_network = true`](projects.md#processes-services): vsd then reminds
-whoever forgets the settings.
 
 [One tunnel for several applications](recipes.md#one-tunnel-for-several-applications)
 is a complete example.
@@ -155,7 +234,8 @@ environment variables show up in `podman inspect` and in child processes.
 Revisions of an Installation are numbered #1, #2, … in the order they were
 pushed. Every push names the number its copy is based on: the newest number
 when you last pulled or pushed. If a colleague pushed in between, your push is
-refused:
+refused. A change of the ports or networks, or a copy of an earlier Revision
+with the same files, does not count: your files are still the newest.
 
 ```text
 this configuration started from Revision #4, but Revision #5 of the Installation was pushed since; pull it first, or push with --allow-stale to keep these files
@@ -168,7 +248,6 @@ Then:
 
 ```sh
 cp -r .vsd/config/box/main/web /tmp/mine   # keep your edits
-cp .vsd/config/box/main/web.settings.toml /tmp/mine.settings.toml   # and your settings
 vsd config pull --discard-local            # take the newest Revision
 # re-apply your change, then
 vsd config push

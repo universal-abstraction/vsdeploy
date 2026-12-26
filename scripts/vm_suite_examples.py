@@ -58,19 +58,18 @@ def setup(vsd, booted, directory, report):
     report["store"] = store["id"]
 
 
-def first_deploy(vsd, directory, template, name, files, settings):
+def first_deploy(vsd, directory, template, name, files, port):
     """scaffold, publish, create, config, push and deploy, as in the guide."""
     root = Path(directory) / template
     vsd("project", "scaffold", root, "--template", template, "--backend", "podman-quadlet")
     vsd("context", "use", TARGET, project=root)
     release = succeeded(vsd("release", "publish", project=root, timeout=3600), f"publish {template}")
-    installation = succeeded(vsd("installation", "create", name, project=root), f"create {name}")
-    installation = installation["Installation"]
+    created = vsd("installation", "create", name, "--port", port, project=root)
+    succeeded(created, f"create {name}")
     vsd("config", "init", "-i", name, project=root)
     copy = copy_dir(root, name)
     for file, text in files.items():
         (copy / file).write_text(text)
-    (copy.parent / f"{name}.settings.toml").write_text(settings)
     revision = succeeded(vsd("config", "push", "-i", name, project=root), f"push {name}")["Revision"]
     deploy(vsd, root, name)
     return root, release["Release"], revision
@@ -87,7 +86,7 @@ def single(vsd, booted, directory, report):
         "single",
         "web",
         {"settings.json": json.dumps({"message": "single example"})},
-        "[ports.app]\nhttp = 18101\n",
+        "app.http=18101",
     )
     status, _, body = http(booted, 18101)
     report["single"] = body
@@ -112,7 +111,7 @@ def web_sqlite(vsd, booted, directory, report):
         "web-sqlite",
         "web",
         {"settings.json": json.dumps({"message": "sqlite example"})},
-        "[ports.app]\nhttp = 18102\n",
+        "app.http=18102",
     )
     status, _, body = http(booted, 18102)
     report["web_sqlite"] = body
@@ -145,7 +144,11 @@ def remove_first_release(vsd, booted, root, installation, first_release, case):
     vsd("config", "pull", "-i", "staging", project=root)
     third = succeeded(vsd("release", "publish", project=root, timeout=3600), "publish third")["Release"]
     require(postgres_image(vsd, root, third) == case["postgres_image"], "the third Release shares the image")
-    pushed = vsd("config", "push", "-i", "staging", project=root)
+    # Its sources are the ones the rollback left: back only when asked for.
+    refused = vsd("config", "push", "-i", "staging", project=root, check=False)
+    case["rolled_back_refused"] = refused.get("error", refused)
+    require("--allow-rolled-back" in json.dumps(refused), f"code a rollback left stays away: {refused}")
+    pushed = vsd("config", "push", "-i", "staging", "--allow-rolled-back", project=root)
     succeeded(pushed, "push third")
     require(pushed["release"] == third, f"the copy followed the third Release: {pushed}")
     deploy(vsd, root, "staging")
@@ -173,7 +176,7 @@ def web_postgres(vsd, booted, directory, report):
         "web-postgres",
         "staging",
         {"db-password": "vm-example-password-1\n", "app.env": "GREETING=Hello from staging\n"},
-        "[ports.api]\nhttp = 18103\n",
+        "api.http=18103",
     )
     first = [http(booted, 18103)[2] for _ in range(2)]
     case["first"] = first
@@ -259,7 +262,7 @@ def worker_queue(vsd, booted, directory, report):
         "worker-queue",
         "jobs",
         {"queue.env": "JOB_SECONDS=1\nSCHEDULE_SECONDS=3600\n"},
-        "[ports.api]\nhttp = 18104\n",
+        "api.http=18104",
     )
     status, _, body = http(booted, 18104, "/jobs", "POST")
     require(status == 202, f"a job is queued: {status} {body}")
@@ -288,9 +291,7 @@ def static_site(vsd, booted, directory, report):
     case = report.setdefault("static_site", {})
     conf = (Path(__file__).resolve().parents[1] / "examples/static-site/config/site.conf.example").read_text()
     conf = conf.replace('X-Installation "example"', 'X-Installation "vm"')
-    root, _, _ = first_deploy(
-        vsd, directory, "static-site", "www", {"site.conf": conf}, "[ports.web]\nhttp = 18105\n"
-    )
+    root, _, _ = first_deploy(vsd, directory, "static-site", "www", {"site.conf": conf}, "web.http=18105")
     status, headers, body = http(booted, 18105)
     require(status == 200 and "Hello from static-site" in body, f"the site answers: {status} {body[:200]}")
     require(headers.get("X-Installation") == "vm", f"the Installation's nginx configuration: {headers}")

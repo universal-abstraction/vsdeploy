@@ -259,7 +259,7 @@ jq -r '[.error.operation, .result.operation?, (.result.steps[]?.operation)][]
 ## Forms by group
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
-`rollback`, `start`, `stop`, `restart`, `installation create|remove`, `config
+`rollback`, `start`, `stop`, `restart`, `installation create|edit|set|remove`, `config
 push`, `release remove`, `revision copy|remove`, `network create|remove`,
 `operation cancel`): one line
 per finished
@@ -484,6 +484,7 @@ A standalone operation prints a single result on stdout, for example
 | publish | `Release 5 (1.0.1) published on box/main · 9f3e1a2b · built api · reused db` |
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
 | `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
+| `installation set`, `installation edit` | what a deploy prints; without a deploy `Revision #4 made for staging · Release 5 (1.0.1) · port web.http: 127.0.0.1:8080 → 127.0.0.1:8081` |
 | `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
@@ -555,7 +556,7 @@ TUI will use the same ordered rows.
 | --- | --- | --- |
 | `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
-| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, settings; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`web on edge as shop`), BASE, CREATED BY |
+| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
@@ -576,7 +577,10 @@ frame, so a page of large rows is shorter and says so the same way.
 resources). Under the services of `installation show`, one line per
 service whose health check fails (exit code, streak, what it printed) or
 whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT. A service on a network of the
-Store adds the column NETWORKS (`edge as shop`). `network show` lists the
+Store adds the column NETWORKS (`edge as shop`). `installation show` has every port and
+network of the installation config in its line `config` (`port web.http:
+127.0.0.1:8080, network edge: proxy`), also a closed one and one nobody
+answered. `network show` lists the
 members: SERVICE, PROJECT, INSTALLATION (`main (prepared)` before the Promote
 that joins it) and NAMES.
 
@@ -586,7 +590,7 @@ text comes and take no `-o` (`operation log --follow` still accepts `-o json` an
 prints one document at the end, [issue 37](https://github.com/universal-abstraction/vsdeploy/issues/37)); `logs --follow` notes on standard error where
 lines may be missing.
 
-**Local commands** (`project …`, `config init|edit|pull`): one summary line
+**Local commands** (`project …`, `config init|edit|pull`, `installation export`): one summary line
 and what to do next; `project check` lists every problem with its field.
 **Context** (`context`, `context use`): the current entry as a header (`Context
 @7  prod/main`) with its Installation, Release, Revision and last operation,

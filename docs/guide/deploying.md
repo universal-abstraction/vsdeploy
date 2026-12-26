@@ -5,12 +5,17 @@ that does not succeed. It deploys the Installation's newest Revision;
 `vsd deploy --revision 4` deploys another one, and to go back to an earlier
 one use [`vsd rollback`](update-and-rollback.md#roll-back). `--revision` is
 never taken from the context: a deploy that names nothing deploys the
-newest. You can also run the three one by one, for example to look at a
+newest.
+
+`vsd deploy --release 5` makes a new Revision first: that Release with the
+config files, ports and networks the server has. `--port`, `--network` and
+`--settings FILE` change the [installation config](configuration.md#the-installation-config)
+in the same step. You can also run the three one by one, for example to look at a
 Plan before promoting it.
 
 A deploy (or a Prepare) of the newest Revision refuses while the local copy
 of the Installation has changes that were not pushed. The error,
-`unpushed_changes`, names the files, `the settings` or `the Release`. You
+`unpushed_changes`, names the files or `the Release`. You
 then either:
 
 - push the changes first; or

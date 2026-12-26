@@ -62,7 +62,7 @@ the Target's profile names now is not used.
 
 | Commands | Target | Installation | Object |
 | --- | --- | --- | --- |
-| `deploy`, `prepare` | context | context | `--revision`: never (the newest) |
+| `deploy`, `prepare` | context | context | `--revision`: never (the newest); `--release` of `deploy`: never (the newest Revision's) |
 | `check`, `promote` | context | context | `--plan`: never (the prepared) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
 | `start`, `stop`, `restart`, `logs` | context | context | |
@@ -75,7 +75,7 @@ the Target's profile names now is not used.
 | `release show [RELEASE]` | context | | context |
 | `release remove RELEASE` | context | | required |
 | `installation create NAME`, `installation list` | context | | `NAME`: required |
-| `installation show [INSTALLATION]` | context | | context |
+| `installation show [INSTALLATION]`, `installation edit\|set\|export [INSTALLATION]` | context | | context |
 | `installation remove INSTALLATION` | context | | required |
 | `network create NAME`, `network show NAME`, `network remove NAME` | context | | required |
 | `network list` | context | | |
@@ -103,10 +103,12 @@ Project, take `-t` or `VSD_TARGET`.
 ## Overrides, pages, sources
 
 - An override is named after the guard it lifts: `config push --allow-stale`
-  (a newer Revision was pushed, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)), `config pull --discard-local`
+  (a Revision with other files was pushed, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)), `config pull --discard-local`
   (unpushed changes of the copy), `deploy` and `promote --allow-downgrade`
   (an older Release, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)), `prepare` and `deploy --allow-unpushed` (deploy
-  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)), `server
+  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)), `deploy`,
+  `prepare` and `config push --allow-rolled-back` (code a rollback left) and `deploy
+  --overwrite` (values of a settings file over the server's, both [decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)), `server
   install` and `server upgrade --allow-downgrade` (a server of a newer protocol
   than this client, [decision 43](../decisions.md#d43-the-older-side-is-the-one-to-upgrade)). No command has
   `--force`.

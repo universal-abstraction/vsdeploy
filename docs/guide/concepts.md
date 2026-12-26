@@ -35,10 +35,10 @@ alike. In scripts, use whole IDs or numbers.
 
 Staging and production are two Installations, of one Project, on one or two
 Targets. There are no overlay files: each Installation has its own
-configuration files and its own settings (published ports and shared networks).
+config files and its own installation config (published ports and networks).
 
 Installations are closed to each other. A **network** made in the Store with
-`vsd network create` connects the services you join to it
+`vsd network create` connects the services that name it
 ([shared networks](configuration.md#shared-networks)). A service reaches the
 internet unless its Project says [`internet = false`](projects.md#a-service-without-internet).
 
@@ -110,8 +110,10 @@ project directory -- vsd release publish -->  Release R1 (sources, images built 
 ```
 
 - **publish** sends the sources, never images; the server builds them.
-- **config push** sends the Installation's configuration files and settings,
-  which you keep in the working copy under `.vsd/config/` (never committed).
+- **config push** sends the Installation's configuration files, which you keep
+  in the working copy under `.vsd/config/` (never committed).
+- **The installation config** (ports and networks) lives on the server, in
+  every Revision. `vsd installation edit` changes it and deploys the change.
 - **prepare, check, promote** are three separate operations. A failed check
   stops everything before the running version is touched.
 

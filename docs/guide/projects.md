@@ -128,8 +128,8 @@ Field by field, with what is different from Compose:
 | `tmpfs` | `{ "/path" = "64m" }`: writable memory-backed directories. |
 | `read_only` | default `true`: the image's file system is read-only. Podman still mounts writable tmpfs on `/run`, `/tmp`, `/var/tmp` and `/dev/shm`. A program that writes elsewhere needs a `tmpfs`, a volume or `read_only = false`. |
 | `cap_add` | every capability is dropped; you may add back only those in Podman's default set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`). |
-| `ports` | name → container port (TCP). Which host address and port each Installation uses is a [setting](configuration.md#published-ports); without one the port is reachable only inside the Installation. |
-| `expects_network` | `true` reminds whoever deploys that this service is meant to join a [shared network](configuration.md#shared-networks) while the Installation's settings attach it to none. It attaches nothing and refuses nothing. |
+| `ports` | name → container port (TCP). Where each Installation publishes it on the server is in its [installation config](configuration.md#published-ports); a closed port is reachable only inside the Installation. |
+| `networks` | the networks of the server this service needs, by a name of your choice: `["edge"]` to reach others there, `{ edge = ["shop"] }` to be reached as `shop`. Which network of the server `edge` is belongs to the [installation config](configuration.md#shared-networks); vsd asks for it. |
 | `internet` | default `true`. `false` keeps the service from opening connections outside: see [no internet](#a-service-without-internet). |
 | `depends_on` | other services of the Project. Every start, a reboot included, waits until each is healthy (or started, without a health check). A service whose dependency is replaced by a deploy restarts with it. No cycles. |
 | `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
@@ -147,8 +147,8 @@ that fails (exits with an error, or its health check fails) is restarted after
 
 **Networking.** Each Installation has its own network; services reach each
 other by service name (`db:5432`). Other Installations reach neither the names
-nor the addresses, unless you join a service to a
-[shared network](configuration.md#shared-networks).
+nor the addresses, unless a service names a
+[shared network](configuration.md#shared-networks) in `networks`.
 
 ### A service without internet
 
