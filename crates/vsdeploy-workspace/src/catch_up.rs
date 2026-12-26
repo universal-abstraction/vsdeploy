@@ -9,13 +9,17 @@ use crate::{
     ticket::Ticket,
     workdir::copy::LocalCopy,
 };
-use vsdeploy_domain::operation::OperationKind;
+use vsdeploy_domain::{OperationId, operation::OperationKind};
 use vsdeploy_protocol::OperationView;
 
 /// The operations this machine sent that still run and will change a copy.
 #[derive(Debug, Default)]
 pub(crate) struct Running(Vec<OperationView>);
 impl Running {
+    pub(crate) fn operations(&self) -> impl Iterator<Item = OperationId> {
+        self.0.iter().map(|view| view.operation)
+    }
+
     /// Refuse while an operation of a kind `matters` accepts runs.
     pub(crate) fn none(
         self,

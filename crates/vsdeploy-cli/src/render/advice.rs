@@ -12,7 +12,7 @@ use vsdeploy_workspace::{
     Stage, WorkspaceError,
     deploy::Chain,
     operations::OperationAnswer,
-    remote::RemoteError,
+    remote::{RemoteError, RemoteLoadError},
     target::{InstallationOn, Target},
     workdir::copy::CopyError,
 };
@@ -118,11 +118,11 @@ fn after(
         WorkspaceError::OperationFailed { operation, target } => {
             way_on(operation, target, Before::of(steps))
         }
+        WorkspaceError::Profile(profile) => about_profile(profile),
         // What failed says it all.
         WorkspaceError::Home(_)
         | WorkspaceError::Target(_)
         | WorkspaceError::RemoteName(_)
-        | WorkspaceError::Profile(_)
         | WorkspaceError::Remote(_)
         | WorkspaceError::UserConfig(_)
         | WorkspaceError::Private(_)
@@ -160,6 +160,19 @@ fn refused(code: ErrorCode) -> Vec<(&'static str, String)> {
         | ErrorCode::RequestMismatch
         | ErrorCode::AccessDenied
         | ErrorCode::Internal => return Vec::new(),
+    };
+    vec![("try", remedy.to_owned())]
+}
+
+fn about_profile(error: &RemoteLoadError) -> Vec<(&'static str, String)> {
+    let remedy = match error {
+        RemoteLoadError::Missing(_) => {
+            "vsd remote list for the profiles there are, vsd remote example for one to start from"
+        }
+        RemoteLoadError::Read { .. }
+        | RemoteLoadError::Decode { .. }
+        | RemoteLoadError::Name { .. }
+        | RemoteLoadError::Canonicalize { .. } => return Vec::new(),
     };
     vec![("try", remedy.to_owned())]
 }

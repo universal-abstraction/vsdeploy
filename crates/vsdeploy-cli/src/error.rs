@@ -34,6 +34,26 @@ pub(crate) enum CliError {
     /// status says so, the report says which.
     #[error("{problems} of {checks} checks found a problem")]
     Problems { problems: usize, checks: usize },
+    /// The command printed what it knows without the answer it did not get
+    /// (`status`, `version`): that is its one document, and this is why the
+    /// rest is missing.
+    #[error(transparent)]
+    Reported(Box<CliError>),
+}
+
+/// An error inside an answer: a part that is missing, and why.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Problem {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+impl Problem {
+    pub(crate) fn of(error: &CliError) -> Self {
+        Self {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+        }
+    }
 }
 
 pub(crate) type Result<T> = std::result::Result<T, CliError>;
@@ -70,6 +90,7 @@ impl CliError {
             Self::Usage(_) => "invalid_input",
             Self::Io(_) => "local_io",
             Self::Problems { .. } => "host_problems",
+            Self::Reported(error) => error.code(),
         }
     }
 
@@ -77,6 +98,7 @@ impl CliError {
     fn workspace(&self) -> Option<&WorkspaceError> {
         match self {
             Self::Workspace(error) | Self::Unresolved { source: error, .. } => Some(error),
+            Self::Reported(error) => error.workspace(),
             Self::Project(_)
             | Self::Scope(_)
             | Self::Usage(_)
@@ -116,6 +138,7 @@ impl CliError {
     pub(crate) fn taken(&self) -> &[String] {
         match self {
             Self::Unresolved { taken, .. } => taken,
+            Self::Reported(error) => error.taken(),
             Self::Project(_)
             | Self::Workspace(_)
             | Self::Scope(_)

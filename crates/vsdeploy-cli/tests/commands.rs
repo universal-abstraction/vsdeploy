@@ -1432,4 +1432,195 @@ mod tests {
             keep("failed-check.json", &stdout);
         }
     }
+
+    /// Make every later connection fail as `ssh` does when it cannot reach
+    /// the host.
+    fn unreachable(bench: &Bench) {
+        let script = "#!/bin/sh\necho 'ssh: connect to host box port 22: refused' >&2\nexit 255\n";
+        std::fs::write(bench.root().join("bin/ssh"), script).unwrap();
+    }
+
+    /// `status` and `version` in JSON when the server could not be asked.
+    #[derive(serde::Deserialize)]
+    struct Unasked {
+        result: UnaskedResult,
+    }
+    #[derive(serde::Deserialize)]
+    struct UnaskedResult {
+        server: Option<serde::de::IgnoredAny>,
+        server_error: UnaskedReason,
+        copy: Option<UnaskedCopy>,
+    }
+    #[derive(serde::Deserialize)]
+    struct UnaskedReason {
+        code: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct UnaskedCopy {
+        #[serde(rename = "Present")]
+        present: UnaskedBase,
+    }
+    #[derive(serde::Deserialize)]
+    struct UnaskedBase {
+        base: u64,
+    }
+
+    fn has_rows(stdout: &str, rows: &[&str]) {
+        for row in rows {
+            assert!(stdout.lines().any(|line| line == *row), "{row}\n{stdout}");
+        }
+    }
+
+    /// `vsd status` puts what runs, what waits and what the local copy is
+    /// based on side by side, at every step of an update.
+    #[test]
+    fn status_shows_what_runs_and_what_waits() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        let (stdout, _) = bench.ok(&["status"]);
+        assert!(
+            stdout.starts_with("Status of web on box/main\n  server "),
+            "{stdout}"
+        );
+        has_rows(
+            &stdout,
+            &[
+                "  active           -",
+                "  state            not deployed",
+                "  prepared         -",
+                "  newest revision  Revision #1 · Release 1 (1.0.0), not deployed",
+                "  newest release   Release 1 (1.0.0), not deployed",
+                "  local copy       based on Revision #1, for Release 1 (1.0.0)",
+                "  not pushed       nothing",
+            ],
+        );
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
+        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["release", "publish"]);
+        let config = bench.app().join(".vsd/config/box/main/web/settings.json");
+        std::fs::write(&config, "{\"changed\": true}").unwrap();
+        let (stdout, _) = bench.ok(&["status"]);
+        has_rows(
+            &stdout,
+            &[
+                "  active           Revision #1 · Release 1 (1.0.0)",
+                "  newest revision  Revision #1 · Release 1 (1.0.0)",
+                "  newest release   Release 2 (1.0.0), not deployed",
+                "  local copy       based on Revision #1, for Release 2 (1.0.0)",
+                "  not pushed       settings.json, the Release",
+            ],
+        );
+        // A push that was not waited for is learned, not shown as unpushed.
+        bench.ok(&["config", "push", "--no-wait"]);
+        bench.ok(&["operation", "show", "--wait"]);
+        bench.ok(&["prepare"]);
+        let (stdout, _) = bench.ok(&["status"]);
+        has_rows(
+            &stdout,
+            &[
+                "  active           Revision #1 · Release 1 (1.0.0)",
+                "  prepared         Revision #2 · Release 2 (1.0.0)",
+                "  newest revision  Revision #2 · Release 2 (1.0.0), not deployed",
+                "  local copy       based on Revision #2, for Release 2 (1.0.0)",
+                "  not pushed       nothing",
+            ],
+        );
+        a_copy_behind_the_server_is_outdated(&bench);
+        status_without_a_server(&bench);
+    }
+
+    /// A change of a port leaves the files alone, so a push still goes.
+    #[test]
+    fn a_port_somebody_else_changed_does_not_make_the_copy_outdated() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        let elsewhere = bench.root().join("elsewhere");
+        let state = [("XDG_STATE_HOME", elsewhere.to_str().unwrap())];
+        let set = ["installation", "set", "--port", "app.http=4001", "--yes"];
+        bench.ok_with(&set, &state);
+        let (stdout, _) = bench.ok(&["status"]);
+        has_rows(
+            &stdout,
+            &["  newest revision  Revision #2 · Release 1 (1.0.0), not deployed"],
+        );
+        assert!(!stdout.contains("  outdated "), "{stdout}");
+        bench.ok(&["config", "push"]);
+    }
+
+    /// D29: a Revision somebody else pushed makes the copy outdated; this
+    /// machine's own copy of a Revision does not, since a push goes over it.
+    fn a_copy_behind_the_server_is_outdated(bench: &Bench) {
+        bench.ok(&["revision", "copy", "1"]);
+        let (stdout, _) = bench.ok(&["status"]);
+        has_rows(
+            &stdout,
+            &["  newest revision  Revision #3 · Release 1 (1.0.0), not deployed"],
+        );
+        assert!(!stdout.contains("  outdated "), "{stdout}");
+        // The same Revision as another machine sees it: without its ticket.
+        let elsewhere = bench.root().join("elsewhere");
+        let state = [("XDG_STATE_HOME", elsewhere.to_str().unwrap())];
+        let (stdout, _) = bench.ok_with(&["status"], &state);
+        assert!(stdout.contains("  outdated "), "{stdout}");
+        let output = bench.run(&["-C", "app", "config", "push"], &state);
+        assert_eq!(output.status.code(), Some(1), "{:?}", texts(&output));
+    }
+
+    /// Without the server the local side is still told, and the exit status
+    /// and the error say what is missing; JSON stays one document.
+    fn status_without_a_server(bench: &Bench) {
+        unreachable(bench);
+        let output = bench.run(&["-C", "app", "status"], &[]);
+        let (stdout, stderr) = texts(&output);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stdout.starts_with("Status of web on box/main\n  server      cannot be asked (transport)\n  local copy  based on Revision #2, for Release "),
+            "{stdout}"
+        );
+        assert!(stderr.starts_with("Error [transport]:"), "{stderr}");
+        assert!(stderr.contains("  try "), "{stderr}");
+        let output = bench.run(&["-C", "app", "status", "--json"], &[]);
+        let answer: Unasked = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let result = answer.result;
+        assert_eq!(result.server_error.code, "transport");
+        assert!(result.server.is_none());
+        let copy = result.copy.unwrap();
+        assert_eq!(copy.present.base, 2);
+        // Only the server knows an Installation the context does not name.
+        let output = bench.run(&["-C", "app", "status", "-i", "other"], &[]);
+        let (stdout, _) = texts(&output);
+        assert!(
+            stdout.starts_with("Status of other on box/main\n"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("  local copy  not looked for"), "{stdout}");
+    }
+
+    /// The client's version is an answer of its own: it is printed when the
+    /// server's is missing, and a context that cannot be read is named.
+    #[test]
+    fn version_answers_without_the_server() {
+        let bench = scaffolded();
+        unreachable(&bench);
+        let client = format!("vsd {} (protocol", env!("CARGO_PKG_VERSION"));
+        let output = bench.run(&["-C", "app", "version"], &[]);
+        let (stdout, stderr) = texts(&output);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout.starts_with(&client), "{stdout}");
+        assert!(stderr.starts_with("Error [transport]:"), "{stderr}");
+        let output = bench.run(&["-C", "app", "version", "--json"], &[]);
+        let answer: Unasked = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer.result.server_error.code, "transport");
+        std::fs::write(bench.app().join(".vsd/context.toml"), "damaged").unwrap();
+        let (stdout, stderr) = bench.ok(&["version"]);
+        assert!(stdout.starts_with(&client), "{stdout}");
+        assert!(stderr.contains(".vsd/context.toml"), "{stderr}");
+        let stderr = bench.refused(&["doctor"]);
+        assert!(
+            stderr.starts_with("vsd: the context is not used:"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Error [target_not_selected]"), "{stderr}");
+    }
 }

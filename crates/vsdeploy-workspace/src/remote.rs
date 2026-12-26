@@ -18,6 +18,9 @@ use vsdeploy_domain::{StoreId, StoreName};
 
 const REMOTE_SCHEMA: u32 = 2;
 
+/// A commented profile to start from.
+pub const EXAMPLE: &str = include_str!("../../../profiles/remote.example.toml");
+
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteError {
     #[error("cannot decode Remote profile: {message}")]
@@ -82,12 +85,35 @@ pub enum RemoteLoadError {
         #[source]
         source: RemoteError,
     },
+    /// A file among the profiles that no command can name.
+    #[error("{path} is no Remote profile: {source}")]
+    Name {
+        path: PathBuf,
+        #[source]
+        source: InvalidRemoteName,
+    },
     #[error("cannot resolve Remote profile path {path}: {source}")]
     Canonicalize {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
+}
+
+impl RemoteLoadError {
+    /// The reason alone, for a place that already names the profile.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Missing(_) => "missing".to_owned(),
+            Self::Read { source, .. } | Self::Canonicalize { source, .. } => source.to_string(),
+            Self::Decode {
+                source: RemoteError::Decode { message, .. },
+                ..
+            } => message.clone(),
+            Self::Decode { source, .. } => source.to_string(),
+            Self::Name { source, .. } => source.to_string(),
+        }
+    }
 }
 
 /// A checked Remote profile. It is only built by parsing a profile, so every
@@ -312,6 +338,15 @@ impl<'de> Deserialize<'de> for RemoteName {
             .map_err(serde::de::Error::custom)
     }
 }
+/// A file among the Remote profiles.
+#[derive(Debug)]
+pub struct Listed {
+    /// Its name without `.toml`; only a valid one names a Remote.
+    pub name: String,
+    pub path: PathBuf,
+    pub profile: Result<Remote, RemoteLoadError>,
+}
+
 /// The Remote profiles of a user: `vsdeploy/remotes/NAME.toml` under the
 /// XDG configuration directory ([`crate::home::Home::remotes`]).
 #[derive(Clone, Debug)]
@@ -323,6 +358,47 @@ impl Remotes {
         Self {
             directory: config_home.join("vsdeploy/remotes"),
         }
+    }
+    /// Where the profiles are.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    /// Every `*.toml` of the directory by name, each with its profile or why
+    /// it cannot be used: one broken file hides no other. Without the
+    /// directory there is none.
+    pub fn list(&self) -> Result<Vec<Listed>, RemoteLoadError> {
+        let unreadable = |source| RemoteLoadError::Read {
+            path: self.directory.clone(),
+            source,
+        };
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(unreadable(source)),
+        };
+        let mut listed = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(unreadable)?.path();
+            if path.extension().is_none_or(|extension| extension != "toml") {
+                continue;
+            }
+            let stem = path.file_stem().unwrap_or_default();
+            let name = stem.to_string_lossy().into_owned();
+            let profile = match name.parse::<RemoteName>() {
+                Ok(remote) => self.load(&remote).map(|(_, profile)| profile),
+                Err(source) => Err(RemoteLoadError::Name {
+                    path: path.clone(),
+                    source,
+                }),
+            };
+            listed.push(Listed {
+                name,
+                path,
+                profile,
+            });
+        }
+        listed.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(listed)
     }
     pub fn path(&self, name: &RemoteName) -> PathBuf {
         self.directory.join(format!("{name}.toml"))

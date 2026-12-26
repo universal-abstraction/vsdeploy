@@ -76,16 +76,15 @@ release may change a published format; the
 - **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store ID in
   the profile, and says whether SSH refused the login, the server binary is
   missing or sudo does not work.
+- **`vsd status`:** what runs, what is prepared, what is not deployed yet, and
+  what the local configuration copy is based on, side by side.
+- **`vsd remote list/show/example`:** the local profiles, shown without SSH.
+- **`vsd version` answers without the server.**
 - **A core without Podman.** Only the backend and the registry of backends name
   it, which prepares [0.12](#012).
 
 ### Still open
 
-- **`vsd version` answers without the server** ([#37](https://github.com/universal-abstraction/vsdeploy/issues/37)).
-- **`vsd status`:** what runs, what is prepared, and what the local
-  configuration copy is based on, side by side ([#12](https://github.com/universal-abstraction/vsdeploy/issues/12)).
-- **`vsd remote list/show/example`:** the local profiles, shown without SSH
-  ([#13](https://github.com/universal-abstraction/vsdeploy/issues/13)).
 - **Honest availability.** The Plan preview says when a deploy interrupts a
   service, and `vsd installation show` shows a failed readiness as such ([#20](https://github.com/universal-abstraction/vsdeploy/issues/20)).
 - **One more protocol change** before the release, with everything that needs a

@@ -9,6 +9,7 @@ use super::{
 use crate::commands::config::ConfigEditView;
 use crate::error::Result;
 use vsdeploy_domain::{
+    installation::Attention,
     manifest::{OnChange, Storage},
     resource::ResourceState,
     settings::{Connection, InstallationSettings, Setting, SettingKey},
@@ -39,7 +40,7 @@ pub(super) fn fields(header: String, rows: &[(&str, String)]) -> String {
 }
 
 /// Sections apart by an empty line; empty sections are left out.
-fn sections(parts: Vec<String>) -> String {
+pub(super) fn sections(parts: Vec<String>) -> String {
     let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     parts.join("\n\n")
 }
@@ -245,7 +246,10 @@ pub(super) fn installation(detail: &InstallationDetail, style: &Style<'_>) -> Re
 }
 
 /// "Revision #3 · Release 5 (1.0.1)", or `-` when nothing is active.
-fn running(summary: &vsdeploy_protocol::InstallationSummary, style: &Style<'_>) -> String {
+pub(super) fn running(
+    summary: &vsdeploy_protocol::InstallationSummary,
+    style: &Style<'_>,
+) -> String {
     or_none(summary.active.as_ref(), |active| {
         format!(
             "{} · {}",
@@ -253,6 +257,16 @@ fn running(summary: &vsdeploy_protocol::InstallationSummary, style: &Style<'_>) 
             release_name(active.release_sequence, &active.release_version)
         )
     })
+}
+
+/// Why the last Promote did not finish, in which phase and operation.
+pub(super) fn attention(attention: &Attention, style: &Style<'_>) -> String {
+    format!(
+        "{} (while {}, {})",
+        attention.reason(),
+        attention.phase(),
+        style.id(attention.operation())
+    )
 }
 
 fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
@@ -291,14 +305,8 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
     if let Some(revision) = &detail.latest_revision {
         rows.push(("latest", revision_name(revision.number, revision.id, style)));
     }
-    if let Some(attention) = &summary.attention {
-        let reason = format!(
-            "{} (while {}, {})",
-            attention.reason(),
-            attention.phase(),
-            style.id(attention.operation())
-        );
-        rows.push(("attention", reason));
+    if let Some(reason) = &summary.attention {
+        rows.push(("attention", attention(reason, style)));
     }
     rows.extend(detail.runtime.iter().flat_map(instance_rows));
     if let Some(at) = summary.created_at {
@@ -331,7 +339,7 @@ fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
 
 /// The observed state, with the services that do not run, or why it could
 /// not be observed.
-fn state_line(runtime: &RuntimeView) -> String {
+pub(super) fn state_line(runtime: &RuntimeView) -> String {
     let state = super::lists::observed(runtime);
     match runtime {
         RuntimeView::Unavailable { reason } => format!("{state}: {reason}"),

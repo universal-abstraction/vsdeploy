@@ -35,7 +35,7 @@ that creates nothing (Check, Promote, start, stop, restart, removals), of
 order. A command
 without one (`logs`, `operation log`, `config init|pull`, `config edit`
 without `--push`, `project check|files|bundle`, `context`, `server`,
-`version`, `doctor`) refuses `-o id` and `-q` as a usage error before it runs.
+`version`, `doctor`, `status`, `remote`) refuses `-o id` and `-q` as a usage error before it runs.
 `doctor` prints its report (a header, then `ok` or `problem`, the fact and
 what was found, one line each; in JSON the findings with `fact`, `ok` and
 `detail`) and exits 1 when a finding is a problem, with `Error
@@ -47,7 +47,7 @@ options belong to the commands they change and are written after the
 command (`vsd release list --json`, not `vsd --json release list`); a
 command that has no use for one refuses it as an unknown argument: `-o` and
 `--json` on every command that prints an answer (`-o` offers `id` only where
-IDs are printed; `completions` prints a script for a shell and takes none),
+IDs are printed; `completions` prints a script for a shell, `remote example` a file, and they take none),
 `-q` on commands that print IDs (the list above), `--columns` on lists,
 `--no-trunc` where text abbreviates IDs. The rules are
 `crates/vsdeploy-cli/src/options.rs`; the scope options `-t` and `-i` are
@@ -560,6 +560,7 @@ TUI will use the same ordered rows.
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
+| `remote ls` | REMOTE (the file's name), HOST, USER, ACCESS (`sudo as vsd`, `direct`), STORES, PROBLEM (why a profile cannot be used; it is a row like any other, and the exit code stays 0) | PORT, SERVER BINARY, FILE |
 | `context ls` | @ (the entry's serial, typed as `@N`), TARGET, INSTALLATION, RELEASE, REVISION, OPERATION; the first row is the current context | STORE, INSTALLATION ID, RELEASE ID, REVISION ID |
 
 A missing value is `-`. When more rows remain, standard error says how to
@@ -584,6 +585,44 @@ answered. `network show` lists the
 members: SERVICE, PROJECT, INSTALLATION (`main (prepared)` before the Promote
 that joins it) and NAMES.
 
+**Status** (`status`): one header, then "key value" lines for both sides.
+
+```text
+$ vsd status
+Status of web on box/main
+  server           vsd-server 0.9.0
+  active           Revision #3 · Release 5 (1.0.1)
+  state            running
+  prepared         -
+  newest revision  Revision #4 · Release 6 (1.1.0), not deployed
+  newest release   Release 7 (1.2.0), not deployed
+  local copy       based on Revision #4, for Release 7 (1.2.0)
+  not pushed       app.env, the Release
+```
+
+| Line | JSON | Shown |
+| --- | --- | --- |
+| `server` | `server.version`, or `server_error` | always |
+| `active`, `state`, `attention` | `server.installation`, as `installation show` has it | `attention` when there is one |
+| `prepared` | `server.prepared` | the Revision of the prepared Plan |
+| `newest revision`, `newest release` | `server.newest_revision`, `server.newest_release` | `not deployed` when it is not what is active |
+| `local copy`, `not pushed` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": …}` with `base`, `release` and `unpushed` | always |
+| `outdated` | `copy.Present.outdated` | when a push would be refused, because the server has a newer Revision with other files or another Release than the copy knows |
+| `still running` | `copy.Present.awaits` | for each operation this machine sent that still runs and will change the copy |
+
+It changes nothing on the server. An outcome this machine had not learned yet is
+applied to the copy first, as by `operation list`. When the server cannot be asked, `server` says so with the error's code
+(`server_error` in JSON, and `server` is `null`), the local copy is still shown,
+the error follows on standard error in text, and the exit code is 1; JSON stays one
+document. Then `outdated` is `null`, and `copy` is `null` when only the server knows
+which Installation is meant.
+
+**Remotes** (`remote show`): the file, what it says (a field it leaves out is
+`from the OpenSSH configuration`, `null` in JSON), and its Stores: STORE, ID,
+PROTECTED. In JSON, `remote list` has `directory` and `remotes`, each with
+`name`, `path`, and `profile` or `problem` (`code`, `message`). `remote example`
+prints a commented profile as it is. None of them contacts a server.
+
 **Text streams** (`logs`, `operation log`): the text as it is; their notes on
 standard error. `logs --follow` and `operation log --follow` print as the
 text comes and take no `-o` (`operation log --follow` still accepts `-o json` and
@@ -603,6 +642,9 @@ copy, then what is already in place; in JSON `commands`, `in_place`,
 with a Target, the build its server answers without a session, each as
 `VERSION (protocol N)` (`client_version`, `client_protocol`,
 `server.target`, `server.version`, `server.protocol` in JSON, `null` for a
-server of protocol 30 or older), and how to upgrade when they differ.
+server of protocol 30 or older), and how to upgrade when they differ. The
+client's build is printed also when the server does not answer: then
+`server_error` (`code`, `message`) stands in place of `server`, the error follows on
+standard error in text, and the exit code is 1.
 `doctor` names both builds the same way (`client_protocol`,
 `server_protocol`).

@@ -260,7 +260,7 @@ impl Opened {
 /// when only this machine's own copies and changes of the settings were made
 /// since. The server refuses
 /// a push that names another than the newest (D29).
-async fn base_to_name(
+pub(crate) async fn base_to_name(
     link: &mut Link,
     installation: &BoundInstallation,
     base: Option<RevisionNumber>,

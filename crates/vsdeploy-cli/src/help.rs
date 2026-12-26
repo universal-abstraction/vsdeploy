@@ -9,7 +9,10 @@ use std::fmt::Write as _;
 /// The commands of `vsd` in the sections its help shows them in; the
 /// interface tests check that every command is in exactly one.
 pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
-    ("Set up", &["server", "store", "project", "context"]),
+    (
+        "Set up",
+        &["remote", "server", "store", "project", "context"],
+    ),
     (
         "Ship",
         &[
@@ -21,7 +24,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
             "rollback",
         ],
     ),
-    ("Run", &["start", "stop", "restart", "logs"]),
+    ("Run", &["status", "start", "stop", "restart", "logs"]),
     ("History", &["revision", "operation"]),
     ("Deploy step by step", &["prepare", "check", "promote"]),
     ("Diagnose", &["doctor", "version", "completions"]),
@@ -36,6 +39,7 @@ VSD_INSTALLATION, then from the context of this working copy: `vsd help context`
 
 Getting started:
   vsd help server                     how to describe a server (a Remote) and set it up
+  vsd remote list                     the servers described on this machine
   vsd project scaffold ./my-app --template single --backend podman-quadlet
   vsd -C ./my-app project check
   vsd -C ./my-app context use box/main, then see the README of ./my-app";
@@ -178,16 +182,15 @@ fn templates() -> String {
 
 /// Words people type for a command `vsd` does not have, with what to use
 /// instead. Without them, clap suggests the nearest command by spelling,
-/// which for these is one that changes something (`status` → `start`,
-/// `remote` → `promote`).
+/// which for these can be one that changes something (`state` → `start`).
 const UNKNOWN_COMMANDS: &[(&[&str], &str)] = &[
     (
-        &["status", "state", "ps", "show", "info"],
-        "what runs: vsd installation show; where commands act: vsd context",
+        &["state", "ps", "show", "info"],
+        "what runs and what is pending: vsd status; its services: vsd installation show",
     ),
     (
-        &["remote", "remotes", "connect", "login", "ssh"],
-        "a Remote is a profile file; vsd help server shows how to write one",
+        &["remotes", "connect", "login", "ssh"],
+        "a Remote is a profile file: vsd remote list, vsd remote example",
     ),
     (
         &["setup", "install", "init"],

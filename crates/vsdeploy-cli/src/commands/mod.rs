@@ -10,9 +10,11 @@ pub(crate) mod network;
 pub(crate) mod operation;
 pub(crate) mod project;
 pub(crate) mod release;
+pub(crate) mod remote;
 pub(crate) mod revision;
 mod settings;
 pub(crate) mod setup;
+pub(crate) mod status;
 
 use crate::{
     cli::{Cli, Command},
@@ -36,6 +38,7 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Start(args) => deploy::control(deploy::Control::Start, args, ui).await,
         Command::Stop(args) => deploy::control(deploy::Control::Stop, args, ui).await,
         Command::Restart(args) => deploy::control(deploy::Control::Restart, args, ui).await,
+        Command::Status(args) => Box::pin(status::run(&args, ui)).await,
         Command::Logs(args) => deploy::logs(args, ui).await,
         Command::Release { command } => Box::pin(release::run(command, ui)).await,
         Command::Installation { command } => Box::pin(installation::run(command, ui)).await,
@@ -45,6 +48,7 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Operation { command } => operation::run(command, ui).await,
         Command::Project { command } => project::run(command, ui).await,
         Command::Context { command } => context::run(command, ui).await,
+        Command::Remote { command } => remote::run(command, ui.format),
         Command::Server { command } => setup::server(command, ui.format).await,
         Command::Store { command } => setup::store(command, ui.format).await,
         Command::Version(args) => setup::version(&args, ui.format).await,

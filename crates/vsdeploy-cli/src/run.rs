@@ -193,6 +193,14 @@ pub(crate) fn revision_label(label: &RevisionLabel) -> String {
     )
 }
 
+/// The server of a place, as its Remote profile describes it, and the place
+/// checked against the Store named there. Reads local files only.
+pub(crate) fn located(site: &Site, place: Place) -> Result<(Endpoint, Place)> {
+    let endpoint = Endpoint::of(&site.home.remotes(), place.target.value.clone())?;
+    let place = place.on_store(endpoint.store(), site.entries())?;
+    Ok((endpoint, place))
+}
+
 /// A command at work on a Target: the link to its server, with where the
 /// command acts and what it took from where.
 pub(crate) struct Stage<'a> {
@@ -220,8 +228,17 @@ impl<'a> Stage<'a> {
 
     /// Reach the server of a place that is already known.
     pub(crate) async fn at(ui: &'a Ui, site: Site, place: Place) -> Result<Stage<'a>> {
-        let endpoint = Endpoint::of(&site.home.remotes(), place.target.value.clone())?;
-        let place = place.on_store(endpoint.store(), site.entries())?;
+        let (endpoint, place) = located(&site, place)?;
+        Self::connect(ui, site, place, endpoint).await
+    }
+
+    /// Open the session with the server of a place that was [`located`].
+    pub(crate) async fn connect(
+        ui: &'a Ui,
+        site: Site,
+        place: Place,
+        endpoint: Endpoint,
+    ) -> Result<Stage<'a>> {
         let project = site.work.as_ref().map(|work| work.copy.project());
         let link = Link::open(endpoint, project, site.home.tickets())
             .await?

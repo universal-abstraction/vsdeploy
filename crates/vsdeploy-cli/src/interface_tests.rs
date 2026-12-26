@@ -162,6 +162,7 @@ fn the_scope_is_named_by_the_same_options_everywhere() {
     let local = [
         "project",
         "context",
+        "remote",
         "server",
         "store init",
         "operation list",
@@ -239,7 +240,8 @@ fn mutations_take_yes_and_lists_take_after() {
             mutating.contains(&path.as_str()),
             "{path}"
         );
-        let list = path.ends_with(" list") && path != "context list";
+        let list =
+            path.ends_with(" list") && !matches!(path.as_str(), "context list" | "remote list");
         assert_eq!(has(&command, "after"), list, "{path}");
     }
 }
@@ -486,13 +488,13 @@ fn the_help_shows_quiet_exactly_where_the_command_accepts_it() {
 }
 
 /// A word people type for a command vsd does not have points at what does
-/// it instead, never at the nearest spelling (`status` was `start`), and
+/// it instead, never at the nearest spelling (`state` would be `start`), and
 /// no such word is a command itself.
 #[test]
 fn common_unknown_commands_point_at_what_does_it() {
     let mut root = help::command();
     root.build();
-    for word in ["status", "remote", "setup", "ls"] {
+    for word in ["state", "remotes", "setup", "ls"] {
         assert!(root.find_subcommand(word).is_none(), "{word} is a command");
         let error = help::command()
             .try_get_matches_from(["vsd", word])

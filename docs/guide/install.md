@@ -141,7 +141,14 @@ Choose one access mode:
 | `sudo` | your administrator account | a sudo rule that allows exactly `vsd-server` as the runtime account (printed for you below) | you already have an admin login; the runtime account can keep `nologin` |
 | `direct` | the runtime account itself, with an SSH key | your public key in the runtime account's `~/.ssh/authorized_keys` and a login shell (not `nologin`) | you do not want a sudo rule |
 
-Write the profile (copy [profiles/remote.example.toml](../../profiles/remote.example.toml)):
+Write the profile. `vsd remote example` prints a commented one:
+
+```sh
+mkdir -p ~/.config/vsdeploy/remotes
+vsd remote example > ~/.config/vsdeploy/remotes/box.toml
+```
+
+Edit it:
 
 ```toml
 # ~/.config/vsdeploy/remotes/box.toml — the Remote is called "box"
@@ -160,6 +167,9 @@ runtime_user = "vsd"      # direct mode: replace both lines with mode = "direct"
 [server]
 binary = "/usr/local/bin/vsd-server"
 ```
+
+`vsd remote list` shows every profile, and why one cannot be used; `vsd remote
+show box` shows this one. Neither contacts the server.
 
 vsd runs ssh with `BatchMode=yes`: it never asks for a password or a host key.
 Log in once with plain `ssh` first so the host key is in `known_hosts`, and
