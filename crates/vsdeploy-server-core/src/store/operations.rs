@@ -4,9 +4,9 @@ use super::{StoreError, Tx, encoding};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 use vsdeploy_domain::{
     OperationId, ProjectId, StoreId, Timestamp,
+    change::ChangedObject,
     operation::{AccessClass, Operation, OperationKind, OperationRecord, Scope},
 };
-use vsdeploy_protocol::ChangedObject;
 
 const RECORD: &str = "operation";
 const COLUMNS: &str = "id, project_id, installation_id, kind, access, request_digest, request, \

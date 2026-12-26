@@ -32,8 +32,8 @@ pub use query::{
     ActiveView, Answer, ArtifactView, Condition, ConfigChanges, ConfigDownload, ConfigView,
     Download, ExamplesDownload, InstallationDetail, InstallationEntry, InstallationList,
     InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
-    InstallationSummary, LogLines, LogsDownload, NetworkDetail, NetworkList, NetworkMember,
-    NetworkPage, NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog,
+    InstallationSummary, LogLines, LogsDownload, NetworkDetail, NetworkList, NetworkPage,
+    NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog,
     OperationLogDownload, OperationPage, PlanShow, Query, QueryInfo, QueryRequest, QueryResult,
     ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
     ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
@@ -42,7 +42,7 @@ pub use query::{
 pub use session::{IDLE, PING_EVERY, SessionEnd};
 pub use submission::Submission;
 pub use transfer::{TransferError, TransferReceiver};
-pub use view::{ChangeCursor, ChangePage, ChangeRecord, ChangedObject, OperationView, PageLimit};
+pub use view::{ChangeCursor, ChangePage, ChangeRecord, OperationView, PageLimit};
 
 /// The protocol number both sides must share. Raise it with every change of a
 /// message after the handshake; the schema test enforces it.

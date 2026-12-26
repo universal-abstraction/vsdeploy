@@ -14,6 +14,7 @@ use vsdeploy_domain::{
     installation::{Installation, RunIntent, Selection},
     manifest::{Artifact, ArtifactSource, Service},
     network::Network,
+    network::NetworkMember,
     plan::Plan,
     release::Release,
     revision::Revision,
@@ -21,7 +22,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
-    ManifestChange, NetworkDetail, NetworkMember, NetworkSummary, PlanView, Reasons, ReleaseDetail,
+    ManifestChange, NetworkDetail, NetworkSummary, PlanView, Reasons, ReleaseDetail,
     ReleaseSummary, ReleaseUse, ReleaseUseKind, ReplacedPlan, RevisionEntry, RevisionSummary,
     SettingsView,
 };

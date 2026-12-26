@@ -1,10 +1,9 @@
 use super::{testing::*, *};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 use vsdeploy_domain::{
-    ProjectId, Reason, ReleaseId, ReleaseSequence, operation::Operation, payload::Payload,
-    release::Release,
+    ProjectId, Reason, ReleaseId, ReleaseSequence, change::ChangedObject, operation::Operation,
+    payload::Payload, release::Release,
 };
-use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit};
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
@@ -408,15 +407,8 @@ fn a_transaction_appends_object_changes_before_its_operation_once() {
     );
     tx.commit().unwrap();
 
-    let all = PageLimit::new(500).unwrap();
-    let page = changes::page(
-        &fixture.store.read().unwrap(),
-        PROJECT,
-        ChangeCursor::START,
-        all,
-    )
-    .unwrap();
-    let objects: Vec<_> = page.records.iter().map(|record| record.object).collect();
+    let page = changes::page(&fixture.store.read().unwrap(), PROJECT, 0, 500).unwrap();
+    let objects: Vec<_> = page.iter().map(|record| record.object).collect();
     assert_eq!(
         objects,
         [
@@ -425,12 +417,8 @@ fn a_transaction_appends_object_changes_before_its_operation_once() {
             ChangedObject::Operation(operation.id()),
         ]
     );
-    assert!(
-        page.records
-            .iter()
-            .all(|record| record.operation == operation.id())
-    );
-    assert_eq!(page.next, page.records[2].cursor);
+    assert!(page.iter().all(|record| record.operation == operation.id()));
+    assert!(page.is_sorted_by_key(|record| record.position));
 }
 
 #[test]
@@ -445,17 +433,13 @@ fn changes_page_by_project_and_cursor_and_vanish_with_a_rollback() {
     drop(tx);
 
     let snapshot = fixture.store.read().unwrap();
-    let two = PageLimit::new(2).unwrap();
-    let first = changes::page(&snapshot, PROJECT, ChangeCursor::START, two).unwrap();
-    assert_eq!(first.records.len(), 2);
-    let rest = changes::page(&snapshot, PROJECT, first.next, two).unwrap();
-    assert_eq!(rest.records.len(), 1);
-    let end = changes::page(&snapshot, PROJECT, rest.next, two).unwrap();
-    let left = end.records;
+    let first = changes::page(&snapshot, PROJECT, 0, 2).unwrap();
+    assert_eq!(first.len(), 2);
+    let rest = changes::page(&snapshot, PROJECT, first[1].position, 2).unwrap();
+    assert_eq!(rest.len(), 1);
+    let left = changes::page(&snapshot, PROJECT, rest[0].position, 2).unwrap();
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!(end.next, rest.next);
-    let other = changes::page(&snapshot, ProjectId::generate(), ChangeCursor::START, two).unwrap();
-    let left = &other.records;
+    let left = changes::page(&snapshot, ProjectId::generate(), 0, 2).unwrap();
     assert!(left.is_empty(), "{left:?}");
 }
 

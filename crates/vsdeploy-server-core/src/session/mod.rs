@@ -17,7 +17,7 @@ use crate::{
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
-        FoundStore, Store, StoreError, StoresDir, changes, content, content::IncomingWriter,
+        FoundStore, Store, StoreError, StoresDir, content, content::IncomingWriter,
         operations as journal, scoped,
     },
 };
@@ -330,7 +330,7 @@ impl<W: Write> Server<'_, W> {
                 .session
                 .store
                 .read()
-                .and_then(|db| changes::page(&db, project, since, limit))
+                .and_then(|db| queries::changes(&db, project, since, limit))
                 .map_or_else(
                     |error| failure(&PipelineError::Store(error)),
                     Reply::Changes,

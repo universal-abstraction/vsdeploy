@@ -618,10 +618,8 @@ fn host_with_installation() -> (Host, vsdeploy_domain::InstallationId) {
 
 fn change_count(host: &Host) -> usize {
     let db = host.fixture.store.read().unwrap();
-    let limit = PageLimit::new(500).unwrap();
-    crate::store::changes::page(&db, PROJECT, ChangeCursor::START, limit)
+    crate::store::changes::page(&db, PROJECT, 0, 500)
         .unwrap()
-        .records
         .len()
 }
 

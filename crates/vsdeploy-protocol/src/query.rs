@@ -10,11 +10,12 @@ use std::{
 };
 use vsdeploy_domain::{
     ConfigName, Digest, IdPrefix, ImageReference, InstallationId, InstallationName, LogicalName,
-    NetworkId, NetworkName, OperationId, PlanId, ProjectName, Reason, ReleaseId, ReleaseSequence,
-    ResourceId, RevisionId, RevisionNumber, Timestamp, ValueError, Version,
+    NetworkId, NetworkName, OperationId, PlanId, Reason, ReleaseId, ReleaseSequence, ResourceId,
+    RevisionId, RevisionNumber, Timestamp, ValueError, Version,
     attachment::Attachment,
     installation::{Attention, Lifecycle, RunIntent, Selection},
     manifest::{OnChange, Storage},
+    network::NetworkMember,
     operation::{AccessClass, Subject},
     payload::Payload,
     plan::PublishedPort,
@@ -858,21 +859,6 @@ pub struct NetworkSummary {
 pub struct NetworkDetail {
     pub summary: NetworkSummary,
     pub members: Vec<NetworkMember>,
-}
-
-/// A service whose Installation's active or prepared Plan joins a network,
-/// whether it runs or not: what keeps the network from being removed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NetworkMember {
-    pub project: ProjectName,
-    pub installation: InstallationId,
-    pub installation_name: InstallationName,
-    pub service: LogicalName,
-    /// What other members call it.
-    pub aliases: BTreeSet<LogicalName>,
-    /// It joins, or has these aliases, only after the Promote of a prepared
-    /// Plan.
-    pub prepared: bool,
 }
 
 /// One page of networks; `next` is the `after` of the following page.

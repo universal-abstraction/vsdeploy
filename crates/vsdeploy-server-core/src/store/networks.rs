@@ -3,10 +3,10 @@ use super::{StoreError, Tx, encoding, installations::state};
 use rusqlite::{Connection, OptionalExtension, Row};
 use vsdeploy_domain::{
     NetworkId, NetworkName,
+    change::ChangedObject,
     installation::Lifecycle,
-    network::{Network, NetworkRecord},
+    network::{Network, NetworkMember, NetworkRecord},
 };
-use vsdeploy_protocol::{ChangedObject, NetworkMember};
 
 const RECORD: &str = "network";
 const COLUMNS: &str = "id, name, lifecycle, created_by, updated_by";

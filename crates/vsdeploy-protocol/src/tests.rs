@@ -4,6 +4,7 @@ use vsdeploy_domain::{
     ConfigName, Digest, ImageReference, InstallationId, InstallationName, LogicalName, NetworkId,
     NetworkName, OperationId, PlanId, ProjectId, ProjectName, Reason, ReleaseId, RevisionId,
     StoreId, Version,
+    change::ChangedObject,
     operation::{OperationRequest, command::*},
     payload::Payload,
     plan::Strategy,

@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use vsdeploy_domain::{
     InstallationId, InstallationName, PlanId, ProjectId, ProjectName,
     attachment::{Attachment, Membership, Neighbour},
+    change::ChangedObject,
     plan::{BackendPlan, Plan, PlanRecord, PublishedPort, Services},
     settings::HostBinding,
 };
-use vsdeploy_protocol::ChangedObject;
 
 const RECORD: &str = "plan";
 

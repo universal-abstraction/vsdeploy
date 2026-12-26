@@ -1,8 +1,8 @@
 //! Read views a server sends: operation state and change records.
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, NetworkId, OperationId, PlanId, ReleaseId, RevisionId,
-    Timestamp, ValueError, Version,
+    InstallationName, OperationId, Timestamp, ValueError, Version,
+    change::ChangedObject,
     operation::{AccessClass, CancelRequest, Operation, OperationKind, OperationState, Scope},
 };
 
@@ -55,23 +55,6 @@ impl ChangeCursor {
     pub const fn get(self) -> u64 {
         self.0
     }
-}
-
-/// The object a change touched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChangedObject {
-    Release(ReleaseId),
-    Installation(InstallationId),
-    Revision {
-        installation: InstallationId,
-        revision: RevisionId,
-    },
-    Plan {
-        installation: InstallationId,
-        plan: PlanId,
-    },
-    Operation(OperationId),
-    Network(NetworkId),
 }
 
 /// One change: the object, and the operation that made it.

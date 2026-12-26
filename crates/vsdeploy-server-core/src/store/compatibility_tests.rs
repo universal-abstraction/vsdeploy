@@ -9,6 +9,7 @@
 use super::{testing::*, *};
 use serde::{Serialize, de::DeserializeOwned};
 use vsdeploy_domain::{
+    change::ChangedObject,
     check::CheckResult,
     effect::Effects,
     installation::{Attention, Lifecycle},
@@ -18,7 +19,6 @@ use vsdeploy_domain::{
     resource::ResourceState,
     settings::InstallationSettings,
 };
-use vsdeploy_protocol::{ChangeCursor, ChangedObject, PageLimit};
 
 type Services = std::collections::BTreeMap<vsdeploy_domain::LogicalName, ServicePlan>;
 
@@ -209,11 +209,10 @@ fn every_record_of_a_080_store_loads_through_its_repository() {
         loaded("plan", plans::get(db, plan).unwrap().is_some(), &id);
         checks::of_plan(db, plan).unwrap();
     }
-    let limit = PageLimit::new(500).unwrap();
     let mut changes = 0;
     for project in ids("projects") {
-        let page = changes::page(db, project.parse().unwrap(), ChangeCursor::START, limit);
-        changes += page.unwrap().records.len();
+        let page = changes::page(db, project.parse().unwrap(), 0, 500);
+        changes += page.unwrap().len();
     }
     assert_eq!(i64::try_from(changes).unwrap(), count(db, "changes"));
 }

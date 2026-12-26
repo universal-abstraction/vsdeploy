@@ -5,8 +5,8 @@
 use crate::{
     pipeline::{Missing, PipelineError, check_project, named},
     store::{
-        Store, StoreRoot, installations, logs, networks, operations, payloads, plans, releases,
-        revisions, scoped,
+        Store, StoreError, StoreRoot, changes, installations, logs, networks, operations, payloads,
+        plans, releases, revisions, scoped,
     },
 };
 use rusqlite::Connection;
@@ -21,10 +21,10 @@ use vsdeploy_domain::{
     release::Release,
 };
 use vsdeploy_protocol::{
-    ConfigDownload, ExamplesDownload, InstallationDetail, InstallationList, InstallationPage,
-    InstallationSelector, InstallationShow, NetworkDetail, NetworkList, NetworkPage, NetworkShow,
-    QueryRequest, QueryResult, ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage,
-    ReleaseShow, ResourceView, RevisionConfigGet,
+    ChangeCursor, ChangePage, ChangeRecord, ConfigDownload, ExamplesDownload, InstallationDetail,
+    InstallationList, InstallationPage, InstallationSelector, InstallationShow, NetworkDetail,
+    NetworkList, NetworkPage, NetworkShow, PageLimit, QueryRequest, QueryResult, ReleaseDetail,
+    ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ResourceView, RevisionConfigGet,
 };
 use vsdeploy_protocol::{
     InstallationEntry, InstallationLogs, LogsDownload, RuntimeView, ServiceView,
@@ -55,6 +55,27 @@ impl From<QueryResult> for Answered {
             download: Vec::new(),
         }
     }
+}
+
+/// The changes of one Project after `since`; `next` is the cursor of the last
+/// one, or `since` when there is none.
+pub(crate) fn changes(
+    db: &Connection,
+    project: ProjectId,
+    since: ChangeCursor,
+    limit: PageLimit,
+) -> Result<ChangePage, StoreError> {
+    let found = changes::page(db, project, since.get(), limit.get())?;
+    let records: Vec<ChangeRecord> = found
+        .into_iter()
+        .map(|change| ChangeRecord {
+            cursor: ChangeCursor::new(change.position),
+            object: change.object,
+            operation: change.operation,
+        })
+        .collect();
+    let next = records.last().map_or(since, |record| record.cursor);
+    Ok(ChangePage { records, next })
 }
 
 /// Answer `query` for a client that expects `project`; a query of the Store's
