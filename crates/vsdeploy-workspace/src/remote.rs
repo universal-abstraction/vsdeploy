@@ -197,7 +197,7 @@ impl Remote {
         Ssh::new(self.connection.clone(), self.launch.clone())
     }
     /// `error` of a connection to this Remote that brought no answer.
-    pub(crate) fn unreached(&self, error: ClientError) -> WorkspaceError {
+    pub fn unreached(&self, error: ClientError) -> WorkspaceError {
         if let ClientError::Lost(failure) = error {
             WorkspaceError::Unreachable {
                 destination: self.connection.destination(),

@@ -1,0 +1,11 @@
+# Limits that keep functions and constructors small (see docs/server.md).
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Untyped data must not enter the core; decode into domain types at the boundary.
+disallowed-types = [
+    { path = "serde_json::Value", reason = "decode into a typed model at the boundary (D3)" },
+]

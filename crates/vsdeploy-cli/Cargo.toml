@@ -11,6 +11,7 @@ name = "vsd"
 path = "src/main.rs"
 
 [dependencies]
+vsdeploy-setup.workspace = true
 vsdeploy-workspace.workspace = true
 vsdeploy-project.workspace = true
 vsdeploy-backends.workspace = true

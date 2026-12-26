@@ -115,7 +115,7 @@ mod tests {
     fn the_core_does_not_speak_of_the_commands_of_a_front_end() {
         let mut found = Vec::new();
         for (name, path) in crates() {
-            if name == "vsdeploy-cli" || name == "vsdeploy-workspace" {
+            if ["vsdeploy-cli", "vsdeploy-setup", "vsdeploy-workspace"].contains(&name.as_str()) {
                 continue;
             }
             for file in files(&path.join("src")) {

@@ -23,7 +23,9 @@ in [protocol](contracts/protocol.md) and [store](contracts/store.md).
  vsdeploy-client                 vsdeploy-project   |                  a Project directory
       ^  the session with a server          ^       |
  vsdeploy-workspace                         |       |
-      ^  local state and the commands       |       |
+      ^  ^  local state and the commands    |       |
+      | vsdeploy-setup                      |       |                  a server before any session
+      |  ^                                  |       |
  vsdeploy-cli ------------------------------+-------+                  binary `vsd`
 ```
 
@@ -78,12 +80,17 @@ copy's `.vsd/`: `copy`, the configuration copies, and `context`, the journal
 of [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)), `link` (one command's connection to one Target), `operations` (the
 one path of every mutation, with what an outcome changes locally), and one
 module per family of commands (`releases`, `installations`, `config`,
-`deploy`, `history`, `pruning`, `status`, `bootstrap`). It depends on the client, the
+`deploy`, `history`, `pruning`, `status`). It depends on the client, the
 protocol and the domain, never on `vsdeploy-project`: a front end finds the
 Project and captures its sources, then hands the workspace what it found. The
 settings files of a Project (`deploy/installations/`) and the order of its
 commits are `vsdeploy-project`'s too; the domain parses the text of the settings
 (`settings::text`), and the workspace writes it from what the server has.
+
+`vsdeploy-setup` prepares a server before any session: it uploads `vsd-server`,
+prints what an administrator runs, creates and shows Stores and makes the report
+of `vsd doctor`. It takes the Remote profile from the workspace, which does not
+know it.
 
 `vsdeploy-cli` is the front end: the command tree (`cli.rs`, with the
 handlers of each family in `commands/`), where a command acts (`scope.rs`:

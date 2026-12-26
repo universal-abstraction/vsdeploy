@@ -24,8 +24,8 @@ use vsdeploy_protocol::{
     ConfigChanges, InstallationDetail, NetworkDetail, ReleaseDetail, ReleaseUseKind, ResourceView,
     RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
 };
+use vsdeploy_setup::{Installation, StoreAnswer};
 use vsdeploy_workspace::{
-    bootstrap::{Installation, StoreAnswer},
     config::{ConfigInitView, ConfigPullView},
     pruning::{Described, Held, Pruned},
 };

@@ -15,7 +15,8 @@ use crate::{
     scope::{INSTALLATION_VARIABLE, Origin, TARGET_VARIABLE},
 };
 use vsdeploy_protocol::ServerBuild;
-use vsdeploy_workspace::{bootstrap, workdir::context::Entry};
+use vsdeploy_setup::Doctor;
+use vsdeploy_workspace::workdir::context::Entry;
 
 fn or_none<T>(value: Option<&T>, show: impl FnOnce(&T) -> String) -> String {
     value.map_or_else(|| NONE.to_owned(), show)
@@ -112,7 +113,7 @@ pub(super) fn entries(list: &ContextList, style: &Style<'_>) -> Result<String> {
 
 /// `vsd doctor`: a header with the Target and both versions, then one
 /// line per fact: `ok` or `problem`, its name, what was found.
-pub(crate) fn doctor(view: &bootstrap::Doctor) -> String {
+pub(crate) fn doctor(view: &Doctor) -> String {
     let server = view
         .server()
         .map_or_else(|| "no answer".to_owned(), |build| build.to_string());
@@ -160,7 +161,7 @@ pub(crate) fn version(view: &Version) -> String {
         if build != client {
             lines.push(format!(
                 "The versions differ: {}",
-                bootstrap::align(&build, &client, server.target.remote())
+                vsdeploy_setup::align(&build, &client, server.target.remote())
             ));
         }
     }

@@ -29,6 +29,8 @@ crates/
   vsdeploy-workspace               local state: .vsd (configuration copies, context journal),
                                    tickets, Remote profiles, the user's configuration; runs each
                                    mutation through the client and keeps that state in step
+  vsdeploy-setup                   a server before any session: installing vsd-server, creating a
+                                   Store, the report of `vsd doctor`
   vsdeploy-cli                     `vsd` binary: arguments, context syntax, presentation, terminal
   vsdeploy-backend                 backend port: traits and types
   vsdeploy-backend-podman-quadlet  one backend: Podman/Quadlet

@@ -1032,7 +1032,7 @@ fn an_operation_that_ended_while_stopping_says_how_to_start_again() {
 #[test]
 fn doctor_prints_one_line_per_fact() {
     use vsdeploy_domain::host::{FactName, Finding, HostFact};
-    let report = vsdeploy_workspace::bootstrap::Doctor {
+    let report = vsdeploy_setup::Doctor {
         target: "box/main".parse().unwrap(),
         client_version: "0.8.0-dev",
         client_protocol: 31,
@@ -1202,7 +1202,7 @@ fn a_check_that_did_not_complete_has_no_verdict() {
 /// the commands still needed, then what is already in place.
 #[test]
 fn an_upgrade_prints_only_the_steps_still_needed() {
-    let mut installed = vsdeploy_workspace::bootstrap::Installation {
+    let mut installed = vsdeploy_setup::Installation {
         version: "0.8.0".to_owned(),
         protocol: 31,
         uploaded: "/home/admin/.cache/vsdeploy/vsd-server-0.8.0".to_owned(),
