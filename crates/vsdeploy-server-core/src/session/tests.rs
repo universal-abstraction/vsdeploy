@@ -299,9 +299,9 @@ fn a_publish_is_put_then_accepted_and_launched() {
         .hello(PROTOCOL, None)
         .ping(7)
         .put(9, archive(&bytes), &bytes)
-        .request(1, ClientRequest::Submit(submission.clone()))
+        .request(1, ClientRequest::Submit(submission.clone().into()))
         .request(2, ClientRequest::Status { operation: id })
-        .request(3, ClientRequest::Submit(submission))
+        .request(3, ClientRequest::Submit(submission.into()))
         .request(
             4,
             ClientRequest::Changes {
@@ -355,7 +355,7 @@ fn an_unprepared_host_refuses_submissions_but_answers_reads() {
     let script = Script::default()
         .hello(PROTOCOL, None)
         .put(9, archive(&bytes), &bytes)
-        .request(1, ClientRequest::Submit(submission))
+        .request(1, ClientRequest::Submit(submission.into()))
         .request(2, ClientRequest::Status { operation: id });
     let (_, messages, result) = host.serve(script);
     result.unwrap();
@@ -381,7 +381,7 @@ fn an_unprepared_host_answers_a_replay_with_its_stored_state() {
     let first = Script::default()
         .hello(PROTOCOL, None)
         .put(9, archive(&bytes), &bytes)
-        .request(1, ClientRequest::Submit(submission.clone()));
+        .request(1, ClientRequest::Submit(submission.clone().into()));
     let (_, messages, result) = host.serve(first);
     result.unwrap();
     assert!(matches!(body(&messages[1]), Reply::Accepted(view) if view.operation == id));
@@ -390,9 +390,9 @@ fn an_unprepared_host_answers_a_replay_with_its_stored_state() {
     changed.expected_project = Some(vsdeploy_domain::ProjectId::generate());
     let again = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(submission))
-        .request(2, ClientRequest::Submit(changed))
-        .request(3, ClientRequest::Submit(publish(&bytes)));
+        .request(1, ClientRequest::Submit(submission.into()))
+        .request(2, ClientRequest::Submit(changed.into()))
+        .request(3, ClientRequest::Submit(publish(&bytes).into()));
     let (_, messages, result) = host.serve(again);
     result.unwrap();
     assert!(
@@ -419,7 +419,7 @@ fn content_that_differs_from_its_announcement_is_refused_and_dropped() {
     let script = Script::default()
         .hello(PROTOCOL, None)
         .put(1, archive(&bytes), &changed)
-        .request(2, ClientRequest::Submit(publish(&bytes)));
+        .request(2, ClientRequest::Submit(publish(&bytes).into()));
     let (_, messages, result) = host.serve(script);
     result.unwrap();
     assert!(
@@ -469,7 +469,7 @@ fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
     let script = Script::default()
         .hello(PROTOCOL, None)
         .put(9, archive(&bytes), &bytes)
-        .request(1, ClientRequest::Submit(submission));
+        .request(1, ClientRequest::Submit(submission.into()));
     let mut output = Vec::new();
     let stores = fixture.stores();
     session(
@@ -507,7 +507,7 @@ fn a_terminal_acceptance_and_status_include_the_same_release_detail() {
     submission.operation = id;
     let script = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(submission))
+        .request(1, ClientRequest::Submit(submission.into()))
         .request(2, ClientRequest::Status { operation: id });
     let (_, messages, result) = host.serve(script);
     result.unwrap();
@@ -646,7 +646,7 @@ fn a_refused_submission_is_not_accepted_and_leaves_no_trace() {
     let id = unknown_revision.operation;
     let script = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(unknown_revision));
+        .request(1, ClientRequest::Submit(unknown_revision.into()));
     let (_, messages, result) = host.serve(script);
     result.unwrap();
     let Reply::NotAccepted(error) = body(&messages[0]) else {
@@ -678,8 +678,8 @@ fn a_busy_installation_refuses_without_recording() {
     let second = start();
     let script = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(start()))
-        .request(2, ClientRequest::Submit(second.clone()));
+        .request(1, ClientRequest::Submit(start().into()))
+        .request(2, ClientRequest::Submit(second.clone().into()));
     let (_, messages, result) = host.serve(script);
     result.unwrap();
     assert!(
@@ -713,10 +713,10 @@ fn start(installation: InstallationId) -> Submission {
 fn a_busy_refusal_says_why_the_running_operation_does_not_end() {
     let (mut host, installation) = host_with_installation();
     let first = start(installation);
-    let submit = |submission| {
+    let submit = |submission: Submission| {
         Script::default()
             .hello(PROTOCOL, None)
-            .request(1, ClientRequest::Submit(submission))
+            .request(1, ClientRequest::Submit(submission.into()))
     };
     host.serve(submit(first.clone())).2.unwrap();
     host.launcher.running.borrow_mut().clear();
@@ -748,7 +748,7 @@ fn a_status_ends_an_operation_whose_worker_died() {
     host.launcher.dies.set(true);
     let script = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(submission))
+        .request(1, ClientRequest::Submit(submission.into()))
         .request(2, status);
     let (_, messages, result) = host.serve(script);
     result.unwrap();
@@ -793,7 +793,7 @@ fn content_belongs_to_its_put_and_a_submission_to_its_session() {
     let elsewhere = publish(&bytes);
     let script = Script::default()
         .hello(PROTOCOL, None)
-        .request(1, ClientRequest::Submit(elsewhere.clone()));
+        .request(1, ClientRequest::Submit(elsewhere.clone().into()));
     let (_, messages, _) = host.serve(script);
     assert!(
         matches!(body(&messages[0]), Reply::NotAccepted(error) if error.code == ErrorCode::NotFound),

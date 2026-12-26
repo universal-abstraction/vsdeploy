@@ -14,8 +14,6 @@ const MAX_BYTES: u64 = 64 * 1024;
 struct Document {
     #[serde(default)]
     ports: BTreeMap<String, toml::Table>,
-    #[serde(default)]
-    networks: BTreeMap<String, toml::Table>,
 }
 
 /// Remove the file at `path` unless it has something the Revision with the
@@ -64,9 +62,7 @@ fn options(text: &str) -> Result<Vec<String>, String> {
             format!("--port {service}.{port}={host}")
         })
     });
-    let networks = document.networks.values().flat_map(toml::Table::keys);
-    let networks = networks.map(|network| format!("--network NAME={network}"));
-    Ok(ports.chain(networks).collect())
+    Ok(ports.collect())
 }
 
 #[cfg(test)]

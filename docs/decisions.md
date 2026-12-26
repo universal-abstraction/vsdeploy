@@ -1644,8 +1644,10 @@ which ports and networks there are to set.
 - **A change is a new Revision**, made on the server from the newest one: the
   same Release, the same config files, other values. `installation edit`, `set`
   and `deploy --port` say what changes and nothing else, so nobody sends a
-  value they did not touch. A push takes the newest values along, and a change of
-  a value does not make another person's files stale.
+  value they did not touch. `edit` also sends the values it showed, and the
+  server refuses one that somebody else changed meanwhile. A push takes the
+  newest values along, and a change of a value does not make another person's
+  files stale.
 - **Nothing is guessed.** A network the Release declares needs an answer, also
   "none"; without it no Revision is made. A port without an answer is closed.
   A value that is missing in a text or a command stays as it is; closing takes
@@ -1680,11 +1682,6 @@ which ports and networks there are to set.
   the Release does not declare is an error before anything changes. The
   directory is never part of a Release: a port of one server is not a version
   of the application.
-
-`expects_network` is gone: `networks` says the same and names the network. A
-stored Release with it stays readable and can be deployed; a publish says what to
-write instead. A network such an Installation joined stays joined, under its own
-name.
 
 Rejected: the values in `project.toml`, where a port of one server needs a new
 Release and is public with the code; a file in Git as the truth, which follows the

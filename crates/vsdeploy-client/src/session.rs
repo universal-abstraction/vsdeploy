@@ -207,7 +207,7 @@ impl Session {
         let expected = Expected::of(&submission, self.store);
         // The server runs nothing of a frame that did not leave whole.
         let id = self
-            .send_request(ClientRequest::Submit(submission))
+            .send_request(ClientRequest::Submit(submission.into()))
             .await
             .map_err(SubmitError::NotSent)?;
         let reply = self

@@ -88,8 +88,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `the Release does not declare port S.P; it has …` | a typo in `--port`, or the manifest has no such port |
 | `network X does not exist; create it with …` | a typo in `--network`, or the network was not made in this Store yet: `vsd network ls` |
 | `the Release needs network edge and nobody said which network of the server it is; …` | answer with `--network edge=NAME`, or `=false` to stay out; `vsd installation edit` lists what the Release needs ([shared networks](configuration.md#shared-networks)) |
-| `services.S.expects_network: name the network the service needs instead` | write `networks = ["edge"]`, or `networks = { edge = ["shop"] }` with the name others use, and publish again |
-| `NAME.settings.toml has ports or networks that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
+| `NAME.settings.toml has ports that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
+| `port S.P was changed meanwhile and is … now` | somebody changed it while your editor was open; nothing of yours was sent. Run `vsd installation edit` again |
 | `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
 | `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
 | `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |

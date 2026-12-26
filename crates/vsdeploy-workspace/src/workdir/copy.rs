@@ -67,7 +67,7 @@ pub enum CopyError {
     /// vsd 0.8 kept the published ports beside the copy, and these were
     /// never sent.
     #[error(
-        "{} has ports or networks that were never sent; the server keeps them now: send them \
+        "{} has ports that were never sent; the server keeps them now: send them \
          with `vsd installation set {name} {options}`, then delete the file",
         path.display()
     )]

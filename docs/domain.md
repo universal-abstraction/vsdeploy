@@ -91,9 +91,7 @@ ProjectDefinition
 - `networks` declares names of the Project for networks of the Store, each with
   the names the service has there: `Map<LogicalName, Set<alias>>`. Which network
   that is, the settings of the Installation say
-  ([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)). A
-  stored Release may still have `expects_network` of an earlier build; it is
-  read and means nothing.
+  ([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)).
 - `internet = false` ([decision 57](decisions.md#d57-a-service-can-be-kept-from-the-internet))
   keeps a service from opening connections outside its Installation and its
   networks of the Store. The core only states it; how is the backend's.
@@ -240,8 +238,7 @@ Revision
   bindings: Map<LogicalName, ResourceId>         resources this Release uses
   settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>>,
                                                  connections: Map<network of the Project, NetworkName or none>,
-                                                 aliases: Map<service, Map<network of the Project, Set<alias>>>,
-                                                 attached: networks of a Revision made before Releases declared them }
+                                                 aliases: Map<service, Map<network of the Project, Set<alias>>> }
   derived_from: Option<RevisionId>               the newest Revision when it was created
   copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats
   created_at, created_by: OperationId
@@ -289,7 +286,9 @@ stays. `InstallationConfigure { installation, release, settings,
 allow_rolled_back }` applies one to the newest Revision and makes the next
 one, with the same config files and the named Release or the same one
 ([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)).
-Nothing to change makes no Revision. Without a named Release it is refused
+Nothing to change makes no Revision. A change a person decided on what they
+saw carries those values (`SettingsInput.seen`): one the server has differently
+by then is refused, so nobody undoes a change they did not see. Without a named Release it is refused
 while the newest Revision holds another package than the active one, because a
 change of a port must not start code that never ran.
 

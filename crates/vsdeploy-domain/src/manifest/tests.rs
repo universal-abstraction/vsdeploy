@@ -95,7 +95,7 @@ fn a_complete_manifest_becomes_a_typed_definition() {
     let service = &definition.sections().services()[&app];
     assert_eq!(service.artifact(), &app);
     assert!(service.read_only() && service.cap_add().is_empty());
-    assert!(!service.expects_network() && service.internet());
+    assert!(service.internet());
     assert_eq!(service.limits().memory().as_str(), "256m");
     assert_eq!(service.limits().pids(), 512);
     assert_eq!(service.stop_grace_period(), Duration::from_secs(10));
@@ -1004,13 +1004,6 @@ fn rules_of_a_publish_do_not_close_stored_manifests() {
         (
             BASE.replace("cpus = 1", "cpus = 0.001"),
             "artifacts.app.build.cpus: ",
-        ),
-        (
-            BASE.replace(
-                "[services.app]\n",
-                "[services.app]\nexpects_network = true\n",
-            ),
-            "services.app.expects_network: ",
         ),
         (format!("{BASE}{prepare}"), "prepare.outputs[1]: "),
         (image("--tls-verify=false.x/a"), "artifacts.app.image: "),

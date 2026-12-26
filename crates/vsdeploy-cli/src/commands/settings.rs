@@ -60,7 +60,11 @@ pub(super) fn input(
             Some(settings::delivery(path, values, delivered, overwrite))
         }
     };
-    Ok(SettingsInput { change, file })
+    Ok(SettingsInput {
+        change,
+        file,
+        seen: None,
+    })
 }
 
 /// Ask for every value of a new Installation that nothing says yet.
@@ -260,7 +264,7 @@ pub(super) async fn change(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
     detail: &InstallationDetail,
-    change: SettingsChange,
+    input: SettingsInput,
     how: &Changing,
 ) -> Result<DeployView> {
     let summary = &detail.summary;
@@ -286,7 +290,7 @@ pub(super) async fn change(
         // The question comes with the table of the Plan.
         Then::Deploy | Then::DeployChange => asking.possible()?,
         Then::Keep => {
-            difference(&detail.settings, &change);
+            difference(&detail.settings, &input.change);
             asking.ask().await?;
         }
     }
@@ -297,7 +301,7 @@ pub(super) async fn change(
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Change, plan).await;
     let next = NextRevision {
         release: None,
-        settings: change.into(),
+        settings: input,
         then,
         options: PromoteOptions {
             restart: named(how.restart.clone()),
@@ -407,23 +411,23 @@ pub(super) async fn edit(
         if changes.is_empty() {
             return Ok(None);
         }
+        let input = SettingsInput {
+            change: changes,
+            file: None,
+            seen: Some(values.clone()),
+        };
         let now = settings::of(&mut stage.link, installation.id).await?;
-        let theirs = text::complete(&now.settings);
-        let meanwhile = changes
-            .iter()
-            .map(Setting::key)
-            .find(|key| theirs.get(key) != values.get(key));
-        if let Some(key) = meanwhile {
-            return Err(CliError::Usage(format!(
-                "{key} was changed by somebody else while you edited; nothing was changed, run \
-                 the command again"
-            )));
-        }
-        match change(stage, installation, &now, changes, how).await {
+        let error = match change(stage, installation, &now, input, how).await {
             Ok(view) => return Ok(Some(view)),
-            Err(error) if refused_change(&error) => again(error).await?,
+            Err(error) if refused_change(&error) => error,
             Err(error) => return Err(error),
+        };
+        // The text shows values the server has no more: a new one is needed.
+        let now = settings::of(&mut stage.link, installation.id).await?;
+        if now.settings.values != before.settings.values {
+            return Err(error);
         }
+        again(error).await?;
     }
 }
 

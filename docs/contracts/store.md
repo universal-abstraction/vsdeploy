@@ -403,7 +403,7 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
   finds a binding another Installation uses with one query. The networks its
   services join are rows of `plan_networks`: the members of a network are those
   of active and prepared Plans. Settings written before 0.9.0 have no
-  `networks` and read as none.
+  `connections` and no `aliases` and read as none.
 - Plans and Checks are removed with their Revision or their Installation
   (below); no other cleanup exists yet ([extensions](../extensions.md)).
 - Changes (S4): a Plan is announced like other objects; a Check by its

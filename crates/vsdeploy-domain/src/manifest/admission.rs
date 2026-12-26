@@ -60,13 +60,6 @@ fn refusals(
         }
     }
     for (name, service) in &sections.services {
-        if service.expects_network() {
-            problems.invalid(
-                format!("services.{name}.expects_network"),
-                "name the network the service needs instead: networks = [\"NETWORK\"], or \
-                 networks = { NETWORK = [\"NAME\"] } with the name others call the service there",
-            );
-        }
         let field = format!("services.{name}.limits");
         memory(&field, service.limits().memory(), &mut problems);
         if let Some(limit) = service.limits().cpus() {

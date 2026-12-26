@@ -242,10 +242,11 @@ otherwise.
 `InstallationConfigure { installation, release, settings, allow_rolled_back }`
 changes the installation config, the Release or both, over the newest Revision
 ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)).
-`settings` is a `SettingsInput { change, file }`: single values
+`settings` is a `SettingsInput { change, file, seen }`: single values
 (`Port { service, port, host }`, `Network { network, connection }`,
 `Aliases { service, network, names }`), and a settings file with its values,
-its commit and `overwrite`. The result names the Revision, if one was made, the
+its commit and `overwrite`. `seen` has the values a person decided on: a value of
+`change` that the server has differently by then is refused. The result names the Revision, if one was made, the
 values of the file that did not replace the server's (`kept`). `InstallationCreate` has the same
 `settings`, `RevisionCreate` a `change`. A `SettingsView` has the `values`, what
 the Release of the newest Revision (or the Project's newest) has `declared`,
