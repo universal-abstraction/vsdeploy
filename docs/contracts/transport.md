@@ -15,9 +15,10 @@ Remote profiles, Targets and both access modes ([decision 18](../decisions.md#d1
 
 The session (`Session::open`) takes any transport and knows no SSH. A
 connection is the two byte streams and a classified reason when the far end
-goes away (`Failure`: a fixed message, and how far the connection had come:
-`Connecting`, `Starting` the server or `Running`); what a transport printed is
-never shown. Uploading the server
+goes away (`Failure`: a message, and how far the connection had come:
+`Connecting`, `Starting` the server, `Running`, or `Refused` by the server
+itself). What a transport printed is not shown, except the error `vsd-server`
+ended with. Uploading the server
 binary (T5) is not part of the trait: it is a shell command as the login
 user, which only the SSH transport offers.
 
@@ -198,7 +199,8 @@ belongs to the remote command. The words on stderr only choose the message.
 | 127, 126 | the login shell | there is no `vsd-server`, or no `sudo`, or it may not be executed |
 | 1 with a line of `sudo:` | sudo | sudo did not start `vsd-server` |
 | 254 with `vsd: no ssh on PATH` | vsd | there is no `ssh` on `PATH` |
-| any other | `vsd-server` | it ended with an error of its own |
+| any other with a line of `vsd-server:` | `vsd-server` | its own error, as it wrote it |
+| any other | unknown | `vsd-server` ended without a reason |
 
 A server that ends a session because the client was silent or broke the protocol
 sends the reason as its last message, if it can still write; the client then

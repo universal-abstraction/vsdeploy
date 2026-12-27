@@ -12,7 +12,9 @@ use vsdeploy_domain::{
     },
 };
 
-use super::{ActiveSelection, active_selection, deploy, every_service, gone, volumes};
+use super::{
+    ActiveSelection, active_selection, deploy, every_service, gone, promote::as_installed, volumes,
+};
 use crate::operations::configs::Files;
 
 pub(in crate::operations) fn start(
@@ -22,6 +24,10 @@ pub(in crate::operations) fn start(
 ) -> Result<(), StepError> {
     let id = command.installation;
     let startable = startable(&steps, id, ports)?;
+    let altered = deploy(ports)?
+        .lifecycle
+        .altered(&startable.active.plan, ports.work)?;
+    as_installed(altered.into_iter().collect())?;
     start_and_wait(&startable, steps, ports)
 }
 

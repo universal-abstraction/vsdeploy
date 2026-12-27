@@ -22,11 +22,19 @@ environment = { POSTGRES_USER = "app", POSTGRES_DB = "app", POSTGRES_PASSWORD_FI
 configs = { "db-password" = "/config/db-password" }
 volumes = { pgdata = "/var/lib/postgresql/data" }   # the image's VOLUME in Postgres 17 and older
 tmpfs = { "/var/run/postgresql" = "8m" }
-healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", retries = 5, start_period = "60s" }
+healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", start_period = "10m" }
 stop_grace_period = "60s"
 limits = { memory = "512m" }
 ```
 
+- **`start_period` covers the recovery after a crash**, not the first start. A
+  database that was killed, or a host that lost power, first replays its log and
+  answers nothing meanwhile. Failed checks count only after this time, and then
+  they get the container killed
+  ([`healthcheck`](projects.md#a-health-check-also-kills)): too short a time, and the
+  database starts its recovery again and again. A deploy does not wait for it: it
+  goes on as soon as the check passes. Only a check that never passes takes this
+  long to fail a deploy. `10m` is the longest there is.
 - **Data path.** Postgres 18 images declare `VOLUME /var/lib/postgresql` and
   keep data in a version directory under it; mount the volume at
   `/var/lib/postgresql` for them. Prepare tells you when a `VOLUME` is not
@@ -56,7 +64,7 @@ artifact = "redis"
 user = "999:1000"                             # redis in the alpine image
 command = ["redis-server", "--appendonly", "yes", "--protected-mode", "no"]
 volumes = { queue-data = "/data" }            # the image declares VOLUME /data
-healthcheck = { test = ["redis-cli", "ping"], interval = "5s" }
+healthcheck = { test = ["redis-cli", "ping"], interval = "5s", start_period = "10m" }  # reads its file first
 limits = { memory = "128m" }
 ```
 
@@ -65,6 +73,75 @@ reach Redis; if you join Redis to a
 [shared network](configuration.md#shared-networks), set a password first. Without
 `appendonly` (or `save`), queued data is lost when Redis
 restarts.
+
+## WordPress with MariaDB
+
+```toml
+[artifacts.wordpress]
+kind = "oci-image"
+image = "docker.io/library/wordpress:6-apache@sha256:5d2c2125…"   # the full digest
+
+[artifacts.mariadb]
+kind = "oci-image"
+image = "docker.io/library/mariadb:11@sha256:2b25eed0…"           # the full digest
+
+[configs."wp.env"]
+example = "config/wp.env.example"
+secret = true
+
+[configs."db.env"]
+example = "config/db.env.example"
+secret = true
+
+[resources.dbdata]
+storage = { type = "volume" }
+
+[resources.html]
+storage = { type = "volume" }
+
+[services.db]
+artifact = "mariadb"
+on_change = "confirm"
+user = "999:999"                          # mysql in the image
+env_file = ["db.env"]
+volumes = { dbdata = "/var/lib/mysql" }
+healthcheck = { test = ["healthcheck.sh", "--connect", "--innodb_initialized"], interval = "5s", start_period = "10m" }
+stop_grace_period = "60s"
+limits = { memory = "512m" }
+
+[services.wp]
+artifact = "wordpress"
+env_file = ["wp.env"]
+cap_add = ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE"]
+volumes = { html = "/var/www/html" }
+ports = { http = 80 }
+healthcheck = { test = ["curl", "-sf", "-o", "/dev/null", "http://127.0.0.1/wp-login.php"], interval = "5s", start_period = "60s" }
+depends_on = ["db"]
+limits = { memory = "512m" }
+```
+
+```sh
+# config/db.env.example
+MARIADB_DATABASE=wp
+MARIADB_USER=wp
+MARIADB_PASSWORD=CHANGEME
+MARIADB_RANDOM_ROOT_PASSWORD=1
+```
+
+```sh
+# config/wp.env.example
+WORDPRESS_DB_HOST=db
+WORDPRESS_DB_NAME=wp
+WORDPRESS_DB_USER=wp
+WORDPRESS_DB_PASSWORD=CHANGEME
+```
+
+- The image starts as root and gives the files to `www-data`, hence `cap_add` and
+  no `user`.
+- Themes, plugins and uploads live in the volume `html`, so a rollback does not
+  bring an earlier plugin back. Save the volume and the database together.
+- Files and a dump of an old site go in as
+  [moving the data](compose.md#move-the-data) says.
 
 ## nginx and other images that write to their file system
 
@@ -283,6 +360,37 @@ vsd revision prune --keep 5 --yes && vsd release prune --keep 3 --yes
 - A job of an old commit that you run again deploys the old code as a new Release.
   The table in its log says `Older code replaces newer`. To go back, use `vsd
   rollback`.
+
+### When the deploy of a job fails
+
+Do not write `vsd deploy || vsd rollback`. The exit code 1 also means that nothing
+was touched: another operation was running, a port was taken, a question had no
+answer. Then the good version still runs, and the rollback replaces it with the one
+before. Ask the server what happened, here with `jq`:
+
+```sh
+active='.result.summary.active.selection.revision'
+before=$(vsd installation show -o json) || exit 1
+before=$(echo "$before" | jq -r "$active")
+if ! vsd deploy --release RELEASE --yes; then
+  after=$(vsd installation show -o json) || { echo "nobody knows what runs"; exit 1; }
+  if echo "$after" | jq -e '.result.summary.attention == null' >/dev/null; then
+    echo "refused before anything stopped; what ran goes on running"
+  elif [ "$(echo "$after" | jq -r "$active")" = "$before" ]; then
+    vsd start               # stopped, but the new version was never installed
+  else
+    vsd rollback --yes      # the new version did not become ready
+  fi
+  exit 1
+fi
+```
+
+A failed check has the exit code 3 and also leaves what runs alone. When the
+connection is lost, `installation show` fails too and the job ends there, which is
+right: nobody knows yet how the deploy ends. An automatic rollback is
+[planned](../../ROADMAP.md#011).
+
+### The first deploy to a new server
 
 A new server needs these steps once, from a workstation; the file in Git brings the
 ports and networks, you bring the passwords:

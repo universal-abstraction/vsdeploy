@@ -10,12 +10,9 @@ from pathlib import Path
 
 import formats
 import local_vm
-from vm_experiment_a1 import require
+from vm_common import TARGET, copy_dir, require, succeeded, write_message
 from vm_suite_features import Commands
-from vm_suite_step3 import profiles
-from vm_suite_step5 import copy_dir, succeeded, write_message
 
-TARGET = "vm-sudo/main"
 NAME = "compat"
 PORT = 18308
 LIVE = "compatibility baseline"
@@ -39,18 +36,7 @@ CAPTURED_CLI = {
 }
 
 
-def admin_steps(c, action):
-    result = c.data("server", action, "vm-sudo", project=False)
-    for command in result["commands"]:
-        c.guest(command, runtime=False)
-    return result
-
-
 def seed(c):
-    profiles(c.directory, c.booted)
-    admin_steps(c, "install")
-    store = c.data("store", "init", TARGET, project=False)
-    profiles(c.directory, c.booted, store["id"])
     c.data(
         "project",
         "scaffold",
@@ -71,7 +57,7 @@ def seed(c):
     revision = succeeded(c.data("config", "push", "-i", NAME), "first push")["Revision"]
     c.data("deploy", "-i", NAME)
     sql(c, installation, f"db.execute('INSERT INTO entries VALUES (?, ?)', {ROW!r})")
-    return store["id"], installation, release, revision
+    return c.vsd.store, installation, release, revision
 
 
 def sql(c, installation, code, *, redirect=""):

@@ -244,6 +244,27 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
     prepared(&deploying.prepare(id, revision, none()));
 }
 
+/// A push for the code that was left names the Release that is deployed: most
+/// often a person changed a setting and not the code.
+#[test]
+fn a_push_after_a_rollback_is_shown_the_release_that_is_deployed() {
+    let mut deploying = Deploying::new();
+    let good = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, good, Some("8080"));
+    deploying.deploy(id, first);
+    let bad = deploying.publish_of(&other_code("2"));
+    let second = deploying.push(id, bad, Some("8080"));
+    deploying.deploy(id, second);
+    deploying.roll_back(id, first);
+    let refused = deploying.push_settings(id, bad, SettingsChange::default());
+    assert_eq!(
+        remedy(&refused),
+        Some(Remedy::PushForRelease(ReleaseSequence::FIRST))
+    );
+    deploying.push(id, good, Some("8080"));
+}
+
 /// Older code put back by `deploy --release N --allow-downgrade` guards
 /// against the code it replaces as a rollback does, and going forward again
 /// takes the guard away without putting one on the older code.

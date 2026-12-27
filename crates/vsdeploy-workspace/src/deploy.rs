@@ -33,7 +33,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     InstallationLogs, InstallationSelector, InstallationSummary, LogLines, LogsDownload,
-    OperationDetail, PlanShow, PlanView,
+    OperationDetail, PlanShow, PlanView, RevisionSummary,
     selector::{Lookup, RevisionLookup},
 };
 
@@ -519,6 +519,18 @@ impl DeployView {
             } = &step.operation.state
             {
                 Some(configured)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The Revision a rollback made, which runs once the chain succeeded.
+    pub fn copied(&self) -> Option<&RevisionSummary> {
+        self.steps.iter().find_map(|step| {
+            if let Some(OperationDetail::RevisionCreated(entry)) = step.operation.detail.as_deref()
+            {
+                Some(&entry.revision)
             } else {
                 None
             }

@@ -93,6 +93,7 @@ fn ended_early(
 
 fn unreachable(stage: Stage, trial: &str) -> Vec<(&'static str, String)> {
     let remedy = match stage {
+        Stage::Refused => return Vec::new(),
         Stage::Connecting | Stage::Running => trial.to_owned(),
         Stage::Starting => "vsd doctor -t REMOTE/STORE".to_owned(),
     };
@@ -324,13 +325,15 @@ fn way_on(
 fn after_the_switch(on: &str, before: Before, restarts: &str) -> Vec<(&'static str, String)> {
     let old = match before {
         Before::Nothing => "",
-        Before::AVersion | Before::Unknown => "what ran before is stopped, ",
+        Before::AVersion | Before::Unknown => {
+            "what it replaced is stopped, what it did not change still runs; "
+        }
     };
     let mut lines = vec![
         (
             "installed",
             format!(
-                "the new version, which did not become ready; {old}`vsd start` runs the new one again and a reboot starts nothing"
+                "the new version, which did not become ready; {old}a reboot starts nothing until `vsd start` runs it again"
             ),
         ),
         ("try", format!("vsd logs {on}, then fix forward")),

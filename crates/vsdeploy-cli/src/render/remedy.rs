@@ -1,6 +1,9 @@
 //! The commands and options behind what a rule says a person can do: the core
 //! names the way on ([`Remedy`]), this turns it into words of `vsd`.
-use vsdeploy_domain::{InstallationName, LogicalName, NetworkName, Remedy, settings::HostBinding};
+use vsdeploy_domain::{
+    ConfigName, InstallationName, LogicalName, NetworkName, ReleaseSequence, Remedy,
+    settings::HostBinding,
+};
 use vsdeploy_workspace::target::Target;
 
 /// Where the commands act: " -t box/main -i web", each part as far as the
@@ -74,12 +77,11 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             "a Release with the fix",
             "--allow-rolled-back, which takes that code again",
         ),
+        Remedy::PushForRelease(release) => push_for_release(*release),
         Remedy::AllowDowngrade => one("--allow-downgrade, to go back to its code"),
         Remedy::AllowRestart(service) => one(format!("--restart {service}, to allow it")),
-        Remedy::AddConfig(config) => one(format!(
-            "vsd config init{on}, which starts {config} from the example of the Release, then \
-             vsd config push{on}"
-        )),
+        Remedy::Restart => restart(on),
+        Remedy::AddConfig(config) => add_config(config, on),
         Remedy::PullFirst => two(
             format!("vsd config pull{on}"),
             "--allow-stale, which keeps these files",
@@ -94,6 +96,30 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
 
 fn create_network(network: &NetworkName, store: &str) -> Lines {
     one(format!("vsd network create {network}{store}"))
+}
+
+fn push_for_release(release: ReleaseSequence) -> Lines {
+    two(
+        format!(
+            "--release {}, which sends these files and keeps the code",
+            release.get()
+        ),
+        "--allow-rolled-back, which takes the code that was left again",
+    )
+}
+
+fn restart(on: &str) -> Lines {
+    one(format!(
+        "vsd restart{on}, which stops every service and puts back what vsd installed, then this \
+         command again"
+    ))
+}
+
+fn add_config(config: &ConfigName, on: &str) -> Lines {
+    one(format!(
+        "vsd config init{on}, which starts {config} from the example of the Release, then vsd \
+         config push{on}"
+    ))
 }
 
 fn move_port((service, port): (&LogicalName, &LogicalName), host: HostBinding) -> Lines {

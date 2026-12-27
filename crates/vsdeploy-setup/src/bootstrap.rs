@@ -100,7 +100,29 @@ pub fn align(server: &ServerBuild, client: &ServerBuild, remote: &RemoteName) ->
 /// Create the Store of `target` on its Remote (the Store need not be listed).
 pub async fn store_init(remote: &Remote, target: &Target) -> Result<StoreAnswer> {
     let name = target.store().as_str();
-    store_command(remote, target, &["store", "init", name]).await
+    let refused = match store_command(remote, target, &["store", "init", name]).await {
+        Err(refused) if answered(&refused) => refused,
+        other => return other,
+    };
+    // The server says why only in words, so it is asked whether the Store is
+    // there: a person who repeats the command wants its profile entry.
+    if store_facts(remote, &["store", "show", name]).await.is_err() {
+        return Err(refused);
+    }
+    Err(WorkspaceError::Server {
+        code: ErrorCode::Refused,
+        message: format!(
+            "Store {target} exists already; `vsd store show -t {target}` prints its entry for \
+             the Remote profile"
+        ),
+        candidates: Vec::new(),
+        remedy: None,
+    })
+}
+
+/// Whether the server itself refused, as opposed to one that was not reached.
+fn answered(error: &WorkspaceError) -> bool {
+    matches!(error, WorkspaceError::Unreachable { failure, .. } if failure.stage == Stage::Refused)
 }
 
 pub async fn store_show(remote: &Remote, target: &Target) -> Result<StoreAnswer> {
@@ -287,7 +309,7 @@ async fn upload(remote: &Remote, script: &str, bytes: &[u8]) -> Result<String> {
     let connection = remote.ssh().open_shell(script)?;
     match connection.exchange(bytes, OUTPUT_MAX).await {
         Ok(printed) => text(printed),
-        Err(ClientError::Lost(failure)) => Err(upload_failed(remote, failure)),
+        Err(ClientError::Lost(failure)) => Err(upload_failed(remote, &failure)),
         Err(error) => Err(error.into()),
     }
 }
@@ -398,7 +420,7 @@ fn arrived_damaged(remote: &Remote, there: &str, here: &Digest) -> String {
 
 /// An upload that `ssh` ended: why, how the client reached the Remote, and
 /// what is known to have arrived.
-fn upload_failed(remote: &Remote, failure: Failure) -> WorkspaceError {
+fn upload_failed(remote: &Remote, failure: &Failure) -> WorkspaceError {
     let connection = remote.connection();
     let destination = connection.destination();
     let config = connection.ssh_config.as_ref().map_or_else(
@@ -407,7 +429,9 @@ fn upload_failed(remote: &Remote, failure: Failure) -> WorkspaceError {
     );
     let arrived = match failure.stage {
         Stage::Connecting => "the upload did not start, nothing reached the server",
-        Stage::Starting | Stage::Running => "the upload did not finish; nothing was installed",
+        Stage::Starting | Stage::Running | Stage::Refused => {
+            "the upload did not finish; nothing was installed"
+        }
     };
     WorkspaceError::Transport(format!(
         "{failure} while uploading vsd-server to {destination} ({config}); {arrived}"
@@ -531,6 +555,7 @@ fn no_answer(error: &WorkspaceError, remote: &RemoteName) -> String {
             format!("{failure}; `vsd server install {remote}` prints what the server still needs")
         }
         Stage::Running => format!("vsd-server did not answer: {failure}"),
+        Stage::Refused => format!("vsd-server ended with an error: {failure}"),
     }
 }
 
@@ -679,7 +704,7 @@ mod tests {
         let remote = crate::testing::fixture_remote(vsdeploy_domain::StoreId::generate());
         let error = upload_failed(
             &remote,
-            Failure::connecting("SSH hostname could not be resolved"),
+            &Failure::connecting("SSH hostname could not be resolved"),
         )
         .to_string();
         assert!(
@@ -693,7 +718,7 @@ mod tests {
             "{error}"
         );
         let error =
-            upload_failed(&remote, Failure::running("the SSH connection was lost")).to_string();
+            upload_failed(&remote, &Failure::running("the SSH connection was lost")).to_string();
         assert!(
             error.ends_with("the upload did not finish; nothing was installed"),
             "{error}"

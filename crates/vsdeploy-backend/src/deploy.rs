@@ -151,6 +151,15 @@ pub trait Lifecycle {
     /// not exist yet, so that `start` can make it. Asked before anything
     /// stops.
     fn networks_usable(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError>;
+    /// The services of the Plan's instance that run although what is installed
+    /// for them is not what the Plan installs, as after an edit by hand:
+    /// `start` refuses them until they are stopped. Asked before anything
+    /// stops.
+    fn altered(
+        &self,
+        plan: &Plan,
+        work: &mut dyn Work,
+    ) -> Result<BTreeSet<LogicalName>, BackendError>;
     /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Its networks are made if
     /// they are missing. Never stops anything:

@@ -1061,8 +1061,8 @@ mod tests {
         let answer = session.submit(a.submission.clone()).await;
         assert!(
             matches!(
-                answer,
-                Err(SubmitError::NotSent(ClientError::Lost(UNANSWERED)))
+                &answer,
+                Err(SubmitError::NotSent(ClientError::Lost(failure))) if *failure == UNANSWERED
             ),
             "{answer:?}"
         );
@@ -1118,7 +1118,7 @@ mod tests {
         });
         let started = Instant::now();
         let status = session.status(a.view.operation).await;
-        assert!(matches!(status, Err(ClientError::Lost(NO_REPLY))));
+        assert!(matches!(status, Err(ClientError::Lost(failure)) if failure == NO_REPLY));
         assert!(started.elapsed() <= REPLY_WITHIN + Duration::from_secs(1));
     }
 
@@ -1127,7 +1127,7 @@ mod tests {
         let (session, _input, _output) = greeted(StoreId::generate()).await;
         let started = Instant::now();
         let closed = session.close().await;
-        assert!(matches!(closed, Err(ClientError::Lost(STILL_OPEN))));
+        assert!(matches!(closed, Err(ClientError::Lost(failure)) if failure == STILL_OPEN));
         assert!(started.elapsed() <= ENDS_WITHIN + Duration::from_secs(1));
     }
 

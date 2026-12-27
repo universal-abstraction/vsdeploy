@@ -3,7 +3,8 @@
 | You changed | Steps |
 | --- | --- |
 | configuration only | `config edit` → `config push` → `deploy` |
-| code, Containerfile or manifest | `release publish` → `config push` → `deploy` |
+| code, Containerfile or manifest | `release publish` → `deploy --release @` |
+| code and configuration together | `release publish` → `config edit` → `config push` → `deploy` |
 | the image of a database (`on_change = "confirm"`) | as code, then `deploy --restart db` |
 | your mind | roll back to an earlier Revision |
 
@@ -24,7 +25,19 @@ If the check refuses the new configuration, nothing is replaced.
 
 ```sh
 vsd release publish        # builds the changed images on the server
-vsd config push            # a new Revision: the new Release + your configuration
+vsd deploy --release @     # the Release just published, with the files the server has
+```
+
+`@` is [the last one of the context](concepts.md#the-context); a number from
+`vsd release list` works too. This is all a change of code needs.
+
+When a config file changes with the code, or the new Release declares another one,
+send the files with it:
+
+```sh
+vsd release publish
+vsd config edit app.env
+vsd config push            # a new Revision: the new Release + your files
 vsd deploy
 ```
 
@@ -154,12 +167,17 @@ for a password you changed in the database: the old password file comes back,
 the database keeps the new password. Go back with [the old code and today's
 files](#roll-back-the-code-and-keep-the-configuration) then.
 
-**After a rollback** the local copy in `.vsd/` still holds the configuration
-you rolled back from, and the command says so. Choose one:
+**After a rollback** the local copy in `.vsd/` goes back too: it holds the files
+that run now, and the command says so. The files it had are still on the server, in
+their Revision (`vsd config pull --revision N`). So a setting is changed as always, with `config edit`, `config push` and `deploy`, and
+the code stays the one you went back to.
+
+Edits you had not pushed are kept instead, and the command says so. They are still
+for the code you left, so choose one:
 
 ```sh
-vsd config pull     # continue from what runs now
-vsd config push     # fix forward: your files as the next Revision
+vsd config push --release 5       # your edits with the code that runs now, by its Release
+vsd config pull --discard-local   # drop the edits and take the files that run
 ```
 
 A rollback somebody else made is a change you have not seen: your push is
@@ -205,6 +223,9 @@ vsd revision prune --keep 5              # asks; --yes in scripts
 vsd release prune --keep 3               # then the Releases nothing uses any more
 ```
 
+In this order: a Release goes only when no Revision uses it, so `release prune`
+alone often finds nothing to remove.
+
 `revision prune` keeps the active and the prepared Revision, then five more:
 the newest that have run first (a deploy, start or restart of them
 succeeded), then the newest of the rest. `release prune` keeps every Release a
@@ -221,4 +242,6 @@ are your rollback window.
 | `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
+| `these files are for Release …, whose code this Installation went back from` | your edits were made before the rollback, or for a Release that was left | `vsd config push --release N` with the Release the error names ([after a rollback](#roll-back)) |
+| `the installed definition of … was changed on the server by something other than vsd` | somebody edited a unit file; nothing was stopped | `vsd restart`, then deploy again ([by hand](operations.md#a-shell-or-a-one-off-command)) |
 | `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |
