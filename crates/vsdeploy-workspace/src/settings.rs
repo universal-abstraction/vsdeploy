@@ -193,6 +193,7 @@ pub async fn keep_copy(
     let detail = of(link, installation).await?;
     let on = InstallationOn {
         target: link.target().clone(),
+        project: None,
         name: detail.summary.name,
     };
     let path = copy::directory_of(root, ".vsd/installations", &on.target)

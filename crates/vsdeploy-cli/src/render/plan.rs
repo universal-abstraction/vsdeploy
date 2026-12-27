@@ -54,7 +54,7 @@ pub(crate) fn table(
 ) -> String {
     let columns = canvas.columns;
     let mut lines: Vec<(Tone, String)> = Vec::new();
-    let title = format!("{command} of {} on {}: {}", on.name, on.target, step(plan));
+    let title = format!("{command} of {on}: {}", step(plan));
     lines.extend(wrapped(&title, "", INDENT, columns).map(plain));
     lines.push(plain(String::new()));
 
@@ -418,10 +418,9 @@ fn notes(plan: &PlanView, on: &InstallationOn, earlier: bool) -> Vec<(Tone, Stri
     let mut notes: Vec<(Tone, String)> = met(plan).into_iter().map(plain).collect();
     if let Some(number) = plan.other_code {
         notes.push(plain(format!(
-            "Same code as now. For the code before it: vsd rollback {} -t {} -i {}",
+            "Same code as now. For the code before it: vsd rollback {} {}",
             number.get(),
-            on.target,
-            on.name
+            super::advice::scope(on)
         )));
     }
     notes.extend(warnings(plan, earlier).into_iter().map(|line| {

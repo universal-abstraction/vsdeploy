@@ -16,7 +16,48 @@ same on every command:
 | --- | --- | --- |
 | `-C DIR` (global, before or after the command) | | change into `DIR` first, as `git -C`; the Project and its `.vsd/` are found from there |
 | `-t, --target REMOTE/STORE` | `VSD_TARGET` | one Store of a Remote profile |
-| `-i, --installation INSTALLATION` | `VSD_INSTALLATION` | an Installation by name, ID or ID prefix |
+| `-i, --installation INSTALLATION` | `VSD_INSTALLATION` | an Installation by name, ID or ID prefix, or by its address (below) |
+
+`status`, `logs`, `start`, `stop` and `restart` also take the Installation as
+their argument: `vsd restart box/main/app/web`. It is `-i` written shorter; both
+together are an error.
+
+## The address of an Installation
+
+One address names an Installation from any directory ([decision 61](../decisions.md#d61-one-address-for-an-installation-in-any-directory)):
+`REMOTE/STORE/PROJECT/INSTALLATION`. The end alone is enough where the rest is
+known:
+
+| Written | In a Project directory | Elsewhere |
+| --- | --- | --- |
+| `web` | the Installation `web` of this Project | the Project `web`, if it has exactly one Installation |
+| `app/web` | `web` of the Project `app` | the same |
+| `box/main/app/web` | that one; no `-t` is needed | the same |
+
+Three parts are refused. The Project is named as its manifest names it or by the
+start of its ID; one with a `/` in its name goes by its ID. A `-t` beside a whole
+address must name the same Store. Questions and errors print the whole address, so
+it can be copied into the next command.
+
+**Without a Project directory** run `status`, `logs`, `start`, `stop`, `restart` and
+`installation show`, also for another Project than the directory's. There is no
+context then, and the one of this directory is neither read nor changed. The Store
+is the one written, else `VSD_TARGET`, else the only one the Remote profiles list.
+With several:
+
+- A command that only reads asks every Store for the Project, and goes on when
+  exactly one Installation fits. A server that could not say is named on standard
+  error.
+- A command that changes something never chooses. It ends with
+  `target_not_selected` and prints itself again with the whole address of each
+  Installation that fits.
+- Several that fit are `ambiguous_address`, with the same lines (`addresses` in the
+  JSON error).
+
+Every other command works in the directory of its Project. There `-i` and
+`VSD_INSTALLATION` also take the longer forms, and another Project's address is an
+error (`another_project`). Commands of a Target alone (`network …`, `store show`,
+`doctor`) use the only Store too when they run outside a Project.
 
 ## What a value can be
 
@@ -65,7 +106,7 @@ the Target's profile names now is not used.
 | `deploy`, `prepare` | context | context | `--revision`: never (the newest); `--release` of `deploy`: never (the newest Revision's) |
 | `check`, `promote` | context | context | `--plan`: never (the prepared) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
-| `status`, `start`, `stop`, `restart`, `logs` | context | context | |
+| `status`, `start`, `stop`, `restart`, `logs` | context | context; also their argument | |
 | `config init` | context | context | `--release`: for a new copy the context's, else the newest; an existing copy keeps its own |
 | `config edit [CONFIG]`, `config push` | context | context | `--release` of `push`: never (the copy's) |
 | `config pull` | context | context | `--revision`: never (the newest) |
@@ -90,7 +131,7 @@ the Target's profile names now is not used.
 | `remote show REMOTE` | | | required |
 | `project …` | | | their own |
 | `context [show]`, `context list` | | | |
-| `context use [REMOTE/STORE \| @N \| -]` | written, an entry (`@N`), the entry before (`-`), else the current Target | `-i`: written; looked up on the server | |
+| `context use [REMOTE/STORE[/PROJECT/INSTALLATION] \| @N \| -]` | written, by itself or in the address of an Installation of this Project, an entry (`@N`), the entry before (`-`), else the current Target | `-i`: written; looked up on the server | |
 
 `operation list -i` is a filter: it is written or an `@` form, and neither
 the variable nor the top supplies it. A whole operation ID says where it is
@@ -99,8 +140,9 @@ used, in any directory, so the command a stopped wait prints works as it
 stands. Outside a Project there is no context:
 `operation show|log|cancel OPERATION` find the operation among this
 machine's tickets and act on the ticket's Target, which a written `-t` must
-equal; `store show`, `version` and `network …`, whose objects belong to no
-Project, take `-t` or `VSD_TARGET`.
+equal; `store show`, `doctor` and `network …`, whose objects belong to no
+Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
+`version` takes `-t` or `VSD_TARGET` and asks no server a person did not choose.
 
 ## Overrides, pages, sources
 
@@ -124,9 +166,11 @@ Project, take `-t` or `VSD_TARGET`.
 ## Confirmation
 
 A mutating command prints on standard error what it acts on and where each
-value came from that was not written: `deploy of web (context) on prod/main
-(VSD_TARGET) · Revision #5 · Release 7 (1.2.0)`; `(context)` is the top of
-the journal, `(@N)` another entry. Commands that change what runs (`deploy`,
+value came from that was not written: `deploy of prod/main/app/web (context) ·
+Revision #5 · Release 7 (1.2.0)`, or each part when they differ: `(Store: VSD_TARGET,
+Installation: context)`. `(context)` is the top of the journal, `(@N)` another entry,
+`(Installation: found)` the only Installation of a Project that was named alone, which
+asks as a value of the context does. Commands that change what runs (`deploy`,
 `promote`, `rollback`, `start`, `stop`, `restart`) and commands that remove
 ask first, as [decision 31](../decisions.md#d31-the-local-context-of-a-working-copy) says: by the setting `confirm` of
 `$XDG_CONFIG_HOME/vsdeploy/config.toml` (`context_used` by default, `all`,

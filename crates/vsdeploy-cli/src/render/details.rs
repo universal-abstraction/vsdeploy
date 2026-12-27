@@ -399,7 +399,7 @@ type ServiceRow<'a> = (&'a vsdeploy_domain::LogicalName, &'a ServiceView);
 /// Where the services' table has `PORTS`.
 const PORTS_COLUMN: usize = 5;
 
-fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
+pub(super) fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<String> {
     let services = match runtime {
         RuntimeView::NothingActive => return Ok("Nothing runs yet.".to_owned()),
         RuntimeView::Unavailable { reason } => {
@@ -511,7 +511,7 @@ fn service_notes(
     notes
 }
 
-fn run_state(state: RunState) -> &'static str {
+pub(super) fn run_state(state: RunState) -> &'static str {
     match state {
         RunState::Running => "running",
         RunState::Starting => "starting",
@@ -523,7 +523,7 @@ fn run_state(state: RunState) -> &'static str {
     }
 }
 
-fn health_word(health: Health) -> &'static str {
+pub(super) fn health_word(health: Health) -> &'static str {
     match health {
         Health::Healthy => "healthy",
         Health::Unhealthy => "unhealthy",
@@ -867,7 +867,10 @@ fn state_rows(
         } => {
             rows.push(("state", format!("failed{}", phase(at))));
             rows.push(("reason", error.to_string()));
-            let place = Place::new(None, view.installation_name.as_ref());
+            let place = style.target.map_or_else(
+                || Place::new(None, view.installation_name.as_ref()),
+                |target| Place::of(target, view),
+            );
             let remedy = remedy.iter();
             rows.extend(remedy.flat_map(|remedy| super::remedy::lines(remedy, &place)));
         }

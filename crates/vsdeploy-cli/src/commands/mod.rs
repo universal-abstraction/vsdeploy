@@ -15,6 +15,7 @@ pub(crate) mod revision;
 mod settings;
 pub(crate) mod setup;
 pub(crate) mod status;
+pub(crate) mod tree;
 
 use crate::{
     cli::{Cli, Command},

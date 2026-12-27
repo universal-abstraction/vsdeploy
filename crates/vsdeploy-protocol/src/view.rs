@@ -1,7 +1,7 @@
 //! Read views a server sends: operation state and change records.
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    InstallationName, OperationId, Timestamp, ValueError, Version,
+    InstallationName, OperationId, ProjectName, Timestamp, ValueError, Version,
     change::ChangedObject,
     operation::{AccessClass, CancelRequest, Operation, OperationKind, OperationState, Scope},
 };
@@ -21,6 +21,9 @@ pub struct OperationView {
     pub finished_at: Option<Timestamp>,
     /// The name of the Installation it acts on, filled by the server.
     pub installation_name: Option<InstallationName>,
+    /// The Project it acts in as a person names it, filled by the server once
+    /// the Store knows the Project (D61).
+    pub project_name: Option<ProjectName>,
     /// What it did, once it succeeded (D25); included in `Accepted` and `Status`.
     /// List entries omit this detail.
     pub detail: Option<Box<crate::OperationDetail>>,
@@ -38,6 +41,7 @@ impl From<&Operation> for OperationView {
             accepted_at: operation.accepted_at(),
             finished_at: operation.finished_at(),
             installation_name: None,
+            project_name: None,
             detail: None,
         }
     }

@@ -274,7 +274,7 @@ mod tests {
         let editor = [("EDITOR", "true")];
         let (stdout, stderr) = bench.ok_with(&["config", "edit", "--push"], &editor);
         assert!(
-            stderr.starts_with("config push of web (context) on box/main (context)\n"),
+            stderr.starts_with("config push of box/main/example-service/web (context)\n"),
             "{stderr}"
         );
         assert!(
@@ -318,12 +318,14 @@ mod tests {
         let stderr = bench.refused(&["deploy", "--yes"]);
         assert!(
             stderr.starts_with(
-                "deploy of web (context) on box/main (context) · Revision #2 · Release 2 (1.0.0)\n"
+                "deploy of box/main/example-service/web (context) · Revision #2 · Release 2 (1.0.0)\n"
             ),
             "{stderr}"
         );
         assert!(
-            stderr.contains("Error [operation_failed]: deploy stopped: prepare of web on box/main"),
+            stderr.contains(
+                "Error [operation_failed]: deploy stopped: prepare of box/main/example-service/web"
+            ),
             "{stderr}"
         );
         // A pull chooses what the copy holds, and the context follows it.
@@ -409,7 +411,7 @@ mod tests {
         let expected = Lost {
             error: LostWait {
                 code: "wait_lost".into(),
-                message: "deploy stopped: the wait for prepare of web on box/main was cut off: \
+                message: "deploy stopped: the wait for prepare of box/main/example-service/web was cut off: \
                           the SSH connection was lost"
                     .into(),
                 target: "box/main".into(),
@@ -456,7 +458,7 @@ mod tests {
         let stderr = bench.refused(&["rollback", "1", "--yes"]);
         assert!(
             stderr.starts_with(
-                "rollback of web (context) on box/main (context) · to Revision #1 · Release 1 (1.0.0)\n"
+                "rollback of box/main/example-service/web (context) · to Revision #1 · Release 1 (1.0.0)\n"
             ),
             "{stderr}"
         );
@@ -465,7 +467,7 @@ mod tests {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Error [operation_failed]: rollback stopped: prepare of web"),
+            stderr.contains("Error [operation_failed]: rollback stopped: prepare of box/main/example-service/web"),
             "{stderr}"
         );
         assert!(stderr.contains("is removed again"), "{stderr}");
@@ -488,7 +490,7 @@ mod tests {
         let stderr = bench.refused(&["stop"]);
         assert!(
             stderr.contains(
-                "Error [not_confirmed]: `stop of web (context) on box/main (context)` asks before \
+                "Error [not_confirmed]: `stop of box/main/example-service/web (context)` asks before \
                  it goes on, and no terminal can answer; pass --yes"
             ),
             "{stderr}"
@@ -496,7 +498,7 @@ mod tests {
         // Everything written: the command goes on, to this backend's limit.
         let stderr = bench.refused(&["stop", "-t", "box/main", "-i", "web"]);
         assert!(
-            stderr.starts_with("stop of web on box/main\nError [operation_failed]:"),
+            stderr.starts_with("stop of box/main/example-service/web\nError [operation_failed]:"),
             "{stderr}"
         );
         let stderr = bench.refused(&["revision", "rm", "1"]);
@@ -510,7 +512,7 @@ mod tests {
         let (stdout, stderr) = bench.ok_with(&["revision", "rm", "1", "--yes"], &scope);
         assert!(
             stderr.starts_with(
-                "revision remove of web (VSD_INSTALLATION) on box/main (VSD_TARGET) · Revision #1"
+                "revision remove of box/main/example-service/web (Store: VSD_TARGET, Installation: VSD_INSTALLATION) · Revision #1"
             ),
             "{stderr}"
         );
@@ -581,7 +583,7 @@ mod tests {
         let (stdout, stderr) = bench.ok(&["revision", "copy", "1", "--no-wait"]);
         assert!(
             stderr.starts_with(
-                "revision copy of web (context) on box/main (context) · Revision #1 · Release 1"
+                "revision copy of box/main/example-service/web (context) · Revision #1 · Release 1"
             ),
             "{stderr}"
         );
@@ -667,7 +669,7 @@ mod tests {
         assert!(stdout.contains("config push"), "{stdout}");
         assert!(!stdout.contains("revision copy"), "{stdout}");
         let (stdout, _) = bench.ok(&["release", "list", "--json"]);
-        assert!(stdout.contains("\"schema\": 15"), "{stdout}");
+        assert!(stdout.contains("\"schema\": 16"), "{stdout}");
         assert!(stdout.contains("\"target\": \"box/main\""), "{stdout}");
         let (stdout, _) = bench.ok(&["installation", "create", "api", "-q"]);
         assert_eq!(stdout.trim().len(), 36, "an ID: {stdout}");
@@ -705,7 +707,6 @@ mod tests {
     #[test]
     fn networks_are_managed_outside_of_any_project() {
         let bench = scaffolded();
-        // The first command of a Target takes `-t`.
         let outside = |args: &[&str]| {
             let output = bench.run(args, &[]);
             let (stdout, stderr) = texts(&output);
@@ -716,13 +717,9 @@ mod tests {
             assert_eq!(code, Some(0), "{args:?}: {stderr}");
             stdout
         };
-        let (code, _, stderr) = outside(&["network", "list"]);
-        assert_eq!(code, Some(1));
-        assert!(
-            stderr.starts_with("Error [target_not_selected]"),
-            "{stderr}"
-        );
-        let stdout = done(&["network", "create", "edge", "-t", "box/main"]);
+        // The only Store of this machine needs no name.
+        assert!(!done(&["network", "list"]).contains("edge"));
+        let stdout = done(&["network", "create", "edge"]);
         assert_eq!(stdout, "Network edge created on box/main\n");
         let (code, _, stderr) = outside(&["network", "create", "edge", "-t", "box/main"]);
         assert_eq!(code, Some(1));
@@ -790,7 +787,7 @@ mod tests {
     fn recorded_check(stdout: &str) -> (Option<bool>, Option<String>) {
         use vsdeploy_domain::operation::{OperationResult, OperationState};
         let document: Document = serde_json::from_str(stdout).unwrap();
-        assert_eq!(document.schema, 15, "{stdout}");
+        assert_eq!(document.schema, 16, "{stdout}");
         let code = document.error.as_ref().map(|error| error.code.clone());
         let view = match (document.result, document.error) {
             (Some(answered), None) => answered.operation,
@@ -908,7 +905,7 @@ mod tests {
         );
         assert!(
             stderr.contains(
-                "Error [check_failed]: deploy stopped: check \"app-2\" of web on box/main failed (exited with 1)\n\
+                "Error [check_failed]: deploy stopped: check \"app-2\" of box/main/example-service/web failed (exited with 1)\n\
                  \x20 the example token is refused\n\
                  \x20 operation  "
             ),
@@ -1070,7 +1067,7 @@ mod tests {
         support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
         let (_, shown) = bench.ok(&["deploy", "--yes"]);
         assert!(
-            shown.contains("\nDeploy of web on box/main: first start, Revision #1\n"),
+            shown.contains("\nDeploy of box/main/example-service/web: first start, Revision #1\n"),
             "the table is shown without a question too: {shown}"
         );
         let (_, shown) = bench.ok(&["deploy", "--yes", "-o", "json"]);
@@ -1080,7 +1077,8 @@ mod tests {
         // #2 runs; the rollback to #1 makes #3 and is declined at Promote.
         let (code, shown) = on_terminal(&bench, &["rollback", "1"], "n");
         assert_eq!(code, Some(1), "{shown}");
-        let table = shown.find("Rollback of web on box/main: Revision #2 → #3 (copy of #1)");
+        let table =
+            shown.find("Rollback of box/main/example-service/web: Revision #2 → #3 (copy of #1)");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(
@@ -1106,7 +1104,7 @@ mod tests {
         // declined it leaves everything as it was.
         let (code, shown) = on_terminal(&bench, &["promote"], "n");
         assert_eq!(code, Some(1), "{shown}");
-        let table = shown.find("Promote of web on box/main: Revision #2 again");
+        let table = shown.find("Promote of box/main/example-service/web: Revision #2 again");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(shown.contains("nothing was changed"), "{shown}");
@@ -1138,7 +1136,7 @@ mod tests {
         assert!(
             stderr.contains(
                 "The local configuration copy of web has the files of Revision #3 now; `vsd \
-                 config pull -t box/main -i web --revision N` takes those of another one\n"
+                 config pull -i box/main/example-service/web --revision N` takes those of another one\n"
             ),
             "{stderr}"
         );
@@ -1231,9 +1229,9 @@ mod tests {
 
         let (_, stderr) = bench.ok(&["installation", "set", "--port", "app.http=3457", "--yes"]);
         for part in [
-            "installation set of web (context) on box/main (context)",
+            "installation set of box/main/example-service/web (context)",
             "Port app.http  127.0.0.1:3456  127.0.0.1:3457",
-            "Change of web on box/main: Revision #1 → #2",
+            "Change of box/main/example-service/web: Revision #1 → #2",
         ] {
             assert!(stderr.contains(part), "{part:?} in {stderr}");
         }
@@ -1283,7 +1281,7 @@ mod tests {
         assert!(stderr.contains("stays 127.0.0.1:3457"), "{stderr}");
         let (_, stderr) = edit("sed -i s/3457/3458/ \"$1\"", &[]);
         assert!(
-            stderr.contains("Change of web on box/main: Revision #2 → #3"),
+            stderr.contains("Change of box/main/example-service/web: Revision #2 → #3"),
             "{stderr}"
         );
         let (shown, _) = bench.ok(&["installation", "show"]);
@@ -1782,7 +1780,7 @@ mod tests {
             "  ✗ check    files failed · 2 of 3 ran ",
             "             ├ ✗ files  exited with 2 ",
             "             └ ○ token  not run\n",
-            "Error [check_failed]: deploy stopped: check \"files\" of web on box/main failed (exited with 2)\n\
+            "Error [check_failed]: deploy stopped: check \"files\" of box/main/example-service/web failed (exited with 2)\n\
              \x20 credential-master: the file is missing or empty.\n",
         ] {
             assert!(stderr.contains(line), "{line:?} in {stderr}");
@@ -1857,7 +1855,7 @@ mod tests {
         first_revision(&bench);
         let (stdout, _) = bench.ok(&["status"]);
         assert!(
-            stdout.starts_with("Status of web on box/main\n  server "),
+            stdout.starts_with("Status of box/main/example-service/web\n  server "),
             "{stdout}"
         );
         has_rows(
@@ -2000,5 +1998,252 @@ mod tests {
             "{stderr}"
         );
         assert!(stderr.contains("Error [target_not_selected]"), "{stderr}");
+    }
+    /// Two servers with a Store each, `box` and `lab`; the Project of `app`
+    /// runs `web` on `box`, and with `everywhere` also on `lab`.
+    fn two_servers(everywhere: bool) -> Bench {
+        let bench = scaffolded();
+        let root = bench.root();
+        let id = support::create_store(&root.join("server-lab"));
+        let remotes = root.join("config/vsdeploy/remotes");
+        let profile = std::fs::read_to_string(remotes.join("box.toml")).unwrap();
+        let own = profile.lines().find(|line| line.starts_with("id = "));
+        let profile = profile
+            .replace(own.unwrap(), &format!("id = \"{id}\""))
+            .replace("example.invalid", "lab.invalid");
+        std::fs::write(remotes.join("lab.toml"), profile).unwrap();
+        let script = "#!/bin/sh\n\
+                      case \"$*\" in\n\
+                      *silent.invalid*) exec sleep 60;;\n\
+                      *down.invalid*) echo 'ssh: connect: Connection refused' >&2; exit 255;;\n\
+                      *lab.invalid*) export VSD_TEST_SERVER_HOME=\"$VSD_TEST_SERVER_HOME-lab\";;\n\
+                      esac\n\
+                      exec \"$VSD_TEST_SERVER\" --exact tests::server_child --nocapture \
+                      3>&1 1>/dev/null\n";
+        std::fs::write(root.join("bin/ssh"), script).unwrap();
+        for server in ["server", "server-lab"] {
+            support::deploy_with(&root.join(server), support::CheckMode::Pass);
+        }
+        runs_web(&bench);
+        if everywhere {
+            bench.ok(&["context", "use", "lab/main"]);
+            runs_web(&bench);
+        }
+        bench
+    }
+
+    fn runs_web(bench: &Bench) {
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["installation", "create", "web"]);
+        bench.ok(&["config", "init"]);
+        bench.ok(&["config", "push"]);
+        bench.ok(&["deploy", "--yes"]);
+    }
+
+    /// Outside a Project directory: exit code, standard output and error.
+    fn outside(bench: &Bench, args: &[&str]) -> (Option<i32>, String, String) {
+        let output = bench.run(args, &[]);
+        let (stdout, stderr) = texts(&output);
+        (output.status.code(), stdout, stderr)
+    }
+
+    /// D61: outside a Project directory `vsd status` is the tree of every
+    /// server, and a server that does not answer hides no other.
+    #[test]
+    fn status_is_a_tree_of_every_server() {
+        let bench = two_servers(true);
+        bench.ok(&["installation", "create", "next", "-t", "lab/main"]);
+        let (code, stdout, stderr) = outside(&bench, &["status"]);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+        // The backend of these tests observes nothing.
+        let tree = "\
+box/main
+└─ example-service
+   └─ web   unknown       1 (1.0.0)
+lab/main
+└─ example-service
+   ├─ next  not deployed  -
+   └─ web   unknown       1 (1.0.0)
+";
+        assert_eq!(stdout, tree);
+        // The same from the directory with --all; one Store with -t.
+        assert_eq!(bench.ok(&["status", "--all"]).0, tree);
+        let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
+        assert_eq!(
+            stdout,
+            "box/main\n└─ example-service\n   └─ web  unknown  1 (1.0.0)\n"
+        );
+        assert_eq!(bench.ok(&["status", "--all", "-t", "box/main"]).0, stdout);
+        some_servers_do_not_answer(&bench);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Tree {
+        result: Stores,
+    }
+    #[derive(serde::Deserialize)]
+    struct Stores {
+        stores: Vec<StoreBranch>,
+    }
+    #[derive(serde::Deserialize)]
+    struct StoreBranch {
+        remote: String,
+        target: Option<String>,
+        projects: Option<Vec<serde::de::IgnoredAny>>,
+        error: Option<UnaskedReason>,
+    }
+
+    fn some_servers_do_not_answer(bench: &Bench) {
+        let remotes = bench.root().join("config/vsdeploy/remotes");
+        let lab = std::fs::read_to_string(remotes.join("lab.toml")).unwrap();
+        std::fs::write(
+            remotes.join("lab.toml"),
+            lab.replace("lab.invalid", "down.invalid"),
+        )
+        .unwrap();
+        std::fs::write(remotes.join("old.toml"), "schema = 2\n").unwrap();
+        let (code, stdout, stderr) = outside(bench, &["status"]);
+        assert_eq!(code, Some(1));
+        assert!(stdout.starts_with("box/main\n"), "{stdout}");
+        assert!(stdout.contains("SSH connection was refused\n"), "{stdout}");
+        assert!(stdout.contains("\nold "), "{stdout}");
+        assert_eq!(
+            stderr,
+            "Error [transport]: the tree is incomplete: 2 of 3 did not answer\n"
+        );
+        let (code, stdout, stderr) = outside(bench, &["status", "--json"]);
+        assert_eq!((code, stderr.as_str()), (Some(1), ""));
+        let tree: Tree = serde_json::from_str(&stdout).unwrap();
+        let [first, lab, old] = &tree.result.stores[..] else {
+            panic!("{stdout}");
+        };
+        assert_eq!(first.target.as_deref(), Some("box/main"));
+        assert_eq!(first.projects.as_ref().map(Vec::len), Some(1));
+        assert_eq!(lab.error.as_ref().unwrap().code, "transport");
+        assert!(lab.projects.is_none());
+        assert_eq!((old.remote.as_str(), &old.target), ("old", &None));
+        assert!(old.error.is_some());
+        // The Project is on `box`; the others may have it too.
+        let (code, stdout, stderr) = outside(bench, &["status", "example-service"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(
+            stdout.starts_with("Status of box/main/example-service/web\n"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("local copy"), "{stdout}");
+        assert!(
+            stderr.contains("vsd: lab/main did not say whether it has it"),
+            "{stderr}"
+        );
+        let (code, _, stderr) = outside(bench, &["restart", "example-service", "--yes"]);
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.starts_with("Error [target_not_selected]:"),
+            "{stderr}"
+        );
+    }
+
+    /// A server that says nothing costs five seconds, not the whole answer.
+    #[test]
+    fn a_silent_server_is_given_up() {
+        let bench = two_servers(false);
+        let lab = bench.root().join("config/vsdeploy/remotes/lab.toml");
+        let profile = std::fs::read_to_string(&lab).unwrap();
+        std::fs::write(&lab, profile.replace("lab.invalid", "silent.invalid")).unwrap();
+        let (code, stdout, _) = outside(&bench, &["status"]);
+        assert_eq!(code, Some(1));
+        assert!(stdout.starts_with("box/main\n"), "{stdout}");
+        assert!(stdout.ends_with("no answer in 5 s\n"), "{stdout}");
+    }
+
+    /// D61: an Installation is found by its address in any directory. A
+    /// change never chooses among several Stores, and a read only when one
+    /// has the Project.
+    #[test]
+    fn installations_are_reached_outside_of_their_directory() {
+        let bench = two_servers(false);
+        // A read finds it on the one Store that has it.
+        let (code, stdout, stderr) =
+            outside(&bench, &["installation", "show", "example-service/web"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.starts_with("Installation web  "), "{stdout}");
+        // A change says the command to run instead.
+        let (code, _, stderr) = outside(&bench, &["restart", "example-service", "--yes"]);
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.starts_with("Error [target_not_selected]:"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with("  try        vsd restart box/main/example-service/web\n"),
+            "{stderr}"
+        );
+        let (code, stdout, stderr) = outside(&bench, &["restart", "box/main/example-service/web"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(
+            stderr.starts_with("restart of box/main/example-service/web\n"),
+            "{stderr}"
+        );
+        assert!(stdout.starts_with("web runs Revision #1"), "{stdout}");
+        // The person named no Installation: it was found, so it asks.
+        let (code, _, stderr) = outside(&bench, &["stop", "example-service", "-t", "box/main"]);
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.contains("`stop of box/main/example-service/web (Installation: found)` asks"),
+            "{stderr}"
+        );
+        // The same address inside the directory, and a second Store.
+        bench.ok(&["stop", "box/main/example-service/web"]);
+        bench.ok(&["context", "use", "lab/main"]);
+        runs_web(&bench);
+        let (code, _, stderr) = outside(&bench, &["status", "example-service"]);
+        assert_eq!(code, Some(1));
+        assert!(stderr.starts_with("Error [ambiguous_address]:"), "{stderr}");
+        assert!(
+            stderr.ends_with(
+                "  try        vsd status box/main/example-service/web\n  \
+                 or         vsd status lab/main/example-service/web\n"
+            ),
+            "{stderr}"
+        );
+        bench.ok(&["context", "use", "box/main/example-service/web"]);
+        let (stdout, _) = bench.ok(&["context"]);
+        assert!(stdout.contains("box/main"), "{stdout}");
+        names_that_do_not_fit(&bench);
+    }
+
+    fn names_that_do_not_fit(bench: &Bench) {
+        for (args, code, words) in [
+            (
+                &["status", "shop"][..],
+                "not_found",
+                "shop not found on box/main, lab/main",
+            ),
+            (
+                &["logs", "example-service/gone"],
+                "not_found",
+                "has no Installation gone on box/main, lab/main",
+            ),
+            (
+                &["logs"],
+                "installation_not_selected",
+                "outside a Project name one",
+            ),
+            (
+                &["stop", "box/main/shop/web", "-t", "lab/main"],
+                "invalid_input",
+                "different Stores",
+            ),
+        ] {
+            let (exit, _, stderr) = outside(bench, args);
+            assert_eq!(exit, Some(1), "{args:?}");
+            assert!(stderr.starts_with(&format!("Error [{code}]: ")), "{stderr}");
+            assert!(stderr.contains(words), "{stderr}");
+        }
+        // A command that needs the directory says so.
+        let stderr = bench.refused(&["deploy", "-i", "box/main/shop/web"]);
+        assert!(stderr.starts_with("Error [another_project]:"), "{stderr}");
+        let stderr = bench.refused(&["context", "use", "box/main/shop/web"]);
+        assert!(stderr.starts_with("Error [another_project]:"), "{stderr}");
     }
 }

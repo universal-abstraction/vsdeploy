@@ -247,7 +247,16 @@ Then, once per server and Store:
     /// newest Release) and what the local configuration copy is based on and
     /// has not pushed. When the server does not answer, it shows the local
     /// copy and exits 1. `vsd installation show` lists the services.
-    #[command(after_help = "Examples:\n  vsd status\n  vsd status -t box/main -i staging")]
+    ///
+    /// Outside a Project directory, and with --all, it is a tree of every
+    /// Project on every server the Remote profiles list; -t narrows it to
+    /// one Store. A server that does not answer keeps its line, with the
+    /// reason, and the command exits 1. PROJECT/INSTALLATION shows one of
+    /// them from any directory.
+    #[command(
+        after_help = "Examples:\n  vsd status\n  vsd status --all --detailed\n  \
+                            vsd status app/staging\n  vsd status -t box/main -i staging"
+    )]
     Status(StatusArgs),
 
     /// Start the active Plan again and wait until it is ready

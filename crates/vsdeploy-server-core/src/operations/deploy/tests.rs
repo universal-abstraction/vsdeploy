@@ -1343,6 +1343,7 @@ fn publish_push_prepare_and_check_answer_with_their_objects() {
         "{check:?}"
     );
     assert_eq!(deploying.view().installation_name.unwrap().as_str(), "main");
+    assert!(deploying.view().project_name.is_some());
 }
 
 /// What a first deploy does to every service.

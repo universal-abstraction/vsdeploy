@@ -8,7 +8,7 @@
 //!
 //! This module only chooses; the one `Resolve` of the command then finds
 //! what was chosen, and a stale choice fails there with the server's error.
-use crate::options::{At, OnInstallation, OnTarget, Written};
+use crate::options::{At, OnInstallation, Written};
 use vsdeploy_domain::{IdPrefix, ReleaseRef, RevisionRef, StoreId};
 use vsdeploy_protocol::{
     InstallationSelector,
@@ -66,6 +66,27 @@ pub(crate) enum ScopeError {
         entry: String,
         named: String,
     },
+    #[error("{option} and {address} name different Stores; leave one of them out")]
+    TwoTargets { option: String, address: String },
+    #[error("-t takes no `@` form next to a whole address, which names the Store {0}")]
+    AtBesideAddress(Target),
+    /// The context belongs to the Project of the directory (D61).
+    #[error(
+        "an `@` form reads the context of this directory's Project, and {0} is not in it; write -t REMOTE/STORE"
+    )]
+    AtElsewhere(String),
+    #[error("invalid input: {0}")]
+    Address(String),
+    /// Outside a Project nothing says which Installation is meant.
+    #[error(
+        "no Installation: outside a Project name one, as PROJECT/INSTALLATION; `vsd status` lists them all"
+    )]
+    Nameless,
+    /// A command that needs the files or the context of its Project.
+    #[error(
+        "this command works in the directory of its Project, and {0} is in another one; go there, or pass -C DIR"
+    )]
+    AnotherProject(String),
     #[error("{variable}={value:?}: {reason}")]
     Variable {
         variable: &'static str,
@@ -79,15 +100,20 @@ impl ScopeError {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::NoTarget(_) => "target_not_selected",
-            Self::NoInstallation { .. } => "installation_not_selected",
+            Self::NoInstallation { .. } | Self::Nameless => "installation_not_selected",
             Self::NoObject { .. } => "object_not_selected",
-            Self::Variable { .. } => "invalid_input",
+            Self::Variable { .. }
+            | Self::TwoTargets { .. }
+            | Self::AtBesideAddress(_)
+            | Self::Address(_) => "invalid_input",
+            Self::AnotherProject(_) => "another_project",
             Self::NoJournal
             | Self::NoEntry(_)
             | Self::Empty
             | Self::NothingFits { .. }
             | Self::Missing { .. }
             | Self::Mismatch { .. }
+            | Self::AtElsewhere(_)
             | Self::Unattended
             | Self::StoreChanged { .. } => "context",
         }
@@ -106,14 +132,19 @@ pub(crate) enum Origin {
     Variable(&'static str),
     /// The context journal: the entry with this serial.
     Entry(u32),
+    /// The only Store the Remote profiles of this machine list.
+    Only,
+    /// Found on a server for the Project that was named: the Store that has
+    /// it, or the only Installation of it.
+    Found,
 }
 impl Origin {
-    /// Whether the command itself says the value: nothing of this
-    /// machine's state decided it.
+    /// Whether the command itself says the value, or no other was possible:
+    /// a person need not be asked whether they meant it.
     pub(crate) fn explicit(self) -> bool {
         match self {
-            Self::Written | Self::Default => true,
-            Self::Variable(_) | Self::Entry(_) => false,
+            Self::Written | Self::Default | Self::Only => true,
+            Self::Variable(_) | Self::Entry(_) | Self::Found => false,
         }
     }
 }
@@ -125,7 +156,7 @@ pub(crate) struct Chosen<T> {
     pub(crate) origin: Origin,
 }
 impl<T> Chosen<T> {
-    fn written(value: T) -> Self {
+    pub(crate) fn written(value: T) -> Self {
         Self {
             value,
             origin: Origin::Written,
@@ -283,6 +314,13 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// What a command itself names in the Project of its directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct On {
+    pub(crate) target: Option<Written<Target>>,
+    pub(crate) installation: Option<Written<InstallationSelector>>,
+}
+
 /// Where a command acts, as far as local sources say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
@@ -296,10 +334,10 @@ pub(crate) struct Place {
 }
 
 /// The local sources of a command's scope.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Sources<'a> {
     pub(crate) journal: Option<&'a Entries>,
-    pub(crate) variables: &'a Variables,
+    pub(crate) variables: FromVariables,
     /// A removing command with `--yes`: nothing comes from the journal.
     pub(crate) unattended: bool,
 }
@@ -383,40 +421,8 @@ impl Sources<'_> {
         Ok(entry)
     }
 
-    fn variable_target(&self) -> Result<Option<Target>, ScopeError> {
-        self.variables
-            .target
-            .as_ref()
-            .map(|value| {
-                value
-                    .parse()
-                    .map_err(|error: vsdeploy_workspace::target::InvalidTarget| {
-                        ScopeError::Variable {
-                            variable: TARGET_VARIABLE,
-                            value: value.clone(),
-                            reason: error.to_string(),
-                        }
-                    })
-            })
-            .transpose()
-    }
-
-    fn variable_installation(&self) -> Result<Option<InstallationSelector>, ScopeError> {
-        self.variables
-            .installation
-            .as_ref()
-            .map(|value| {
-                value.parse().map_err(|error| ScopeError::Variable {
-                    variable: INSTALLATION_VARIABLE,
-                    value: value.clone(),
-                    reason: format!("{error}"),
-                })
-            })
-            .transpose()
-    }
-
     /// The Target a command writes: a value or an `@` form.
-    fn named_target(&self, on: &OnTarget) -> Result<Option<Chosen<Target>>, ScopeError> {
+    fn named_target(&self, on: &On) -> Result<Option<Chosen<Target>>, ScopeError> {
         Ok(match &on.target {
             Some(Written::Value(target)) => Some(Chosen::written(target.clone())),
             Some(Written::At(at)) => {
@@ -432,7 +438,7 @@ impl Sources<'_> {
     /// it from.
     fn named_installation(
         &self,
-        on: &OnInstallation,
+        on: &On,
         named: &Named,
         written: &Named,
     ) -> Result<(Option<Chosen<InstallationSelector>>, Option<&Entry>), ScopeError> {
@@ -446,33 +452,20 @@ impl Sources<'_> {
         })
     }
 
-    /// The variables, checked whether or not they are used.
-    fn variables(&self, wanted: Wanted) -> Result<FromVariables, ScopeError> {
-        let target = self.variable_target()?.map(|value| Chosen {
-            value,
-            origin: Origin::Variable(TARGET_VARIABLE),
-        });
-        let installation = self.variable_installation()?.map(|value| Chosen {
-            value,
-            origin: Origin::Variable(INSTALLATION_VARIABLE),
-        });
-        Ok(FromVariables {
-            target,
-            // A filter is asked for, never implied.
-            installation: installation.filter(|_| wanted == Wanted::Installation),
-        })
-    }
-
     /// Where a command acts. `object` is the `@` form of the command's own
     /// object, if it was written as one, with the field it names.
     pub(crate) fn place(
         &self,
-        on: &OnInstallation,
+        on: &On,
         wanted: Wanted,
         object: Option<(At, Field)>,
     ) -> Result<Place, ScopeError> {
-        let variables = self.variables(wanted)?;
-        let target = self.named_target(&on.on)?;
+        // A filter is asked for, never implied.
+        let mut variables = self.variables.clone();
+        variables.installation = variables
+            .installation
+            .filter(|_| wanted == Wanted::Installation);
+        let target = self.named_target(on)?;
         let mut written = Named {
             target: value(target.as_ref()),
             installation: None,
@@ -588,9 +581,10 @@ struct Draft<'a> {
 }
 
 /// The values of the variables, weaker than anything written (D31).
-struct FromVariables {
-    target: Option<Chosen<Target>>,
-    installation: Option<Chosen<InstallationSelector>>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FromVariables {
+    pub(crate) target: Option<Chosen<Target>>,
+    pub(crate) installation: Option<Chosen<InstallationSelector>>,
 }
 
 /// The value of a choice, if one was made.
@@ -684,6 +678,20 @@ pub(crate) enum Unwritten {
 }
 
 impl Place {
+    /// A place outside the directory's Project, which the context says
+    /// nothing about.
+    pub(crate) fn elsewhere(
+        target: Chosen<Target>,
+        installation: Option<Chosen<InstallationSelector>>,
+    ) -> Self {
+        Self {
+            target,
+            installation,
+            lineage: None,
+            object: None,
+        }
+    }
+
     /// The entry the command continues: what lies under its scope there is
     /// the context of the command.
     pub(crate) fn lineage(&self) -> Option<&Entry> {

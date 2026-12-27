@@ -41,6 +41,8 @@ pub struct DiscoveredProject {
 pub struct LocatedProject {
     pub root: PathBuf,
     pub project_id: ProjectId,
+    /// The name of the manifest, if there is one that can be read so far.
+    pub name: Option<String>,
 }
 /// Whether `root` holds an identity or a manifest. Only the right to pass
 /// through the directories is needed, so a parent nobody may list, such as
@@ -114,7 +116,19 @@ fn identity(root: &Path, deploy: &Directory) -> Result<ProjectId> {
 pub fn locate(start: &Path) -> Result<LocatedProject> {
     let (root, deploy) = find(start, false)?;
     let project_id = identity(&root, &deploy)?;
-    Ok(LocatedProject { root, project_id })
+    let name = project_name(&deploy);
+    Ok(LocatedProject {
+        root,
+        project_id,
+        name,
+    })
+}
+/// `project.name` of a manifest that may be wrong everywhere else.
+fn project_name(deploy: &Directory) -> Option<String> {
+    let (bytes, _) = deploy.read(MANIFEST, MANIFEST_MAX_BYTES as u64).ok()?;
+    let document: toml::Table = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let name = document.get("project")?.get("name")?.as_str()?;
+    Some(name.to_owned())
 }
 pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
     let (root, deploy) = find(start, explicit)?;

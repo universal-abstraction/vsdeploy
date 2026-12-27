@@ -137,6 +137,7 @@ fn joins(plan: &mut PlanView, before: Vec<Attachment>, after: Vec<Attachment>) {
 fn drawn_on(command: &str, plan: &PlanView, canvas: Canvas) -> String {
     let on = InstallationOn {
         target: "box/main".parse().unwrap(),
+        project: None,
         name: "web".parse().unwrap(),
     };
     table((command, &on), plan, false, canvas)
@@ -284,6 +285,7 @@ fn older_code_over_newer_is_said() {
     let shown = |plan: &PlanView, earlier| {
         let on = InstallationOn {
             target: "box/main".parse().unwrap(),
+            project: None,
             name: "web".parse().unwrap(),
         };
         table(("Deploy", &on), plan, earlier, WIDE)

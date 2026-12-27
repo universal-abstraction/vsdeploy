@@ -2,7 +2,8 @@
 
 The commands below act on the context's Target and Installation
 ([the context](concepts.md#the-context)); `-t REMOTE/STORE` and
-`-i INSTALLATION` name another one for a single command.
+`-i INSTALLATION` name another one for a single command. `status`, `logs`, `start`,
+`stop` and `restart` also take the Installation directly: `vsd logs staging`.
 
 ## Where things stand
 
@@ -11,7 +12,7 @@ vsd status
 ```
 
 ```text
-Status of web on box/main
+Status of box/main/my-app/web
   server           vsd-server 0.9.0
   active           Revision #3 · Release 5 (1.0.1)
   state            running
@@ -28,6 +29,44 @@ take, and what runs. Here `app.env` was edited and Release 7 published, so
 `outdated` means that somebody else pushed newer files or another Release, so your
 push would be refused; a changed port does not count. Without a connection the command still
 shows the local copy, and exits 1.
+
+### Every server at once
+
+Outside a Project directory, or with `--all`, the same command shows everything on every server you
+have a [Remote profile](install.md) for:
+
+```sh
+vsd status                   # outside a Project directory
+vsd status --all             # in one
+vsd status -t box/main       # one Store
+vsd status --detailed        # with the services
+```
+
+```text
+box/main
+├─ zapis
+│  ├─ production  running       6 (1.3.1)  127.0.0.1:8080
+│  └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
+└─ books
+   └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
+lab/main          no answer in 5 s
+```
+
+After the state come the Release that runs and where its ports are published. To
+look closer or act, write the path from the tree:
+
+```sh
+vsd status zapis/staging
+vsd logs zapis/staging
+vsd restart box/main/zapis/staging
+```
+
+With several servers a command that changes something needs the whole path. Without
+it, it changes nothing and prints the commands to choose from
+([the address](concepts.md#outside-a-project-directory)). A server that does not answer
+within 5 seconds keeps its line, and the command exits 1. Servers whose SSH key
+needs a passphrase must have it in `ssh-agent` here, because several servers are
+asked at once.
 
 ## What runs now
 
@@ -140,11 +179,11 @@ Before it changes anything, a command prints on standard error what it acts
 on, and where each value came from that you did not write:
 
 ```text
-stop of web (context) on prod/main (VSD_TARGET)
+stop of prod/main/my-app/web (Store: VSD_TARGET, Installation: context)
 ```
 
 `(context)` is the current context, `(@7)` another entry of the journal, a
-variable is named. Then:
+variable is named. When all of it came from one place, that is said once. Then:
 
 | Command | Asks |
 | --- | --- |

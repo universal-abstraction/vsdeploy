@@ -3,7 +3,8 @@
 use crate::remote::RemoteName;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
-use vsdeploy_domain::{InstallationName, StoreName};
+use vsdeploy_domain::{InstallationName, ProjectId, ProjectName, StoreName};
+use vsdeploy_protocol::OperationView;
 
 /// Both parts are always given; a Store is never implied.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,15 +31,43 @@ impl fmt::Display for Target {
 
 /// An Installation as a person names it, with the Target it is on: what an
 /// error about it carries, so a command that acts on it can be written out
-/// in full whatever the context is.
+/// in full whatever the context is. With its Project it is an address,
+/// `REMOTE/STORE/PROJECT/INSTALLATION`, which works in any directory (D61).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallationOn {
     pub target: Target,
+    /// The Project as an address names it ([`project_part`]); `None` where
+    /// only the Project's own directory knows it.
+    pub project: Option<String>,
     pub name: InstallationName,
+}
+impl InstallationOn {
+    /// The Installation an operation acts on, when the server named it.
+    pub fn of(view: &OperationView, target: &Target) -> Option<Self> {
+        let project = view.project_name.as_ref().zip(view.scope.project_id());
+        Some(Self {
+            target: target.clone(),
+            project: project.map(|(name, id)| project_part(name, id)),
+            name: view.installation_name.clone()?,
+        })
+    }
 }
 impl fmt::Display for InstallationOn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} on {}", self.name, self.target)
+        match &self.project {
+            Some(project) => write!(f, "{}/{project}/{}", self.target, self.name),
+            None => write!(f, "{} on {}", self.name, self.target),
+        }
+    }
+}
+
+/// A Project as a part of an address: its name, or its ID when the name has
+/// a `/`, which separates the parts.
+pub fn project_part(name: &ProjectName, id: ProjectId) -> String {
+    if name.as_str().contains('/') {
+        id.to_string()
+    } else {
+        name.to_string()
     }
 }
 
@@ -74,6 +103,22 @@ impl<'de> Deserialize<'de> for Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_takes_the_id_of_a_project_whose_name_has_a_slash() {
+        let id = ProjectId::generate();
+        let part = |name: &str| project_part(&name.parse().unwrap(), id);
+        assert_eq!(part("My app"), "My app");
+        assert_eq!(part("team/app"), id.to_string());
+        let mut on = InstallationOn {
+            target: "box/main".parse().unwrap(),
+            project: Some(part("app")),
+            name: "web".parse().unwrap(),
+        };
+        assert_eq!(on.to_string(), "box/main/app/web");
+        on.project = None;
+        assert_eq!(on.to_string(), "web on box/main");
+    }
 
     #[test]
     fn a_target_names_a_remote_and_a_store_and_shows_both() {

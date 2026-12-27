@@ -77,7 +77,8 @@ that keep it in step with a server. Its modules: `home` (the user's
 directories; the one reader of the XDG variables), `remote` and `target`
 (profiles), `user` (the person's settings), `ticket`, `workdir` (the working
 copy's `.vsd/`: `copy`, the configuration copies, and `context`, the journal
-of [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)), `link` (one command's connection to one Target), `operations` (the
+of [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)), `link` (one command's connection to one Target), `fleet`
+(the same question to every Store of every profile), `operations` (the
 one path of every mutation, with what an outcome changes locally), and one
 module per family of commands (`releases`, `installations`, `config`,
 `deploy`, `history`, `pruning`, `status`). It depends on the client, the
@@ -93,7 +94,8 @@ of `vsd doctor`. It takes the Remote profile from the workspace, which does not
 know it.
 
 `vsdeploy-cli` is the front end: the command tree (`cli.rs`, with the
-handlers of each family in `commands/`), where a command acts (`scope.rs`:
+handlers of each family in `commands/`), what an address names (`address.rs`) and how one
+outside the directory's Project is found (`elsewhere.rs`), where a command acts (`scope.rs`:
 written values, `@` forms, the environment, the journal), what every command
 does around its own work (`run.rs`: the working copy, the one link, the line
 of what it acts on, the question, the record in the journal), when it asks

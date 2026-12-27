@@ -319,6 +319,7 @@ impl LocalCopy {
     pub(crate) fn of_installation(&self) -> InstallationOn {
         InstallationOn {
             target: self.target.clone(),
+            project: None,
             name: self.name.clone(),
         }
     }

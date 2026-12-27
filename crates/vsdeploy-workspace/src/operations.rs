@@ -625,27 +625,27 @@ pub fn command_name(kind: OperationKind) -> &'static str {
     }
 }
 
-/// What an operation acts on, for people: "prepare of staging on
-/// box/main", "release publish on box/main".
+/// Where an operation acts, for people: "box/main/app/staging", or the
+/// Target alone.
+fn whereabouts(view: &OperationView, target: &Target) -> String {
+    InstallationOn::of(view, target).map_or_else(|| format!("on {target}"), |on| format!("of {on}"))
+}
+
+/// What an operation acts on, for people: "prepare of
+/// box/main/app/staging", "release publish on box/main".
 pub fn description(view: &OperationView, target: &Target) -> String {
-    match &view.installation_name {
-        Some(name) => format!("{} of {name} on {target}", command_name(view.kind)),
-        None => format!("{} on {target}", command_name(view.kind)),
-    }
+    format!("{} {}", command_name(view.kind), whereabouts(view, target))
 }
 
 /// What a failed operation is, in one line: its description and outcome; a
 /// negative Check names the check that ended it and how (D40):
-/// `check "files" of staging on box/main failed (exited with 2)`.
+/// `check "files" of box/main/app/staging failed (exited with 2)`.
 pub fn failure(view: &OperationView, target: &Target) -> String {
     if negative_check(&view.state)
         && let Some(run) = failed_run(view)
     {
-        let place = match &view.installation_name {
-            Some(name) => format!(" of {name} on {target}"),
-            None => format!(" on {target}"),
-        };
-        return format!("check \"{}\"{place} failed ({})", run.name, run.ended());
+        let place = whereabouts(view, target);
+        return format!("check \"{}\" {place} failed ({})", run.name, run.ended());
     }
     format!(
         "{} {}",

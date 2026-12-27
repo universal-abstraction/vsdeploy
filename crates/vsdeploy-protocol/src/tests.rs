@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "4628509f2fd6682677977957a5b402470b03ae39344e7e241d45585b8c6b0798";
+const MESSAGES_SCHEMA: &str = "0b64afcaf0dcb2bf9023be47b4f3830a3b7781f2559c99c9079114b6b9ccbb40";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";

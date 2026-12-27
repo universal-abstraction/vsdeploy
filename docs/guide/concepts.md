@@ -88,7 +88,7 @@ Three rules keep this safe:
   Revision you pushed last; `vsd logs -i @` reads the Installation you last
   worked on although the current context has none.
 - A command that changes something prints what it acts on and where each
-  value came from (`stop of web (context) on prod/main (VSD_TARGET)`), and
+  value came from (`stop of prod/main/my-app/web (context)`), and
   one that changes what runs or removes something asks first when a value
   was not written ([confirmation](operations.md#confirmation)).
 
@@ -97,6 +97,33 @@ always asked from the server. A checkout without `.vsd/context.toml` (a CI
 job) has no context; its commands name their scope or take it from the
 environment. Only `vsd project init`, `vsd project scaffold` and `vsd
 context use` create the file.
+
+## Outside a Project directory
+
+What already runs can be looked at and managed from any directory. An Installation then has an address:
+
+```text
+box / main / my-app / web
+ |     |       |       +-- the Installation
+ |     |       +---------- the Project
+ |     +------------------ the Store on that server
+ +------------------------ the Remote profile
+```
+
+```sh
+vsd status                          # everything on every server
+vsd logs my-app/web                 # finds the server that has it
+vsd restart box/main/my-app/web     # the whole address: works everywhere
+```
+
+You write as much of the address as is needed. `vsd status my-app` is enough when
+the Project has one Installation. When you have several servers, a command that
+changes something wants the whole address; without it, it prints the commands to choose
+from and changes nothing. The context belongs to a Project directory and is not
+used here.
+
+`status`, `logs`, `start`, `stop`, `restart` and `installation show` work this way today. The
+others need the directory of their Project; more of them are [planned](../../ROADMAP.md#010).
 
 ## How a deploy flows
 

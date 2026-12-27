@@ -345,9 +345,10 @@ pub(crate) fn continuation(
     Some(format!(
         "The newest Revision of {name} is still {}, which a plain `vsd deploy` deploys. \
          To continue from Revision {number}, make a copy of it the newest:\n  \
-         vsd revision copy {} -i {name} -t {target}",
+         vsd revision copy {} {}",
         style.id(latest),
         number.get(),
+        super::advice::scope_of(view, target),
     ))
 }
 

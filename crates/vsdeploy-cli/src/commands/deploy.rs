@@ -9,8 +9,9 @@
 use super::{at, settings};
 use crate::{
     confirm::{Asking, Question, UNCHANGED, Weight},
+    elsewhere::Seeking,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, Values, Waiting, Written},
+    options::{Agreed, OnAddress, OnInstallation, Values, Waiting, Written},
     output::{self, Format},
     progress::Ui,
     render,
@@ -171,7 +172,7 @@ pub(crate) struct RollbackArgs {
 #[derive(clap::Args)]
 pub(crate) struct ControlArgs {
     #[command(flatten)]
-    on: OnInstallation,
+    on: OnAddress,
     #[command(flatten)]
     waiting: Waiting,
     #[command(flatten)]
@@ -181,7 +182,7 @@ pub(crate) struct ControlArgs {
 #[derive(clap::Args)]
 pub(crate) struct LogsArgs {
     #[command(flatten)]
-    on: OnInstallation,
+    on: OnAddress,
     /// Only this service, repeatable [default: every service of the active
     /// Plan]
     #[arg(long = "service", value_name = "SERVICE")]
@@ -732,14 +733,20 @@ pub(crate) enum Control {
 }
 
 pub(crate) async fn control(control: Control, args: ControlArgs, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
+    let command = match control {
+        Control::Start => "start",
+        Control::Stop => "stop",
+        Control::Restart => "restart",
+    };
+    let seeking = Seeking {
+        command,
+        changes: true,
+    };
+    let on = args.on.scope();
+    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
     let installation = stage.installation().await?;
     let action = Action {
-        command: match control {
-            Control::Start => "start",
-            Control::Stop => "stop",
-            Control::Restart => "restart",
-        },
+        command,
         weight: Weight::Runs,
         installation: Some(&installation),
         object: None,
@@ -763,7 +770,12 @@ pub(crate) async fn logs(args: LogsArgs, ui: &Ui) -> Result<()> {
         filter: args.filter()?,
         services: named(args.services),
     };
-    let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
+    let seeking = Seeking {
+        command: "logs",
+        changes: false,
+    };
+    let on = args.on.scope();
+    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
     let installation = stage.installation().await?;
     let link = &mut stage.link;
     let view = deploy::logs(link, installation.id, &selection, None).await?;

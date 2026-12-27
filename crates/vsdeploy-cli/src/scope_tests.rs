@@ -69,19 +69,28 @@ fn journal(contexts: &[Context]) -> Entries {
 const WEB: Option<(&str, u64)> = Some(("web", 1));
 const API: Option<(&str, u64)> = Some(("api", 2));
 
-fn on(target: Option<&str>, installation: Option<&str>) -> OnInstallation {
-    OnInstallation {
-        on: OnTarget {
-            target: target.map(|text| text.parse().unwrap()),
-        },
+fn on(target: Option<&str>, installation: Option<&str>) -> On {
+    On {
+        target: target.map(|text| text.parse().unwrap()),
         installation: installation.map(|text| text.parse().unwrap()),
     }
 }
 
-fn sources<'a>(journal: Option<&'a Entries>, variables: &'a Variables) -> Sources<'a> {
+/// What `crate::address::settle` passes on for variables of this Project.
+fn named(variables: &Variables) -> FromVariables {
+    FromVariables {
+        target: variables.target().unwrap(),
+        installation: variables.installation.as_ref().map(|name| Chosen {
+            value: name.parse().unwrap(),
+            origin: Origin::Variable(INSTALLATION_VARIABLE),
+        }),
+    }
+}
+
+fn sources<'a>(journal: Option<&'a Entries>, variables: &Variables) -> Sources<'a> {
     Sources {
         journal,
-        variables,
+        variables: named(variables),
         unattended: false,
     }
 }
@@ -208,18 +217,6 @@ fn the_environment_is_a_weaker_written_value() {
         let place = from.place(&on(None, None), wanted, None).unwrap();
         assert_eq!(place.installation, None, "{wanted:?}");
     }
-    let wrong = Variables {
-        target: Some("prod".to_owned()),
-        installation: None,
-    };
-    let error = sources(None, &wrong)
-        .place(&on(None, None), Wanted::Target, None)
-        .unwrap_err();
-    assert_eq!(error.code(), "invalid_input");
-    assert!(
-        error.to_string().starts_with("VSD_TARGET=\"prod\": "),
-        "{error}"
-    );
 }
 
 #[test]
@@ -384,7 +381,7 @@ fn an_unattended_removal_takes_nothing_from_the_journal() {
     let none = Variables::default();
     let unattended = Sources {
         journal: Some(&entries),
-        variables: &none,
+        variables: named(&none),
         unattended: true,
     };
     let error = unattended
@@ -415,7 +412,7 @@ fn an_unattended_removal_takes_nothing_from_the_journal() {
         installation: Some("web".to_owned()),
     };
     let from = Sources {
-        variables: &variables,
+        variables: named(&variables),
         ..unattended
     };
     let place = from

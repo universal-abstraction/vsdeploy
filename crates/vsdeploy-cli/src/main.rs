@@ -1,6 +1,8 @@
+mod address;
 mod cli;
 mod commands;
 mod confirm;
+mod elsewhere;
 mod error;
 mod help;
 mod interrupt;
