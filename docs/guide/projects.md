@@ -132,8 +132,8 @@ Field by field, with what is different from Compose:
 | `networks` | the networks of the server this service needs, by a name of your choice: `["edge"]` to reach others there, `{ edge = ["shop"] }` to be reached as `shop`. Which network of the server `edge` is belongs to the [installation config](configuration.md#shared-networks); vsd asks for it. |
 | `internet` | default `true`. `false` keeps the service from opening connections outside: see [no internet](#a-service-without-internet). |
 | `depends_on` | other services of the Project. Every start, a reboot included, waits until each is healthy (or started, without a health check). A service whose dependency is replaced by a deploy restarts with it. No cycles. |
-| `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s). See readiness below. |
-| `stop_grace_period` | time between SIGTERM and SIGKILL (default 10s, at most 5m). The program runs as PID 1 of its container, where SIGTERM has no default action: it must handle the signal, or every stop waits this long and kills it. The operation log names a service that was killed. |
+| `healthcheck` | `test`: the program and its arguments, without the `CMD` or `CMD-SHELL` Compose puts first; with a shell `["sh", "-c", "wget -q localhost:8000 \|\| exit 1"]`. The program must be in the image. Also `interval` (10s), `timeout` (5s), `retries` (3), `start_period` (0s, at most 10m). [It also kills](#a-health-check-also-kills). See readiness below. |
+| `stop_grace_period` | time between SIGTERM and SIGKILL (default 10s, at most 5m). The program runs as PID 1 of its container, where SIGTERM has no default action: it must handle the signal, or every stop, and so every deploy, waits this long and kills it. Node does not handle it by itself: add a handler, or an init process with `services.NAME.container = { RunInit = "true" }` in the [backend section](#podman-options-the-backend-section). The operation log names a service that was killed. |
 | `limits` | `memory` is required (`256m`, `1g`); `cpus` optional (may be fractional); `pids` default 512. |
 
 Nothing in the manifest is expanded: `$NAME` in a `command` reaches the program
@@ -149,6 +149,22 @@ that fails (exits with an error, or its health check fails) is restarted after
 other by service name (`db:5432`). Other Installations reach neither the names
 nor the addresses, unless a service names a
 [shared network](configuration.md#shared-networks) in `networks`.
+
+### A health check also kills
+
+One check answers two questions: is the service ready, and is it still alive.
+After `retries` failures in a row the container is killed with SIGKILL, without
+`stop_grace_period`, and started again 5 s later. Failures during `start_period`
+do not count, and the period ends with the first success. So:
+
+- `start_period` must cover the slowest start there will ever be. For a database
+  that is not the first one, but the recovery after a crash
+  ([Postgres](recipes.md#postgres)).
+- The test should fail only when a restart helps. A check that asks the database
+  through the web service restarts the web service when the database is slow.
+- A service that may need longer than 10 minutes, the longest `start_period`, is
+  better off without a health check: then nothing kills it, and Promote and
+  `depends_on` wait only until it runs.
 
 ### A service without internet
 

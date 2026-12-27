@@ -14,7 +14,7 @@ use crate::{
         copy::{CopyError, LocalChanges},
     },
 };
-use vsdeploy_client::transport::Failure;
+use vsdeploy_client::transport::{Failure, Stage};
 use vsdeploy_domain::{IdPrefix, OperationId, operation::OperationKind};
 use vsdeploy_protocol::{ErrorCode, OperationView, selector::Candidate};
 
@@ -81,7 +81,7 @@ pub enum WorkspaceError {
     Transport(String),
     /// No session or bootstrap command started on a Remote, or it ended
     /// before it answered.
-    #[error("cannot reach the server on {destination}: {failure}")]
+    #[error("{}", unreachable(.destination, .failure))]
     Unreachable {
         destination: String,
         failure: Failure,
@@ -260,6 +260,16 @@ impl From<vsdeploy_client::ClientError> for WorkspaceError {
 impl From<vsdeploy_protocol::CodecError> for WorkspaceError {
     fn from(error: vsdeploy_protocol::CodecError) -> Self {
         Self::Transport(error.to_string())
+    }
+}
+
+/// Who could not do what: a server that answers with an error was reached.
+fn unreachable(destination: &str, failure: &Failure) -> String {
+    match failure.stage {
+        Stage::Connecting | Stage::Starting | Stage::Running => {
+            format!("cannot reach the server on {destination}: {failure}")
+        }
+        Stage::Refused => format!("vsd-server on {destination} says: {failure}"),
     }
 }
 

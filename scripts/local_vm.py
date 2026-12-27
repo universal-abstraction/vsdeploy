@@ -6,6 +6,7 @@ import fcntl
 import functools
 import hashlib
 import http.server
+import importlib
 import json
 import os
 import re
@@ -20,6 +21,14 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The parts of each native suite, which run one after another in one VM.
+SUITES = {
+    "lifecycle": ("releases", "configuration", "deploy"),
+    "examples": ("examples",),
+    "features": ("features",),
+    "recovery": ("recovery",),
+    "compatibility": ("compatibility",),
+}
 PACKAGES = ["podman", "uidmap", "dbus-user-session", "slirp4netns", "fuse-overlayfs", "passt"]
 
 
@@ -365,7 +374,7 @@ def main():
     )
     mode.add_argument(
         "--suite",
-        choices=("step3", "step4", "step5", "examples", "features", "compatibility"),
+        choices=tuple(SUITES),
         help="Run a native suite on a new clone of --base with the built vsd (--vsd)",
     )
     mode.add_argument(
@@ -395,22 +404,12 @@ def main():
         if args.suite:
             if not args.vsd:
                 parser.error("--suite needs --vsd")
-            import vm_suite_compatibility
-            import vm_suite_examples
-            import vm_suite_features
-            import vm_suite_step3
-            import vm_suite_step4
-            import vm_suite_step5
+            if args.suite == "recovery" and not shutil.which("jq"):
+                parser.error("--suite recovery needs jq on this machine: it runs a script of the guide")
+            import vm_common
 
-            suites = {
-                "step3": vm_suite_step3.cases,
-                "step4": vm_suite_step4.cases,
-                "step5": vm_suite_step5.cases,
-                "examples": vm_suite_examples.cases,
-                "features": vm_suite_features.cases,
-                "compatibility": vm_suite_compatibility.cases,
-            }
-            return vm_suite_step3.run(args, args.suite, suites[args.suite])
+            parts = [(name, importlib.import_module(f"vm_suite_{name}").cases) for name in SUITES[args.suite]]
+            return vm_common.run(args, args.suite, parts)
         import vm_experiment_a1
         import vm_experiment_a1b
 

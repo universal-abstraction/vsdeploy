@@ -454,6 +454,44 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
     drop(fixture.home);
 }
 
+/// What somebody changed on the server under a running service is told before
+/// anything stops: an edited unit file and a drop-in beside it alike.
+#[test]
+fn a_running_service_whose_installed_files_are_not_the_plans_is_altered() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let altered = |state: &'static str| {
+        let mut work = Script::new(move |line: &str| all(line, state));
+        fixture.runtime.altered(&plan, &mut work).unwrap()
+    };
+    assert_eq!(altered("active"), BTreeSet::new(), "nothing is installed");
+    let mut work = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    assert_eq!(altered("active"), BTreeSet::new(), "as installed");
+    let native = &fixture.runtime.native;
+    let directory = native.unit_dir(fixture.installation);
+    let unit = |service: &str| {
+        let name = native.installation(fixture.installation);
+        directory.join(format!("{name}-0-{service}.container"))
+    };
+    let mut text = std::fs::read_to_string(unit("web")).unwrap();
+    text.push_str("\n[Service]\nRestartSec=5\n");
+    std::fs::write(unit("web"), text).unwrap();
+    let dropins = unit("db").with_extension("container.d");
+    std::fs::create_dir(&dropins).unwrap();
+    std::fs::write(dropins.join("memory.conf"), "[Container]\n").unwrap();
+    let names = |set: BTreeSet<LogicalName>| -> Vec<String> {
+        set.iter().map(ToString::to_string).collect()
+    };
+    assert_eq!(names(altered("active")), ["db", "web"]);
+    assert_eq!(names(altered("inactive")), [""; 0], "a start installs it");
+    // Once stopped, a start puts back the files of the Plan, drop-in too.
+    let mut work = Script::new(|line: &str| all(line, "inactive"));
+    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    assert!(!dropins.exists());
+    assert_eq!(altered("active"), BTreeSet::new());
+}
+
 /// Networks on the host as `podman network ls` prints them: `isolated` ones
 /// carry vsd's labels and option, `open` ones only the labels, as before
 /// 0.9.0.

@@ -30,7 +30,7 @@ use vsdeploy_protocol::{
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
-    config,
+    config::{self, AfterRollback},
     deploy::{self, Basis, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
     references::{self, BoundInstallation, BoundPlan},
     releases,
@@ -530,8 +530,46 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
-    keeps_files_hint(&stage, &installation);
+    copy_after_rollback(&mut stage, &installation).await;
     stage.finish(view).await
+}
+
+/// The local configuration copy goes on from what runs, and says so. The
+/// rollback is done, so a copy that cannot be read or written is no error of
+/// it.
+async fn copy_after_rollback(stage: &mut Stage<'_>, installation: &BoundInstallation) {
+    let on = render::advice::scope(&stage.on(installation));
+    let name = &installation.name;
+    let after = match stage.copy(installation) {
+        Ok(copy) => config::follow_rollback(&mut stage.link, &copy)
+            .await
+            .map_err(CliError::from),
+        Err(error) => Err(error),
+    };
+    match after {
+        Ok(AfterRollback::NoCopy) => {}
+        Ok(AfterRollback::Follows { before, now }) => {
+            let before = before.map_or_else(String::new, |before| {
+                format!(
+                    "; `vsd config pull {on} --revision {}` takes the ones it had",
+                    before.get()
+                )
+            });
+            eprintln!(
+                "The local configuration copy of {name} has the files of Revision #{} now{before}",
+                now.base.get()
+            );
+        }
+        Ok(AfterRollback::Kept(changed)) => eprintln!(
+            "The local configuration copy of {name} keeps what was never pushed: {changed}. It is \
+             still for the code before the rollback; `vsd config pull {on} --discard-local` takes \
+             the files that run instead"
+        ),
+        Err(error) => eprintln!(
+            "vsd: the local configuration copy of {name} does not follow the rollback: {error}; \
+             `vsd config pull {on}` takes the files that run"
+        ),
+    }
 }
 
 /// A copied Revision is the newest now, and the local configuration copy

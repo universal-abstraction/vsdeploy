@@ -8,7 +8,9 @@ use crate::{
     references::BoundInstallation,
     settings,
     ticket::LocalEffect,
-    workdir::copy::{Base, CopyState, LocalCopy, Placement, Sent, Snapshot, Started, digests},
+    workdir::copy::{
+        Base, CopyState, LocalChanges, LocalCopy, Placement, Sent, Snapshot, Started, digests,
+    },
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -217,6 +219,40 @@ pub async fn pull(
         base: download.base,
         directory: copy.directory().to_path_buf(),
         files: set.files().keys().cloned().collect(),
+    })
+}
+
+/// What became of the copy when the Installation went back to an earlier
+/// Revision.
+#[derive(Debug)]
+pub enum AfterRollback {
+    /// This machine has no copy of it.
+    NoCopy,
+    /// The copy holds what runs now.
+    Follows {
+        /// The Revision whose files it had.
+        before: Option<RevisionNumber>,
+        now: ConfigPullView,
+    },
+    /// The copy has changes only this machine has, and keeps them.
+    Kept(LocalChanges),
+}
+
+/// Take the files and the Release of the Revision a rollback made, unless the
+/// copy has something the server does not. What it had stays on the server.
+/// Without this the copy goes on with the code that was left, and the next
+/// push of a setting is refused.
+pub async fn follow_rollback(link: &mut Link, copy: &LocalCopy) -> Result<AfterRollback> {
+    let Some(state) = copy.load()? else {
+        return Ok(AfterRollback::NoCopy);
+    };
+    let changed = copy.unpushed()?;
+    if !changed.is_empty() {
+        return Ok(AfterRollback::Kept(changed));
+    }
+    Ok(AfterRollback::Follows {
+        before: state.base.map(|base| base.number),
+        now: pull(link, copy, None, false).await?,
     })
 }
 

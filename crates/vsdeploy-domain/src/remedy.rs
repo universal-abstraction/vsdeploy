@@ -2,6 +2,7 @@
 //! refuses. How it is done (a command, an option, a button) belongs to the
 //! front end, so the core never says it.
 use crate::{
+    ReleaseSequence,
     settings::HostBinding,
     value::{ConfigName, InstallationName, LogicalName, NetworkName, RevisionNumber},
 };
@@ -52,4 +53,9 @@ pub enum Remedy {
     PublishRelease,
     PushConfig,
     Prepare,
+    /// Send the configuration for this Release, which is deployed, or allow
+    /// the code that was left.
+    PushForRelease(ReleaseSequence),
+    /// Stop the application and start it again as it was deployed.
+    Restart,
 }

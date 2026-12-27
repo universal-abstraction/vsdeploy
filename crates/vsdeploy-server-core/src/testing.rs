@@ -389,6 +389,8 @@ pub(crate) struct FakeDeploy {
     pub(crate) check_fails: Cell<bool>,
     pub(crate) check_breaks: Cell<bool>,
     pub(crate) not_ready: Cell<bool>,
+    /// The services whose definition somebody edited while they run.
+    pub(crate) altered: RefCell<std::collections::BTreeSet<vsdeploy_domain::LogicalName>>,
     /// Happens during the next call that can fail this way and whose line
     /// starts with this.
     during: RefCell<Option<(&'static str, Event)>>,
@@ -546,6 +548,14 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
         self.act(format!("networks of {}", plan.id()))
+    }
+    fn altered(
+        &self,
+        plan: &vsdeploy_domain::plan::Plan,
+        _: &mut dyn Work,
+    ) -> Result<std::collections::BTreeSet<vsdeploy_domain::LogicalName>, BackendError> {
+        self.act(format!("altered of {}", plan.id()))?;
+        Ok(self.altered.borrow().clone())
     }
     fn start(
         &self,

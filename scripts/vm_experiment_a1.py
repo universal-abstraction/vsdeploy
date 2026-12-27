@@ -12,12 +12,12 @@ frozen disposable base; the guest is checked before anything runs.
 import json
 import re
 import shlex
-import socket
 import time
 import uuid
 from pathlib import Path
 
 import local_vm
+from vm_common import require, require_disposable, sudo
 
 PROBE = "/usr/local/bin/vsdeploy-a1-probe"
 STATE = "/var/tmp/vsdeploy-a1"
@@ -68,29 +68,6 @@ run)
     ;;
 esac
 """
-
-
-def require(condition, message):
-    if not condition:
-        raise RuntimeError(message)
-
-
-def sudo(guest, text, *, timeout=30, input=None):
-    result = guest.remote("sudo -n " + text, timeout=timeout, input=input)
-    require(
-        result.returncode == 0,
-        f"guest command failed: {text}: " + result.stderr.decode(errors="replace")[-500:],
-    )
-    return result.stdout.decode()
-
-
-def require_disposable(guest):
-    """Refuse anything but the fresh clone this run created (CONTRIBUTING.md, Safety)."""
-    host = Path("/etc/machine-id").read_text().strip() if Path("/etc/machine-id").exists() else ""
-    require(guest.machine_id != host, "guest machine ID equals the host's; refusing")
-    name = guest.remote("hostname").stdout.decode().strip()
-    require(name == "vsdeploy-disposable", f"unexpected guest hostname {name!r}; refusing")
-    require(socket.gethostname() != name, "the host itself is named like the guest; refusing")
 
 
 def install(guest):

@@ -1100,7 +1100,7 @@ every prefix (above).
 ## D36. A rollback is a copy of an earlier Revision
 
 **Accepted**. Amends
-D9.
+D9. The local copy after a rollback: [D60](#d60-the-local-copy-goes-back-with-a-rollback).
 
 - **`RevisionCopy { installation, from, newest }`** creates a new Revision
   with the Release, configuration, settings and bindings of an earlier one,
@@ -1113,9 +1113,8 @@ D9.
   removed.
 - **`vsd rollback [REVISION]`** is the chain copy, Prepare, Check, Promote
   (D11), by default to the Revision that ran before the active one.
-  Revisions only grow and the newest is what runs. The local copy keeps the
-  files of the abandoned Revision, and the command says so: a pull continues
-  from what runs, a push fixes forward (D29). `vsd revision copy` is the first step alone.
+  Revisions only grow and the newest is what runs. `vsd revision copy` is the
+  first step alone; after it the local copy keeps its files, and the command says so.
 - **The downgrade guard follows a deliberate downgrade.** A Promote refuses
   a Release older than the Installation's baseline unless it says so
   (`--allow-downgrade`; `rollback` says so by its name and asks as D31
@@ -1709,3 +1708,26 @@ another front end would have shown its users commands they do not have.
 
 Rejected: a typed value for every refusal, a second list of all rules that only
 the remedy would use; advice the CLI finds by reading the text.
+
+## D60. The local copy goes back with a rollback
+
+**Accepted**. Amends D36.
+
+The local copy of an Installation holds files and the Release they are for (D31).
+D36 left both as they were, so after a rollback the copy stood on the code that had
+just been left, and the server refuses that code (D58). A person who then changed
+the title of a site got a refusal about code, and the advice to allow the bad code
+again.
+
+- **A copy without unpushed changes takes the files and the Release of the Revision
+  that runs now**, as `vsd config pull` does. Nothing is lost: what it held is a
+  Revision on the server, and the command names it.
+- **A copy with changes that were never pushed is kept whole**, since nobody else has
+  them. The refusal of its push offers the Release that runs, before
+  `--allow-rolled-back`.
+- **The rollback has succeeded whatever happens to the copy.** One that cannot be
+  read or written is a message, not an error.
+
+Rejected: only better advice, which leaves every rollback with a trap behind it;
+moving the Release alone, which would send the files of the abandoned Revision with
+the earlier code.

@@ -104,10 +104,10 @@ const UNREACHABLE: Failure = Failure::connecting("SSH could not reach the host")
 /// Why `ssh` itself failed, by the words it is known to use.
 fn ssh_failed(said: &str) -> Failure {
     // "Read from remote host h: Connection timed out" is a lost connection.
-    let refusal = REFUSALS.iter().find(|(words, _)| said.contains(words));
+    let refusal = REFUSALS.into_iter().find(|(words, _)| said.contains(words));
     let lost = LOST_WORDS.iter().any(|words| said.contains(words));
     match refusal {
-        Some((_, failure)) if !lost || said.contains("kex_exchange_identification") => *failure,
+        Some((_, failure)) if !lost || said.contains("kex_exchange_identification") => failure,
         _ if lost => LOST,
         Some(_) | None => {
             Failure::running("the SSH connection ended, and `ssh` gave no reason vsd knows")
@@ -119,6 +119,9 @@ fn ssh_failed(said: &str) -> Failure {
 /// `sudo` and `vsd-server` both use 1 and start their lines with their name.
 fn server_ended(exit: Exit<'_>) -> Failure {
     let said = exit.diagnostics;
+    if let Some(error) = own_error(&exit) {
+        return Failure::refused(error);
+    }
     let says = |program: &str| said.lines().any(|line| line.starts_with(program));
     match exit.status {
         None | Some(SSH_FAILED) => ssh_failed(said),
@@ -128,9 +131,6 @@ fn server_ended(exit: Exit<'_>) -> Failure {
         }
         Some(127) => MISSING,
         Some(126) => Failure::starting("the server may not execute the profile's server.binary"),
-        Some(_) if says("vsd-server:") => {
-            Failure::running("vsd-server ended with an error of its own")
-        }
         Some(_) if says("sudo:") && said.contains(": command not found") => MISSING,
         Some(_) if says("sudo:") || says("Sorry, user") => Failure::starting(
             "sudo did not start vsd-server: its rule is missing, asks for a password, or names \
@@ -139,6 +139,24 @@ fn server_ended(exit: Exit<'_>) -> Failure {
         Some(_) => Failure::running("vsd-server ended without a reason"),
     }
 }
+/// The longest error of the server that is shown.
+const OWN_ERROR_MAX: usize = 1000;
+
+/// The error `vsd-server` ended with, from the last line that starts with its
+/// name. Another status than its own is somebody else's end.
+fn own_error(exit: &Exit<'_>) -> Option<String> {
+    if !matches!(exit.status, Some(1..=125)) {
+        return None;
+    }
+    let error = exit
+        .diagnostics
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("vsd-server: "))?;
+    let shown = error.chars().filter(|c| !c.is_control());
+    Some(shown.take(OWN_ERROR_MAX).collect())
+}
+
 const MISSING: Failure =
     Failure::starting("the server has no executable vsd-server at the profile's server.binary");
 
@@ -376,14 +394,20 @@ mod tests {
         (
             1,
             "sudo: unable to resolve host x\nvsd-server: Permission denied (os error 13)",
-            Stage::Running,
-            "error of its own",
+            Stage::Refused,
+            "Permission denied (os error 13)",
         ),
         (
             254,
             "vsd: no ssh on PATH",
             Stage::Connecting,
             "needs the OpenSSH client",
+        ),
+        (
+            1,
+            "secret of a login shell\nvsd-server: Store main already exists",
+            Stage::Refused,
+            "Store main already exists",
         ),
         (254, "", Stage::Running, "without a reason"),
         (

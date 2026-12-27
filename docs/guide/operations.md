@@ -284,7 +284,11 @@ Installation's whole ID). In direct mode, `ssh vsd@box` and run
 
 Do not change containers, units or volumes by hand: vsd treats what it
 created as its own and refuses to continue when, for example, a volume is
-missing. Reading, `exec` and `pg_dump` are fine.
+missing. A unit file somebody edited, or a drop-in beside it, stops the next
+deploy before it touches anything; the application goes on running. `vsd
+restart` puts back what vsd installed, and the deploy works again. What you
+wanted to change belongs in the manifest. Reading, `exec` and `pg_dump` are
+fine.
 
 ## Backups
 
@@ -297,8 +301,9 @@ nightly `pg_dump` through the route above:
 $RUN podman exec CONTAINER_NAME pg_dump -U app app | gzip > /var/backups/app-$(date +%F).sql.gz
 ```
 
-Restoring is the reverse (`psql` or `pg_restore` into the running database).
-A backup you have never restored is a hope: restore it now and then into a
+[Put a database dump back](#put-a-database-dump-back) is the way back. A
+database in a file, or a volume with uploads, is copied otherwise:
+[SQLite and files](compose.md#move-the-data). A backup you have never restored is a hope: restore it now and then into a
 scratch database, look at its tables and count the rows of one you know
 (`visits` in the web-postgres example), then drop it:
 
@@ -332,28 +337,69 @@ not an independent copy.** Both Stores keep the same IDs and see and control
 the same running services, so a `stop` through one stops the services of the
 other. To rehearse a restore, use a separate host or VM.
 
-**On a new host** the restored Store knows Releases and volumes the host does
-not have. Bring them back in this order, before anything is deployed:
+### Put a database dump back
+
+The database must run and nothing else may use it, or the application creates
+its own tables first and the dump lands on top of them: rows twice, or errors
+in the middle. `vsd stop` stops the database too, so stop the other services
+on the server. The names are those of the
+[containers](#a-shell-or-a-one-off-command), here with `UNIT` for
+`vsdeploy-STORE_ID-INSTALLATION_ID-0`, the service `api` and the database `app`
+of the web-postgres example. The old content of the database is dropped, so
+save it first if you may still want it.
+
+```sh
+$RUN systemctl --user stop UNIT-api.service     # every service but the database
+$RUN podman exec UNIT-db dropdb -U app app      # refuses while something is connected
+$RUN podman exec UNIT-db createdb -U app app
+gunzip -c DUMP | $RUN podman exec -i UNIT-db \
+  psql -q -U app -v ON_ERROR_STOP=1 --single-transaction app
+```
+
+The dump goes in whole or not at all. Then start the application again, from
+your machine:
+
+```sh
+vsd start -i NAME
+```
+
+### Move to a new host
+
+The restored Store knows Releases and volumes the new host does not have. Bring
+them back in this order:
 
 1. `vsd server install`, then `store restore` as above.
 2. `vsd release publish`: it builds the images again and makes a new Release.
-3. `vsd config push --release N` for each Installation, with that Release. The
-   configuration comes from the Store: `vsd config pull` fetches it first.
-4. Each volume. `vsd start -i NAME` refuses and names the one that is missing,
-   `vsdeploy-STORE-INSTALLATION-RESOURCE` (three whole IDs, which are also its
-   labels). Create it as the runtime account and put the saved data into it:
+3. For each Installation `vsd config pull -i NAME`, since the configuration
+   comes from the Store, then `vsd config push -i NAME --release N` with the
+   Release of step 2.
+4. [Make each volume again](#make-a-volume-again). A volume for a database stays
+   empty; files go in now.
+5. `vsd deploy -i NAME`. The database starts empty and the application makes its
+   first tables in it. That the earlier version never ran on this host is no
+   obstacle.
+6. [Put the dump of each database back](#put-a-database-dump-back), which
+   replaces those tables. Count the rows of a table you know, then point the
+   domain at the new host.
 
-   ```sh
-   podman volume create --label io.vsdeploy.store=STORE \
-     --label io.vsdeploy.installation=INSTALLATION \
-     --label io.vsdeploy.resource=RESOURCE \
-     vsdeploy-STORE-INSTALLATION-RESOURCE
-   podman volume import vsdeploy-STORE-INSTALLATION-RESOURCE data.tar
-   ```
+### Make a volume again
 
-   A database is restored from its dump instead, once it runs.
-5. `vsd deploy -i NAME`. That the earlier version never ran on this host is no
-   obstacle: nothing of it has to be stopped.
+vsd never makes a missing volume anew, because an empty one looks like lost
+data. `vsd start -i NAME` refuses and names the volume that is missing:
+`vsdeploy-STORE-INSTALLATION-RESOURCE`, three whole IDs, which are also its
+labels:
+
+```sh
+$RUN podman volume create --label io.vsdeploy.store=STORE \
+  --label io.vsdeploy.installation=INSTALLATION \
+  --label io.vsdeploy.resource=RESOURCE \
+  vsdeploy-STORE-INSTALLATION-RESOURCE
+```
+
+A volume with files gets them from an archive that `podman volume export`
+made: `$RUN podman volume import vsdeploy-STORE-INSTALLATION-RESOURCE data.tar`.
+Repeat until `vsd start` names no other volume: then it fails for another reason,
+or the earlier version runs already.
 
 ## Disk
 

@@ -361,6 +361,9 @@ impl Lifecycle for FakeDeploy {
     fn networks_usable(&self, _: &Plan, _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())
     }
+    fn altered(&self, _: &Plan, _: &mut dyn Work) -> Result<BTreeSet<LogicalName>, BackendError> {
+        Ok(BTreeSet::new())
+    }
     fn publishable(
         &self,
         bindings: &[vsdeploy_domain::settings::HostBinding],

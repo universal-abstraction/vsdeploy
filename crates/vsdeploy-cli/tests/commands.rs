@@ -125,6 +125,17 @@ mod tests {
         }
     }
 
+    impl Bench {
+        /// A command outside the Project that must fail with exit code 1: its
+        /// standard error.
+        fn refused_outside(&self, args: &[&str]) -> String {
+            let output = self.run(args, &[]);
+            let (stdout, stderr) = texts(&output);
+            assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+            stderr
+        }
+    }
+
     fn texts(output: &Output) -> (String, String) {
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -189,6 +200,49 @@ mod tests {
             assert!(stdout.contains(remedy), "{stdout}");
         }
         assert!(!asked.exists());
+    }
+
+    /// A server that ends with an error of its own was reached: the person
+    /// reads that error, and not advice about `ssh`.
+    #[test]
+    fn an_error_of_the_server_is_shown_and_an_existing_store_says_how_to_list_it() {
+        let bench = Bench::new();
+        let build = format!(
+            "{} protocol {}",
+            env!("CARGO_PKG_VERSION"),
+            vsdeploy_protocol::PROTOCOL
+        );
+        let server = |show: &str| {
+            let script = format!(
+                "#!/bin/sh\ncase \"$*\" in *--version*) echo '{build}';;\n\
+                 *show*) {show};;\n\
+                 *) echo 'vsd-server: Store main already exists' >&2; exit 1;; esac\n"
+            );
+            std::fs::write(bench.root().join("bin/ssh"), script).unwrap();
+        };
+        let there = format!(
+            "echo '{{\"name\":\"main\",\"id\":\"{}\",\"backend\":\"PodmanQuadlet\",\"schema\":1}}'",
+            vsdeploy_domain::StoreId::generate()
+        );
+        server(&there);
+        let stderr = bench.refused_outside(&["store", "init", "box/main"]);
+        assert!(
+            stderr.contains(
+                "Store box/main exists already; `vsd store show -t box/main` prints its entry"
+            ),
+            "{stderr}"
+        );
+        server("echo 'vsd-server: Store main does not exist' >&2; exit 1");
+        for command in ["show", "init"] {
+            let args: &[&str] = match command {
+                "show" => &["store", "show", "-tbox/main"],
+                _ => &["store", "init", "box/main"],
+            };
+            let stderr = bench.refused_outside(args);
+            assert!(stderr.contains(" says: Store main "), "{stderr}");
+            assert!(!stderr.contains("cannot reach"), "{stderr}");
+            assert!(!stderr.contains("BatchMode"), "{stderr}");
+        }
     }
 
     /// Publish, create `web`, start its copy and push it through the
@@ -1058,6 +1112,73 @@ mod tests {
         assert!(shown.contains("nothing was changed"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("Revision #2"), "{shown}");
+    }
+
+    /// The second version of the code runs, by the update path.
+    fn second_version(bench: &Bench) {
+        first_revision(bench);
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
+        bench.ok(&["deploy", "--yes"]);
+        let source = bench.app().join("app.py");
+        let text = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, format!("{text}# 2\n")).unwrap();
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["config", "push"]);
+        bench.ok(&["deploy", "--yes"]);
+    }
+
+    /// D60: after a rollback a person changes a setting and nothing else.
+    /// The local copy goes on from what runs, so the edit is of the files
+    /// that run and the push keeps the code.
+    #[test]
+    fn a_setting_can_be_changed_after_a_rollback() {
+        let bench = scaffolded();
+        second_version(&bench);
+        let (_, stderr) = bench.ok(&["rollback", "--yes"]);
+        assert!(
+            stderr.contains(
+                "The local configuration copy of web has the files of Revision #3 now; `vsd \
+                 config pull -t box/main -i web --revision 2` takes the ones it had\n"
+            ),
+            "{stderr}"
+        );
+        let settings = bench.app().join(".vsd/config/box/main/web/settings.json");
+        std::fs::write(&settings, "{\"token\": \"another\"}\n").unwrap();
+        let (stdout, _) = bench.ok(&["config", "push"]);
+        assert!(
+            stdout.starts_with("Revision #4 pushed to web · Release 1 (1.0.0)"),
+            "{stdout}"
+        );
+        bench.ok(&["deploy", "--yes"]);
+    }
+
+    /// An edit that was never pushed outlives the rollback. The push of it is
+    /// for the code that was left and is refused with the command that sends
+    /// it for the code that runs, and that command works.
+    #[test]
+    fn an_edit_from_before_a_rollback_is_kept_and_can_be_pushed() {
+        let bench = scaffolded();
+        second_version(&bench);
+        let settings = bench.app().join(".vsd/config/box/main/web/settings.json");
+        let edited = "{\"token\": \"another\"}\n";
+        std::fs::write(&settings, edited).unwrap();
+        let (_, stderr) = bench.ok(&["rollback", "--yes"]);
+        assert!(
+            stderr.contains("copy of web keeps what was never pushed: settings.json."),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), edited);
+        let stderr = bench.refused(&["config", "push"]);
+        assert!(
+            stderr.contains("whose code this Installation went back from; Release 1 is deployed")
+                && stderr.contains("  try        --release 1, which sends these files"),
+            "{stderr}"
+        );
+        let (stdout, _) = bench.ok(&["config", "push", "--release", "1"]);
+        assert!(
+            stdout.starts_with("Revision #4 pushed to web · Release 1 (1.0.0)"),
+            "{stdout}"
+        );
     }
 
     /// The Project with one more network, which the server knows as `proxy`.

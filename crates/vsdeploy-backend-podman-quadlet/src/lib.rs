@@ -165,6 +165,13 @@ impl Lifecycle for PodmanRuntime {
     fn networks_usable(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError> {
         networks::usable(&self.native, plan, work)
     }
+    fn altered(
+        &self,
+        plan: &Plan,
+        work: &mut dyn Work,
+    ) -> Result<BTreeSet<LogicalName>, BackendError> {
+        runtime::altered(&self.native, plan, work)
+    }
     fn start(
         &self,
         plan: &Plan,

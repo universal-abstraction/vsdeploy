@@ -4,6 +4,9 @@ disposable VM, then answers on its published port.
 
 Cases beyond the first deploy follow docs/guide/update-and-rollback.md:
 - single: a second publish of the same sources reuses the image (D24);
+- web-sqlite: its two volumes carry vsd's labels; after one is removed by hand
+  `vsd start` refuses and a start through systemd fails without making it
+  anew; the removal leaves nothing of the Installation on the host;
 - web-postgres: an update with a new migration that keeps the database
   running and its data (both Releases share the pulled Postgres image), a
   rollback to the first Revision found with `revision list` (`deploy
@@ -16,67 +19,26 @@ Cases beyond the first deploy follow docs/guide/update-and-rollback.md:
 - static-site: the prepare step's output is served, the Installation's nginx
   configuration is in effect, and a broken configuration is refused at Check
   while the site keeps answering.
-Every Installation is removed at the end. Runs only on a new clone of a frozen
-disposable base, through vm_suite_step3.run; the report is written outside the
-tree.
+Every Installation is removed at the end.
 """
 
 import json
 import time
 from pathlib import Path
 
-import vm_suite_step3
-from vm_experiment_a1 import require
-from vm_suite_step5 import RUNTIME_ENV, copy_dir, deploy, succeeded
-
-TARGET = "vm-sudo/main"
-HTTP = """
-import json, sys, urllib.request
-request = urllib.request.Request(sys.argv[1], method=sys.argv[2])
-try:
-    with urllib.request.urlopen(request, timeout=5) as response:
-        print(json.dumps([response.status, dict(response.headers), response.read().decode()]))
-except Exception as error:
-    print(json.dumps([0, {}, str(error)]))
-"""
-
-
-def http(booted, port, path="/", method="GET"):
-    """Status, headers and body of a request on the guest's loopback."""
-    url = f"http://127.0.0.1:{port}{path}"
-    result = booted.remote(f"python3 -c '{HTTP}' {url} {method}", timeout=60)
-    require(result.returncode == 0, f"request {url}: {result.stderr.decode()[-300:]}")
-    return json.loads(result.stdout)
-
-
-def setup(vsd, booted, directory, report):
-    """The server and a Store, as docs/guide/install.md describes."""
-    vm_suite_step3.profiles(directory, booted)
-    vm_suite_step3.install(vsd, booted)
-    store = vsd("store", "init", TARGET)
-    vm_suite_step3.profiles(directory, booted, store["id"])
-    report["store"] = store["id"]
-
-
-def first_deploy(vsd, directory, template, name, files, port):
-    """scaffold, publish, create, config, push and deploy, as in the guide."""
-    root = Path(directory) / template
-    vsd("project", "scaffold", root, "--template", template, "--backend", "podman-quadlet")
-    vsd("context", "use", TARGET, project=root)
-    release = succeeded(vsd("release", "publish", project=root, timeout=3600), f"publish {template}")
-    created = vsd("installation", "create", name, "--port", port, project=root)
-    succeeded(created, f"create {name}")
-    vsd("config", "init", "-i", name, project=root)
-    copy = copy_dir(root, name)
-    for file, text in files.items():
-        (copy / file).write_text(text)
-    revision = succeeded(vsd("config", "push", "-i", name, project=root), f"push {name}")["Revision"]
-    deploy(vsd, root, name)
-    return root, release["Release"], revision
-
-
-def remove(vsd, root, name):
-    succeeded(vsd("installation", "remove", name, "--yes", "-t", TARGET, project=root), f"remove {name}")
+from vm_common import (
+    TARGET,
+    copy_dir,
+    deploy,
+    first_deploy,
+    http,
+    remove,
+    require,
+    runtime,
+    started_at,
+    succeeded,
+    volumes,
+)
 
 
 def single(vsd, booted, directory, report):
@@ -104,6 +66,33 @@ def single(vsd, booted, directory, report):
     remove(vsd, root, "web")
 
 
+def guard(vsd, booted, root, installation, volume, report):
+    """A volume removed by hand is never recreated empty (invariant 6)."""
+    succeeded(vsd("stop", "-i", "web", project=root), "stop web")
+    gone = runtime(booted, f"podman volume rm {volume}")
+    require(gone.returncode == 0, f"cannot remove {volume}: {gone.stderr.decode()}")
+    refused = vsd("start", "-i", "web", project=root, check=False)
+    report["start_without_volume"] = refused.get("error", refused)
+    require("missing" in json.dumps(refused), f"vsd refuses to start: {refused}")
+    units = runtime(booted, f"ls ~/.config/containers/systemd/vsdeploy-*/{installation}/")
+    unit = next(name for name in units.stdout.decode().split() if name.endswith(".container"))
+    direct = runtime(booted, f"systemctl --user start {unit.removesuffix('.container')}.service", timeout=300)
+    report["systemd_start_without_volume"] = direct.returncode
+    require(direct.returncode != 0, "a start through systemd fails as well")
+    still = runtime(booted, f"podman volume exists {volume}")
+    require(still.returncode != 0, "the volume was not recreated empty")
+
+
+def nothing_left(booted, installation):
+    """A removal takes everything of the Installation from the host."""
+    require(not volumes(booted, installation), "removal takes the volumes")
+    left = runtime(booted, f"ls -d ~/.config/containers/systemd/vsdeploy-*/{installation}")
+    require(left.returncode != 0, "removal takes the unit directory")
+    for what, command in (("containers", "ps -a -q"), ("network", "network ls -q")):
+        found = runtime(booted, f"podman {command} --filter label=io.vsdeploy.installation={installation}")
+        require(not found.stdout.strip(), f"removal takes the {what}")
+
+
 def web_sqlite(vsd, booted, directory, report):
     root, _, _ = first_deploy(
         vsd,
@@ -113,20 +102,16 @@ def web_sqlite(vsd, booted, directory, report):
         {"settings.json": json.dumps({"message": "sqlite example"})},
         "app.http=18102",
     )
+    case = report.setdefault("web_sqlite", {})
     status, _, body = http(booted, 18102)
-    report["web_sqlite"] = body
     require(status == 200 and body == "sqlite example", f"web-sqlite answers: {status} {body}")
+    installation = vsd("installation", "show", "web", project=root)["summary"]["id"]
+    found = volumes(booted, installation)
+    case["volumes"] = found
+    require(len(found) == 2, f"two labelled volumes: {found}")
+    guard(vsd, booted, root, installation, found[0], case)
     remove(vsd, root, "web")
-
-
-def started_at(booted, installation, service):
-    """When the service's container started; the same value means it kept running."""
-    labels = (
-        f"--filter label=io.vsdeploy.installation={installation} --filter label=io.vsdeploy.service={service}"
-    )
-    command = f"podman ps --quiet {labels} | xargs -r podman inspect --format '{{{{.State.StartedAt}}}}'"
-    result = booted.remote(RUNTIME_ENV + command, runtime=True, timeout=60)
-    return result.stdout.decode().strip()
+    nothing_left(booted, installation)
 
 
 def postgres_image(vsd, root, release):
@@ -147,7 +132,7 @@ def remove_first_release(vsd, booted, root, installation, first_release, case):
     # Its sources are the ones the rollback left: back only when asked for.
     refused = vsd("config", "push", "-i", "staging", project=root, check=False)
     case["rolled_back_refused"] = refused.get("error", refused)
-    require("AllowRolledBack" in json.dumps(refused), f"code a rollback left stays away: {refused}")
+    require("PushForRelease" in json.dumps(refused), f"code a rollback left stays away: {refused}")
     pushed = vsd("config", "push", "-i", "staging", "--allow-rolled-back", project=root)
     succeeded(pushed, "push third")
     require(pushed["release"] == third, f"the copy followed the third Release: {pushed}")
@@ -310,7 +295,6 @@ def static_site(vsd, booted, directory, report):
 
 def cases(vsd, booted, directory, report):
     """Every example in turn; each result is recorded as it completes."""
-    setup(vsd, booted, directory, report)
     for case in (single, web_sqlite, web_postgres, worker_queue, static_site):
         case(vsd, booted, directory, report)
         report.setdefault("passed_cases", []).append(case.__name__)
