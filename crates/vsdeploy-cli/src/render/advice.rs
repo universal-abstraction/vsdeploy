@@ -161,7 +161,6 @@ fn after(
         | WorkspaceError::AmbiguousTicket { .. }
         | WorkspaceError::Io(_)
         | WorkspaceError::LocalIo { .. }
-        | WorkspaceError::ServerBinary(_)
         | WorkspaceError::InvalidId(_)
         | WorkspaceError::InvalidValue(_)
         | WorkspaceError::Input(_)

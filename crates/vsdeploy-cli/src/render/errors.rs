@@ -22,6 +22,7 @@ pub(crate) fn human(error: &CliError) -> String {
         }
         CliError::Workspace(_)
         | CliError::Project(_)
+        | CliError::ServerBinary(_)
         | CliError::Scope(_)
         | CliError::Unresolved { .. }
         | CliError::Usage(_)

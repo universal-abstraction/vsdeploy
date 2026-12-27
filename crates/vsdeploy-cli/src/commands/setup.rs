@@ -11,9 +11,9 @@ use crate::{
 use clap::Subcommand;
 use serde::Serialize;
 use std::path::PathBuf;
+use vsdeploy_setup::{self as setup, ServerBinary};
 use vsdeploy_workspace::{
-    VERSION, bootstrap, home::Home, remote::RemoteName, server_binary::ServerBinary,
-    target::Target, workdir::context::Entries,
+    VERSION, home::Home, remote::RemoteName, target::Target, workdir::context::Entries,
 };
 
 #[derive(Subcommand)]
@@ -81,9 +81,9 @@ pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()>
     let (_, remote) = Home::from_environment()?.remotes().load(&args.remote)?;
     let binary = server_binary(args.server_binary)?;
     let installation = if upgrade {
-        bootstrap::upgrade(&remote, &binary, args.allow_downgrade).await?
+        setup::upgrade(&remote, &binary, args.allow_downgrade).await?
     } else {
-        bootstrap::install(&remote, &binary, args.allow_downgrade).await?
+        setup::install(&remote, &binary, args.allow_downgrade).await?
     };
     output::result(&installation, format)
 }
@@ -122,9 +122,9 @@ pub(crate) async fn store(command: StoreCommand, format: Format) -> Result<()> {
     };
     let (_, remote) = Home::from_environment()?.remotes().load(target.remote())?;
     let answer = if init {
-        bootstrap::store_init(&remote, &target).await?
+        setup::store_init(&remote, &target).await?
     } else {
-        bootstrap::store_show(&remote, &target).await?
+        setup::store_show(&remote, &target).await?
     };
     output::result(&answer, format)
 }
@@ -133,7 +133,7 @@ pub(crate) async fn store(command: StoreCommand, format: Format) -> Result<()> {
 pub(crate) async fn doctor(args: &VersionArgs, format: Format) -> Result<()> {
     let target = target(&args.on)?.value;
     let (_, remote) = Home::from_environment()?.remotes().load(target.remote())?;
-    let report = bootstrap::doctor(&remote, &target).await?;
+    let report = setup::doctor(&remote, &target).await?;
     output::result(&report, format)?;
     match report.problems() {
         0 => Ok(()),
@@ -202,7 +202,7 @@ async fn version_of_server(args: &VersionArgs) -> Result<Option<ServerVersion>> 
     };
     let remotes = Home::from_environment()?.remotes();
     let (_, remote) = remotes.load(chosen.value.remote())?;
-    let build = bootstrap::server_version(&remote).await?;
+    let build = setup::server_version(&remote).await?;
     Ok(Some(ServerVersion {
         version: build.version,
         protocol: build.protocol,

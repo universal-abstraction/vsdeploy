@@ -77,6 +77,7 @@ crates/vsdeploy-server-core/ Store, operation pipeline, use cases, workers, sess
 crates/vsdeploy-project/    a Project directory: root and identity, manifest check, source capture, templates
 crates/vsdeploy-client/     the session with a server: transports (SSH) and typed requests; reads no local state
 crates/vsdeploy-workspace/  local state (Remote profiles, tickets, `.vsd/`) and the commands that keep it in step with a server
+crates/vsdeploy-setup/      a server before any session: installing `vsd-server`, creating a Store, `vsd doctor`
 crates/vsdeploy-cli/        the `vsd` binary: the command tree, where a command acts (scope, context), confirmation, output
 crates/vsdeploy-server/     the Rust server binary `vsd-server` (see server.md)
 examples/                   example applications used by scaffold and tests

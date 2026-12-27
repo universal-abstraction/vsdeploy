@@ -4,9 +4,10 @@
 //! `vsd-server.sha256` beside it: the client carries the server binary for
 //! the server and never runs it. A build tree or an archive keeps it next to
 //! `vsd`, without a checksum file.
-use crate::error::{Result, WorkspaceError};
+use crate::error::Result;
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::Digest;
+use vsdeploy_workspace::WorkspaceError;
 
 /// Where `install.sh` puts the server binary, relative to `PREFIX` (the
 /// parent of the directory of `vsd`).
@@ -121,7 +122,8 @@ impl ServerBinary {
                     operation: "read",
                     path: checksum,
                     source,
-                });
+                }
+                .into());
             }
         };
         let expected = recorded(&text).ok_or_else(|| ServerBinaryError::ChecksumInvalid {
@@ -158,6 +160,7 @@ fn recorded(text: &str) -> Option<Digest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::SetupError;
 
     const SERVER: &[u8] = b"a vsd-server";
 
@@ -179,8 +182,8 @@ mod tests {
         (prefix, bin)
     }
 
-    fn refusal(error: WorkspaceError) -> ServerBinaryError {
-        let WorkspaceError::ServerBinary(refusal) = error else {
+    fn refusal(error: SetupError) -> ServerBinaryError {
+        let SetupError::Binary(refusal) = error else {
             panic!("not a server binary refusal: {error}");
         };
         *refusal

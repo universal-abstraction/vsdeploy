@@ -4,13 +4,7 @@
 //! prints the commands an administrator runs once. Uploading is a file copy
 //! as the login user, which only the SSH transport needs (D38); the front
 //! end says which binary.
-use crate::{
-    VERSION,
-    error::{Result, WorkspaceError},
-    remote::{Remote, RemoteName},
-    server_binary::ServerBinary,
-    target::Target,
-};
+use crate::server_binary::ServerBinary;
 use serde::Serialize;
 use vsdeploy_client::{
     ClientError,
@@ -22,6 +16,11 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{
     ErrorCode, HostPreparation, HostReport, PrepareAnswer, ServerBuild, StoreFacts,
+};
+use vsdeploy_workspace::{
+    Result, VERSION, WorkspaceError,
+    remote::{Remote, RemoteName},
+    target::Target,
 };
 
 /// Largest answer of a bootstrap command.
@@ -155,7 +154,7 @@ pub async fn install(
     remote: &Remote,
     binary: &ServerBinary,
     allow_downgrade: bool,
-) -> Result<Installation> {
+) -> crate::Result<Installation> {
     if runtime_account(remote).is_some() {
         expressible_in_sudoers(remote.server())?;
     }
@@ -558,7 +557,7 @@ pub async fn upgrade(
     remote: &Remote,
     binary: &ServerBinary,
     allow_downgrade: bool,
-) -> Result<Installation> {
+) -> crate::Result<Installation> {
     install(remote, binary, allow_downgrade).await
 }
 

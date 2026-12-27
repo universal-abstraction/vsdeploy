@@ -104,8 +104,7 @@ release may change a published format; the
   new services start.
 - **A diff of two Revisions:** configuration, settings and Release side by
   side, with secret values hidden.
-- **A local transport:** reach a server on the same machine without SSH. The
-  setup of a server moves into a crate of its own first.
+- **A local transport:** reach a server on the same machine without SSH.
 - **Sudo with a password prompt.**
 
 ## 0.11
@@ -249,7 +248,6 @@ release is chosen: the fix can land in any minor release.
 
 | Debt | Issue | Planned |
 | --- | --- | --- |
-| The setup of a server lives in the crate of the local state | [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | [0.10](#010) |
 | Rules of the backend port that only the Podman backend knows | [#35](https://github.com/universal-abstraction/vsdeploy/issues/35) | [0.12](#012) |
 | An image in `RUN --mount=…,from=` is not pinned | [#39](https://github.com/universal-abstraction/vsdeploy/issues/39) | [0.13](#013) |
 | No test notices a changed field of CLI JSON or of a stored plan | [#34](https://github.com/universal-abstraction/vsdeploy/issues/34) | [1.0](#10) |

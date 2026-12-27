@@ -1,11 +1,6 @@
 //! Shared fixtures of the unit tests.
 
-use crate::{StoreId, remote::Remote};
-
-/// The example Remote profile, listing Store `main` with `id`.
-pub(crate) fn fixture_remote(id: StoreId) -> Remote {
-    Remote::parse(&fixture_profile(id)).unwrap()
-}
+use crate::StoreId;
 
 /// The text of the example Remote profile, listing Store `main` with `id`.
 pub(crate) fn fixture_profile(id: StoreId) -> String {

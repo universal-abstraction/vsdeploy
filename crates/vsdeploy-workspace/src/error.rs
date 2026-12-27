@@ -68,9 +68,6 @@ pub enum WorkspaceError {
         #[source]
         source: std::io::Error,
     },
-    /// Boxed: a refusal carries two paths and two digests.
-    #[error(transparent)]
-    ServerBinary(Box<crate::server_binary::ServerBinaryError>),
     #[error(transparent)]
     InvalidId(#[from] vsdeploy_domain::InvalidId),
     #[error(transparent)]
@@ -266,12 +263,6 @@ impl From<vsdeploy_protocol::CodecError> for WorkspaceError {
     }
 }
 
-impl From<crate::server_binary::ServerBinaryError> for WorkspaceError {
-    fn from(error: crate::server_binary::ServerBinaryError) -> Self {
-        Self::ServerBinary(Box::new(error))
-    }
-}
-
 impl WorkspaceError {
     /// The individual error and the ordered steps of a chain, if applicable.
     pub fn parts(&self) -> (&Self, &[OperationAnswer]) {
@@ -403,7 +394,6 @@ impl WorkspaceError {
             Self::Copy(_) | Self::CopyBehind { .. } => "configuration_copy",
             Self::CopyAwaits { .. } => "busy",
             Self::InvalidId(_) => "invalid_id",
-            Self::ServerBinary(_) => "server_binary",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
             Self::Transport(_) | Self::Unreachable { .. } | Self::Lost(_) => "transport",
             Self::Ticket { .. } => "ticket",

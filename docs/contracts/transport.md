@@ -178,8 +178,8 @@ profile's `ssh_config` or OpenSSH's default with `HOME`) and what arrived: a
 failure before the remote command started sent nothing, any other may have
 left a partial copy in `~/.cache/vsdeploy`. A missing `ssh` is named as such.
 `session.rs` speaks the session protocol over it. `operations.rs`
-holds the server commands, each answering with its Target; `bootstrap.rs`
-installs the server and creates or shows Stores. Server errors keep the
+holds the server commands, each answering with its Target; the crate
+`vsdeploy-setup` installs the server and creates or shows Stores. Server errors keep the
 protocol's code (`not_found`, `busy`, `refused`, … in the CLI's JSON). A command
 that waits for an operation polls `Status` every second and fails with
 `operation_failed` when the outcome is not a success; that error carries the

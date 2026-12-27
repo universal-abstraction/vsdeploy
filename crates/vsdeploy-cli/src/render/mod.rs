@@ -31,8 +31,8 @@ use vsdeploy_protocol::{
     InstallationDetail, InstallationPage, NetworkDetail, NetworkPage, OperationDetail,
     OperationView, ReleaseDetail, ReleasePage, RevisionEntry, RevisionPage,
 };
+use vsdeploy_setup::{Installation, StoreAnswer};
 use vsdeploy_workspace::{
-    bootstrap::{Installation, StoreAnswer},
     config::{ConfigInitView, ConfigPullView, ConfigPushView},
     deploy::{DeployView, LogsView},
     link::Answer,
@@ -512,7 +512,7 @@ impl Render for ConfigPullView {
     }
 }
 /// Logs are the text as it is; that older lines were dropped goes to stderr.
-impl Render for vsdeploy_workspace::bootstrap::Doctor {
+impl Render for vsdeploy_setup::Doctor {
     fn text(&self, _: &Style<'_>) -> Result<String> {
         Ok(context::doctor(self))
     }

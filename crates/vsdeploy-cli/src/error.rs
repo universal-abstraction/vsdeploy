@@ -6,6 +6,7 @@
 use crate::scope::ScopeError;
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
+use vsdeploy_setup::{ServerBinaryError, SetupError};
 use vsdeploy_workspace::{WorkspaceError, deploy::Chain, operations::OperationAnswer};
 
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +15,9 @@ pub(crate) enum CliError {
     Project(#[from] ProjectError),
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
+    /// The server binary of this machine, refused before the upload.
+    #[error(transparent)]
+    ServerBinary(Box<ServerBinaryError>),
     #[error(transparent)]
     Scope(#[from] ScopeError),
     /// The server did not find what the command names, and the command
@@ -58,6 +62,15 @@ impl Problem {
 
 pub(crate) type Result<T> = std::result::Result<T, CliError>;
 
+impl From<SetupError> for CliError {
+    fn from(error: SetupError) -> Self {
+        match error {
+            SetupError::Workspace(error) => Self::Workspace(error),
+            SetupError::Binary(error) => Self::ServerBinary(error),
+        }
+    }
+}
+
 /// Errors of local state that reach the CLI outside a workspace command.
 macro_rules! through_workspace {
     ($($error:ty),+ $(,)?) => {
@@ -86,6 +99,7 @@ impl CliError {
         match self {
             Self::Project(error) => error.code(),
             Self::Workspace(error) | Self::Unresolved { source: error, .. } => error.code(),
+            Self::ServerBinary(_) => "server_binary",
             Self::Scope(error) => error.code(),
             Self::Usage(_) => "invalid_input",
             Self::Io(_) => "local_io",
@@ -100,6 +114,7 @@ impl CliError {
             Self::Workspace(error) | Self::Unresolved { source: error, .. } => Some(error),
             Self::Reported(error) => error.workspace(),
             Self::Project(_)
+            | Self::ServerBinary(_)
             | Self::Scope(_)
             | Self::Usage(_)
             | Self::Io(_)
@@ -146,6 +161,7 @@ impl CliError {
             Self::Reported(error) => error.taken(),
             Self::Project(_)
             | Self::Workspace(_)
+            | Self::ServerBinary(_)
             | Self::Scope(_)
             | Self::Usage(_)
             | Self::Io(_)

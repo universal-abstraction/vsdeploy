@@ -78,7 +78,7 @@ concerns and so which to read first.
 | `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12 |
 | `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, F9, F13 |
 | `vsdeploy-workspace`: tickets, operations | 1, F7, F8 |
-| `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles, install, doctor | 1, 2a, F17 |
+| `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles; `vsdeploy-setup` | 1, 2a, F17 |
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
 | `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, F14, F19 |
