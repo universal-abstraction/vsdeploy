@@ -259,7 +259,7 @@ fn ignored(root: &Path) -> Result<bool, PrivateError> {
 
 /// Whether the repository of `root` says that `earlier` came before `later`.
 /// It says nothing about commits it does not have.
-pub fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool {
+pub(crate) fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool {
     earlier != later
         && git_in(root)
             .args(["merge-base", "--is-ancestor"])

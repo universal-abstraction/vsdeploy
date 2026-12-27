@@ -12,17 +12,14 @@ use crate::{
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
     InstallationName, LogicalName, NetworkName, ReleaseId,
-    installation::RunIntent,
-    operation::{OperationKind, OperationResult, OperationState},
     settings::{Connection, DeclaredSettings, Setting, SettingKey, SettingsChange, SettingsInput},
 };
 use vsdeploy_protocol::{InstallationDetail, NetworkDetail, PlanView, SettingsView};
 use vsdeploy_workspace::{
-    WorkspaceError,
-    deploy::{self, DeployView, NextRevision, PromoteOptions, Then},
+    deploy::{self, Basis, DeployView, NextRevision, PromoteOptions, Then},
     networks,
     references::BoundInstallation,
-    settings::{self, Draft, text},
+    settings::{self, Draft, Edited, text},
 };
 
 /// The settings file of `create`: the one named, which must be there, or
@@ -170,12 +167,7 @@ async fn ask_aliases(
         let (Some(names), None) = (networks.get(network), given.get(&key)) else {
             continue;
         };
-        let taken = names.iter().find_map(|name| {
-            let mut members = there.members.iter();
-            let member = members.find(|member| member.aliases.contains(name))?;
-            Some((name, member))
-        });
-        let Some((name, member)) = taken else {
+        let Some((name, member)) = networks::taken(there, names) else {
             continue;
         };
         let prompt = format!(
@@ -257,9 +249,8 @@ pub(super) struct Changing {
     pub(super) yes: bool,
 }
 
-/// Change the values: a new Revision, deployed at once where something
-/// runs. Where nothing runs, it waits for the next deploy: a change of a
-/// port starts nothing.
+/// Change the values: a new Revision, deployed as [`Then::after_change`]
+/// says.
 pub(super) async fn change(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
@@ -267,13 +258,7 @@ pub(super) async fn change(
     input: SettingsInput,
     how: &Changing,
 ) -> Result<DeployView> {
-    let summary = &detail.summary;
-    let runs = summary.active.is_some() && summary.run_intent == RunIntent::Started;
-    let then = if runs && !how.no_deploy {
-        Then::DeployChange
-    } else {
-        Then::Keep
-    };
+    let then = Then::after_change(&detail.summary, how.no_deploy);
     let action = Action {
         command: how.command,
         weight: match then {
@@ -300,7 +285,7 @@ pub(super) async fn change(
     let (format, on) = (stage.format(), stage.on(installation));
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Change, plan).await;
     let next = NextRevision {
-        release: None,
+        basis: Basis::NEWEST,
         settings: input,
         then,
         options: PromoteOptions {
@@ -313,18 +298,13 @@ pub(super) async fn change(
     let view = deploy::configure(link, on, next, consent).await?;
     changed(stage, installation, &view).await;
     file_left_behind(stage, installation).await;
-    if then == Then::Keep && made_a_revision(&view) {
+    let made = view
+        .configured()
+        .is_some_and(|done| done.revision.is_some());
+    if then == Then::Keep && made {
         eprintln!("Not deployed yet: `vsd deploy` does it");
     }
     Ok(view)
-}
-
-fn made_a_revision(view: &DeployView) -> bool {
-    view.steps.iter().any(|step| {
-        matches!(&step.operation.state, OperationState::Succeeded {
-            result: OperationResult::Configured(done),
-        } if done.revision.is_some())
-    })
 }
 
 /// Each value before and after, where no table will say it.
@@ -345,21 +325,14 @@ pub(super) async fn changed(
     installation: &BoundInstallation,
     view: &DeployView,
 ) {
-    for step in &view.steps {
-        if let OperationState::Succeeded {
-            result: OperationResult::Configured(done),
-        } = &step.operation.state
-        {
-            for setting in &done.kept {
-                eprintln!(
-                    "vsd: {} stays as the server has it: a command or a rollback changed it \
-                     there since the file brought {}. --overwrite sends the file's value again, \
-                     `vsd installation export` writes the server's into the file",
-                    setting.key(),
-                    setting.value()
-                );
-            }
-        }
+    for setting in view.configured().iter().flat_map(|done| &done.kept) {
+        eprintln!(
+            "vsd: {} stays as the server has it: a command or a rollback changed it there since \
+             the file brought {}. --overwrite sends the file's value again, `vsd installation \
+             export` writes the server's into the file",
+            setting.key(),
+            setting.value()
+        );
     }
     keep_copy(stage, installation.id).await;
 }
@@ -390,7 +363,7 @@ pub(super) async fn edit(
     let on = stage.on(installation);
     let text = text::editable(&on, &before.settings, &networks);
     let draft = Draft::new(stage.site.copy()?.root(), &text)?;
-    let values = text::complete(&before.settings);
+    let shown = Edited::of(&before);
     loop {
         super::config::run_editor(draft.path()).await?;
         let edited = match draft.read() {
@@ -400,7 +373,7 @@ pub(super) async fn edit(
                 continue;
             }
         };
-        let (changes, gone) = text::edited(&values, &edited);
+        let (input, gone) = shown.change(&edited);
         for setting in gone {
             eprintln!(
                 "vsd: {} has no line any more and stays {}; write false to take it away",
@@ -408,37 +381,23 @@ pub(super) async fn edit(
                 setting.value()
             );
         }
-        if changes.is_empty() {
+        if input.is_empty() {
             return Ok(None);
         }
-        let input = SettingsInput {
-            change: changes,
-            file: None,
-            seen: Some(values.clone()),
-        };
         let now = settings::of(&mut stage.link, installation.id).await?;
         let error = match change(stage, installation, &now, input, how).await {
             Ok(view) => return Ok(Some(view)),
-            Err(error) if refused_change(&error) => error,
-            Err(error) => return Err(error),
+            Err(error) => error,
         };
-        // The text shows values the server has no more: a new one is needed.
-        let now = settings::of(&mut stage.link, installation.id).await?;
-        if now.settings.values != before.settings.values {
+        let go_on = match error.workspace() {
+            Some(cause) => shown.can_go_on(&mut stage.link, cause).await?,
+            None => false,
+        };
+        if !go_on {
             return Err(error);
         }
         again(error).await?;
     }
-}
-
-/// Whether the server refused the change and nothing of it is left, so another
-/// text helps.
-fn refused_change(error: &CliError) -> bool {
-    matches!(
-        error.cause(),
-        Some((WorkspaceError::OperationFailed { operation, .. }, _))
-            if operation.kind == OperationKind::InstallationConfigure || error.withdrawn()
-    )
 }
 
 /// Say what is wrong and edit again, if a person can be asked.
@@ -453,25 +412,18 @@ async fn again(error: CliError) -> Result<()> {
     }
 }
 
-/// The Project's file of the Installation and what it says otherwise than the
-/// server, if anything.
+/// The Project's file of the Installation, if it says otherwise than the
+/// server, and the names of the values that differ.
 async fn other_file(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
 ) -> Result<Option<(PathBuf, String)>> {
-    let path = settings::file_of(stage.site.copy()?.root(), &installation.name);
-    let Some(file) = settings::read(&path)? else {
-        return Ok(None);
-    };
-    let detail = settings::of(&mut stage.link, installation.id).await?;
-    let server = text::complete(&detail.settings);
-    let differ: Vec<String> = file
-        .iter()
-        .filter(|setting| server.get(&setting.key()) != Some(setting))
-        .filter(|setting| detail.settings.declared.declares(&setting.key()))
-        .map(|setting| setting.key().to_string())
-        .collect();
-    Ok((!differ.is_empty()).then(|| (path, differ.join(", "))))
+    let root = stage.site.copy()?.root().to_path_buf();
+    let other = settings::other_file(&mut stage.link, &root, installation).await?;
+    Ok(other.map(|other| {
+        let differ: Vec<String> = other.differ.iter().map(SettingKey::to_string).collect();
+        (other.path, differ.join(", "))
+    }))
 }
 
 /// Say that the Project's file of the Installation has other values than

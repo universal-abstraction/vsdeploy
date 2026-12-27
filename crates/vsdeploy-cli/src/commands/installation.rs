@@ -19,7 +19,6 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{
     InstallationId, InstallationName, LogicalName,
-    operation::{OperationResult, OperationState},
     settings::{SettingsChange, SettingsInput},
 };
 use vsdeploy_protocol::{InstallationSelector, PageLimit};
@@ -345,10 +344,7 @@ async fn create(
         seen: None,
     };
     let answer = installations::create(&mut stage.link, name, start, wait).await?;
-    if let OperationState::Succeeded {
-        result: OperationResult::Installation(id),
-    } = answer.operation.state
-    {
+    if let Some(id) = answer.installation_made() {
         settings::keep_copy(&mut stage, id).await;
     }
     stage.sent(answer, wait).await
