@@ -24,10 +24,12 @@ pub(crate) fn human(error: &CliError) -> String {
         | CliError::Project(_)
         | CliError::ServerBinary(_)
         | CliError::Scope(_)
+        | CliError::Seek(_)
         | CliError::Unresolved { .. }
         | CliError::Usage(_)
         | CliError::Io(_)
         | CliError::Problems { .. }
+        | CliError::Partial { .. }
         | CliError::Reported(_) => String::new(),
     };
     let head = match (error, error.cause()) {

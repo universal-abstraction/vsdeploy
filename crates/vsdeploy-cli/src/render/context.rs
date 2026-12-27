@@ -149,7 +149,7 @@ pub(crate) fn version(view: &Version) -> String {
     let mut lines = vec![format!("vsd {client}")];
     if let Some(server) = &view.server {
         let from = match server.origin {
-            Origin::Written | Origin::Default => String::new(),
+            Origin::Written | Origin::Default | Origin::Only | Origin::Found => String::new(),
             Origin::Variable(variable) => format!(" ({variable})"),
             Origin::Entry(_) => " (context)".to_owned(),
         };

@@ -777,8 +777,8 @@ fn numbers_and_defaults_resolve_with_their_labels() {
             && label.release_label.sequence == ReleaseSequence::FIRST));
     assert!(matches!(
         &found[5].label,
-        Label::Installation { name, newest_number }
-            if name.as_str() == "other" && *newest_number == Some(RevisionNumber::FIRST)
+        Label::Installation { name, project, newest_number }
+            if name.as_str() == "other" && project.as_str() == "fixture" && *newest_number == Some(RevisionNumber::FIRST)
     ));
     // The number of another Installation's Revision finds nothing here.
     let error = resolve(&family, PROJECT, vec![on("other", number(2))]).unwrap_err();

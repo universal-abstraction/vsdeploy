@@ -7,7 +7,9 @@
 )]
 use super::settings::{self, Changing};
 use crate::{
+    address::Address,
     confirm::{self, Weight},
+    elsewhere::Seeking,
     error::{CliError, Result},
     options::{Agreed, OnInstallation, OnTarget, Values, Waiting, Written},
     progress::Ui,
@@ -22,7 +24,7 @@ use vsdeploy_domain::{
     settings::{SettingsChange, SettingsInput},
 };
 use vsdeploy_project::installations::{delivery, file_of, rewrite};
-use vsdeploy_protocol::{InstallationSelector, PageLimit};
+use vsdeploy_protocol::PageLimit;
 use vsdeploy_workspace::{
     WorkspaceError, installations,
     references::BoundInstallation,
@@ -73,10 +75,12 @@ pub(crate) enum InstallationCommand {
     },
     /// Show an Installation with its resources and newest Revision
     Show {
-        /// The Installation, by name, ID or ID prefix [context;
-        /// VSD_INSTALLATION]
+        /// The Installation: its name, ID or ID prefix,
+        /// PROJECT/INSTALLATION or REMOTE/STORE/PROJECT/INSTALLATION;
+        /// outside a Project directory one word is a Project that has only
+        /// one [context; VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
-        installation: Option<Written<InstallationSelector>>,
+        installation: Option<Written<Address>>,
         #[command(flatten)]
         on: OnTarget,
     },
@@ -91,7 +95,7 @@ pub(crate) enum InstallationCommand {
         /// The Installation, by name, ID or ID prefix [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
-        installation: Option<Written<InstallationSelector>>,
+        installation: Option<Written<Address>>,
         #[command(flatten)]
         deploying: Deploying,
         #[command(flatten)]
@@ -112,7 +116,7 @@ pub(crate) enum InstallationCommand {
         /// The Installation, by name, ID or ID prefix [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
-        installation: Option<Written<InstallationSelector>>,
+        installation: Option<Written<Address>>,
         #[command(flatten)]
         values: Values,
         #[command(flatten)]
@@ -130,7 +134,7 @@ pub(crate) enum InstallationCommand {
         /// The Installation, by name, ID or ID prefix [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
-        installation: Option<Written<InstallationSelector>>,
+        installation: Option<Written<Address>>,
         /// Write this file instead
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
@@ -142,7 +146,7 @@ pub(crate) enum InstallationCommand {
     Remove {
         /// The Installation, by name, ID or ID prefix
         #[arg(value_name = "INSTALLATION")]
-        installation: Written<InstallationSelector>,
+        installation: Written<Address>,
         #[command(flatten)]
         on: OnTarget,
         #[command(flatten)]
@@ -253,7 +257,11 @@ async fn list(on: &OnTarget, limit: u16, after: Option<InstallationName>, ui: &U
 }
 
 async fn show(on: &OnInstallation, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let seeking = Seeking {
+        command: "installation show",
+        changes: false,
+    };
+    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
     let installation = stage.installation().await?;
     let detail = installations::show(&mut stage.link, installation.id).await?;
     stage.finish(detail).await

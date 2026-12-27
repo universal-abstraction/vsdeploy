@@ -4,7 +4,7 @@
 //! selector. Every answer carries the label a person knows the object by.
 use crate::{
     pipeline::{Missing, PipelineError, check_project, named},
-    store::{installations, operations, plans, prefixes, releases, revisions, scoped},
+    store::{installations, operations, plans, prefixes, projects, releases, revisions, scoped},
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
@@ -57,6 +57,7 @@ fn find(
                 reference: Reference::Installation(installation.id()),
                 label: Label::Installation {
                     name: installation.name().clone(),
+                    project: projects::name(db, installation.project_id())?,
                     newest_number: installation.newest_number(),
                 },
             })

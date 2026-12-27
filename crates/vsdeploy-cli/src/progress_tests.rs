@@ -21,6 +21,7 @@ fn view(kind: OperationKind) -> OperationView {
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: None,
         installation_name: None,
+        project_name: None,
         detail: None,
     }
 }
@@ -243,6 +244,7 @@ fn local_notes_are_told_unless_the_answer_says_them() {
     let id = crate::render::fixed_id::<OperationId>(70);
     let web = vsdeploy_workspace::target::InstallationOn {
         target: "box/main".parse().unwrap(),
+        project: None,
         name: "web".parse().unwrap(),
     };
     let pushed = LocalNote::Pushed {

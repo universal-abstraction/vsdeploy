@@ -1,13 +1,15 @@
 //! The commands and options behind what a rule says a person can do: the core
 //! names the way on ([`Remedy`]), this turns it into words of `vsd`.
+use super::advice::scope;
 use vsdeploy_domain::{
     ConfigName, InstallationName, LogicalName, NetworkName, ReleaseSequence, Remedy,
     settings::HostBinding,
 };
-use vsdeploy_workspace::target::Target;
+use vsdeploy_protocol::OperationView;
+use vsdeploy_workspace::target::{InstallationOn, Target};
 
-/// Where the commands act: " -t box/main -i web", each part as far as the
-/// error knows it.
+/// Where the commands act: " -i box/main/app/web", or each part as far as
+/// the error knows it.
 pub(super) struct Place {
     store: String,
     installation: String,
@@ -19,6 +21,18 @@ impl Place {
         Self {
             installation: format!("{store}{on}"),
             store,
+        }
+    }
+
+    /// Where `operation` acts.
+    pub(super) fn of(target: &Target, operation: &OperationView) -> Self {
+        let place = Self::new(Some(target), None);
+        match InstallationOn::of(operation, target) {
+            Some(on) => Self {
+                installation: format!(" {}", scope(&on)),
+                ..place
+            },
+            None => place,
         }
     }
 }

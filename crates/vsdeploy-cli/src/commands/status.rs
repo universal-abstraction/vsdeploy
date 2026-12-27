@@ -1,13 +1,18 @@
-//! `vsd status`: one answer for what runs and what is pending. It reads the
-//! server and the configuration copy; when the server does not answer, it
-//! still says what the copy holds.
+//! `vsd status`: one answer for what runs and what is pending. For one
+//! Installation it reads the server and the configuration copy; when the
+//! server does not answer, it still says what the copy holds. With no
+//! Installation to go by, or with `--all`, it is the tree of every Store
+//! (`crate::commands::tree`).
 use crate::{
+    address::Settled,
+    commands::tree::{self, Depth},
+    elsewhere::{self, Seeking},
     error::{CliError, Problem, Result},
-    options::OnInstallation,
+    options::{OnAddress, Written},
     output,
     progress::Ui,
-    run::{self, Site, Stage},
-    scope::{Place, Scope},
+    run::{self, Ground, Site, Stage},
+    scope::{Place, Scope, ScopeError, Variables},
 };
 use serde::Serialize;
 use vsdeploy_workspace::{
@@ -19,9 +24,18 @@ use vsdeploy_workspace::{
 #[derive(clap::Args)]
 pub(crate) struct StatusArgs {
     #[command(flatten)]
-    on: OnInstallation,
+    on: OnAddress,
+    /// Show every Project on every server, also in a Project directory;
+    /// with -t, on that Store
+    #[arg(short = 'a', long, conflicts_with_all = ["address", "installation"])]
+    all: bool,
+    /// The last level to show, by name or as a number from 1 (server) to 5
+    /// (service); server, store and project are levels of the tree only
+    #[arg(short, long, value_enum, default_value_t = Depth::Installation)]
+    depth: Depth,
 }
 
+/// One Installation.
 #[derive(Debug, Serialize)]
 pub(crate) struct Status {
     pub(crate) target: Target,
@@ -32,45 +46,103 @@ pub(crate) struct Status {
     /// Why it did not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) server_error: Option<Problem>,
-    /// `None` when the Installation is not known without the server.
+    /// `None` when the Installation is not known without the server, and
+    /// for one of another Project than the directory's.
     pub(crate) copy: Option<CopySide>,
-    /// Where the command acts, for the text form: "web on box/main".
+    /// Where the command acts, for the text form: "box/main/app/web".
     #[serde(skip)]
     pub(crate) place: String,
+    /// It is the directory's Project, which may have a local copy.
+    #[serde(skip)]
+    pub(crate) own: bool,
+    #[serde(skip)]
+    pub(crate) detailed: bool,
 }
 
 pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
-    let site = Site::find()?;
-    let place = site.place(&Scope::installation(&args.on))?;
+    let ground = Ground::anywhere()?;
+    let on = args.on.scope();
+    let scope = Scope::installation(&on);
+    let settled = ground.settle(&scope);
+    // Outside a Project nothing names an Installation.
+    let nameless = matches!(settled, Err(CliError::Scope(ScopeError::Nameless)));
+    let above = args.depth < Depth::Installation;
+    if args.all || nameless || (above && on.installation.is_none()) {
+        let home = ground.home.clone();
+        let target = match &on.on.target {
+            Some(Written::Value(target)) => Some(target.clone()),
+            Some(Written::At(_)) => Some(ground.site()?.place(&Scope::target(&on))?.target.value),
+            None if args.all || !nameless => None,
+            None => Variables::read().target()?.map(|chosen| chosen.value),
+        };
+        return tree::show(&home, target, args.depth, ui).await;
+    }
+    if above {
+        return Err(CliError::Usage(
+            "an address names one Installation; --depth server, store and project show the tree"
+                .into(),
+        ));
+    }
+    let stage = match settled? {
+        Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
+        Settled::Elsewhere(wanted) => {
+            let seeking = Seeking {
+                command: "status",
+                changes: false,
+            };
+            let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
+            Stage::found(ui, ground, sought)?
+        }
+    };
+    one(stage, args.depth == Depth::Service).await
+}
+
+/// Reach the server of the directory's Project; without its answer, print
+/// what this machine knows.
+async fn here<'a>(site: Site, scope: &Scope<'_>, ui: &'a Ui) -> Result<Stage<'a>> {
+    let place = site.place(scope)?;
     let (endpoint, place) = run::located(&site, place)?;
     let offline = without_server(&site, &place)?;
-    let mut stage = match Stage::connect(ui, site, place, endpoint).await {
-        Ok(stage) => stage,
+    match Stage::connect(ui, site, place, endpoint).await {
+        Ok(stage) => Ok(stage),
         Err(error) => {
             let view = Status {
                 server_error: Some(Problem::of(&error)),
                 ..offline
             };
             output::result(&view, ui.format)?;
-            return Err(CliError::Reported(Box::new(error)));
+            Err(CliError::Reported(Box::new(error)))
         }
-    };
+    }
+}
+
+async fn one(mut stage: Stage<'_>, detailed: bool) -> Result<()> {
     let installation = stage.installation().await?;
-    let copy = stage.copy(&installation)?;
+    let own = stage.site.work.is_some();
+    let copy = if own {
+        Some(stage.copy(&installation)?)
+    } else {
+        None
+    };
     let server = status::server(&mut stage.link, installation.id).await?;
-    let copy = status::copy(&mut stage.link, &copy, &installation).await?;
+    let copy = match copy {
+        Some(copy) => Some(status::copy(&mut stage.link, &copy, &installation).await?),
+        None => None,
+    };
     let view = Status {
-        place: format!("{} on {}", installation.name, offline.target),
-        target: offline.target,
+        place: stage.on(&installation).to_string(),
+        target: stage.link.target().clone(),
         installation: Some(InstallationAt {
             id: installation.id,
             name: installation.name,
         }),
         server: Some(server),
         server_error: None,
-        copy: Some(copy),
+        copy,
+        own,
+        detailed,
     };
-    output::result(&view, ui.format)?;
+    output::result(&view, stage.format())?;
     run::close(stage.link).await;
     Ok(())
 }
@@ -94,5 +166,7 @@ fn without_server(site: &Site, place: &Place) -> Result<Status> {
         server: None,
         server_error: None,
         copy,
+        own: true,
+        detailed: false,
     })
 }

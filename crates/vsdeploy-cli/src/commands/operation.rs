@@ -5,6 +5,7 @@
 //! Project and Store; outside a Project among every ticket (D30).
 use super::at;
 use crate::{
+    address::Address,
     confirm::{Asking, Policy, Weight},
     error::{CliError, Result},
     options::{Agreed, OnInstallation, OnTarget, Written},
@@ -16,7 +17,7 @@ use crate::{
 };
 use clap::Subcommand;
 use vsdeploy_domain::{IdPrefix, OperationId};
-use vsdeploy_protocol::{InstallationSelector, PageLimit, selector::Lookup};
+use vsdeploy_protocol::{PageLimit, selector::Lookup};
 use vsdeploy_workspace::{
     history,
     home::Home,
@@ -43,7 +44,7 @@ pub(crate) enum OperationCommand {
             help_heading = "Scope",
             display_order = 910
         )]
-        installation: Option<Written<InstallationSelector>>,
+        installation: Option<Written<Address>>,
         /// Rows per page (1 to 500)
         #[arg(
             long,

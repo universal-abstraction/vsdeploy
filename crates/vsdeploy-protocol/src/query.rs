@@ -27,7 +27,11 @@ use vsdeploy_domain::{
     status::{Health, RunState},
 };
 
-use crate::{PageLimit, PlanView, selector::Resolve};
+use crate::{
+    PageLimit, PlanView,
+    overview::{Find, FoundProjects, Overview, OverviewPage, StoreDescribe, StoreDescription},
+    selector::Resolve,
+};
 
 /// The answer type of a listed query; implemented by [`queries!`] only.
 pub trait Answer {
@@ -137,6 +141,9 @@ queries!(
     Resolve => Resolved(crate::selector::Resolved),
     NetworkList => Networks(NetworkPage),
     NetworkShow => Network(NetworkDetail),
+    Overview => Overviews(OverviewPage),
+    Find => FoundProjects(FoundProjects),
+    StoreDescribe => StoreDescription(StoreDescription),
 );
 
 /// Answers that are messages only.
@@ -161,6 +168,9 @@ no_download!(
     crate::selector::Resolved,
     NetworkPage,
     NetworkDetail,
+    OverviewPage,
+    FoundProjects,
+    StoreDescription,
 );
 
 /// The Releases of the expected Project, newest first.

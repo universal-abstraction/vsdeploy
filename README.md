@@ -22,11 +22,11 @@ Release 1 (1.0.0) published on box/main · 9f3e1a2b · built app
 $ vsd config push
 Revision #1 pushed to web · Release 1 (1.0.0) · settings.json
 $ vsd deploy
-deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0)
+deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Deploy of web on box/main: first start, Revision #1
+Deploy of box/main/my-app/web: first start, Revision #1
 
   STARTS WITH
   Release        1 (1.0.0)
@@ -61,7 +61,7 @@ web runs Revision #1 · Release 1 (1.0.0)
 | Plan shown before the switch | yes | no | no | no | check mode |
 | Zero-downtime switch | planned | no | yes | yes | you write it |
 | TLS and domains | planned | by hand | yes | yes | you write it |
-| Several servers | planned | by hand | yes | Coolify | yes |
+| Several servers | one status; scheduling planned | by hand | yes | Coolify | yes |
 | Where images are built | on the server; elsewhere planned | anywhere | locally, in CI or on a build host | on the server | anywhere |
 | Web UI | planned | no | no | Coolify | no |
 

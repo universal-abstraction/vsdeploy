@@ -16,6 +16,7 @@ mod remedy;
 mod remote;
 mod status;
 mod table;
+mod tree;
 pub(crate) mod unfinished;
 
 use crate::commands::{

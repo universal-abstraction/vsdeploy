@@ -30,7 +30,7 @@ use vsdeploy_backend::{
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
     Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId, StoreId,
-    ValueError,
+    ValueError, Version,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     plan::Plan,
@@ -219,6 +219,9 @@ impl Lifecycle for PodmanRuntime {
         runtime::retain_configs(&self.native, installation, keep, work)
     }
 }
+/// Somebody waits for the answer, and it is one line of a longer one.
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Observation for PodmanRuntime {
     fn observe(
         &self,
@@ -226,6 +229,11 @@ impl Observation for PodmanRuntime {
         work: &mut dyn Work,
     ) -> Result<BTreeMap<PlanId, InstanceStatus>, BackendError> {
         probe::observe(&self.native, plans, work)
+    }
+    fn version(&self, work: &mut dyn Work) -> Result<Version, BackendError> {
+        let podman = self.native.podman().timeout(VERSION_WAIT);
+        let version = inspect::podman_version(podman, work)?;
+        Version::new(version).map_err(|error| BackendError::refused(error.to_string()))
     }
 }
 impl Logs for PodmanRuntime {

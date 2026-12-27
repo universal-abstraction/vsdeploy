@@ -693,7 +693,7 @@ its Release was published from, and never refuses.
 ## D31. The local context of a working copy
 
 **Accepted**. D30 holds: the context keeps choices, never the
-state of a server object.
+state of a server object. Outside a Project: [D61](#d61-one-address-for-an-installation-in-any-directory).
 
 **What it is.** A journal of the contexts commands of one working copy ran
 with: a convenience, so a chain of commands needs no IDs. Every command works
@@ -808,7 +808,7 @@ until it is pushed (D30). This is the update path: publish, push, deploy.
 
 **What a mutating command shows and asks.** Before it changes anything, one
 line on standard error of what it acts on and where each value came from
-that was not written (`deploy of web (context) on prod/main (VSD_TARGET)`).
+that was not written (`deploy of prod/main/app/web (context)`).
 A command that changes what runs (`deploy`, `promote`, `rollback`, `start`,
 `stop`, `restart`) or removes something asks first, according to the user's
 setting `confirm = "context_used" | "all" | "never"` (default
@@ -1004,7 +1004,7 @@ gets a second owner).
 
 ## D34. The CLI's argument model
 
-**Accepted**.
+**Accepted**. The Installation as an argument of five commands: [D61](#d61-one-address-for-an-installation-in-any-directory).
 
 - **Scope is named, the object is positional.** An argument is positional
   only when it is the object the command or its group is named after
@@ -1732,3 +1732,41 @@ again.
 Rejected: only better advice, which leaves every rollback with a trap behind it;
 moving the Release alone, which would send the files of the abandoned Revision with
 the earlier code.
+
+## D61. One address for an Installation, in any directory
+
+**Accepted**. Amends D31 and D34.
+
+A person with several applications on several servers could not ask `vsd` what runs
+without going into the directory of each. The context (D31) is of one directory, so
+it cannot help there, and a second context for the whole machine would have made two
+places that say where a command acts.
+
+- **One address, `REMOTE/STORE/PROJECT/INSTALLATION`**, which may be written from its end:
+  `web`, `app/web` or all four parts. Three parts could mean two things and are refused.
+  In a Project directory one word is an Installation, elsewhere a Project with only
+  one. `-i` and `VSD_INSTALLATION` take the same address, and `context use` a whole one
+  in place of a Target.
+- **What is not written** comes from the variables, then from the context, as before.
+  Outside a Project nothing is remembered: a missing part is filled only when there is a
+  single thing it can be.
+- **A change never chooses a Store.** With several configured it ends and prints the
+  whole commands, even if one Store has the Project now: the answer would depend on which
+  servers replied. A read looks everywhere and goes on when one Installation fits.
+- **Another Project's address neither reads nor moves the context** of the directory
+  the command runs in.
+- **`status`, `logs`, `start`, `stop` and `restart` take it as their argument.** They have
+  no other object, so the first word keeps one meaning, which is what D34 protects.
+- **`vsd status` without a name is the tree of everything** outside a Project, and with
+  `--all` in one. A bounded number of servers is asked at a time, with a bounded wait; one
+  that does not answer keeps its line.
+- **Each part of the address has its own line** in the tree, so a server and a Store have room for
+  their own facts. `--depth` says where the tree ends, `-o wide` how much a line says.
+  The last level sums up what is hidden, so a short tree never looks healthier than a
+  long one. A level goes by its name, or by its number for a person who types.
+
+Rejected: a Project chosen for the machine (`vsd use`), a hidden state that makes the
+same line act in two places on two days; a register of Installations kept on the machine, which
+is wrong as soon as somebody else deploys; two parts read as `STORE/PROJECT` when no
+Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
+line, a shape that changes with the second Store.

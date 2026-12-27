@@ -60,7 +60,7 @@ everywhere, `--version` on `vsd` itself.
   standard error, so `-o id` and redirection stay clean.
 - Before a mutating command changes anything it prints one line on standard
   error, in every format: what it acts on, and where each value came from
-  that was not written (`deploy of web (context) on prod/main (VSD_TARGET) ·
+  that was not written (`deploy of prod/main/app/web (context) ·
   Revision #5 · Release 7 (1.2.0)`). A question
   ([confirmation](cli-arguments.md#confirmation)) is asked there too, and
   only on a terminal.
@@ -153,7 +153,7 @@ ran: `false` for `--dry-run` even when nothing would be removed, `true` for a
 prune that ran, also with nothing to remove.
 
 ```text
-Error [operation_failed]: prepare of staging on box/main failed while rendering the plan
+Error [operation_failed]: prepare of box/main/app/staging failed while rendering the plan
   reason     service db would be replaced (image) and its on_change is confirm; deploy with --restart db to allow it
   operation  3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7 (accepted 2026-11-24T10:02:11.000Z, took 2s)
   log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
@@ -207,7 +207,7 @@ A lost connection ends the command ([decision
 the same way. The error says how far the command came:
 
 ```text
-Error [wait_lost]: deploy stopped: the wait for check of web on box/main was cut off: the SSH connection was lost
+Error [wait_lost]: deploy stopped: the wait for check of box/main/app/web was cut off: the SSH connection was lost
   operation  c0064593-40c3-4dc1-b524-d748f241533f (accepted 2026-12-25T22:01:05.494Z; when last seen it is running check 1/1 app)
   left       the check goes on at the server; the Promote was not started and nothing runs differently
   try        vsd operation show c0064593-40c3-4dc1-b524-d748f241533f --wait
@@ -285,12 +285,12 @@ which also works outside the Project.
 
 ```text
 $ vsd deploy -i staging
-deploy of staging on box/main (context) · Revision #3 · Release 5 (1.0.1)
+deploy of box/main/app/staging (context) · Revision #3 · Release 5 (1.0.1)
   ✓ prepare  replaces api, keeps db           3.0s
   ✓ check    2 checks passed                  5.0s
              ├ ✓ migrate                      3.1s
              └ ✓ worker                       1.9s
-Deploy of staging on box/main: Revision #2 → #3
+Deploy of box/main/app/staging: Revision #2 → #3
 
   CHANGES  NOW        AFTER
   Release  4 (1.0.0)  5 (1.0.1)
@@ -311,13 +311,13 @@ command asks ([confirmation](cli-arguments.md#confirmation)).
 
 ```text
 $ vsd rollback -i staging --yes
-rollback of staging on box/main (context) · to Revision #2 · Release 4 (1.0.0)
+rollback of box/main/app/staging (context) · to Revision #2 · Release 4 (1.0.0)
   ✓ revision copy  Revision #4, a copy of #2        0.1s
   ✓ prepare        replaces api, keeps db           3.0s
   ✓ check          2 checks passed                  5.0s
                    ├ ✓ migrate                      3.1s
                    └ ✓ worker                       1.9s
-Rollback of staging on box/main: Revision #3 → #4 (copy of #2)
+Rollback of box/main/app/staging: Revision #3 → #4 (copy of #2)
   …
   ✓ promote        replaced api, kept db           12.0s
 staging runs Revision #4 · Release 4 (1.0.0)
@@ -333,7 +333,7 @@ runs a Plan, with a question and without one, so the log of a script has it
 too. With `-o json` and `-o id` it is shown only before a question.
 
 ```text
-Deploy of web on box/main: Revision #6 → #7
+Deploy of box/main/app/web: Revision #6 → #7
 
   CHANGES        NOW             AFTER
   Release        2 (1.3.0)       3 (1.4.0)
@@ -425,7 +425,7 @@ then; one ended by a signal says `ended by a signal (a memory limit?)`:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
-Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+Error [check_failed]: deploy stopped: check "files" of box/main/app/web failed (exited with 2)
   credential-master: the file is missing or empty.
   It encrypts the groups' model keys. Create it with:
     openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master
@@ -450,7 +450,7 @@ follows when the check ends, and the step line comes last:
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
   ✗ check    files failed · 2 of 3 ran        1.5s
-Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+Error [check_failed]: deploy stopped: check "files" of box/main/app/web failed (exited with 2)
   credential-master: the file is missing or empty.
   …
 ```
@@ -596,7 +596,7 @@ that joins it) and NAMES.
 
 ```text
 $ vsd status
-Status of web on box/main
+Status of box/main/app/web
   server           vsd-server 0.9.0
   active           Revision #3 · Release 5 (1.0.1)
   state            running
@@ -623,6 +623,79 @@ applied to the copy first, as by `operation list`. When the server cannot be ask
 the error follows on standard error in text, and the exit code is 1; JSON stays one
 document. Then `outdated` is `null`, and `copy` is `null` when only the server knows
 which Installation is meant.
+
+For an Installation of another Project than the directory's there are no lines about a
+local copy, and `copy` is `null`. `--depth service` adds the services as `installation show`
+prints them; the JSON has them always.
+
+**Everything** (`status` outside a Project directory, `status --all`): one tree of
+the servers in the Remote profiles, with `-t` of that Store alone. Each part of an
+address has its own line, so the names down a branch are the address:
+
+```text
+$ vsd status
+box     ssh admin@203.0.113.7 · vsd-server 0.10.0
+└─ main  podman-quadlet 5.4.2 · 41 GiB free · protected
+   ├─ books
+   │  └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
+   └─ zapis
+      ├─ production  running       6 (1.3.1)  127.0.0.1:8080
+      └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
+client  ssh client.example.net · vsd-server 0.10.0
+└─ main  podman-quadlet 5.4.2 · 12 GiB free
+   └─ blog  no Installation
+lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server upgrade lab
+└─ main
+```
+
+- **A server** has its transport and destination as the profile gives them, then the
+  version of `vsd-server` or the reason why it did not answer. `wide` adds the
+  account it runs as.
+- **A Store** has its backend with the version of the software it drives, the free
+  space of its file system, and `protected` when the profile says so. `wide` adds
+  its ID.
+- **An Installation** has the state as the server observes it, the Release that is
+  active and the addresses its ports are published at. `needs attention` at the end is
+  explained by `vsd status` with the address of the row, such as
+  `box/main/zapis/staging`.
+- Projects of one Store with the same name, and all of them in `wide`, show their IDs.
+
+`-d`/`--depth` says which level is the last one with lines of its own:
+
+| Level | Number | Shows |
+| --- | --- | --- |
+| `server` | 1 | the servers |
+| `store` | 2 | and their Stores |
+| `project` | 3 | and the Projects |
+| `installation` | 4 | and the Installations; the default |
+| `service` | 5 | and each service with its state, health and ports |
+
+The last level sums up what is under it: the number of Installations, and every state
+that is not simply running. `--depth` hides lines and nothing else: the servers are
+asked the same, and JSON is always whole. Levels above `installation` mean the tree also in a
+Project directory; beside an address they are refused (`invalid_input`).
+
+```text
+$ vsd status -d1
+box     ssh admin@203.0.113.7 · vsd-server 0.10.0 · 3 Installations: 1 degraded, 1 stopped
+client  ssh client.example.net · vsd-server 0.10.0 · no Installation
+lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server upgrade lab
+```
+
+In JSON, `servers` has one object per profile: `remote`, `connection` (`transport`, `host`,
+`user`, `port`, `access`), `version` and `stores`. A Store has `target`, `id`, `protected`,
+`backend` (`kind`, `version`), `free_bytes` and `projects` (`id`, `name` and `installations`,
+each a `summary` and a `runtime` as in `installation list`). What is not known is `null`. An `error`
+(`code`, `message`) stands on the server when none of its Stores could answer, and on
+a Store when it alone did not; `connection` and `stores` are `null` for a profile that
+cannot be read.
+
+What did not answer keeps its line, and the command then exits 1. An
+application that is stopped or degraded is an answer: the exit code stays 0. At most
+four servers are asked at a time, the Stores of one server after each other, each in one
+session with 5 seconds to connect and 15 to answer; `ssh` cannot ask for a passphrase or a
+password then. A server that cannot be reached is tried once for all of its Stores. A
+single Store is asked like by any other command.
 
 **Remotes** (`remote show`): the file, what it says (a field it leaves out is
 `from the OpenSSH configuration`, `null` in JSON), and its Stores: STORE, ID,

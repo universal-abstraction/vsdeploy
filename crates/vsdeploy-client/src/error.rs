@@ -26,6 +26,14 @@ pub enum ClientError {
         /// What a person can do about it.
         remedy: Option<Box<vsdeploy_domain::Remedy>>,
     },
+    /// The server is of another version, which speaks another protocol: no
+    /// session is possible until one side is upgraded.
+    #[error("{message}")]
+    OtherVersion {
+        server: vsdeploy_domain::Version,
+        protocol: u32,
+        message: String,
+    },
     #[error(transparent)]
     InvalidValue(#[from] vsdeploy_domain::ValueError),
 }

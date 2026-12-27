@@ -47,6 +47,7 @@ fn base(kind: OperationKind) -> OperationView {
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: None,
         installation_name: Some(InstallationName::new("acceptance").unwrap()),
+        project_name: None,
         detail: None,
     }
 }

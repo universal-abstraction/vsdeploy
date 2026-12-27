@@ -123,11 +123,11 @@ Because the Installation came from the context, `deploy` asks before the
 Promote, when the Plan is known and nothing runs differently yet:
 
 ```text
-deploy of web (context) on box/main (context) · Revision #1 · Release 1 (1.0.0)
+deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Deploy of web on box/main: first start, Revision #1
+Deploy of box/main/my-app/web: first start, Revision #1
 
   STARTS WITH
   Release        1 (1.0.0)

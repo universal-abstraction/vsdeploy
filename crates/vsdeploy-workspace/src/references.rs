@@ -4,8 +4,8 @@
 //! commands of this crate take the IDs.
 use crate::error::{Result, WorkspaceError};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, OperationId, PlanId, Reference, ReleaseId, RevisionId,
-    RevisionNumber,
+    InstallationId, InstallationName, OperationId, PlanId, ProjectName, Reference, ReleaseId,
+    RevisionId, RevisionNumber,
 };
 use vsdeploy_protocol::selector::{Found, Label, ReleaseLabel, RevisionLabel};
 
@@ -22,6 +22,8 @@ fn unexpected(found: &Found, wanted: &str) -> WorkspaceError {
 pub struct BoundInstallation {
     pub id: InstallationId,
     pub name: InstallationName,
+    /// The Project it belongs to.
+    pub project: ProjectName,
     pub newest_number: Option<RevisionNumber>,
 }
 
@@ -55,11 +57,13 @@ pub fn installation(found: Found) -> Result<BoundInstallation> {
             Reference::Installation(id),
             Label::Installation {
                 name,
+                project,
                 newest_number,
             },
         ) => Ok(BoundInstallation {
             id,
             name,
+            project,
             newest_number,
         }),
         (reference, label) => Err(unexpected(&Found { reference, label }, "an Installation")),

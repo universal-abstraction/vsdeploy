@@ -2,12 +2,13 @@
 //! (D31). `use` is the one command that chooses without doing anything
 //! else; with `project init|scaffold` it is also what creates the journal.
 use crate::{
+    address::{Address, Own},
     error::{CliError, Result},
     options::At,
     output,
     progress::Ui,
     run,
-    scope::Variables,
+    scope::{ScopeError, Variables},
 };
 use clap::Subcommand;
 use serde::Serialize;
@@ -38,23 +39,32 @@ pub(crate) enum ContextCommand {
     /// refused here and not by the next command. @N returns to an earlier
     /// entry, - to the one before the current.
     #[command(after_help = "Examples:\n  vsd context use box/main\n  \
-                            vsd context use box/main -i staging\n  vsd context use -i web\n  \
+                            vsd context use box/main/app/staging\n  vsd context use -i web\n  \
                             vsd context use @3\n  vsd context use -")]
-    Use {
-        /// A Target, an entry of the journal (@N), or - for the entry
-        /// before the current one [default: the current Target]
-        #[arg(value_name = "REMOTE/STORE|@N|-", allow_hyphen_values = true)]
-        place: Option<Where>,
-        /// The Installation, by name, ID or ID prefix
-        #[arg(short = 'i', long, value_name = "INSTALLATION")]
-        installation: Option<InstallationSelector>,
-    },
+    Use(Box<UseArgs>),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct UseArgs {
+    /// A Target, the whole address of an Installation of this Project, an
+    /// entry of the journal (@N), or - for the entry before the current
+    /// one [default: the current Target]
+    #[arg(
+        value_name = "REMOTE/STORE[/PROJECT/INSTALLATION]|@N|-",
+        allow_hyphen_values = true
+    )]
+    place: Option<Where>,
+    /// The Installation, by name, ID or ID prefix, or its whole address
+    #[arg(short = 'i', long, value_name = "INSTALLATION")]
+    installation: Option<Address>,
 }
 
 /// What `context use` is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Where {
     Target(Target),
+    /// `REMOTE/STORE/PROJECT/INSTALLATION`.
+    Address(Address),
     /// `@N`, `@0`.
     Entry(At),
     /// `-`: the entry below the top.
@@ -65,6 +75,11 @@ impl FromStr for Where {
     fn from_str(text: &str) -> std::result::Result<Self, String> {
         if text == "-" {
             return Ok(Self::Previous);
+        }
+        if !text.starts_with('@')
+            && let Ok(address @ Address::Full { .. }) = text.parse()
+        {
+            return Ok(Self::Address(address));
         }
         match text.parse::<crate::options::Written<Target>>()? {
             crate::options::Written::Value(target) => Ok(Self::Target(target)),
@@ -97,7 +112,7 @@ fn current(entries: Option<&Entries>) -> ContextView {
 }
 
 pub(crate) async fn run(command: Option<ContextCommand>, ui: &Ui) -> Result<()> {
-    let copy = run::working_copy()?;
+    let (copy, name) = run::here()?;
     let journal = copy.journal()?;
     match command.unwrap_or(ContextCommand::Show) {
         ContextCommand::Show => output::result(&current(journal.read()?.as_ref()), ui.format),
@@ -108,28 +123,52 @@ pub(crate) async fn run(command: Option<ContextCommand>, ui: &Ui) -> Result<()> 
             };
             output::result(&view, ui.format)
         }
-        ContextCommand::Use {
-            place,
-            installation,
-        } => {
-            let entries = choose(&copy, &journal, place, installation).await?;
+        ContextCommand::Use(args) => {
+            let UseArgs {
+                place,
+                installation,
+            } = *args;
+            let own = Own {
+                id: copy.project(),
+                name: name.as_deref(),
+            };
+            let entries = choose((&copy, own), &journal, place, installation).await?;
             output::result(&current(entries.as_ref()), ui.format)
         }
     }
 }
 
+/// The parts of an address of this Project, whose context it is: its Target,
+/// if it names one, and its Installation.
+fn parts(address: &Address, own: Own<'_>) -> Result<(Option<Target>, InstallationSelector)> {
+    let selector = address.within(&own).map_err(ScopeError::Address)?;
+    let selector = selector.ok_or_else(|| ScopeError::AnotherProject(address.to_string()))?;
+    Ok((address.target().cloned(), selector))
+}
+
 /// Apply a choice; the answer is the journal afterwards.
 async fn choose(
-    copy: &WorkingCopy,
+    (copy, own): (&WorkingCopy, Own<'_>),
     journal: &Journal,
     place: Option<Where>,
-    installation: Option<InstallationSelector>,
+    installation: Option<Address>,
 ) -> Result<Option<Entries>> {
     let entries = journal.read()?;
-    let target = match (place, &installation) {
+    let current = || {
+        let top = entries.as_ref().and_then(Entries::top);
+        top.map(|entry| entry.target.clone()).ok_or_else(|| {
+            CliError::Usage("no Target yet: name one, as in `vsd context use REMOTE/STORE`".into())
+        })
+    };
+    let (target, installation) = match (place, installation) {
         (Some(Where::Previous | Where::Entry(_)), Some(_)) => {
             return Err(CliError::Usage(
                 "-i goes with a Target; an entry of the journal has its own Installation".into(),
+            ));
+        }
+        (Some(Where::Address(_)), Some(_)) => {
+            return Err(CliError::Usage(
+                "a whole address names the Installation already; leave -i out".into(),
             ));
         }
         (Some(Where::Previous), None) => {
@@ -144,14 +183,22 @@ async fn choose(
         }
         // `@0` and `@` name the top: nothing changes.
         (Some(Where::Entry(At::Top | At::Smart)), None) => return Ok(entries),
-        (Some(Where::Target(target)), _) => target,
-        (None, _) => {
-            let top = entries.as_ref().and_then(Entries::top);
-            top.map(|entry| entry.target.clone()).ok_or_else(|| {
-                CliError::Usage(
-                    "no Target yet: name one, as in `vsd context use REMOTE/STORE`".into(),
-                )
-            })?
+        (Some(Where::Target(target)), None) => (target, None),
+        (None, None) => (current()?, None),
+        (Some(Where::Target(option)), Some(address)) => match parts(&address, own)? {
+            (Some(target), _) if target != option => {
+                return Err(ScopeError::TwoTargets {
+                    option: option.to_string(),
+                    address: address.to_string(),
+                }
+                .into());
+            }
+            (_, selector) => (option, Some(selector)),
+        },
+        (Some(Where::Address(address)), None) | (None, Some(address)) => {
+            let (target, selector) = parts(&address, own)?;
+            let target = target.map_or_else(current, Ok)?;
+            (target, Some(selector))
         }
     };
     let context = switched(copy, entries.as_ref(), target, installation).await?;
@@ -218,6 +265,12 @@ mod tests {
             parse("box/main").unwrap(),
             Where::Target("box/main".parse().unwrap())
         );
+        assert_eq!(
+            parse("box/main/app/web").unwrap(),
+            Where::Address("box/main/app/web".parse().unwrap())
+        );
+        // Only a whole address stands where a Target does.
+        assert!(parse("box/main/app").is_err());
         assert!(parse("box").is_err());
         assert!(parse("--").is_err());
     }
