@@ -1,0 +1,12 @@
+{
+  "operation": "68548519-5707-480e-aca0-0e299bfce136",
+  "target": "vm-sudo/main",
+  "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+  "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+  "installation": null,
+  "kind": "InstallationCreate",
+  "request_digest": "96bf06f44a38d36e7cdd35109270badca5b4ba016b86fa9b4ffa226b4e98ae68",
+  "created_at": 1798375958032,
+  "attempts": 1,
+  "state": "accepted"
+}

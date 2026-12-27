@@ -1,0 +1,12 @@
+{
+  "operation": "55ffea9e-6c6b-44d6-91cd-8b5d89a37237",
+  "target": "vm-sudo/main",
+  "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+  "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+  "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50",
+  "kind": "Prepare",
+  "request_digest": "cf0606163742aec357429e3253b8889d69adbdcc0fa5d2f0e41dc62c73bc9388",
+  "created_at": 1798375941351,
+  "attempts": 1,
+  "state": "accepted"
+}

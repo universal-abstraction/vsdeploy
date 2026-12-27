@@ -1,0 +1,12 @@
+{
+  "operation": "29cb7c60-d912-44d3-b302-d89c35dcbaed",
+  "target": "vm-sudo/main",
+  "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+  "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+  "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50",
+  "kind": "RevisionCreate",
+  "request_digest": "bd2298d70e4d15ad03da46a1d558b7521c1220645104ffee133cbcb0402bec85",
+  "created_at": 1798375954495,
+  "attempts": 1,
+  "state": "accepted"
+}

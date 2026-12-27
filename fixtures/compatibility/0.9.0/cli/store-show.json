@@ -1,0 +1,11 @@
+{
+  "schema": 15,
+  "result": {
+    "target": "vm-sudo/main",
+    "name": "main",
+    "id": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+    "backend": "PodmanQuadlet",
+    "schema": 14,
+    "profile_entry": "[stores.main]\nid = \"c7b1db08-f312-440f-b635-7df9fabd9c25\""
+  }
+}

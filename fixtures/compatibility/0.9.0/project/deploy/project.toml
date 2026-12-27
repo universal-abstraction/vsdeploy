@@ -1,0 +1,51 @@
+# web-sqlite: an application that keeps its own SQLite data in two volumes.
+#
+# Shows: resources (volumes) that outlive Releases and are removed only with
+# the Installation, and an application that migrates its data itself when it
+# starts. There is no database service here; see web-postgres for one.
+# state.py is kept as a sketch of a deferred feature (managed state) and is not
+# run. The reference is docs/contracts/project.md.
+schema = 4
+
+[project]
+name = "example-with-state"
+version = "1.0.0"
+
+[artifacts.app]
+kind = "oci-image"
+
+[artifacts.app.build]
+context = "."
+file = "deploy/Containerfile"
+pull = "refresh"
+memory = "512m"
+cpus = 1
+
+[configs."settings.json"]
+example = "config/settings.json.example"
+
+# Each resource becomes one Podman volume per Installation, created by the
+# first Prepare that needs it. A Release that stops using a name leaves its
+# data in place; `vsd installation remove` deletes it for good.
+[resources.primary]
+storage = { type = "volume" }
+
+[resources.audit]
+storage = { type = "volume" }
+
+[services.app]
+artifact = "app"
+user = "1000:1000"
+configs = { "settings.json" = "/config/settings.json" }
+volumes = { primary = "/state/primary", audit = "/state/audit" }
+ports = { http = 8080 }
+limits = { memory = "256m", cpus = 1, pids = 64 }
+healthcheck = { test = ["python", "/app/app.py", "ready"], interval = "2s", start_period = "5s" }
+
+[sources]
+include = ["app.py", "state.py", "config/settings.json.example", "deploy/**"]
+exclude = []
+
+[[checks]]
+service = "app"
+command = ["python", "/app/app.py", "check"]

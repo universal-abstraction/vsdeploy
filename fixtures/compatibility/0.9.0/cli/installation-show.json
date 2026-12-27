@@ -1,0 +1,138 @@
+{
+  "schema": 15,
+  "result": {
+    "target": "vm-sudo/main",
+    "summary": {
+      "id": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50",
+      "name": "compat",
+      "lifecycle": "Active",
+      "latest_revision": "7ac2a9be-13f8-4407-98c7-0cd6173f46ea",
+      "run_intent": "Started",
+      "active": {
+        "selection": {
+          "revision": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+          "plan": "57a7978f-bc16-4378-a83f-1037081aeb48"
+        },
+        "revision_number": 1,
+        "release": "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c",
+        "release_sequence": 1,
+        "release_version": "1.0.0"
+      },
+      "prepared": {
+        "revision": "7ac2a9be-13f8-4407-98c7-0cd6173f46ea",
+        "plan": "7568fc2f-e856-41ed-a5d6-7389a7ffeba1"
+      },
+      "attention": null,
+      "since": 1798375950492,
+      "created_at": 1798375938371,
+      "baseline": 1
+    },
+    "resources": {
+      "audit": {
+        "id": "ed99032b-cabb-4bac-ab1b-603a74c18e57",
+        "storage": "Volume",
+        "state": {
+          "Created": {
+            "native": "vsdeploy-c7b1db08-f312-440f-b635-7df9fabd9c25-cb3ae894-860f-4cd6-96ae-4f3137fc6e50-ed99032b-cabb-4bac-ab1b-603a74c18e57"
+          }
+        }
+      },
+      "primary": {
+        "id": "5ecd3380-886d-4b10-a448-cb3b4adb8caf",
+        "storage": "Volume",
+        "state": {
+          "Created": {
+            "native": "vsdeploy-c7b1db08-f312-440f-b635-7df9fabd9c25-cb3ae894-860f-4cd6-96ae-4f3137fc6e50-5ecd3380-886d-4b10-a448-cb3b4adb8caf"
+          }
+        }
+      }
+    },
+    "latest_revision": {
+      "id": "7ac2a9be-13f8-4407-98c7-0cd6173f46ea",
+      "number": 2,
+      "release": "23d68f2a-a161-4303-84b7-af5d4f9517cc",
+      "configs": [
+        "settings.json"
+      ],
+      "bindings": {
+        "audit": "ed99032b-cabb-4bac-ab1b-603a74c18e57",
+        "primary": "5ecd3380-886d-4b10-a448-cb3b4adb8caf"
+      },
+      "settings": {
+        "ports": {
+          "app": {
+            "http": "127.0.0.1:18308"
+          }
+        },
+        "connections": {},
+        "aliases": {}
+      },
+      "derived_from": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+      "copied_from": null,
+      "created_at": 1798375954251,
+      "created_by": "29cb7c60-d912-44d3-b302-d89c35dcbaed"
+    },
+    "settings": {
+      "values": [
+        {
+          "Port": {
+            "service": "app",
+            "port": "http",
+            "host": "127.0.0.1:18308"
+          }
+        }
+      ],
+      "waiting": [],
+      "declared": {
+        "ports": {
+          "app": {
+            "http": 8080
+          }
+        },
+        "networks": {}
+      },
+      "release": 2,
+      "delivered": null
+    },
+    "runtime": {
+      "Observed": {
+        "autostart": true,
+        "isolated": true,
+        "unread": null,
+        "services": {
+          "app": {
+            "on_change": "Restart",
+            "state": "Running",
+            "current": true,
+            "facts": {
+              "health": "Healthy",
+              "failing_streak": 0,
+              "last_check": {
+                "at": 1798375964879,
+                "exit_code": 0,
+                "output": ""
+              },
+              "restarts": 0,
+              "started_at": 1798375946146,
+              "last_exit": null,
+              "memory_bytes": 71872512,
+              "cpu_nanos": 5185870000,
+              "tasks": 15
+            },
+            "ports": [
+              {
+                "service": "app",
+                "port": "http",
+                "container_port": 8080,
+                "binding": "127.0.0.1:18308"
+              }
+            ],
+            "networks": []
+          }
+        }
+      }
+    },
+    "created_by": "54be1ace-ee87-456f-aa36-0ea33c2d7164",
+    "updated_by": "6e7d0738-8637-42f9-b289-004df6f753e0"
+  }
+}

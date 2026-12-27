@@ -1,0 +1,303 @@
+{
+  "schema": 15,
+  "result": {
+    "target": "vm-sudo/main",
+    "operations": [
+      {
+        "operation": "68548519-5707-480e-aca0-0e299bfce136",
+        "kind": "InstallationCreate",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": null
+        },
+        "state": {
+          "Failed": {
+            "phase": "Recording",
+            "error": "an Installation named compat exists already",
+            "remedy": null
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375957726,
+        "finished_at": 1798375957772,
+        "installation_name": null,
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "ad4c5285-5d38-432f-be86-cec41c4ffb24",
+        "kind": "Check",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Check": {
+                "check": "ad4c5285-5d38-432f-be86-cec41c4ffb24",
+                "passed": false
+              }
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375956507,
+        "finished_at": 1798375957196,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "6e7d0738-8637-42f9-b289-004df6f753e0",
+        "kind": "Prepare",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Prepared": {
+                "plan": "7568fc2f-e856-41ed-a5d6-7389a7ffeba1",
+                "created": []
+              }
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375955439,
+        "finished_at": 1798375955559,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "29cb7c60-d912-44d3-b302-d89c35dcbaed",
+        "kind": "RevisionCreate",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Revision": "7ac2a9be-13f8-4407-98c7-0cd6173f46ea"
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375954191,
+        "finished_at": 1798375954268,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "5b9f9e7d-fcc6-425e-8054-a91e5281dfd6",
+        "kind": "ReleasePublish",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": null
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Release": "23d68f2a-a161-4303-84b7-af5d4f9517cc"
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375951927,
+        "finished_at": 1798375953537,
+        "installation_name": null,
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "bd81e4f1-3ec1-4b71-bc4e-27a772b9cd27",
+        "kind": "Promote",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Promoted": {
+                "selection": {
+                  "revision": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+                  "plan": "57a7978f-bc16-4378-a83f-1037081aeb48"
+                },
+                "effects": {
+                  "app": {
+                    "action": "Start",
+                    "cause": {
+                      "Difference": "New"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375945169,
+        "finished_at": 1798375950492,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "f612c7e3-c49a-4f4f-8f88-42db79ae730c",
+        "kind": "Check",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Check": {
+                "check": "f612c7e3-c49a-4f4f-8f88-42db79ae730c",
+                "passed": true
+              }
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375942114,
+        "finished_at": 1798375945121,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "55ffea9e-6c6b-44d6-91cd-8b5d89a37237",
+        "kind": "Prepare",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Prepared": {
+                "plan": "57a7978f-bc16-4378-a83f-1037081aeb48",
+                "created": [
+                  "audit",
+                  "primary"
+                ]
+              }
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375941045,
+        "finished_at": 1798375941286,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "35e73d0e-600d-49f7-a7bd-fa9654dfb1cc",
+        "kind": "RevisionCreate",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Revision": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5"
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375939837,
+        "finished_at": 1798375939891,
+        "installation_name": "compat",
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "54be1ace-ee87-456f-aa36-0ea33c2d7164",
+        "kind": "InstallationCreate",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": null
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375938252,
+        "finished_at": 1798375938371,
+        "installation_name": null,
+        "detail": null,
+        "sent_here": true
+      },
+      {
+        "operation": "01e9e279-aa49-4bb3-811e-c26ff233f8f7",
+        "kind": "ReleasePublish",
+        "access": "Mutation",
+        "scope": {
+          "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+          "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+          "installation": null
+        },
+        "state": {
+          "Succeeded": {
+            "result": {
+              "Release": "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c"
+            }
+          }
+        },
+        "cancel": null,
+        "server_version": "0.9.0",
+        "accepted_at": 1798375933000,
+        "finished_at": 1798375937671,
+        "installation_name": null,
+        "detail": null,
+        "sent_here": true
+      }
+    ],
+    "unconfirmed": [],
+    "unreadable": [],
+    "next": null
+  }
+}

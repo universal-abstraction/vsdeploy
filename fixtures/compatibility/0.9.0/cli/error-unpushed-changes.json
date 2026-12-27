@@ -1,0 +1,7 @@
+{
+  "schema": 15,
+  "error": {
+    "code": "unpushed_changes",
+    "message": "the local copy of compat on vm-sudo/main has changes that were not pushed (settings.json); the newest Revision does not have them"
+  }
+}
