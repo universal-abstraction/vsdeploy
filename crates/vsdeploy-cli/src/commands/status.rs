@@ -5,7 +5,7 @@
 //! (`crate::commands::tree`).
 use crate::{
     address::Settled,
-    commands::tree,
+    commands::tree::{self, Depth},
     elsewhere::{self, Seeking},
     error::{CliError, Problem, Result},
     options::{OnAddress, Written},
@@ -29,9 +29,10 @@ pub(crate) struct StatusArgs {
     /// with -t, on that Store
     #[arg(short = 'a', long, conflicts_with_all = ["address", "installation"])]
     all: bool,
-    /// Show the services too, with their state and health
-    #[arg(long)]
-    detailed: bool,
+    /// The last level to show, by name or as a number from 1 (server) to 5
+    /// (service); server, store and project are levels of the tree only
+    #[arg(short, long, value_enum, default_value_t = Depth::Installation)]
+    depth: Depth,
 }
 
 /// One Installation.
@@ -65,15 +66,22 @@ pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
     let settled = ground.settle(&scope);
     // Outside a Project nothing names an Installation.
     let nameless = matches!(settled, Err(CliError::Scope(ScopeError::Nameless)));
-    if args.all || nameless {
+    let above = args.depth < Depth::Installation;
+    if args.all || nameless || (above && on.installation.is_none()) {
         let home = ground.home.clone();
         let target = match &on.on.target {
             Some(Written::Value(target)) => Some(target.clone()),
             Some(Written::At(_)) => Some(ground.site()?.place(&Scope::target(&on))?.target.value),
-            None if args.all => None,
+            None if args.all || !nameless => None,
             None => Variables::read().target()?.map(|chosen| chosen.value),
         };
-        return tree::show(&home, target, args.detailed, ui).await;
+        return tree::show(&home, target, args.depth, ui).await;
+    }
+    if above {
+        return Err(CliError::Usage(
+            "an address names one Installation; --depth server, store and project show the tree"
+                .into(),
+        ));
     }
     let stage = match settled? {
         Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
@@ -86,7 +94,7 @@ pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
             Stage::found(ui, ground, sought)?
         }
     };
-    one(stage, args.detailed).await
+    one(stage, args.depth == Depth::Service).await
 }
 
 /// Reach the server of the directory's Project; without its answer, print

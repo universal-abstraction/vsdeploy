@@ -39,17 +39,28 @@ have a [Remote profile](install.md) for:
 vsd status                   # outside a Project directory
 vsd status --all             # in one
 vsd status --all -t box/main # one Store
-vsd status --all --detailed  # with the services
 ```
 
 ```text
-box/main
-├─ zapis
-│  ├─ production  running       6 (1.3.1)  127.0.0.1:8080
-│  └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
-└─ books
-   └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
-lab/main          no answer in 5 s
+box  ssh admin@203.0.113.7 · vsd-server 0.10.0
+└─ main  podman-quadlet 5.4.2 · 41 GiB free
+   ├─ books
+   │  └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
+   └─ zapis
+      ├─ production  running       6 (1.3.1)  127.0.0.1:8080
+      └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
+lab  ssh root@lab.example.net:2222 · no answer in 5 s
+└─ main
+```
+
+The first line of each branch is the server, the next one its Store. `--depth`, or `-d`,
+says how far down to go, by name or by number:
+
+```sh
+vsd status -d server         # or -d1: only the servers, with a count of what is wrong
+vsd status -d store          # or -d2: and their Stores
+vsd status -d project        # or -d3: and the Projects
+vsd status -d service        # or -d5: everything, with each service
 ```
 
 After the state come the Release that runs and where its ports are published. To

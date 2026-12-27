@@ -254,7 +254,7 @@ Then, once per server and Store:
     /// reason, and the command exits 1. PROJECT/INSTALLATION shows one of
     /// them from any directory.
     #[command(
-        after_help = "Examples:\n  vsd status\n  vsd status --all --detailed\n  \
+        after_help = "Examples:\n  vsd status\n  vsd status --all --depth server\n  vsd status -d5\n  \
                             vsd status app/staging\n  vsd status -t box/main -i staging"
     )]
     Status(StatusArgs),

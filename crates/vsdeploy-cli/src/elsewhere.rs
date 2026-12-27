@@ -210,7 +210,7 @@ async fn search(
     seeking: Seeking,
     query: Find,
 ) -> Result<Sought> {
-    if fleet.stores.is_empty() && fleet.broken.is_empty() {
+    if fleet.stores().next().is_none() && fleet.broken.is_empty() {
         return Err(SeekError::NoStore.into());
     }
     let mut silent: Vec<Silent> = fleet
@@ -221,20 +221,29 @@ async fn search(
             why: error.reason(),
         })
         .collect();
-    let asked = fleet::search(fleet.stores, &home.tickets(), Patience::default(), query).await;
+    let asked = fleet::search(fleet.servers, &home.tickets(), Patience::default(), query).await;
     let mut answers = Vec::new();
     let mut links = Vec::new();
-    for (endpoint, answer) in asked {
-        let target = endpoint.target().clone();
-        match answer {
-            Ok((link, found)) => {
-                answers.push((target, found));
-                links.push(link);
+    for server in asked {
+        let targets = server.server.stores.iter().map(Endpoint::target);
+        let mut targets = targets.cloned();
+        for (answer, target) in server.answers.into_iter().zip(&mut targets) {
+            match answer {
+                Ok((link, found)) => {
+                    answers.push((target, found));
+                    links.push(link);
+                }
+                Err(error) => silent.push(Silent {
+                    place: target.to_string(),
+                    why: error.to_string(),
+                }),
             }
-            Err(error) => silent.push(Silent {
-                place: target.to_string(),
+        }
+        if let Some(error) = server.failed {
+            silent.push(Silent {
+                place: listed(&targets.collect::<Vec<_>>()),
                 why: error.to_string(),
-            }),
+            });
         }
     }
     let fit = one(&answers, silent.clone(), wanted, seeking)?;

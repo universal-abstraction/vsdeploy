@@ -31,7 +31,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_protocol::{
     OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload, OperationPage,
-    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow,
+    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow, StoreDescribe,
 };
 
 /// What reads of the running system need: the backend's observation and logs,
@@ -134,6 +134,9 @@ pub fn answer(
         }
         QueryRequest::Find(query) => {
             overview::find(&db, query).map(|found| QueryResult::from(found).into())
+        }
+        QueryRequest::StoreDescribe(StoreDescribe {}) => {
+            Ok(QueryResult::from(overview::describe(store, probe)).into())
         }
     }
 }

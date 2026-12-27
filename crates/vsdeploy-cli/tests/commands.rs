@@ -2056,25 +2056,52 @@ mod tests {
         let (code, stdout, stderr) = outside(&bench, &["status"]);
         assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
         // The backend of these tests observes nothing.
-        let tree = "\
-box/main
-└─ example-service
-   └─ web   unknown       1 (1.0.0)
-lab/main
-└─ example-service
-   ├─ next  not deployed  -
-   └─ web   unknown       1 (1.0.0)
-";
-        assert_eq!(stdout, tree);
-        // The same from the directory with --all; one Store with -t.
-        assert_eq!(bench.ok(&["status", "--all"]).0, tree);
-        let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
-        assert_eq!(
-            stdout,
-            "box/main\n└─ example-service\n   └─ web  unknown  1 (1.0.0)\n"
+        let version = env!("CARGO_PKG_VERSION");
+        let tree = format!(
+            "\
+box  ssh example.invalid · vsd-server {version}
+└─ main  podman-quadlet · FREE
+   └─ example-service
+      └─ web   unknown       1 (1.0.0)
+lab  ssh lab.invalid · vsd-server {version}
+└─ main  podman-quadlet · FREE
+   └─ example-service
+      ├─ next  not deployed  -
+      └─ web   unknown       1 (1.0.0)
+"
         );
-        assert_eq!(bench.ok(&["status", "--all", "-t", "box/main"]).0, stdout);
+        assert_eq!(steady(&stdout), tree);
+        // The same from the directory with --all; one Store with -t.
+        assert_eq!(steady(&bench.ok(&["status", "--all"]).0), tree);
+        let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
+        assert!(
+            stdout.ends_with("      └─ web  unknown  1 (1.0.0)\n"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("lab"), "{stdout}");
+        let (again, _) = bench.ok(&["status", "--all", "-t", "box/main"]);
+        assert_eq!(steady(&again), steady(&stdout));
+        // A level above the Installation is the tree also in the directory.
+        let (stdout, _) = bench.ok(&["status", "--depth", "server"]);
+        let lines = format!(
+            "box  ssh example.invalid · vsd-server {version} · 1 Installation: 1 unknown\n\
+             lab  ssh lab.invalid · vsd-server {version} · 2 Installations: 1 unknown, 1 not deployed\n"
+        );
+        assert_eq!(stdout, lines);
+        assert_eq!(outside(&bench, &["status", "-d1"]).1, lines);
+        assert_eq!(outside(&bench, &["status", "-d", "6"]).0, Some(2));
+        let output = bench.run(&["status", "example-service/web", "--depth", "store"], &[]);
+        assert_eq!(output.status.code(), Some(1));
         some_servers_do_not_answer(&bench);
+    }
+
+    /// The free space of this machine is not the test's.
+    fn steady(tree: &str) -> String {
+        let lines = tree.lines().map(|line| match line.rsplit_once(" · ") {
+            Some((before, free)) if free.ends_with("iB free") => format!("{before} · FREE\n"),
+            _ => format!("{line}\n"),
+        });
+        lines.collect()
     }
 
     #[derive(serde::Deserialize)]
@@ -2083,14 +2110,20 @@ lab/main
     }
     #[derive(serde::Deserialize)]
     struct Stores {
-        stores: Vec<StoreBranch>,
+        servers: Vec<ServerBranch>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ServerBranch {
+        remote: String,
+        connection: Option<serde::de::IgnoredAny>,
+        version: Option<String>,
+        stores: Option<Vec<StoreBranch>>,
+        error: Option<UnaskedReason>,
     }
     #[derive(serde::Deserialize)]
     struct StoreBranch {
-        remote: String,
-        target: Option<String>,
+        target: String,
         projects: Option<Vec<serde::de::IgnoredAny>>,
-        error: Option<UnaskedReason>,
     }
 
     fn some_servers_do_not_answer(bench: &Bench) {
@@ -2104,9 +2137,13 @@ lab/main
         std::fs::write(remotes.join("old.toml"), "schema = 2\n").unwrap();
         let (code, stdout, stderr) = outside(bench, &["status"]);
         assert_eq!(code, Some(1));
-        assert!(stdout.starts_with("box/main\n"), "{stdout}");
-        assert!(stdout.contains("SSH connection was refused\n"), "{stdout}");
-        assert!(stdout.contains("\nold "), "{stdout}");
+        assert!(
+            stdout.starts_with("box  ssh example.invalid · vsd-server"),
+            "{stdout}"
+        );
+        let down = "\nlab  ssh down.invalid · SSH connection was refused\n└─ main\n";
+        assert!(stdout.contains(down), "{stdout}");
+        assert!(stdout.contains("\nold  "), "{stdout}");
         assert_eq!(
             stderr,
             "Error [transport]: the tree is incomplete: 2 of 3 did not answer\n"
@@ -2114,15 +2151,18 @@ lab/main
         let (code, stdout, stderr) = outside(bench, &["status", "--json"]);
         assert_eq!((code, stderr.as_str()), (Some(1), ""));
         let tree: Tree = serde_json::from_str(&stdout).unwrap();
-        let [first, lab, old] = &tree.result.stores[..] else {
+        let [first, lab, old] = &tree.result.servers[..] else {
             panic!("{stdout}");
         };
-        assert_eq!(first.target.as_deref(), Some("box/main"));
-        assert_eq!(first.projects.as_ref().map(Vec::len), Some(1));
+        assert_eq!(first.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        let stores = first.stores.as_deref().unwrap();
+        assert_eq!(stores[0].target, "box/main");
+        assert_eq!(stores[0].projects.as_ref().map(Vec::len), Some(1));
         assert_eq!(lab.error.as_ref().unwrap().code, "transport");
-        assert!(lab.projects.is_none());
-        assert_eq!((old.remote.as_str(), &old.target), ("old", &None));
-        assert!(old.error.is_some());
+        assert!(lab.connection.is_some());
+        assert!(lab.stores.as_deref().unwrap()[0].projects.is_none());
+        assert_eq!(old.remote, "old");
+        assert!(old.stores.is_none() && old.connection.is_none() && old.error.is_some());
         // The Project is on `box`; the others may have it too.
         let (code, stdout, stderr) = outside(bench, &["status", "example-service"]);
         assert_eq!(code, Some(0), "{stderr}");
@@ -2152,8 +2192,8 @@ lab/main
         std::fs::write(&lab, profile.replace("lab.invalid", "silent.invalid")).unwrap();
         let (code, stdout, _) = outside(&bench, &["status"]);
         assert_eq!(code, Some(1));
-        assert!(stdout.starts_with("box/main\n"), "{stdout}");
-        assert!(stdout.ends_with("no answer in 5 s\n"), "{stdout}");
+        assert!(stdout.starts_with("box  ssh"), "{stdout}");
+        assert!(stdout.ends_with("no answer in 5 s\n└─ main\n"), "{stdout}");
     }
 
     /// D61: an Installation is found by its address in any directory. A
@@ -2232,10 +2272,7 @@ lab/main
         let named = [("VSD_INSTALLATION", "box/main/example-service/web")];
         let output = bench.run(&["status", "-t", "lab/main"], &named);
         let (stdout, stderr) = texts(&output);
-        assert!(
-            stdout.starts_with("lab/main\n└─ example-service"),
-            "{stderr}"
-        );
+        assert!(stdout.starts_with("lab  ssh"), "{stderr}");
     }
 
     fn names_that_do_not_fit(bench: &Bench) {

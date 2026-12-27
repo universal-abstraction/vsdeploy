@@ -5,7 +5,7 @@ use crate::{BackendError, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
     ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId,
-    ResourceId,
+    ResourceId, Version,
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun},
     logs::{LogCursor, LogFilter},
@@ -245,6 +245,9 @@ pub trait Observation {
         plans: &[&Plan],
         work: &mut dyn Work,
     ) -> Result<BTreeMap<PlanId, InstanceStatus>, BackendError>;
+    /// The version of the software this backend drives, for a person to
+    /// read. Never waits long.
+    fn version(&self, work: &mut dyn Work) -> Result<Version, BackendError>;
 }
 
 /// What a bounded log read asks for (server.md, B8 "Logs"; D32). The core

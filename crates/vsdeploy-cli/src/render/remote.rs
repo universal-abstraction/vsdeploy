@@ -15,7 +15,7 @@ use vsdeploy_workspace::StoreName;
 /// field out.
 const FROM_SSH: &str = "from the OpenSSH configuration";
 
-fn access(access: &AccessView) -> String {
+pub(super) fn access(access: &AccessView) -> String {
     match access {
         AccessView::Sudo { runtime_user } => format!("sudo as {runtime_user}"),
         AccessView::Direct => "direct".to_owned(),

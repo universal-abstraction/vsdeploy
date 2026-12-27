@@ -29,7 +29,7 @@ use vsdeploy_domain::{
 
 use crate::{
     PageLimit, PlanView,
-    overview::{Find, FoundProjects, Overview, OverviewPage},
+    overview::{Find, FoundProjects, Overview, OverviewPage, StoreDescribe, StoreDescription},
     selector::Resolve,
 };
 
@@ -143,6 +143,7 @@ queries!(
     NetworkShow => Network(NetworkDetail),
     Overview => Overviews(OverviewPage),
     Find => FoundProjects(FoundProjects),
+    StoreDescribe => StoreDescription(StoreDescription),
 );
 
 /// Answers that are messages only.
@@ -169,6 +170,7 @@ no_download!(
     NetworkDetail,
     OverviewPage,
     FoundProjects,
+    StoreDescription,
 );
 
 /// The Releases of the expected Project, newest first.

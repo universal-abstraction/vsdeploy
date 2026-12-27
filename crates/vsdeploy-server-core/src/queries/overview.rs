@@ -4,14 +4,14 @@ use super::{bounded_page, resolve, runtimes, views};
 use crate::{
     pipeline::{Missing, PipelineError},
     queries::Probe,
-    store::{installations, projects},
+    store::{Store, installations, projects},
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{ProjectId, installation::Installation};
 use vsdeploy_protocol::{
     ErrorCode, FOUND_MAX, Find, FoundInstallation, FoundProject, FoundProjects, InstallationEntry,
     InstallationSelector, Overview, OverviewCursor, OverviewPage, OverviewRow, ProjectLabel,
-    RuntimeView,
+    RuntimeView, StoreDescription,
 };
 
 /// A row before its view is built.
@@ -72,6 +72,15 @@ pub(super) fn overview(
     let last = || rows.last().filter(|_| more).map(cursor);
     let next = next.or_else(last);
     Ok(OverviewPage { rows: views, next })
+}
+
+/// What the Store is; a fact that cannot be read is left out.
+pub(super) fn describe(store: &Store, probe: Option<&mut Probe<'_>>) -> StoreDescription {
+    StoreDescription {
+        backend: store.info().backend,
+        backend_version: probe.and_then(|probe| probe.observation.version(probe.work).ok()),
+        free_bytes: store.root().available_bytes().ok(),
+    }
 }
 
 /// The Projects called so. A Project without the Installation asked for is

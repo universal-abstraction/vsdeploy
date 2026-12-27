@@ -1,27 +1,31 @@
 //! The tree of `vsd status` (docs/contracts/cli-output.md, "Status"): one
-//! line for each Store, Project and Installation, with `--detailed` for each
-//! service too. The columns line up over the whole tree.
+//! line for each part of an address, from the server down to `--depth`. The
+//! last level sums up what is under it. A server, a Store and a Project have
+//! a sentence; the columns of the Installations and services line up over the
+//! whole tree.
 use super::{
     Render, Style,
     details::{health_word, run_state},
     lists::observed,
+    remote::access,
     table::NONE,
 };
 use crate::{
-    commands::tree::{ProjectBranch, StoreBranch, Tree},
+    commands::tree::{Depth, ProjectBranch, ServerBranch, StoreBranch, Tree},
     error::Result,
 };
-use vsdeploy_protocol::{InstallationEntry, RuntimeView, ServiceView};
+use vsdeploy_protocol::{Condition, InstallationEntry, RuntimeView, ServiceView};
 
-/// A line: its place in the tree, then its columns.
+/// A line: its place in the tree, then what is said of it.
 struct Line {
     label: String,
-    cells: Vec<String>,
+    said: Said,
 }
-impl Line {
-    fn new(label: String, cells: Vec<String>) -> Self {
-        Self { label, cells }
-    }
+enum Said {
+    /// One sentence, after a label as wide as those next to it.
+    Sentence { width: usize, text: String },
+    /// Columns of the whole tree.
+    Cells(Vec<String>),
 }
 
 /// The marks before an entry and before what lies under it.
@@ -42,60 +46,224 @@ fn with_last<T>(entries: &[T]) -> impl Iterator<Item = (&T, bool)> {
         .map(move |(index, entry)| (entry, index + 1 == count))
 }
 
-fn store(store: &StoreBranch, detailed: bool, style: &Style<'_>, lines: &mut Vec<Line>) {
-    let label = store
-        .target
-        .as_ref()
-        .map_or_else(|| store.remote.clone(), ToString::to_string);
-    let Some(projects) = &store.projects else {
-        let reason = store.reason.clone().unwrap_or_default();
-        lines.push(Line::new(label, vec![reason]));
-        return;
-    };
-    let empty = projects.is_empty().then(|| "no Project".to_owned());
-    lines.push(Line::new(label, empty.into_iter().collect()));
-    for (project, last) in with_last(projects) {
-        let twins = projects.iter().filter(|it| it.name == project.name).count() > 1;
-        let (mark, under) = marks(last);
-        let name = if twins || style.wide {
-            format!("{} ({})", project.name, style.id(project.id))
-        } else {
-            project.name.to_string()
-        };
-        let empty = project.installations.is_empty();
-        let empty = empty.then(|| "no Installation".to_owned());
-        lines.push(Line::new(
-            format!("{mark}{name}"),
-            empty.into_iter().collect(),
-        ));
-        installations(project, under, detailed, style, lines);
-    }
+fn chars(text: &str) -> usize {
+    text.chars().count()
 }
 
-fn installations(
-    project: &ProjectBranch,
-    before: &str,
-    detailed: bool,
-    style: &Style<'_>,
-    lines: &mut Vec<Line>,
-) {
-    for (entry, last) in with_last(&project.installations) {
-        let (mark, under) = marks(last);
-        let services = services(entry);
-        lines.push(Line::new(
-            format!("{before}{mark}{}", entry.summary.name),
-            installation(entry, detailed, style),
-        ));
-        if detailed {
-            for ((name, view), last) in with_last(&services) {
-                let (mark, _) = marks(last);
-                lines.push(Line::new(
-                    format!("{before}{under}{mark}{name}"),
-                    service(view),
-                ));
+/// The widest name of one level.
+fn widest<'a>(names: impl IntoIterator<Item = &'a str>) -> usize {
+    names.into_iter().map(chars).max().unwrap_or(0)
+}
+
+/// What a sentence is put together from.
+fn sentence(parts: impl IntoIterator<Item = String>) -> String {
+    let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
+}
+
+struct Drawing<'a> {
+    depth: Depth,
+    style: &'a Style<'a>,
+    lines: Vec<Line>,
+}
+
+impl Drawing<'_> {
+    fn say(&mut self, (before, name): (&str, &str), width: usize, text: String) {
+        self.lines.push(Line {
+            label: format!("{before}{name}"),
+            said: Said::Sentence {
+                width: chars(before) + width,
+                text,
+            },
+        });
+    }
+
+    fn server(&mut self, server: &ServerBranch, width: usize) {
+        let mut parts = Vec::new();
+        if let Some(connection) = &server.connection {
+            parts.push(format!(
+                "{} {}",
+                connection.transport, connection.destination
+            ));
+            if self.style.wide {
+                parts.push(access(&connection.access));
+            }
+        }
+        // A reason that is about the version names it.
+        if let (Some(version), None) = (&server.version, &server.reason) {
+            parts.push(format!("vsd-server {version}"));
+        }
+        parts.extend(server.reason.clone());
+        let stores = server.stores.as_deref().unwrap_or_default();
+        if stores.is_empty() && server.stores.is_some() {
+            parts.push("no Store in the profile".to_owned());
+        } else if self.depth == Depth::Server && server.reason.is_none() {
+            parts.extend(under(stores));
+        }
+        self.say(("", &server.remote), width, sentence(parts));
+        if self.depth >= Depth::Store {
+            let width = widest(stores.iter().map(|it| it.target.store().as_str()));
+            for (store, last) in with_last(stores) {
+                self.store(store, marks(last), width);
             }
         }
     }
+
+    fn store(&mut self, store: &StoreBranch, (mark, under): (&str, &str), width: usize) {
+        let mut parts = Vec::new();
+        if let Some(backend) = &store.backend {
+            let version = backend.version.as_ref();
+            let version = version.map_or_else(String::new, |version| format!(" {version}"));
+            parts.push(format!("{}{version}", backend.kind));
+        }
+        parts.extend(store.free_bytes.map(free));
+        if store.protected {
+            parts.push("protected".to_owned());
+        }
+        if self.style.wide {
+            parts.push(self.style.id(store.id));
+        }
+        parts.extend(store.reason.clone());
+        let projects = store.projects.as_deref().unwrap_or_default();
+        if store.projects.is_some() {
+            if projects.is_empty() {
+                parts.push("no Project".to_owned());
+            } else if self.depth == Depth::Store {
+                parts.push(summary(projects));
+            }
+        }
+        let name = store.target.store().as_str();
+        self.say((mark, name), width, sentence(parts));
+        if self.depth >= Depth::Project {
+            self.projects(projects, under);
+        }
+    }
+
+    fn projects(&mut self, projects: &[ProjectBranch], before: &str) {
+        let names: Vec<String> = projects
+            .iter()
+            .map(|project| {
+                let twins = projects.iter().filter(|it| it.name == project.name);
+                if self.style.wide || twins.count() > 1 {
+                    format!("{} ({})", project.name, self.style.id(project.id))
+                } else {
+                    project.name.to_string()
+                }
+            })
+            .collect();
+        let width = widest(names.iter().map(String::as_str));
+        for ((project, last), name) in with_last(projects).zip(&names) {
+            let (mark, under) = marks(last);
+            let said = if self.depth == Depth::Project || project.installations.is_empty() {
+                summary(std::slice::from_ref(project))
+            } else {
+                String::new()
+            };
+            self.say((&format!("{before}{mark}"), name), width, said);
+            if self.depth >= Depth::Installation {
+                self.installations(project, &format!("{before}{under}"));
+            }
+        }
+    }
+
+    fn installations(&mut self, project: &ProjectBranch, before: &str) {
+        let alone = self.depth == Depth::Installation;
+        for (entry, last) in with_last(&project.installations) {
+            let (mark, under) = marks(last);
+            self.lines.push(Line {
+                label: format!("{before}{mark}{}", entry.summary.name),
+                said: Said::Cells(installation(entry, alone, self.style)),
+            });
+            if alone {
+                continue;
+            }
+            for ((name, view), last) in with_last(&services(entry)) {
+                let (mark, _) = marks(last);
+                self.lines.push(Line {
+                    label: format!("{before}{under}{mark}{name}"),
+                    said: Said::Cells(service(view)),
+                });
+            }
+        }
+    }
+}
+
+/// "41 GiB free"
+fn free(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    if bytes >= 10 * GIB {
+        format!("{} GiB free", bytes / GIB)
+    } else {
+        format!("{} MiB free", bytes / MIB)
+    }
+}
+
+/// What a server line says of its Stores: a Store without an answer, then
+/// the Installations of the others.
+fn under(stores: &[StoreBranch]) -> Vec<String> {
+    let silent = stores.iter().filter_map(|store| {
+        let reason = store.reason.as_ref()?;
+        Some(format!("{}: {reason}", store.target.store()))
+    });
+    let mut parts: Vec<String> = silent.collect();
+    if stores.iter().any(|store| store.projects.is_some()) {
+        let projects = stores.iter().flat_map(|it| it.projects.iter().flatten());
+        parts.push(summary(projects));
+    }
+    parts
+}
+
+/// "3 Installations: 1 failed, 1 stopped": how many there are, and every
+/// state that is not simply running, the worst first.
+fn summary<'a>(projects: impl IntoIterator<Item = &'a ProjectBranch>) -> String {
+    let entries: Vec<&InstallationEntry> = projects
+        .into_iter()
+        .flat_map(|project| &project.installations)
+        .collect();
+    let count = match entries.len() {
+        0 => return "no Installation".to_owned(),
+        1 => "1 Installation".to_owned(),
+        count => format!("{count} Installations"),
+    };
+    let mut kinds: Vec<(usize, &str, usize)> = Vec::new();
+    for (rank, word) in entries.iter().filter_map(|it| trouble(&it.runtime)) {
+        match kinds.iter_mut().find(|kind| kind.1 == word) {
+            Some(kind) => kind.2 += 1,
+            None => kinds.push((rank, word, 1)),
+        }
+    }
+    kinds.sort_unstable();
+    let mut parts: Vec<String> = kinds
+        .iter()
+        .map(|(_, word, count)| format!("{count} {word}"))
+        .collect();
+    let attention = entries.iter().filter(|it| it.summary.attention.is_some());
+    match attention.count() {
+        0 => {}
+        1 => parts.push("1 needs attention".to_owned()),
+        count => parts.push(format!("{count} need attention")),
+    }
+    if parts.is_empty() {
+        format!("{count}, running")
+    } else {
+        format!("{count}: {}", parts.join(", "))
+    }
+}
+
+/// The word for a state that is not simply running, with its rank.
+fn trouble(runtime: &RuntimeView) -> Option<(usize, &'static str)> {
+    Some(match runtime.condition() {
+        Condition::Failed => (0, "failed"),
+        Condition::Degraded { .. } => (1, "degraded"),
+        Condition::Running { unhealthy: 1.., .. } => (2, "unhealthy"),
+        Condition::Unknown => (3, "unknown"),
+        Condition::Starting => (4, "starting"),
+        Condition::Stopped => (5, "stopped"),
+        Condition::Running { outdated: 1.., .. } => (6, "outdated"),
+        Condition::NotDeployed => (7, "not deployed"),
+        Condition::Running { .. } => return None,
+    })
 }
 
 type Named<'a> = (&'a vsdeploy_domain::LogicalName, &'a ServiceView);
@@ -107,8 +275,9 @@ fn services(entry: &InstallationEntry) -> Vec<Named<'_>> {
     }
 }
 
-/// STATE, Release, ports; with the services shown they have the ports.
-fn installation(entry: &InstallationEntry, detailed: bool, style: &Style<'_>) -> Vec<String> {
+/// STATE, Release, ports; when it is `alone`, without lines for its
+/// services, which have the ports otherwise.
+fn installation(entry: &InstallationEntry, alone: bool, style: &Style<'_>) -> Vec<String> {
     let summary = &entry.summary;
     let release = summary.active.as_ref().map_or_else(
         || NONE.to_owned(),
@@ -117,13 +286,13 @@ fn installation(entry: &InstallationEntry, detailed: bool, style: &Style<'_>) ->
             format!("{sequence} ({})", active.release_version)
         },
     );
-    let ports = if detailed {
-        String::new()
-    } else {
+    let ports = if alone {
         let services = services(entry);
         let ports = services.iter().flat_map(|(_, view)| &view.ports);
         let ports: Vec<String> = ports.map(|port| port.binding.to_string()).collect();
         ports.join(", ")
+    } else {
+        String::new()
     };
     let mut cells = vec![observed(&entry.runtime), release, ports];
     if style.wide {
@@ -148,45 +317,46 @@ fn service(view: &ServiceView) -> Vec<String> {
     ]
 }
 
-/// The lines with their columns under each other. A line of one cell is a
-/// sentence: it takes the place it needs and widens no column.
+/// The lines as text.
 fn aligned(lines: &[Line]) -> String {
-    let width = |text: &String| text.chars().count();
-    let labels = lines
-        .iter()
-        .filter(|line| !line.cells.is_empty())
-        .map(|line| width(&line.label));
-    let label = labels.max().unwrap_or(0);
+    let mut label = 0;
     let mut columns: Vec<usize> = Vec::new();
-    for line in lines.iter().filter(|line| line.cells.len() > 1) {
-        for (index, cell) in line.cells.iter().enumerate() {
+    for line in lines {
+        let Said::Cells(cells) = &line.said else {
+            continue;
+        };
+        label = label.max(chars(&line.label));
+        for (index, cell) in cells.iter().enumerate() {
             if index == columns.len() {
                 columns.push(0);
             }
-            columns[index] = columns[index].max(width(cell));
+            columns[index] = columns[index].max(chars(cell));
         }
     }
-    let text = lines.iter().map(|line| {
-        let mut text = format!("{:<label$}", line.label);
-        for (index, cell) in line.cells.iter().enumerate() {
-            let column = columns.get(index).copied().unwrap_or(0);
-            let padding = column.saturating_sub(width(cell));
-            text.push_str("  ");
-            text.push_str(cell);
-            text.extend(std::iter::repeat_n(' ', padding));
+    let text = lines.iter().map(|line| match &line.said {
+        Said::Sentence { width, text } => format!("{:<width$}  {text}", line.label),
+        Said::Cells(cells) => {
+            let cells = cells.iter().zip(&columns);
+            let cells = cells.map(|(cell, column)| format!("  {cell:<column$}"));
+            format!("{:<label$}{}", line.label, cells.collect::<String>())
         }
-        text.trim_end().to_owned()
     });
+    let text = text.map(|line| line.trim_end().to_owned());
     text.collect::<Vec<_>>().join("\n")
 }
 
 impl Render for Tree {
     fn text(&self, style: &Style<'_>) -> Result<String> {
-        let mut lines = Vec::new();
-        for branch in &self.stores {
-            store(branch, self.detailed, style, &mut lines);
+        let mut drawing = Drawing {
+            depth: self.depth,
+            style,
+            lines: Vec::new(),
+        };
+        let width = widest(self.servers.iter().map(|it| it.remote.as_str()));
+        for server in &self.servers {
+            drawing.server(server, width);
         }
-        Ok(aligned(&lines))
+        Ok(aligned(&drawing.lines))
     }
 }
 

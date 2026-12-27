@@ -987,6 +987,17 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
         logs: &deploying.backend,
         work: &mut work,
     };
+    let described = answer(
+        &deploying.fixture.store,
+        None,
+        &vsdeploy_protocol::StoreDescribe {}.into(),
+        Some(&mut probe),
+    );
+    let QueryResult::StoreDescription(described) = described.unwrap().result else {
+        panic!("expected a description");
+    };
+    assert_eq!(described.backend_version, Some("5.4.2".parse().unwrap()));
+    assert!(described.free_bytes.is_some());
     let shown = answer(
         &deploying.fixture.store,
         Some(PROJECT),

@@ -623,6 +623,9 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
     }
 }
 impl vsdeploy_backend::Observation for FakeDeploy {
+    fn version(&self, _: &mut dyn Work) -> Result<vsdeploy_domain::Version, BackendError> {
+        Ok(vsdeploy_domain::Version::new("5.4.2").unwrap())
+    }
     fn observe(
         &self,
         plans: &[&vsdeploy_domain::plan::Plan],

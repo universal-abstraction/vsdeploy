@@ -4,7 +4,8 @@
 use crate::{InstallationEntry, InstallationSelector, PageLimit, Query};
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    InstallationId, InstallationName, ProjectId, ProjectName, operation::Subject,
+    InstallationId, InstallationName, ProjectId, ProjectName, Version, manifest::BackendKind,
+    operation::Subject,
 };
 
 /// A Project as a Store knows it. The name is a label: two Projects of one
@@ -49,6 +50,26 @@ pub struct OverviewRow {
 pub struct OverviewPage {
     pub rows: Vec<OverviewRow>,
     pub next: Option<OverviewCursor>,
+}
+
+/// What a Store is besides what it holds, for a person who looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreDescribe {}
+impl Query for StoreDescribe {
+    fn subject(&self) -> Subject {
+        Subject::Store
+    }
+}
+
+/// The answer to [`StoreDescribe`]. A fact the server cannot read is absent
+/// and fails nothing: `doctor` says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreDescription {
+    pub backend: BackendKind,
+    /// The version of the software the backend drives.
+    pub backend_version: Option<Version>,
+    /// What the runtime account can still write on the Store's file system.
+    pub free_bytes: Option<u64>,
 }
 
 /// The most Projects one [`Find`] answers with, and the most Installations

@@ -218,7 +218,7 @@ error names the shell's startup files.
 - Once a session is lost or a reply is missing, no later request uses it.
 
 A command that asks several servers (`vsd status`, or a search for a Project)
-opens one session per Store, asks at most four at a time, and starts their `ssh`
+opens one session per Store, asks at most four servers at a time, and starts their `ssh`
 without a terminal of its own (`setsid`, `SSH_ASKPASS_REQUIRE=never`): several
 prompts at once could not be answered, and one server that asks must not hold the
 others. `BatchMode` alone does not reach the `ssh` of a jump host. macOS has no

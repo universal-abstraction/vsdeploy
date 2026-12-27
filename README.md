@@ -61,7 +61,7 @@ web runs Revision #1 · Release 1 (1.0.0)
 | Plan shown before the switch | yes | no | no | no | check mode |
 | Zero-downtime switch | planned | no | yes | yes | you write it |
 | TLS and domains | planned | by hand | yes | yes | you write it |
-| Several servers | planned | by hand | yes | Coolify | yes |
+| Several servers | one status; scheduling planned | by hand | yes | Coolify | yes |
 | Where images are built | on the server; elsewhere planned | anywhere | locally, in CI or on a build host | on the server | anywhere |
 | Web UI | planned | no | no | Coolify | no |
 

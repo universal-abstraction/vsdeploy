@@ -88,7 +88,8 @@ release may change a published format; the
 
 **Everyday operations.**
 
-- **Work without the Project directory:** `vsd status` as a tree of every server, and
+- **Work without the Project directory:** `vsd status` as a tree of every server
+  with its Stores (`--depth`), and
   one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for `status`, `logs`, `start`, `stop`,
   `restart` and `installation show`: done on the main branch. Then the same
   for `rollback`, a deploy of a published Release, the lists of Releases, Revisions and
@@ -195,8 +196,7 @@ Planned, roughly in the order they build on each other:
   a status web panel.
 - **Frontends:** a terminal UI, a web UI and an HTTP API over the same client
   library, and unattended automation.
-- **Several machines:** one view over several servers, scheduling across
-  them, and later a Store whose backend places Installations on more than
+- **Several machines:** scheduling across several servers, and later a Store whose backend places Installations on more than
   one host.
 - **Recovery and diagnosis:** `vsd diagnose` for a service's history and
   health, a diagnosis of a failed operation, and recovery beyond reporting
@@ -228,8 +228,7 @@ Planned, not yet given a release; each can land in any minor release:
 - **Proxy settings for builds,** given to vsd instead of to Podman
   ([#40](https://github.com/universal-abstraction/vsdeploy/issues/40)).
 - **Provenance:** the Git commit of a publish from a plain directory.
-- **Shell completion of object names,** and installing completion scripts
-  for you.
+- **Installing completion scripts** for you.
 - **Lists sorted by the field you choose.**
 
 Deferred capabilities and the hooks kept for them are in

@@ -625,41 +625,77 @@ document. Then `outdated` is `null`, and `copy` is `null` when only the server k
 which Installation is meant.
 
 For an Installation of another Project than the directory's there are no lines about a
-local copy, and `copy` is `null`. `--detailed` adds the services as `installation show`
+local copy, and `copy` is `null`. `--depth service` adds the services as `installation show`
 prints them; the JSON has them always.
 
 **Everything** (`status` outside a Project directory, `status --all`): one tree of
-the Stores in the Remote profiles, with `-t` of that Store alone.
+the servers in the Remote profiles, with `-t` of that Store alone. Each part of an
+address has its own line, so the names down a branch are the address:
 
 ```text
 $ vsd status
-box/main
-├─ zapis
-│  ├─ production  running       6 (1.3.1)  127.0.0.1:8080
-│  └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
-└─ books
-   └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
-client/main
-└─ blog           no Installation
-lab/main          vsd-server 0.9.0 is older: vsd server upgrade lab
-old/main          no answer in 5 s
+box     ssh admin@203.0.113.7 · vsd-server 0.10.0
+└─ main  podman-quadlet 5.4.2 · 41 GiB free · protected
+   ├─ books
+   │  └─ web         stopped       3 (1.0.0)  127.0.0.1:5000
+   └─ zapis
+      ├─ production  running       6 (1.3.1)  127.0.0.1:8080
+      └─ staging     degraded 1/2  7 (1.4.0)  127.0.0.1:8081
+client  ssh client.example.net · vsd-server 0.10.0
+└─ main  podman-quadlet 5.4.2 · 12 GiB free
+   └─ blog  no Installation
+lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server upgrade lab
+└─ main
 ```
 
-The columns are the state as the server observes it, the Release that is active and
-the addresses its ports are published at; `needs attention` at the end is explained by `vsd status`
-with the address of the row, such as `box/main/zapis/staging`. With `--detailed` each service has a line with its state, its
-health and its ports. Projects of one Store with the same name, and all of them in
-`wide`, show their IDs. In JSON, `stores` has one object per Store with `remote`,
-`target`, `projects` (`id`, `name` and `installations`, each a `summary` and a `runtime`
-as in `installation list`); for a Store that did not answer `projects` is `null` and
-there is an `error` (`code`, `message`);
-`target` is `null` for a profile that cannot be read.
+- **A server** has its transport and destination as the profile gives them, then the
+  version of `vsd-server` or the reason why it did not answer. `wide` adds the
+  account it runs as.
+- **A Store** has its backend with the version of the software it drives, the free
+  space of its file system, and `protected` when the profile says so. `wide` adds
+  its ID.
+- **An Installation** has the state as the server observes it, the Release that is
+  active and the addresses its ports are published at. `needs attention` at the end is
+  explained by `vsd status` with the address of the row, such as
+  `box/main/zapis/staging`.
+- Projects of one Store with the same name, and all of them in `wide`, show their IDs.
 
-A Store that did not answer keeps its line, and the command then exits 1. An
+`-d`/`--depth` says which level is the last one with lines of its own:
+
+| Level | Number | Shows |
+| --- | --- | --- |
+| `server` | 1 | the servers |
+| `store` | 2 | and their Stores |
+| `project` | 3 | and the Projects |
+| `installation` | 4 | and the Installations; the default |
+| `service` | 5 | and each service with its state, health and ports |
+
+The last level sums up what is under it: the number of Installations, and every state
+that is not simply running. `--depth` hides lines and nothing else: the servers are
+asked the same, and JSON is always whole. Levels above `installation` mean the tree also in a
+Project directory; beside an address they are refused (`invalid_input`).
+
+```text
+$ vsd status -d1
+box     ssh admin@203.0.113.7 · vsd-server 0.10.0 · 3 Installations: 1 degraded, 1 stopped
+client  ssh client.example.net · vsd-server 0.10.0 · no Installation
+lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server upgrade lab
+```
+
+In JSON, `servers` has one object per profile: `remote`, `connection` (`transport`, `host`,
+`user`, `port`, `access`), `version` and `stores`. A Store has `target`, `id`, `protected`,
+`backend` (`kind`, `version`), `free_bytes` and `projects` (`id`, `name` and `installations`,
+each a `summary` and a `runtime` as in `installation list`). What is not known is `null`. An `error`
+(`code`, `message`) stands on the server when none of its Stores could answer, and on
+a Store when it alone did not; `connection` and `stores` are `null` for a profile that
+cannot be read.
+
+What did not answer keeps its line, and the command then exits 1. An
 application that is stopped or degraded is an answer: the exit code stays 0. At most
-four servers are asked at a time, each in one session, with 5 seconds to connect and 15
-to answer; `ssh` cannot ask for a passphrase or a password then. A single Store is
-asked like by any other command.
+four servers are asked at a time, the Stores of one server after each other, each in one
+session with 5 seconds to connect and 15 to answer; `ssh` cannot ask for a passphrase or a
+password then. A server that cannot be reached is tried once for all of its Stores. A
+single Store is asked like by any other command.
 
 **Remotes** (`remote show`): the file, what it says (a field it leaves out is
 `from the OpenSSH configuration`, `null` in JSON), and its Stores: STORE, ID,

@@ -1758,10 +1758,15 @@ places that say where a command acts.
 - **`status`, `logs`, `start`, `stop` and `restart` take it as their argument.** They have
   no other object, so the first word keeps one meaning, which is what D34 protects.
 - **`vsd status` without a name is the tree of everything** outside a Project, and with
-  `--all` in one. Each Store is asked once, at most four at a time, with a bounded wait;
-  one that does not answer keeps its row.
+  `--all` in one. A bounded number of servers is asked at a time, with a bounded wait; one
+  that does not answer keeps its line.
+- **Each part of the address has its own line** in the tree, so a server and a Store have room for
+  their own facts. `--depth` says where the tree ends, `-o wide` how much a line says.
+  The last level sums up what is hidden, so a short tree never looks healthier than a
+  long one. A level goes by its name, or by its number for a person who types.
 
 Rejected: a Project chosen for the machine (`vsd use`), a hidden state that makes the
 same line act in two places on two days; a register of Installations kept on the machine, which
 is wrong as soon as somebody else deploys; two parts read as `STORE/PROJECT` when no
-Project fits.
+Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
+line, a shape that changes with the second Store.

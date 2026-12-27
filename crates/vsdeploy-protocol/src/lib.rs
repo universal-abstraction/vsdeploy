@@ -31,7 +31,7 @@ pub use message::{
 };
 pub use overview::{
     FOUND_MAX, Find, FoundInstallation, FoundProject, FoundProjects, Overview, OverviewCursor,
-    OverviewPage, OverviewRow, ProjectLabel,
+    OverviewPage, OverviewRow, ProjectLabel, StoreDescribe, StoreDescription,
 };
 pub use query::{
     ActiveView, Answer, ArtifactView, Condition, ConfigChanges, ConfigDownload, ConfigView,
