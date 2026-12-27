@@ -164,6 +164,12 @@ fn service_of(file: &str) -> Option<String> {
     Some(format!("{stem}.service"))
 }
 
+/// The systemd unit a file of the unit directory defines or changes: Quadlet
+/// also reads the drop-ins of `NAME.container` in `NAME.container.d/`.
+fn service_changed_by(file: &str) -> Option<String> {
+    service_of(file.strip_suffix(".d").unwrap_or(file))
+}
+
 /// The systemd unit Quadlet generates for a file of the unit directory.
 fn unit_of(file: &str) -> Option<String> {
     service_of(file).or_else(|| networks::unit_of(file))
@@ -407,6 +413,47 @@ pub(crate) fn running_services(
     Ok(shown.iter().any(|unit| running(unit.get("ActiveState"))))
 }
 
+/// The services of `plan` that run while their files are not the Plan's
+/// ([`install`] refuses them).
+pub(crate) fn altered(
+    native: &Native,
+    plan: &Plan,
+    work: &mut dyn Work,
+) -> Result<BTreeSet<LogicalName>, BackendError> {
+    let directory = native.unit_dir(plan.installation_id());
+    let units = NativePlan::of(plan)?;
+    let networks = networks::of_plan(native, plan, &units);
+    let files = units.files(&networks)?;
+    // Without the directory every file is missing, also under a service that
+    // runs.
+    let changes = if directory.exists() {
+        unit_changes(&directory, files)?
+    } else {
+        files
+            .into_iter()
+            .map(|(name, text)| (name, Some(text)))
+            .collect()
+    };
+    let edited: Vec<(&LogicalName, String)> = units
+        .services
+        .iter()
+        .filter(|(_, service)| {
+            changes
+                .keys()
+                .any(|file| service_changed_by(file).as_deref() == Some(service.unit.as_str()))
+        })
+        .map(|(name, service)| (name, service.unit.clone()))
+        .collect();
+    let names: Vec<String> = edited.iter().map(|(_, unit)| unit.clone()).collect();
+    let shown = show(native, &names, &["ActiveState"], work)?;
+    Ok(edited
+        .into_iter()
+        .zip(&shown)
+        .filter(|(_, unit)| running(unit.get("ActiveState")))
+        .map(|((name, _), _)| name.clone())
+        .collect())
+}
+
 /// Make the unit directory exactly the Plan's files and write its target;
 /// refuse to change or remove a file whose service runs. The file of a
 /// network may change while it is used: it says how the network is made the
@@ -422,7 +469,10 @@ fn install(
     let directory = native.unit_dir(plan.installation_id());
     private_dir(&directory)?;
     let changes = unit_changes(&directory, units.files(networks)?)?;
-    let touched: Vec<String> = changes.keys().filter_map(|file| service_of(file)).collect();
+    let touched: Vec<String> = changes
+        .keys()
+        .filter_map(|file| service_changed_by(file))
+        .collect();
     let states = show(native, &touched, &["ActiveState"], work)?;
     if let Some((unit, _)) = touched
         .iter()
@@ -437,15 +487,12 @@ fn install(
     networks::stop_dropped(native, dropped.map(|(file, _)| file), work)?;
     for (name, text) in &changes {
         let path = directory.join(name);
-        match text {
-            Some(text) => write_private(&path, text.as_bytes())?,
-            None => std::fs::remove_file(&path).map_err(io("cannot remove a unit file"))?,
+        if let Some(text) = text {
+            write_private(&path, text.as_bytes())?;
+            work.note(&format!("wrote {}", path.display()));
+        } else {
+            remove_path(&path, work)?;
         }
-        work.note(&format!(
-            "{} {}",
-            if text.is_some() { "wrote" } else { "removed" },
-            path.display()
-        ));
     }
     let systemd = native.systemd_dir();
     private_dir(&systemd)?;

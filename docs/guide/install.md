@@ -249,6 +249,10 @@ id = "4b1e3c1a-…"
 protected = true          # every command that changes something asks first
 ```
 
+Do it for a Store with production in it. The context remembers the Installation of
+your last command, so after `vsd deploy -i production` the next command without
+`-i` acts on production too, and with `--yes` nobody asks.
+
 On a protected Target a command of one Installation asks you to type the
 Installation's name ([confirmation](operations.md#confirmation)).
 

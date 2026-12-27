@@ -22,21 +22,22 @@ A stage passes when its command completes successfully.
 | Stage | What | Command | Report |
 | --- | --- | --- | --- |
 | 1 | offline gate: format, lint, the dependencies' licenses and sources (`deny.toml`), unit and integration tests (the `vsd` binary included, end to end against the server core in the test's process with a backend that builds and deploys nothing), debug build | `make check` | terminal |
-| 2a | operation families: install, Store, Releases, Installations and configuration, deploy, reboot, volumes | `make vm-test` | `.out/vm-runs/step5-*/step5-report.json` |
-| 2b | every template deployed, update and rollback, prune, history, logs | `make vm-examples` | `.out/vm-runs/examples-*/examples-report.json` |
+| 2a | operation families: install, Store, Releases, Installations and configuration, deploy, reboot | `make vm-test` | `.out/vm-runs/lifecycle-*/lifecycle-report.json` |
+| 2b | every template deployed, update and rollback, prune, history, logs, volumes, removal | `make vm-examples` | `.out/vm-runs/examples-*/examples-report.json` |
 | 3 | feature checks below | `make vm-features` | `.out/vm-runs/features-*/features-report.json` |
+| 4 | [after something went wrong](#stage-4-after-something-went-wrong) | `make vm-recovery` | `.out/vm-runs/recovery-*/recovery-report.json` |
 
 `make verify` runs them all: stage 1 first, and a failure there stops it; then
-2a, 2b and 3, each suite on its own clone and each even when an earlier suite
+2a, 2b, 3 and 4, each suite on its own clone and each even when an earlier suite
 failed; it fails if any did. Every suite runs the static release binaries
 a release ships (`make vm-binaries`, [development](development.md)).
 
 ## Stage 3: feature checks
 
-`scripts/vm_suite_features.py` sets up like the `step3` suite (Remote
-profiles, the setting `confirm = "never"` so that no command asks without a
-terminal, `server install`, `store init`, a single-template Project, `vsd
-context use` and its first Release) and runs the checks in order; they share that setup, and F2
+`scripts/vm_suite_features.py` sets up like every suite (`setup` in
+`scripts/vm_common.py`: Remote profiles, the setting `confirm = "never"` so that no command asks without a
+terminal, `server install`, `store init`), then a single-template Project, `vsd
+context use` and its first Release, and runs the checks in order; they share that setup, and F2
 creates the Installation later checks use. A check of the `text` form runs
 the binary without `--json` and reads stdout and stderr. "Another machine" is
 the same binary with another `XDG_STATE_HOME` (its own tickets). Each check
@@ -67,6 +68,20 @@ check is a function of that file and a row here.
 | F19 | Networks of the Store: a Release that declares `edge` and `mon`; `network create`; Installations `shop` (on `edge` as `shop`), `blog` (on `mon` as `blog`), `caller` (on both) and `outsider` (on none); `shop` created before `edge` exists; `blog` asking for the name `shop` on `edge`; a new configuration of `shop`; `network remove` in use; `shop` detached; the removals | the missing network is refused at the creation; `caller` opens `http://shop:8080` and `http://blog:8080` and reaches the internet; `outsider` reaches neither the name nor either address of `shop`, and `blog` not the name; the second `shop` is refused by Prepare; a deploy of `shop` keeps `caller`'s container; the removal is refused while used; `installation set shop --network edge=false` shows the network as `not joined` and the name is gone; removing `caller` leaves both networks, removing the networks leaves none in Podman |
 | F20 | A service without internet: a second service `inner` with `internet = false` next to `app`, its port published; deployed, then `vsd restart`; then the same without the mark; the removal | both times `app` and `inner` open each other by name, `app` reaches the internet, `inner` neither a name nor an address outside, and the published port of `inner` answers on the host; without the mark `inner` reaches the internet; the removal leaves no network of the Installation |
 
+## Stage 4: after something went wrong
+
+`scripts/vm_suite_recovery.py` does what the guide says after a mistake or a loss.
+Where the guide gives commands, the suite takes them out of its pages and runs them,
+so a page that is wrong fails here.
+
+| Case | What happens | Expected |
+| --- | --- | --- |
+| `edited_unit` | a line added to a unit file on the server; a deploy that changes nothing; a reboot; `vsd restart`; the deploy again | the deploy is refused before anything stops, names the service and the restart; the application answers all the time and after the reboot; the restart puts the file back and the deploy works |
+| `failed_job` | the script of [recipes](guide/recipes.md#when-the-deploy-of-a-job-fails) with a Release whose check fails, then with one that never becomes ready (needs `jq` on the machine that runs the suite) | the first leaves the active Revision alone; after the second the earlier code runs again |
+| `setting_after_rollback` | a rollback, then an edited setting is pushed and deployed; the same with an edit from before the rollback | the first push needs no option; the second is refused with the Release that runs, and `--release` sends it |
+| `slow_recovery` | the database of web-postgres is killed and its next start answers nothing for 130 s | the same container finishes its recovery and the application answers |
+| `lost_server` | a Store backup and a database dump, then an empty host; [Move to a new host](guide/operations.md#move-to-a-new-host) step by step | the Store has its ID, the volume its name, every row is there once and the application goes on |
+
 ## Which stages a change needs
 
 `make vm-features` runs every check; the IDs say which of them a change
@@ -74,16 +89,16 @@ concerns and so which to read first.
 
 | Changed | Stages |
 | --- | --- |
-| documentation only | none |
+| documentation only | none; 4 for the commands of [operations](guide/operations.md) and the CI script of [recipes](guide/recipes.md) |
 | `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12 |
-| `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, F9, F13 |
+| `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, 4, F9, F13 |
 | `vsdeploy-workspace`: tickets, operations | 1, F7, F8 |
 | `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles; `vsdeploy-setup` | 1, 2a, F17 |
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
-| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, F14, F19 |
-| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, F5, F6, F14, F15, F16, F19, F20 |
-| `examples/` | 1, 2b |
+| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, 4, F14, F19 |
+| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, 4, F5, F6, F14, F15, F16, F19, F20 |
+| `examples/` | 1, 2b, 4 |
 | a release | `make verify` |
 
 ## Release qualification
@@ -94,7 +109,7 @@ if review or the final version changes it. Use fresh guest credentials and the
 runner's machine-ID and hostname checks for every lifecycle test.
 [Build and VM commands](development.md)
 
-1. Run `make verify` through stages 1, 2a, 2b and 3 (F1–F20). Inspect the
+1. Run `make verify` through stages 1, 2a, 2b, 3 (F1–F20) and 4. Inspect the
    reports for all five templates, update and rollback, refusal of a bad
    Check, volume ownership, interrupted publishes, Store restore, live logs
    and doctor. Also run `make advisories` with the current advisory database.

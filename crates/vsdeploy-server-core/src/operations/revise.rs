@@ -116,7 +116,9 @@ pub(super) fn push(
         let mut basis = Basis::load(db, command.installation)?;
         let release = release(db, project, command.release)?;
         let installation = &mut basis.installation;
-        installation.admit(&release, command.allow_rolled_back)?;
+        if let Err(refused) = installation.admit(&release, command.allow_rolled_back) {
+            return Err(push_refused(db, project, installation, refused)?.into());
+        }
         let newest = basis.newest.as_ref();
         let settings = installation.settings().next(
             newest.map(Revision::settings),
@@ -147,6 +149,27 @@ pub(super) fn push(
         store(tx, project, &installation, &created)?;
         Ok(own.id)
     })
+}
+
+/// A push for the code a rollback left: most often a person changed a setting
+/// and not the code, so the refusal names the Release that is deployed.
+fn push_refused(
+    db: &Connection,
+    project: ProjectId,
+    installation: &Installation,
+    refused: RuleError,
+) -> Result<RuleError, StepError> {
+    let RuleError::RolledBack(left) = refused else {
+        return Ok(refused);
+    };
+    let Some(active) = installation.active() else {
+        return Ok(refused);
+    };
+    let Some(active) = revisions::get(db, active.revision())? else {
+        return Ok(refused);
+    };
+    let runs = release(db, project, active.release_id())?.sequence();
+    Ok(RuleError::PushRolledBack { left, runs })
 }
 
 /// What a push must follow (D29). Only the application's files and its

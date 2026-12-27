@@ -1,7 +1,7 @@
 VSDEPLOY_CARGO_HOME ?= $(CURDIR)/.cargo-home
 export CARGO_HOME := $(VSDEPLOY_CARGO_HOME)
 
-.PHONY: check verify test lint deny advisories build archive vm-binaries vm-base vm-test vm-examples vm-features vm-compatibility vm-experiment-a1 vm-experiment-a1b
+.PHONY: check verify test lint deny advisories build archive vm-binaries vm-base vm-test vm-examples vm-features vm-recovery vm-compatibility vm-experiment-a1 vm-experiment-a1b
 
 VSDEPLOY_VM_IMAGE ?= $(CURDIR)/.out/vm-images/debian-13-genericcloud-amd64.qcow2
 VSDEPLOY_VM_BASE_DIR ?= $(CURDIR)/.out/vm-bases/debian13
@@ -20,7 +20,7 @@ check: lint deny test
 # suite runs even when an earlier one failed, and verify fails if any did.
 verify: check
 	@failed=; \
-	for suite in vm-test vm-examples vm-features; do \
+	for suite in vm-test vm-examples vm-features vm-recovery; do \
 		$(MAKE) --no-print-directory $$suite || failed="$$failed $$suite"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "verify: failed:$$failed" >&2; exit 1; fi
@@ -71,20 +71,25 @@ vm-binaries:
 vm-base:
 	uv run --offline python scripts/local_vm.py --disposable --prepare-base --image "$(VSDEPLOY_VM_IMAGE)" --sha512 "$(VSDEPLOY_VM_IMAGE_SHA512)" --directory "$(VSDEPLOY_VM_BASE_DIR)" --accel "$(VSDEPLOY_VM_ACCEL)"
 
-# Native check of steps 3 to 5 (the Release, Installation, configuration and
-# deploy families) on a new clone of the frozen base.
+# The operation families (Releases, Installations and configuration, deploy)
+# on a new clone of the frozen base.
 vm-test: vm-binaries
-	uv run --offline python scripts/local_vm.py --disposable --suite step5 --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
+	uv run --offline python scripts/local_vm.py --disposable --suite lifecycle --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
 
 # Every scaffold template deployed, updated and rolled back as the guide
 # describes (docs/guide/), on a new clone of the frozen base.
 vm-examples: vm-binaries
 	uv run --offline python scripts/local_vm.py --disposable --suite examples --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
 
-# The feature checks F1-F19 of docs/native-testing.md on a new clone of the
+# The feature checks F1-F20 of docs/native-testing.md on a new clone of the
 # frozen base.
 vm-features: vm-binaries
 	uv run --offline python scripts/local_vm.py --disposable --suite features --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
+
+# What the guide says to do after something went wrong: an edited unit, a
+# failed job, a rollback, a slow recovery, a lost server.
+vm-recovery: vm-binaries
+	uv run --offline python scripts/local_vm.py --disposable --suite recovery --base "$(VSDEPLOY_VM_BASE_DIR)" --vsd "$(VM_VSD)" --accel "$(VSDEPLOY_VM_ACCEL)"
 
 # Rehearse the compatibility fixture on a new clone of the frozen base.
 vm-compatibility: vm-binaries

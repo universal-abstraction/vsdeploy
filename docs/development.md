@@ -13,6 +13,7 @@ of truth; [CONTRIBUTING](../CONTRIBUTING.md) says when to run them.
 - Cargo uses `CARGO_HOME=$PWD/.cargo-home` (set by the Makefile).
 - For the native suites and `make archive`: the musl target and musl-gcc
   (`rustup target add x86_64-unknown-linux-musl`; Debian: `musl-tools`).
+- jq, for `make vm-recovery`: the CI script of the guide uses it.
 - cargo-deny, for the dependency checks of `make check` and `make
   advisories` (`deny.toml`); the Makefile finds it on `PATH` or in
   `.cargo-home/bin`.
@@ -40,8 +41,9 @@ CARGO_HOME="$PWD/.cargo-home" cargo install --locked cargo-deny
 | `make vm-test` | native check of the operation families in a new clone of the frozen base (below) |
 | `make vm-examples` | every scaffold template deployed in a new clone of the frozen base, with the guide's update and rollback (below) |
 | `make vm-features` | the feature checks of [native testing](native-testing.md#stage-3-feature-checks) in a new clone of the frozen base |
+| `make vm-recovery` | what the guide says to do after something went wrong, in a new clone of the frozen base ([cases](native-testing.md#stage-4-after-something-went-wrong)) |
 | `make vm-compatibility` | rehearse setup and restore of the [compatibility fixture](../fixtures/compatibility/) in a new clone and capture its bytes |
-| `make verify` | `make check`, then `vm-test`, `vm-examples` and `vm-features`; fails if any failed |
+| `make verify` | `make check`, then `vm-test`, `vm-examples`, `vm-features` and `vm-recovery`; fails if any failed |
 
 Unit tests live next to the code they test: a small module has an inline
 `mod tests`, a larger one a sibling `NAME_tests.rs` (or `tests.rs` inside a module
@@ -124,40 +126,40 @@ off, `KillExcludeUsers`, `StopIdleSessionSec`, an `at` job, a user-manager
 restart); it installs `at` in the clone and so needs network for the guest.
 
 **Binaries of the native suites.** `make vm-test`, `vm-examples`,
-`vm-features` and `vm-compatibility` first run `make vm-binaries`: the release
+`vm-features`, `vm-recovery` and `vm-compatibility` first run `make vm-binaries`: the release
 `vsd` and `vsd-server` linked statically for `x86_64-unknown-linux-musl`
 (`VSDEPLOY_VM_TARGET` another), built as `make archive` builds them, under
 `target/x86_64-unknown-linux-musl/release/`. The suites so run the binaries a
 release ships, the client on the host and the server in the guest, on any
 build host.
 
-**Native check of the operation families.** `make vm-test` runs the suite `step5` (`scripts/vm_suite_step5.py`, after the
-cases of `scripts/vm_suite_step3.py` and `scripts/vm_suite_step4.py`) on a new
-clone of the frozen base (new keys and machine ID, hostname checked before
-anything runs). Releases (suite `step3`): `vsd server install` with the printed administrator
-commands, `store init`, publish, list and show through both access modes, a
+**What the suites share.** `scripts/vm_common.py` has the client on the host, the
+setup every suite begins with (Remote profiles, `vsd server install` with the printed
+administrator commands, `store init`), requests in the guest, a reboot, and the
+evidence collected on a failure: the tails of the operation logs, the images with
+parents and labels, Podman's and buildah's containers and the vsd units. Each suite
+runs on a new clone of the frozen base (new keys and machine ID, hostname checked
+before anything runs); `SUITES` in `scripts/local_vm.py` says which modules
+`scripts/vm_suite_*.py` it has. The report,
+`.out/vm-runs/SUITE-*/SUITE-report.json`, keeps the results of the cases that ran.
+A case belongs into one suite: look for an existing one before adding another.
+
+**Native check of the operation families.** `make vm-test` runs the suite `lifecycle`,
+three modules one after the other. Releases (`vm_suite_releases.py`): a second `store
+init` and its answer, publish, list and show through both access modes, a
 publish interrupted while it builds by a cancel, by stopping its worker unit
-and by a reboot (none leaves a build container, the report records the images), prune and remove, `store backup` and `restore`, and the refusal without
-linger. Installations and configuration (`step4`): a web-sqlite Project, Installation create (a taken name refused),
+and by a reboot (none leaves a build container, the report records the images), prune and remove, and the refusal without
+linger. Installations and configuration (`vm_suite_configuration.py`): Installation create (a taken name refused),
 list and show through both access modes, `config init`, `config edit --push`
 with a scripted editor, the files on the server (mode 0600, the same bytes), a
 stale push refused and forced, `config pull` refusing unpushed changes, a
-Release in use refused, Installation removal and a backup and restore that
-carries the configuration. Deploy (`step5`): the single example deployed with a published
+Release in use refused and Installation removal. Deploy (`vm_suite_deploy.py`): the single example deployed with a published
 port and answering on the guest, its observed runtime and `vsd logs` (the
 default without Podman events, `-v` with the start, `-vv` with
 systemd's lines, `--since` and `--grep` selected in the journal), a
 configuration its check refuses blocking Promote while the old version keeps
 running, stop and start, a reboot that brings a started Installation back and
-one that keeps a stopped one down, a host port another Installation uses refused
-at Prepare; the web-sqlite example with two labelled volumes, a volume removed by
-hand refused by `vsd start` and by a start through systemd without being
-recreated, and `installation remove --yes` taking units, containers, network and
-volumes. The guest needs network to pull the examples' base images. The report
-is `.out/vm-runs/step5-*/step5-report.json`, outside the tree; it keeps the
-results of the cases that ran, and on a failure the tails of the operation logs,
-the images with parents and labels, Podman's and buildah's containers and the
-vsd units, read before the VM stops.
+one that keeps a stopped one down. The guest needs network to pull the examples' base images.
 
 **Native check of the templates.** `make vm-examples` runs the suite `examples` (`scripts/vm_suite_examples.py`): it
 installs the server and a Store as `vm-test` does, then scaffolds, publishes,
@@ -171,7 +173,9 @@ deploys a copy of it), restarts it, prunes the other Revisions and then the
 update's Release, publishes a third Release and removes the first one while
 the database keeps running on the shared image ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)), reads the Project's operation history and a publish's log, processes a queued job with worker-queue, checks
 the prepare step's output and a configuration refused by `nginx -t` with
-static-site, and removes every Installation. The guest needs network for base
+static-site, refuses to start web-sqlite without a volume somebody removed by hand
+(also through systemd) and does not make it again, and removes every Installation with its units,
+containers, network and volumes. The guest needs network for base
 images and PyPI. The report is `.out/vm-runs/examples-*/examples-report.json`.
 
 **Feature checks.** `make vm-features` runs the suite `features`
@@ -179,8 +183,12 @@ images and PyPI. The report is `.out/vm-runs/examples-*/examples-report.json`.
 testing](native-testing.md#stage-3-feature-checks) — output forms, IDs,
 lists, observed state, operations and tickets, unpushed changes, errors,
 durations, prune, the CI recipe and a failing health check. The report is
-`.out/vm-runs/features-*/features-report.json`. `make verify` runs the three
-suites after `make check`.
+`.out/vm-runs/features-*/features-report.json`.
+
+**After something went wrong.** `make vm-recovery` runs the suite `recovery`
+(`scripts/vm_suite_recovery.py`), whose [cases](native-testing.md#stage-4-after-something-went-wrong)
+follow the guide, some with the very commands of its pages. The machine that runs it
+needs `jq`. `make verify` runs the four suites after `make check`.
 
 **Host profiles.** Native tests cover both
 access modes of [decision 18](decisions.md#d18-server-access-ssh-as-the-runtime-user-or-sudo--n) (direct SSH to the runtime account; administrator plus

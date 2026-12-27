@@ -155,6 +155,8 @@ on. You choose:
 - if the cause was outside the application (the host short of memory) and is
   fixed: `vsd start`.
 
+Services the deploy did not change keep running through all of this.
+
 A Promote that fails, is cancelled or is cut off in step 2 leaves the earlier
 version active, with its services stopped or stopping: `vsd start` runs it
 again. Until then a reboot starts nothing. A `vsd restart` that ends after it

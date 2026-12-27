@@ -118,7 +118,8 @@ has been published yet, so vsd is [built from source](#building-from-source).
 vsd covers the lifecycle of an application on one server: publish, configure,
 deploy, update, roll back, logs, start, stop and removal, and networks between
 applications. A deploy can interrupt the services it replaces; zero-downtime
-strategies are planned. What is missing and what is known to be wrong is in the
+strategies are planned. For a service that starts and stops quickly this is about a
+second. What is missing and what is known to be wrong is in the
 [limitations](docs/guide/limitations.md), what is done and still open for 0.9.0
 in the [roadmap](ROADMAP.md#09).
 
@@ -140,16 +141,17 @@ in the [roadmap](ROADMAP.md#09).
 
 ## Building from source
 
-Install the Rust toolchain pinned in `rust-toolchain.toml`, cargo-deny, and
-uv for the Python lint in `make check`
-([prerequisites](docs/development.md#prerequisites)).
+Install the Rust toolchain pinned in `rust-toolchain.toml`. Changing vsd takes a
+little more ([prerequisites](docs/development.md#prerequisites)).
 
 ```sh
 git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
-make check        # format, lint, dependency policy, tests
-make build        # target/release/vsd and target/release/vsd-server
-./install.sh      # vsd into ~/.local/bin, vsd-server into ~/.local/libexec/vsdeploy, building them if needed
+./install.sh      # builds, then vsd into ~/.local/bin, vsd-server into ~/.local/libexec/vsdeploy
 ```
+
+The `make` targets work offline: `CARGO_HOME="$PWD/.cargo-home" cargo fetch --locked`
+once before the first
+([development](docs/development.md)).
 
 `make archive` builds the release archive, with both binaries linked
 statically.

@@ -19,11 +19,12 @@ Then, as you need them:
 
 | Page | When |
 | --- | --- |
+| [From Compose to vsd](compose.md) | an application with a `compose.yaml`: what becomes of each line, first errors, moving the data |
 | [Configuration and secrets](configuration.md) | config files, published ports, shared networks, secrets, working in a team |
 | [How a deploy works](deploying.md) | what Prepare, Check and Promote do, downtime, readiness, dependencies |
 | [Update and roll back](update-and-rollback.md) | new code, new configuration, a new database image, going back |
-| [Day-to-day operations](operations.md) | status, logs, start and stop, when a command asks first, a shell, backups, disk, upgrades of vsd |
-| [Recipes](recipes.md) | Postgres, Redis, nginx, a domain with TLS, one tunnel for several applications, staging and production, scripts |
+| [Day-to-day operations](operations.md) | status, logs, start and stop, when a command asks first, a shell, backups, a new host, disk, upgrades of vsd |
+| [Recipes](recipes.md) | Postgres, Redis, WordPress with MariaDB, nginx, a domain with TLS, one tunnel for several applications, staging and production, scripts |
 | [Troubleshooting](troubleshooting.md) | an error message and what to do about it |
 | [Limitations](limitations.md) | what vsd does not do yet, known problems, and the way around them |
 

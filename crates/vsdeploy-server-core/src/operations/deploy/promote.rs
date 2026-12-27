@@ -7,7 +7,7 @@ use crate::{
 use std::collections::BTreeSet;
 use vsdeploy_backend::{Lifecycle, Work};
 use vsdeploy_domain::{
-    Digest, RuleError,
+    Digest, LogicalName, RuleError,
     check::Check,
     installation::{Installation, Promotion, Selection},
     operation::{PromotePhase, Promoted, command::Promote},
@@ -30,10 +30,10 @@ struct Promoting {
     allow_downgrade: bool,
 }
 
-/// Whether the host still has what a Plan takes from it: its ports and its
-/// networks. A Check asks so that a person hears it before the question, a
-/// Promote again before anything stops. A port the version that runs has is
-/// not asked about: it is its own.
+/// Whether the host still has what a Plan takes from it: its ports, its
+/// networks, and the services it keeps as vsd installed them. A Check asks so
+/// that a person hears it before the question, a Promote again before anything
+/// stops. A port the version that runs has is not asked about: it is its own.
 pub(super) fn host_has_room(
     lifecycle: &dyn Lifecycle,
     (plan, old): (&Plan, Option<&Plan>),
@@ -46,7 +46,20 @@ pub(super) fn host_has_room(
         .collect();
     lifecycle.publishable(&new, work)?;
     lifecycle.networks_usable(plan, work)?;
-    Ok(())
+    // A service this deploy stops is installed anew; one it keeps is not
+    // touched, and a start would refuse it once others are stopped.
+    let stopped = plan.stopped();
+    let altered = lifecycle.altered(plan, work)?;
+    as_installed(altered.difference(&stopped).cloned().collect())
+}
+
+/// Refuse services that run with a definition vsd did not install.
+pub(super) fn as_installed(altered: Vec<LogicalName>) -> Result<(), StepError> {
+    if altered.is_empty() {
+        Ok(())
+    } else {
+        Err(RuleError::DefinitionChanged(altered).into())
+    }
 }
 
 fn promoting(steps: &Steps<'_, '_, Promote>, command: &Promote) -> Result<Promoting, StepError> {
@@ -165,10 +178,7 @@ fn replace(
     let lifecycle = deploy.lifecycle;
     lifecycle.autostart(id, instance, false, ports.work)?;
     let stopped = promoting.plan.stopped();
-    let names: Vec<&str> = stopped
-        .iter()
-        .map(vsdeploy_domain::LogicalName::as_str)
-        .collect();
+    let names: Vec<&str> = stopped.iter().map(LogicalName::as_str).collect();
     ports.work.note(&format!(
         "stopping {}",
         if names.is_empty() {

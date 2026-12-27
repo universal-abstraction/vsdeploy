@@ -26,7 +26,7 @@ pub enum RuleError {
     WrongInstallation(InstallationId),
     #[error("Release {0} is used by a Revision of an Installation")]
     ReleaseInUse(ReleaseId),
-    #[error("an Installation named {0:?} exists already")]
+    #[error("an Installation named {0} exists already")]
     InstallationNameTaken(InstallationName),
     #[error("a network named {0} exists already")]
     NetworkNameTaken(crate::value::NetworkName),
@@ -113,6 +113,16 @@ pub enum RuleError {
          itself; deploy a Release with the fix, or allow it"
     )]
     RolledBack(ReleaseSequence),
+    /// The configuration of a push goes with a Release, and this one is the
+    /// code a rollback left.
+    #[error(
+        "these files are for Release {left}, whose code this Installation went back from; Release \
+         {runs} is deployed"
+    )]
+    PushRolledBack {
+        left: ReleaseSequence,
+        runs: ReleaseSequence,
+    },
     #[error(transparent)]
     NameAmbiguous(Box<crate::attachment::Ambiguity>),
     #[error("the object refers to another Release than {0}")]
@@ -215,6 +225,12 @@ pub enum RuleError {
     UnknownService(LogicalName),
     #[error("Plan {0} was prepared with other services allowed to restart")]
     StrategyMismatch(PlanId),
+    #[error(
+        "the installed definition of {} was changed on the server by something other than vsd, and \
+         it runs; nothing was stopped or started",
+        names(.0)
+    )]
+    DefinitionChanged(Vec<LogicalName>),
 }
 
 impl RuleError {
@@ -248,11 +264,13 @@ impl RuleError {
             Self::DeliveredCommitUnknown(_) => Remedy::FetchHistory,
             Self::ReleaseWaiting { revision, .. } => Remedy::SettleRevision(*revision),
             Self::RolledBack(_) => Remedy::AllowRolledBack,
+            Self::PushRolledBack { runs, .. } => Remedy::PushForRelease(*runs),
             Self::NameAmbiguous(_) => Remedy::ChooseAlias,
             Self::RequiredConfigMissing(config) => Remedy::AddConfig(config.clone()),
             Self::StaleBase { .. } => Remedy::PullFirst,
             Self::NothingPrepared | Self::NotPrepared(_) => Remedy::LookAtWhatRuns,
             Self::Downgrade { .. } => Remedy::AllowDowngrade,
+            Self::DefinitionChanged(_) => Remedy::Restart,
             Self::ConfirmationNeeded { service, .. } => Remedy::AllowRestart(service.clone()),
             _ => return None,
         })

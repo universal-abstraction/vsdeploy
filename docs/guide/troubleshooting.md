@@ -34,6 +34,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `sudo did not start vsd-server: …` | the login works, the sudo rule does not fit: `vsd server install box` prints the right one |
 | `the server has no executable vsd-server at …` | `vsd server install box`, or correct `server.binary` in the profile |
 | `something else than vsd-server answered first; …` | a line in `~/.bashrc` or a similar file prints something in every shell; print only in interactive ones |
+| `Store box/main exists already` | `vsd store init` ran before, here or by a colleague: `vsd store show -t box/main` prints the entry for the profile |
+| `vsd-server on box says: …` | the server was reached and refused; the rest of the line is its own message |
 | `the SSH connection was lost` | the network or the server went away, or the laptop slept. vsd notices within about a minute and never connects again by itself; the error says what goes on at the server and what to run next |
 | `the server heard nothing from this machine for a minute …` | vsd was suspended, for example with Ctrl-Z; run the command again |
 | `version_mismatch` | client and server builds differ, in version or protocol: `vsd version` shows both and which side is older. An older client: install the new `vsd`. An older server: `vsd server upgrade box` and the printed install command ([upgrading](install.md#upgrading-vsd-later)) |
@@ -95,6 +97,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
 | `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |
+| `these files are for Release 6, whose code this Installation went back from; Release 5 is deployed` | the files stand on the code a rollback left: `vsd config push --release 5` sends them with the code that runs ([after a rollback](update-and-rollback.md#roll-back)) |
 | `config pull` refuses with unpushed changes | push them, save them elsewhere, or `--discard-local` |
 
 ## Deploying
@@ -109,6 +112,9 @@ about each problem ([install](install.md#5-create-a-store)).
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
 | `this Installation went back from the code of Release 2, …` | a rollback or a deploy with `--allow-downgrade` left this code. Publish the fix, or say `--allow-rolled-back` to run it again |
 | `the Release does not declare port app.htpp; it has app.http` | a typo in the command or the settings file, or a Release from before the change of `project.toml`: `vsd release publish`, then `vsd config push` or `vsd deploy --release N`. `vsd project check` finds typos in `deploy/installations/` |
+| `the installed definition of web was changed on the server by something other than vsd, …` | somebody edited a unit file or put a drop-in beside it. Nothing was stopped; `vsd restart` puts back what vsd installed, then deploy again |
+| a database is killed and started again and again, `exited with 137` | its health check fails longer than `start_period` allows, for example during the recovery after a crash: [a health check also kills](projects.md#a-health-check-also-kills) |
+| `No module named …`, `Cannot find module …` of your own file | the file is not in `[sources].include`; `vsd project files` shows what is sent |
 | `required config app.env is missing` | a new Installation has no config files yet: `vsd config init`, edit, `vsd config push` |
 | `the last settings file came from commit …, which this repository does not have` | the clone is shallow: `git fetch --unshallow`, or `fetch-depth: 0` of actions/checkout |
 | `network X is used by …` | `vsd network rm` counts stopped services too: take them off with `vsd installation set --network edge=false`, or remove their Installations |

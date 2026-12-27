@@ -59,7 +59,10 @@ volumes = { pgdata = "/var/lib/postgresql/data" }
 # The root file system is read-only; Podman adds tmpfs on /run, /tmp, /var/tmp
 # and /dev/shm. The socket directory gets its own small tmpfs.
 tmpfs = { "/var/run/postgresql" = "8m" }
-healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", timeout = "5s", retries = 5, start_period = "60s" }
+# Failing checks after start_period kill the service and start it again. After a
+# crash Postgres replays its log and answers no check meanwhile, so the period
+# is long; a normal start is ready at the first check that passes.
+healthcheck = { test = ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval = "5s", timeout = "5s", retries = 5, start_period = "10m" }
 stop_grace_period = "60s"   # let Postgres finish a checkpoint before it is killed
 limits = { memory = "512m", cpus = 1, pids = 256 }
 

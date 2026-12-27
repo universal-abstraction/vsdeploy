@@ -962,7 +962,10 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
     };
     let lines = way_on(promote(), Vec::new());
     assert!(
-        lines[0].starts_with("  installed  the new version, which did not become ready; what ran"),
+        lines[0].starts_with(
+            "  installed  the new version, which did not become ready; what it replaced is stopped, \
+             what it did not change still runs"
+        ),
         "{lines:?}"
     );
     assert_eq!(
@@ -980,7 +983,7 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
     // The first version of an Installation: nothing to go back to.
     let lines = way_on(promote(), vec![prepared_step(None)]);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(!lines[0].contains("ran before"), "{lines:?}");
+    assert!(!lines[0].contains("replaced"), "{lines:?}");
 }
 
 /// What stopped the application without starting it, cancelled or cut off,

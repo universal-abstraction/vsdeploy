@@ -8,6 +8,7 @@ pub mod ssh;
 
 use crate::error::{ClientError, Result};
 use std::{
+    borrow::Cow,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -19,7 +20,7 @@ use tokio::{
 };
 
 /// Bytes of a transport's diagnostics kept to say why it failed; they are
-/// classified, never shown.
+/// classified, and only the server's own error is shown.
 const DIAGNOSTICS_TAIL: usize = 8192;
 
 /// How long a carrier may take to exit once its streams ended, and a whole
@@ -48,13 +49,15 @@ pub enum Stage {
     Starting,
     /// The server ran, or may have.
     Running,
+    /// The server ran and says itself why it could not do what was asked.
+    Refused,
 }
 
-/// Why the far end of a transport went away, as a transport classifies it;
-/// what it printed is never shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why the far end of a transport went away, as a transport classifies it.
+/// What it printed is not shown, but for an error of `vsd-server` itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
     pub stage: Stage,
 }
 impl Failure {
@@ -67,13 +70,22 @@ impl Failure {
     pub const fn running(message: &'static str) -> Self {
         Self::at(Stage::Running, message)
     }
+    pub(crate) fn refused(message: String) -> Self {
+        Self {
+            message: Cow::Owned(message),
+            stage: Stage::Refused,
+        }
+    }
     const fn at(stage: Stage, message: &'static str) -> Self {
-        Self { message, stage }
+        Self {
+            message: Cow::Borrowed(message),
+            stage,
+        }
     }
 }
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message)
+        f.write_str(&self.message)
     }
 }
 

@@ -1,5 +1,4 @@
-"""Native check of the Installation and configuration family, after the
-Release family's cases (suite step3) in the same disposable VM.
+"""Native check of the Installation and configuration family.
 
 Cases: a web-sqlite Project (two volumes) published; Installation create, a
 refused second name, list and show through both access modes; `config init`;
@@ -9,20 +8,17 @@ second working copy refused and then sent with `--allow-stale`; `config pull`
 refusing unpushed changes and replacing the copy with `--discard-local`; a
 Release in use refused by
 `release remove`; Installation removal (configuration gone, the name free, the
-Release removable); a Store backup and restore carrying the configuration.
+Release removable).
 """
 
 import hashlib
-import json
 import os
 import shutil
 import stat
-from pathlib import Path
 
-import vm_suite_step3
-from vm_experiment_a1 import require
+from vm_common import failed, require, scaffold, succeeded
 
-STORE = "~/.local/share/vsdeploy/stores"
+STORE = "~/.local/share/vsdeploy/stores/main"
 EDITOR = """#!/usr/bin/env python3
 import json, os, sys
 path = sys.argv[1]
@@ -34,21 +30,13 @@ with open(path, "w") as file:
 """
 
 
-def failed(document, code, text):
-    """The error of a refused command: its code and a part of its message."""
-    error = document.get("error", {})
-    message = json.dumps(error)
-    require(error.get("code") == code and text in message, f"expected {code} with {text!r}: {document}")
-    return error
-
-
 def mode(path):
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
-def remote_files(booted, store, installation):
+def remote_files(booted, installation):
     """Mode and SHA-256 of each configuration payload of an Installation."""
-    directory = f"{STORE}/{store}/payloads/configs/{installation}"
+    directory = f"{STORE}/payloads/configs/{installation}"
     result = booted.remote(
         f"cd {directory} && for f in *; do echo $(stat -c %a $f) $(sha256sum < $f | cut -c1-64); done",
         runtime=True,
@@ -64,11 +52,8 @@ def remote_exists(booted, path):
 
 def project(vsd, directory):
     root = directory / "db"
-    vsd("project", "scaffold", root, "--template", "web-sqlite", "--backend", "podman-quadlet")
-    vsd("context", "use", "vm-sudo/main", project=root)
-    published = vsd("release", "publish", project=root)
-    require("Succeeded" in published["operation"]["state"], f"publish: {published}")
-    return root, published["operation"]["state"]["Succeeded"]["result"]["Release"]
+    scaffold(vsd, root, "web-sqlite")
+    return root, succeeded(vsd("release", "publish", project=root), "publish")["Release"]
 
 
 def installations(vsd, root, report):
@@ -106,8 +91,7 @@ def configuration(vsd, booted, root, directory, installation, report):
     first = edit(vsd, root, directory, "first")
     # The copy is compared with what was pushed after the push: they agree.
     require(first["push"] and not first["differs_from_pushed"], f"edit --push: {first}")
-    store = report["store_name"]
-    files = remote_files(booted, store, installation)
+    files = remote_files(booted, installation)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     require(files == [("600", digest)], f"server files {files}, local {digest}")
     report["edit"] = first
@@ -143,7 +127,7 @@ def removal(vsd, booted, root, release, installation, report):
     report["release_in_use"] = failed(used, "operation_failed", "is used by")
     removed = vsd("installation", "remove", "staging", "-t", "vm-sudo/main", project=root)
     require("Succeeded" in removed["operation"]["state"], f"remove: {removed}")
-    gone = f"{STORE}/{report['store_name']}/payloads/configs/{installation}"
+    gone = f"{STORE}/payloads/configs/{installation}"
     require(not remote_exists(booted, gone), "the configuration is removed with the Installation")
     shown = vsd("installation", "show", installation, project=root)
     require("Removed" in shown["summary"]["lifecycle"], f"show removed: {shown}")
@@ -152,36 +136,10 @@ def removal(vsd, booted, root, release, installation, report):
     require("Succeeded" in freed["operation"]["state"], f"release remove: {freed}")
 
 
-def backup(vsd, booted, root, directory, report):
-    vsd("release", "publish", project=root)
-    shutil.rmtree(root / ".vsd/config", ignore_errors=True)
-    vsd("config", "init", "-i", "staging", project=root)
-    edit(vsd, root, directory, "backup")
-    shown = vsd("installation", "show", "staging", project=root)
-    installation = shown["summary"]["id"]
-    commands = [
-        "vsd-server store backup main /tmp/vsdeploy-step4.backup",
-        "vsd-server store restore step4 /tmp/vsdeploy-step4.backup",
-    ]
-    for command in commands:
-        result = booted.remote(command, runtime=True, timeout=120)
-        require(result.returncode == 0, f"{command}: {result.stderr.decode()[-300:]}")
-    original = remote_files(booted, "main", installation)
-    restored = remote_files(booted, "step4", installation)
-    require(original and restored == original, f"restored configuration {restored}, original {original}")
-    return dict(installation=installation, files=restored)
-
-
 def cases(vsd, booted, directory, report):
-    """The cases of step 3, then those of step 4; each result is recorded as
-    it completes, so a failure keeps what ran before it."""
-    vm_suite_step3.cases(vsd, booted, directory, report)
-    step4 = report.setdefault("configuration", {})
-    step4["store_name"] = "main"
-    root, release = project(vsd, Path(directory))
-    step4["release"] = release
-    installation = installations(vsd, root, step4)
-    step4["installation"] = installation
-    step4["pull"] = configuration(vsd, booted, root, Path(directory), installation, step4)
-    removal(vsd, booted, root, release, installation, step4)
-    step4["backup"] = backup(vsd, booted, root, Path(directory), step4)
+    root, release = project(vsd, directory)
+    report["release"] = release
+    installation = installations(vsd, root, report)
+    report["installation"] = installation
+    report["pull"] = configuration(vsd, booted, root, directory, installation, report)
+    removal(vsd, booted, root, release, installation, report)

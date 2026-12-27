@@ -1,10 +1,7 @@
-"""Native feature checks F1-F20 of docs/native-testing.md, on a new clone of
-the frozen base, through vm_suite_step3.run.
+"""Native feature checks F1-F20 of docs/native-testing.md.
 
-The setup follows the `step3` suite (Remote profiles, `server install` with
-the printed administrator commands, `store init`, a single-template Project
-and its first Release); the checks then run in order and share it, so F2
-creates the Installation the later checks use. Text output is read from the
+They run in order and share a single-template Project with its first Release;
+F2 creates the Installation the later checks use. Text output is read from the
 same binary without `--json`; "another machine" is another XDG_STATE_HOME.
 Each check records its command lines, exit codes and output in the report and
 the run goes on after a failed check; guest evidence is gathered at each
@@ -22,13 +19,12 @@ import time
 from pathlib import Path
 
 import formats
-import vm_suite_step3 as suite
-from vm_experiment_a1 import require
-from vm_suite_step5 import copy_dir, write_message
+import local_vm
+import vm_common
+from vm_common import TARGET, copy_dir, require, slow, write_message
 
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SHORT = r"[0-9a-f]{8}"
-TARGET = "vm-sudo/main"
 NAME = "staging"
 PORT = 18201
 HEALTHCHECK = 'healthcheck = { test = ["python", "/app/app.py", "ready"]'
@@ -264,7 +260,7 @@ def f5(c):
     operations = c.data("operation", "ls", "-i", "third-web")["operations"]
     stop = next(entry["operation"] for entry in operations if entry["kind"] == "Stop")
     c.cli("operation", "log", stop)
-    suite.local_vm.private(c.directory / "f5-stop.log", c.last["stdout"])
+    local_vm.private(c.directory / "f5-stop.log", c.last["stdout"])
     require(bool(c.last["stdout"].strip()), "the Stop operation log should be nonempty")
     listing, _ = c.cli("installation", "ls")
     for name, identifier in installations.items():
@@ -363,7 +359,7 @@ def remote_operations(c):
     listing, _ = c.cli("operation", "ls")
     matches(listing, "SENT FROM")
     matches(row(listing, operation[:8]), "elsewhere")
-    suite.slow(c.root, True)
+    slow(c.root, True)
     try:
         pending = whole(c.cli("release", "publish", "--no-wait", "-q", state=state)[0])
         cancelled, _ = c.cli("operation", "cancel", pending[:8])
@@ -373,7 +369,7 @@ def remote_operations(c):
         )
         c.cli("operation", "show", pending, "--wait", expected=1)
     finally:
-        suite.slow(c.root, False)
+        slow(c.root, False)
 
 
 def subchecks(*checks):
@@ -943,7 +939,7 @@ def f20(c):
 def diagnostics(c):
     # Collecting evidence must not stop the failure report from being written.
     try:
-        evidence = suite.diagnostics(c.booted)
+        evidence = vm_common.diagnostics(c.booted)
     except (OSError, subprocess.SubprocessError) as error:
         evidence = {"diagnostics_error": repr(error)}
     for command in (
@@ -961,20 +957,10 @@ def diagnostics(c):
 
 
 def setup(vsd, booted, directory, report):
+    """A single-template Project with its first Release, which the checks share."""
     c = Commands(vsd, booted, directory)
-    report["setup_commands"] = c.entries
-    suite.profiles(directory, booted)
-    installation = c.data("server", "install", "vm-sudo", project=False)
-    for command in installation["commands"]:
-        c.guest(command, runtime=False)
-    upgraded = c.data("server", "upgrade", "vm-sudo", project=False)
-    require(upgraded["installed_version"] == installation["version"], "upgrade sees installed version")
-    require(upgraded["installed_protocol"] == installation["protocol"], "upgrade sees the installed protocol")
-    require(
-        upgraded["commands"] == [], f"upgrade over the same build needs no admin step: {upgraded['commands']}"
-    )
-    c.store = c.data("store", "init", TARGET, project=False)["id"]
-    suite.profiles(directory, booted, c.store)
+    report["project_commands"] = c.entries
+    c.store = vsd.store
     c.cli("project", "scaffold", c.root, "--template", "single", "--backend", "podman-quadlet", project=False)
     c.cli("context", "use", TARGET)
     c.first = whole(c.cli("release", "publish", "-q")[0])

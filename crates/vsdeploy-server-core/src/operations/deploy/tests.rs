@@ -39,6 +39,10 @@ fn none() -> BTreeSet<LogicalName> {
     BTreeSet::new()
 }
 
+fn app() -> BTreeSet<LogicalName> {
+    [LogicalName::new("app").unwrap()].into()
+}
+
 fn db() -> BTreeSet<LogicalName> {
     [LogicalName::new("db").unwrap()].into()
 }
@@ -328,6 +332,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
         [
             "listen 127.0.0.1:8080".to_owned(),
             format!("networks of {plan}"),
+            format!("altered of {plan}"),
             "verify 1".to_owned(),
             "check with 1 configs".to_owned(),
         ]
@@ -339,6 +344,7 @@ fn prepare_check_and_promote_run_the_replace_strategy_in_order() {
             "verify 1".to_owned(),
             "listen 127.0.0.1:8080".to_owned(),
             format!("networks of {plan}"),
+            format!("altered of {plan}"),
             "autostart false".to_owned(),
             format!("start {plan}"),
             format!("ready {plan}"),
@@ -741,12 +747,78 @@ fn start_and_stop_follow_the_active_plan_and_the_run_intent() {
         [
             "verify 1".to_owned(),
             format!("networks of {plan}"),
+            format!("altered of {plan}"),
             format!("start {plan}"),
             format!("ready {plan}"),
             "autostart true".to_owned()
         ]
     );
     assert_eq!(deploying.get(id).run_intent(), RunIntent::Started);
+}
+
+/// Somebody edited the unit of a service that runs and that the deploy keeps:
+/// it is refused while nothing has stopped and the next boot still starts the
+/// application, not when the new version is started.
+#[test]
+fn a_service_edited_by_hand_is_found_before_a_deploy_stops_anything() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let running = deploying.deploy(id, revision);
+    *deploying.backend.application_image.borrow_mut() = b" 2".to_vec();
+    let revision = deploying.push(id, release, None);
+    let next = prepared(&deploying.prepare(id, revision, none()));
+    let _: CheckOutcome = output(&deploying.check(id, next));
+    deploying.calls();
+    deploying.backend.altered.replace(db());
+    for step in [
+        deploying.check(id, next),
+        deploying.promote(id, next, none()),
+    ] {
+        let error = refusal(&step);
+        assert!(
+            error.starts_with("the installed definition of db was changed"),
+            "{error}"
+        );
+        assert_eq!(remedy(&step), Some(Remedy::Restart));
+    }
+    let calls = deploying.calls();
+    assert!(
+        !calls.iter().any(|call| ["autostart", "stop", "start"]
+            .iter()
+            .any(|act| call.starts_with(act))),
+        "{calls:?}"
+    );
+    let installation = deploying.get(id);
+    assert_eq!(installation.active().unwrap().plan(), running);
+    assert_eq!(installation.run_intent(), RunIntent::Started);
+    assert!(installation.attention().is_none(), "nothing is broken");
+    // A service the deploy replaces is stopped and installed anew anyway.
+    deploying.backend.altered.replace(app());
+    let _: Promoted = output(&deploying.promote(id, next, none()));
+}
+
+/// A start never replaces the unit of a running service; a restart, which
+/// stops everything first, is the way to put it back.
+#[test]
+fn only_a_restart_puts_back_a_service_edited_by_hand() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    deploying.deploy(id, revision);
+    deploying.backend.altered.replace(db());
+    deploying.calls();
+    let refused = deploying.run(Start { installation: id }, None);
+    assert_eq!(remedy(&refused), Some(Remedy::Restart));
+    assert!(
+        !deploying
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("start"))
+    );
+    let _: Selection = output(&deploying.run(Restart { installation: id }, None));
 }
 
 #[test]
