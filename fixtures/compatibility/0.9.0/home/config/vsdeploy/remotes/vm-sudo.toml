@@ -1,0 +1,15 @@
+schema = 2
+
+[connection]
+host = "vsdeploy-test-fc753565de1349c7ac2b66489bf0e2c2.invalid"
+ssh_config = "@RUN@/ssh_config"
+
+[access]
+mode = "sudo"
+runtime_user = "runtime"
+
+[server]
+binary = "/usr/local/bin/vsd-server"
+
+[stores.main]
+id = "c7b1db08-f312-440f-b635-7df9fabd9c25"

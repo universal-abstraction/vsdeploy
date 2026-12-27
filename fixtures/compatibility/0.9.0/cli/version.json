@@ -1,0 +1,12 @@
+{
+  "schema": 15,
+  "result": {
+    "client_version": "0.9.0",
+    "client_protocol": 35,
+    "server": {
+      "target": "vm-sudo/main",
+      "version": "0.9.0",
+      "protocol": 35
+    }
+  }
+}

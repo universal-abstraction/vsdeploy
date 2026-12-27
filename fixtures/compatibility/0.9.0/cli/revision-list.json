@@ -1,0 +1,86 @@
+{
+  "schema": 15,
+  "result": {
+    "target": "vm-sudo/main",
+    "revisions": [
+      {
+        "revision": {
+          "id": "7ac2a9be-13f8-4407-98c7-0cd6173f46ea",
+          "number": 2,
+          "release": "23d68f2a-a161-4303-84b7-af5d4f9517cc",
+          "configs": [
+            "settings.json"
+          ],
+          "bindings": {
+            "audit": "ed99032b-cabb-4bac-ab1b-603a74c18e57",
+            "primary": "5ecd3380-886d-4b10-a448-cb3b4adb8caf"
+          },
+          "settings": {
+            "ports": {
+              "app": {
+                "http": "127.0.0.1:18308"
+              }
+            },
+            "connections": {},
+            "aliases": {}
+          },
+          "derived_from": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+          "copied_from": null,
+          "created_at": 1798375954251,
+          "created_by": "29cb7c60-d912-44d3-b302-d89c35dcbaed"
+        },
+        "release_sequence": 2,
+        "release_version": "1.0.0",
+        "active": false,
+        "prepared": true,
+        "latest": true,
+        "has_run": false,
+        "changes": {
+          "base": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+          "release_changed": true,
+          "added": [],
+          "changed": [
+            "settings.json"
+          ],
+          "removed": [],
+          "settings": []
+        }
+      },
+      {
+        "revision": {
+          "id": "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5",
+          "number": 1,
+          "release": "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c",
+          "configs": [
+            "settings.json"
+          ],
+          "bindings": {
+            "audit": "ed99032b-cabb-4bac-ab1b-603a74c18e57",
+            "primary": "5ecd3380-886d-4b10-a448-cb3b4adb8caf"
+          },
+          "settings": {
+            "ports": {
+              "app": {
+                "http": "127.0.0.1:18308"
+              }
+            },
+            "connections": {},
+            "aliases": {}
+          },
+          "derived_from": null,
+          "copied_from": null,
+          "created_at": 1798375939883,
+          "created_by": "35e73d0e-600d-49f7-a7bd-fa9654dfb1cc"
+        },
+        "release_sequence": 1,
+        "release_version": "1.0.0",
+        "active": true,
+        "prepared": false,
+        "latest": false,
+        "has_run": true,
+        "changes": null
+      }
+    ],
+    "next": null
+  }
+}

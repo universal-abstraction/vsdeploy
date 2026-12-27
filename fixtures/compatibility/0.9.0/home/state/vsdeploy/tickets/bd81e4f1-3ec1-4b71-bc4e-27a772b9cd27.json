@@ -1,0 +1,12 @@
+{
+  "operation": "bd81e4f1-3ec1-4b71-bc4e-27a772b9cd27",
+  "target": "vm-sudo/main",
+  "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+  "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+  "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50",
+  "kind": "Promote",
+  "request_digest": "9f6c8dea4208cc3e7b648bd36886d557af6804dd72d2d3d0258443a792f6601f",
+  "created_at": 1798375945476,
+  "attempts": 1,
+  "state": "accepted"
+}

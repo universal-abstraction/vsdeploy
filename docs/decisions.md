@@ -19,8 +19,8 @@ not speak. The version only names a build; `vsd` and `vsd-server` also
 compare the protocol number before they trust each other. Correctness, authorization and crash safety are never relaxed for
 compatibility.
 
-Consequence: the bytes 0.8.0 writes are kept as fixtures in
-`fixtures/compatibility/0.8.0/`, and every migration is tested against them.
+Consequence: the bytes each release writes, from 0.8.0 on, are kept as fixtures
+in `fixtures/compatibility/VERSION/`, and every migration is tested against them.
 [Release qualification](native-testing.md#release-qualification)
 
 ## D2. Design lives in a few documents

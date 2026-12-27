@@ -1,0 +1,31 @@
+{
+  "schema": 15,
+  "error": {
+    "code": "operation_failed",
+    "message": "installation create on vm-sudo/main failed: an Installation named compat exists already",
+    "target": "vm-sudo/main",
+    "operation": {
+      "operation": "68548519-5707-480e-aca0-0e299bfce136",
+      "kind": "InstallationCreate",
+      "access": "Mutation",
+      "scope": {
+        "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+        "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+        "installation": null
+      },
+      "state": {
+        "Failed": {
+          "phase": "Recording",
+          "error": "an Installation named compat exists already",
+          "remedy": null
+        }
+      },
+      "cancel": null,
+      "server_version": "0.9.0",
+      "accepted_at": 1798375957726,
+      "finished_at": 1798375957772,
+      "installation_name": null,
+      "detail": null
+    }
+  }
+}

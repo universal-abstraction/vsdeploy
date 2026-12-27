@@ -1,0 +1,23 @@
+{
+  "schema": 15,
+  "result": {
+    "project_id": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+    "name": "example-with-state",
+    "application_version": "1.0.0",
+    "files": [
+      "app.py",
+      "config/settings.json.example",
+      "deploy/.project-id",
+      "deploy/Containerfile",
+      "deploy/project.toml",
+      "state.py"
+    ],
+    "configuration": {
+      "status": "configured",
+      "missing": [],
+      "problems": [],
+      "advice": []
+    },
+    "revision": null
+  }
+}

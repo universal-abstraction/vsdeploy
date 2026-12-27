@@ -1,0 +1,10 @@
+schema = 6
+installation = "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+release = "23d68f2a-a161-4303-84b7-af5d4f9517cc"
+followed = 2
+choices = 0
+base = 2
+base_release = "23d68f2a-a161-4303-84b7-af5d4f9517cc"
+
+[pushed]
+"settings.json" = "f57ee136497b7ec73463d064866c90606f9a3c556f4507fe268e32b626813fa0"

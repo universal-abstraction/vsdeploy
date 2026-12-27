@@ -1,0 +1,98 @@
+schema = 1
+project = "c19fd864-02aa-4016-892e-e39c0e4b0cac"
+next_serial = 7
+
+[[entries]]
+serial = 6
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "68548519-5707-480e-aca0-0e299bfce136"
+learned = true
+
+[entries.installation]
+id = "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+name = "compat"
+
+[entries.release]
+id = "23d68f2a-a161-4303-84b7-af5d4f9517cc"
+number = 2
+version = "1.0.0"
+
+[entries.revision]
+id = "7ac2a9be-13f8-4407-98c7-0cd6173f46ea"
+number = 2
+
+[[entries]]
+serial = 5
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "29cb7c60-d912-44d3-b302-d89c35dcbaed"
+learned = true
+
+[entries.installation]
+id = "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+name = "compat"
+
+[entries.release]
+id = "23d68f2a-a161-4303-84b7-af5d4f9517cc"
+number = 2
+version = "1.0.0"
+
+[entries.revision]
+id = "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5"
+number = 1
+
+[[entries]]
+serial = 4
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "5b9f9e7d-fcc6-425e-8054-a91e5281dfd6"
+learned = true
+
+[entries.installation]
+id = "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+name = "compat"
+
+[entries.release]
+id = "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c"
+number = 1
+version = "1.0.0"
+
+[entries.revision]
+id = "208882e7-bc5a-4fbf-9e72-2f1d4b6e4ec5"
+number = 1
+
+[[entries]]
+serial = 3
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "35e73d0e-600d-49f7-a7bd-fa9654dfb1cc"
+learned = true
+
+[entries.installation]
+id = "cb3ae894-860f-4cd6-96ae-4f3137fc6e50"
+name = "compat"
+
+[entries.release]
+id = "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c"
+number = 1
+version = "1.0.0"
+
+[[entries]]
+serial = 2
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "54be1ace-ee87-456f-aa36-0ea33c2d7164"
+learned = true
+
+[entries.release]
+id = "82bfeff5-ffe6-457d-a69c-441e2e0d5c8c"
+number = 1
+version = "1.0.0"
+
+[[entries]]
+serial = 1
+target = "vm-sudo/main"
+store = "c7b1db08-f312-440f-b635-7df9fabd9c25"
+operation = "01e9e279-aa49-4bb3-811e-c26ff233f8f7"
+learned = true

@@ -1,0 +1,9 @@
+# Ports and networks of compat on vm-sudo/main, as the server has them.
+# vsd writes this copy after each change and never reads it. If the server is
+# lost: vsd installation create compat --settings THIS_FILE
+
+# Ports on the server: 3456 is reachable from the server itself, "0.0.0.0:3456"
+# from everywhere, false publishes nothing.
+
+[ports.app]
+http = 18308  # port 8080 of the container

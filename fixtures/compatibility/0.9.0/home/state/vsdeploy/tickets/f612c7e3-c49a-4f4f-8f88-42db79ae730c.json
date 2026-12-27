@@ -1,0 +1,12 @@
+{
+  "operation": "f612c7e3-c49a-4f4f-8f88-42db79ae730c",
+  "target": "vm-sudo/main",
+  "store": "c7b1db08-f312-440f-b635-7df9fabd9c25",
+  "project": "c19fd864-02aa-4016-892e-e39c0e4b0cac",
+  "installation": "cb3ae894-860f-4cd6-96ae-4f3137fc6e50",
+  "kind": "Check",
+  "request_digest": "58ae19fd074997d7e1e02c779d8a72ecf09f6b59ee77ecc76a96319091d89e14",
+  "created_at": 1798375942420,
+  "attempts": 1,
+  "state": "accepted"
+}
