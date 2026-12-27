@@ -54,11 +54,11 @@ If documents and code disagree, say so in the issue or pull request.
   ([decision 1](docs/decisions.md#d1-compatibility-stores-migrate-forward-from-080)).
   This never relaxes correctness, authorization or crash safety.
 - Between releases, `main` carries the next version with a `-dev` suffix
-  (now `0.9.0-dev`), so a build of `main` never reports a released version.
+  (for example `0.10.0-dev`), so a build of `main` never reports a released version.
   The commit right after a release tag moves the workspace to the next minor
   version with `-dev`; the release commit drops the suffix. Change
   `version` in `Cargo.toml` and `pyproject.toml` (Python spells it
-  `0.9.0.dev0`) together with `Cargo.lock` and `uv.lock`. Before you change
+  `0.10.0.dev0`) together with `Cargo.lock` and `uv.lock`. Before you change
   the protocol, the Store schema, CLI JSON, the manifest or another
   published format, check that `main` is on a `-dev` version.
 - Every Rust crate follows [docs/server.md](docs/server.md): dependency

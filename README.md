@@ -112,15 +112,16 @@ output.
 
 ## Status
 
-`main` is 0.9.0 in development; 0.8.0 is the first public version. No archive
-has been published yet, so vsd is [built from source](#building-from-source).
+The latest release is [0.9.0](docs/releases/0.9.0.md). Install it from the
+[release archive](docs/guide/install.md#1-the-client) or
+[build it from source](#building-from-source).
 
 vsd covers the lifecycle of an application on one server: publish, configure,
 deploy, update, roll back, logs, start, stop and removal, and networks between
 applications. A deploy can interrupt the services it replaces; zero-downtime
 strategies are planned. What is missing and what is known to be wrong is in the
-[limitations](docs/guide/limitations.md), what is done and still open for 0.9.0
-in the [roadmap](ROADMAP.md#09).
+[limitations](docs/guide/limitations.md), what comes next in the
+[roadmap](ROADMAP.md#010).
 
 ## Documentation
 
@@ -128,7 +129,7 @@ in the [roadmap](ROADMAP.md#09).
 | --- | --- |
 | [User guide](docs/guide/README.md) | install, deploy, update, roll back, operate, troubleshoot |
 | [Roadmap](ROADMAP.md) | vision, principles, what is done, what comes next, known debts |
-| Release notes | [0.9.0](docs/releases/0.9.0.md) (in development), [0.8.0](docs/releases/0.8.0.md) |
+| Release notes | [0.9.0](docs/releases/0.9.0.md), [0.8.0](docs/releases/0.8.0.md) |
 | [Architecture](docs/architecture.md) | components, operations, safety invariants |
 | [Domain](docs/domain.md) | the models and their operations |
 | [Server code](docs/server.md) | crates, layout, backend port, rules |

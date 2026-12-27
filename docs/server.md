@@ -49,8 +49,8 @@ concrete backend. The test `crates/vsdeploy-backends/tests/boundary.rs` guards
 this: it refuses a dependency on a concrete backend in any other crate, and a
 backend's words (`podman`, `linger`, …) in their sources and tests
 ([decision 41](decisions.md#d41-only-the-registry-names-a-concrete-backend)). It
-also refuses commands and options of `vsd` outside the CLI and the workspace: a
-rule names a way on as a typed `Remedy`
+also refuses commands and options of `vsd` outside the CLI, the workspace and the
+setup (`vsdeploy-setup`): a rule names a way on as a typed `Remedy`
 ([decision 59](decisions.md#d59-the-core-names-a-way-on-the-front-end-its-command)).
 And the Store (`store/`) does not name the protocol: its records are of the
 domain, and `queries/` makes the views of the wire from them. The commands of
