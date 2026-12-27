@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::manifest::BackendKind;
 use vsdeploy_project::{self as project, ProjectError};
-use vsdeploy_workspace::{ProjectId, settings, workdir::WorkingCopy};
+use vsdeploy_workspace::{ProjectId, workdir::WorkingCopy};
 
 /// Which bytes of the Project a command captures.
 #[derive(Args, Clone)]
@@ -157,7 +157,7 @@ async fn checked(source: Source) -> Result<project::Inspection> {
         return Err(ProjectError::Configuration(Box::new(inspection.configuration)).into());
     }
     if as_it_is {
-        let problems = settings::problems(&root, &inspection.declared)?;
+        let problems = project::installations::problems(&root, &inspection.declared)?;
         if !problems.is_empty() {
             return Err(CliError::Usage(problems.join("\n")));
         }

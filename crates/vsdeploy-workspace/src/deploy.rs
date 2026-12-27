@@ -12,13 +12,10 @@ use crate::{
     operations::{Mutation, OperationAnswer, into_outcome},
     references::{self, BoundInstallation, BoundRevision},
     settings,
-    workdir::{
-        copy::{LocalChanges, LocalCopy},
-        git::came_before,
-    },
+    workdir::copy::{LocalChanges, LocalCopy},
 };
 use serde::Serialize;
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 use vsdeploy_domain::{
     InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber, RuleError,
     installation::RunIntent,
@@ -31,7 +28,7 @@ use vsdeploy_domain::{
         },
     },
     plan::Strategy,
-    release::SourceProvenance,
+    release::{GitCommit, SourceProvenance},
     settings::SettingsInput,
 };
 use vsdeploy_protocol::{
@@ -444,14 +441,17 @@ impl Then {
     }
 }
 
-/// Whether a Plan replaces what runs with the code of an earlier commit, by
-/// what the repository of the working copy at `root` says: a job of an old
-/// commit publishes it again under a new number.
-pub fn of_earlier_commit(root: &Path, plan: &PlanView) -> bool {
+/// Whether a Plan replaces what runs with the code of an earlier commit: a job
+/// of an old commit publishes it again under a new number. `came_before` is
+/// what the repository of the Project says of two commits.
+pub fn of_earlier_commit(
+    plan: &PlanView,
+    came_before: impl FnOnce(&GitCommit, &GitCommit) -> bool,
+) -> bool {
     let old = plan.replaces.as_ref().map(|old| &old.source);
     match (&plan.source, old) {
         (SourceProvenance::Git { commit: new }, Some(SourceProvenance::Git { commit: old })) => {
-            came_before(root, new, old)
+            came_before(new, old)
         }
         _ => false,
     }

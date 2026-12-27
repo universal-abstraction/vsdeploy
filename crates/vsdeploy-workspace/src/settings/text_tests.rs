@@ -105,25 +105,3 @@ fn a_refreshed_file_keeps_its_comments_and_its_order() {
     let refused = refresh(inline, &view(DECIDED)).unwrap_err();
     assert!(refused.contains("move the file away"), "{refused}");
 }
-
-#[test]
-fn what_a_text_cannot_say_is_refused_with_its_place() {
-    for (text, says) in [
-        ("[ports.app]\nhttp = 0\n", "ports.app.http: "),
-        ("[ports.app]\nhttp = true\n", "expected 3456"),
-        ("[ports.App]\nhttp = 1\n", "ports.App: "),
-        ("[ports]\nhttp = 1\n", "ports.http: expected a table"),
-        (
-            "[networks]\nedge = [\"shop\"]\n",
-            "a network of the server, or false",
-        ),
-        ("[networks.app]\nedge = [\"shop\"]\n", "networks.app: "),
-        ("[aliases.app]\nedge = \"shop\"\n", "expected names"),
-        ("[aliases.app]\nedge = [\"Shop\"]\n", "aliases.app.edge: "),
-        ("[port.app]\nhttp = 1\n", "expected [ports.SERVICE]"),
-        ("[ports.app]\nhttp = 1\nhttp = 2\n", "line 3: "),
-    ] {
-        let refused = parse(text).unwrap_err();
-        assert!(refused.contains(says), "{text}: {refused}");
-    }
-}

@@ -62,6 +62,12 @@ pub enum ProjectError {
     /// directories, or changed while it was read.
     #[error("{0}")]
     Directory(String),
+    /// A file of an Installation that cannot be read, used or written.
+    #[error("invalid input: {}: {reason}", path.display())]
+    InstallationFile {
+        path: std::path::PathBuf,
+        reason: String,
+    },
     #[error("cannot use {}: {error}", path.display())]
     File {
         path: std::path::PathBuf,
@@ -105,6 +111,7 @@ impl ProjectError {
             | Self::Interrupted
             | Self::Initialization(_)
             | Self::Directory(_)
+            | Self::InstallationFile { .. }
             | Self::File { .. }
             | Self::Io(_)
             | Self::Internal(_) => &[],
@@ -116,7 +123,10 @@ impl ProjectError {
             Self::Configuration(_) => "project_configuration",
             Self::Discovery(_) => "project_discovery",
             Self::InvalidId(_) => "invalid_id",
-            Self::InvalidValue(_) | Self::Identity(_) | Self::Inventory(_) => "invalid_input",
+            Self::InvalidValue(_)
+            | Self::Identity(_)
+            | Self::Inventory(_)
+            | Self::InstallationFile { .. } => "invalid_input",
             Self::Manifest(_) | Self::Definition(_) => "project_manifest",
             Self::Source(_) => "project_source",
             Self::Preparation(_) => "project_prepare",

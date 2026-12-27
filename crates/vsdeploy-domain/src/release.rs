@@ -77,6 +77,29 @@ impl ProjectRegistration {
     }
 }
 
+/// What `git rev-parse --local-env-vars` lists: variables that point Git
+/// at another repository, index or configuration than the one of the
+/// directory it runs for. A command started from a Git hook or an editor
+/// inherits them, and `git -C` alone does not override them, so whoever runs
+/// Git removes them.
+pub const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
 /// A Git commit ID: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal characters.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct GitCommit(String);

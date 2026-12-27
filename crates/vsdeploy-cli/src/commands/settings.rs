@@ -14,6 +14,7 @@ use vsdeploy_domain::{
     InstallationName, LogicalName, NetworkName, ReleaseId,
     settings::{Connection, DeclaredSettings, Setting, SettingKey, SettingsChange, SettingsInput},
 };
+use vsdeploy_project::installations;
 use vsdeploy_protocol::{InstallationDetail, NetworkDetail, PlanView, SettingsView};
 use vsdeploy_workspace::{
     deploy::{self, Basis, DeployView, NextRevision, PromoteOptions, Then},
@@ -29,9 +30,9 @@ pub(super) fn file_of_new(
     name: &InstallationName,
     given: Option<&Path>,
 ) -> Result<Option<(PathBuf, SettingsChange)>> {
-    let own = settings::file_of(stage.site.copy()?.root(), name);
+    let own = installations::file_of(stage.site.copy()?.root(), name);
     let path = given.map_or(own, Path::to_path_buf);
-    match (settings::read(&path)?, given) {
+    match (installations::read(&path)?, given) {
         (Some(values), _) => Ok(Some((path, values))),
         (None, None) => Ok(None),
         (None, Some(path)) => Err(missing(path)),
@@ -52,9 +53,9 @@ pub(super) fn input(
     let file = match file {
         None => None,
         Some(path) => {
-            let values = settings::read(path)?.ok_or_else(|| missing(path))?;
+            let values = installations::read(path)?.ok_or_else(|| missing(path))?;
             let delivered = view.delivered.as_ref();
-            Some(settings::delivery(path, values, delivered, overwrite))
+            Some(installations::delivery(path, values, delivered, overwrite))
         }
     };
     Ok(SettingsInput {
@@ -418,12 +419,13 @@ async fn other_file(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
 ) -> Result<Option<(PathBuf, String)>> {
-    let root = stage.site.copy()?.root().to_path_buf();
-    let other = settings::other_file(&mut stage.link, &root, installation).await?;
-    Ok(other.map(|other| {
-        let differ: Vec<String> = other.differ.iter().map(SettingKey::to_string).collect();
-        (other.path, differ.join(", "))
-    }))
+    let path = installations::file_of(stage.site.copy()?.root(), &installation.name);
+    let Some(file) = installations::read(&path)? else {
+        return Ok(None);
+    };
+    let differ = settings::differing(&mut stage.link, installation.id, &file).await?;
+    let names: Vec<String> = differ.iter().map(SettingKey::to_string).collect();
+    Ok((!names.is_empty()).then(|| (path, names.join(", "))))
 }
 
 /// Say that the Project's file of the Installation has other values than

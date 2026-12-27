@@ -80,7 +80,10 @@ one path of every mutation, with what an outcome changes locally), and one
 module per family of commands (`releases`, `installations`, `config`,
 `deploy`, `history`, `pruning`, `status`, `bootstrap`). It depends on the client, the
 protocol and the domain, never on `vsdeploy-project`: a front end finds the
-Project and captures its sources, then hands the workspace what it found.
+Project and captures its sources, then hands the workspace what it found. The
+settings files of a Project (`deploy/installations/`) and the order of its
+commits are `vsdeploy-project`'s too; the domain parses the text of the settings
+(`settings::text`), and the workspace writes it from what the server has.
 
 `vsdeploy-cli` is the front end: the command tree (`cli.rs`, with the
 handlers of each family in `commands/`), where a command acts (`scope.rs`:
