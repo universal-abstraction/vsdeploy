@@ -282,7 +282,7 @@ pub(super) async fn change(
     }
     let context = stage.context(Some(installation));
     stage.link.record(context);
-    let copy = stage.copy(installation)?;
+    let copy = stage.copy_here(installation)?;
     let (format, on) = (stage.format(), stage.on(installation));
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Change, plan).await;
     let next = NextRevision {
@@ -295,7 +295,7 @@ pub(super) async fn change(
         },
     };
     let link = &mut stage.link;
-    let on = (installation, Some(&copy));
+    let on = (installation, copy.as_ref());
     let view = deploy::configure(link, on, next, consent).await?;
     changed(stage, installation, &view).await;
     file_left_behind(stage, installation).await;
@@ -303,7 +303,8 @@ pub(super) async fn change(
         .configured()
         .is_some_and(|done| done.revision.is_some());
     if then == Then::Keep && made {
-        eprintln!("Not deployed yet: `vsd deploy` does it");
+        let on = crate::render::advice::scope(&stage.on(installation));
+        eprintln!("Not deployed yet: `vsd deploy {on}` does it");
     }
     Ok(view)
 }
@@ -363,7 +364,8 @@ pub(super) async fn edit(
     let networks = settings::networks(&mut stage.link).await?;
     let on = stage.on(installation);
     let text = text::editable(&on, &before.settings, &networks);
-    let draft = Draft::new(stage.site.copy()?.root(), &text)?;
+    let work = stage.site.work.as_ref();
+    let draft = Draft::new(work.map(|work| work.copy.root()), &text)?;
     let shown = Edited::of(&before);
     loop {
         super::config::run_editor(draft.path()).await?;
@@ -419,7 +421,10 @@ async fn other_file(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
 ) -> Result<Option<(PathBuf, String)>> {
-    let path = installations::file_of(stage.site.copy()?.root(), &installation.name);
+    let Some(work) = &stage.site.work else {
+        return Ok(None);
+    };
+    let path = installations::file_of(work.copy.root(), &installation.name);
     let Some(file) = installations::read(&path)? else {
         return Ok(None);
     };

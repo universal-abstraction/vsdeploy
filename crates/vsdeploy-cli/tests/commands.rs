@@ -1270,7 +1270,7 @@ mod tests {
         };
         let (_, stderr) = edit("sed -i s/3456/3457/ \"$1\"", &[]);
         assert!(
-            stderr.contains("Not deployed yet: `vsd deploy`"),
+            stderr.contains("Not deployed yet: `vsd deploy -i box/main/example-service/web`"),
             "{stderr}"
         );
         bench.ok(&["deploy", "--yes"]);
@@ -2304,9 +2304,170 @@ lab  ssh lab.invalid · vsd-server {version}
             assert!(stderr.contains(words), "{stderr}");
         }
         // A command that needs the directory says so.
-        let stderr = bench.refused(&["deploy", "-i", "box/main/shop/web"]);
+        let stderr = bench.refused(&["config", "push", "-i", "box/main/shop/web"]);
         assert!(stderr.starts_with("Error [another_project]:"), "{stderr}");
         let stderr = bench.refused(&["context", "use", "box/main/shop/web"]);
         assert!(stderr.starts_with("Error [another_project]:"), "{stderr}");
+    }
+
+    /// D61: releases, history and deploys of an Installation without the
+    /// directory of its Project.
+    #[test]
+    fn a_project_is_managed_outside_of_its_directory() {
+        let bench = two_servers(false);
+        let web = "box/main/example-service/web";
+        let done = |args: &[&str]| {
+            let (code, stdout, stderr) = outside(&bench, args);
+            assert_eq!(code, Some(0), "{args:?}: {stderr}");
+            (stdout, stderr)
+        };
+        a_project_is_read(&bench, web);
+        let (_, stderr) = done(&[
+            "installation",
+            "set",
+            web,
+            "--port",
+            "app.http=4001",
+            "--yes",
+        ]);
+        let acted = format!("installation set of {web}\n");
+        assert!(stderr.starts_with(&acted), "{stderr}");
+        let (_, stderr) = done(&["deploy", "-i", web, "--release", "1", "--yes"]);
+        assert!(
+            stderr.contains("this deploys the configs the server has"),
+            "{stderr}"
+        );
+        let (_, stderr) = done(&["rollback", "1", "-i", web, "--yes"]);
+        assert!(stderr.contains("does not follow"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("`vsd config pull -i {web}`")),
+            "{stderr}"
+        );
+        for step in ["prepare", "check", "promote"] {
+            done(&[step, "-i", web, "--yes"]);
+        }
+        let file = bench.root().join("web.toml").display().to_string();
+        done(&["installation", "export", web, "--file", &file]);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("http"));
+        outside_edit(&bench, web);
+        what_a_project_command_refuses(&bench);
+        done(&["revision", "prune", "--keep", "0", "-i", web, "--yes"]);
+        let args = ["installation", "remove", web, "--yes"];
+        done(&args);
+        let (stdout, _) = done(&[
+            "release",
+            "prune",
+            "--keep",
+            "0",
+            "-p",
+            "box/main/example-service",
+            "--yes",
+        ]);
+        assert!(stdout.contains("1.0.0"), "{stdout}");
+        // The Project's own directory was neither read nor changed.
+        assert!(bench.ok(&["context"]).0.contains("web"));
+    }
+
+    fn a_project_is_read(bench: &Bench, web: &str) {
+        for args in [
+            &["release", "list", "-p", "example-service"][..],
+            &["release", "show", "1", "-p", "box/main/example-service"],
+            &[
+                "installation",
+                "list",
+                "-p",
+                "example-service",
+                "-t",
+                "box/main",
+            ],
+            &["operation", "list", "-p", "example-service"],
+            &["operation", "list", "-i", web],
+            &["operation", "list", "-i", "web", "-p", "example-service"],
+            &["revision", "list", "-i", "example-service"],
+            &["revision", "show", "1", "-i", web],
+        ] {
+            let (code, stdout, stderr) = outside(bench, args);
+            assert_eq!(code, Some(0), "{args:?}: {stderr}");
+            assert!(!stdout.is_empty(), "{args:?}");
+        }
+        // A list says which server it is of when nobody named one.
+        let (_, _, stderr) = outside(bench, &["release", "list", "-p", "example-service"]);
+        assert_eq!(stderr, "vsd: found box/main/example-service\n");
+        // The variable of a terminal is enough for all of them.
+        let named = [("VSD_INSTALLATION", web)];
+        for args in [&["release", "list"][..], &["revision", "list"]] {
+            let output = bench.run(args, &named);
+            assert_eq!(output.status.code(), Some(0), "{}", texts(&output).1);
+        }
+    }
+
+    /// The text to edit needs no `.vsd/`.
+    fn outside_edit(bench: &Bench, web: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let editor = bench.root().join("bin/keep");
+        std::fs::write(
+            &editor,
+            "#!/bin/sh\ngrep -q 4001 \"$1\" || grep -q http \"$1\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let editor = editor.display().to_string();
+        let named = [("VISUAL", editor.as_str()), ("EDITOR", editor.as_str())];
+        let output = bench.run(&["installation", "edit", web], &named);
+        assert_eq!(output.status.code(), Some(0), "{}", texts(&output).1);
+    }
+
+    fn what_a_project_command_refuses(bench: &Bench) {
+        for (args, code, words) in [
+            (
+                &["release", "list"][..],
+                "project_not_selected",
+                "with -p PROJECT",
+            ),
+            (
+                &["release", "remove", "1", "-p", "example-service", "--yes"],
+                "target_not_selected",
+                "  try        vsd release remove 1 -p box/main/example-service\n",
+            ),
+            (
+                &["rollback", "1", "-i", "example-service/web", "--yes"],
+                "target_not_selected",
+                "  try        vsd rollback 1 -i box/main/example-service/web\n",
+            ),
+            (
+                &[
+                    "installation",
+                    "set",
+                    "example-service",
+                    "--port",
+                    "app.http=false",
+                ],
+                "target_not_selected",
+                "  try        vsd installation set --port app.http=false box/main/example-service/web\n",
+            ),
+            // Nobody named what would be gone.
+            (
+                &[
+                    "installation",
+                    "remove",
+                    "example-service",
+                    "-t",
+                    "box/main",
+                    "--yes",
+                ],
+                "installation_not_selected",
+                "  try        vsd installation remove box/main/example-service/web\n",
+            ),
+            (
+                &["operation", "list", "-p", "shop"],
+                "not_found",
+                "shop not found on box/main, lab/main",
+            ),
+        ] {
+            let (exit, _, stderr) = outside(bench, args);
+            assert_eq!(exit, Some(1), "{args:?}: {stderr}");
+            assert!(stderr.starts_with(&format!("Error [{code}]: ")), "{stderr}");
+            assert!(stderr.contains(words), "{stderr}");
+        }
     }
 }

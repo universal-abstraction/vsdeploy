@@ -17,6 +17,18 @@ fn on(target: Option<&str>, installation: Option<&str>) -> OnInstallation {
         installation: installation.map(|text| text.parse().unwrap()),
     }
 }
+fn settle(
+    on: &OnInstallation,
+    wanted: Wanted,
+    variables: &Variables,
+    own: Option<Own<'_>>,
+) -> Result<Settled, ScopeError> {
+    let scope = Scope {
+        wanted,
+        ..Scope::installation(on)
+    };
+    super::settle(&scope, variables, own)
+}
 fn variables(target: Option<&str>, installation: Option<&str>) -> Variables {
     Variables {
         target: target.map(str::to_owned),
@@ -222,4 +234,93 @@ fn a_printed_address_can_be_pasted_into_a_shell() {
     assert_eq!(shell("box/main/app/web"), "box/main/app/web");
     assert_eq!(shell("box/main/My app/web"), "'box/main/My app/web'");
     assert_eq!(shell("box/main/it's/web"), "'box/main/it'\\''s/web'");
+}
+
+#[test]
+fn a_project_is_named_by_the_beginning_of_an_address() {
+    for text in ["app", "box/main/app", "box/main/3f9c2a1b"] {
+        assert_eq!(text.parse::<ProjectAddress>().unwrap().to_string(), text);
+    }
+    for text in ["", "box/app", "box/main/", "box/main/app/web"] {
+        assert!(text.parse::<ProjectAddress>().is_err(), "{text}");
+    }
+}
+
+/// A command of a whole Project: `-p`, `-i` and the Store it names.
+fn whole(
+    (project, target, installation): (Option<&str>, Option<&str>, Option<&str>),
+    variables: &Variables,
+    own: Option<Own<'_>>,
+) -> Result<Settled, ScopeError> {
+    let project = project.map(|text| text.parse().unwrap());
+    let on = on(target, installation);
+    super::settle(&Scope::filter(&on, project.as_ref()), variables, own)
+}
+
+#[test]
+fn a_command_of_a_whole_project_takes_it_from_p() {
+    let none = Variables::default();
+    let written =
+        |target: &str, named: &str| (target.to_owned(), named.to_owned(), Origin::Written);
+    for (command, found) in [
+        ((Some("shop"), None, None), written("", "shop")),
+        (
+            (Some("box/main/shop"), None, None),
+            written("box/main", "shop"),
+        ),
+        (
+            (Some("shop"), Some("box/main"), None),
+            written("box/main", "shop"),
+        ),
+        ((Some("shop"), None, Some("web")), written("", "shop/web")),
+        ((None, None, Some("shop/web")), written("", "shop/web")),
+    ] {
+        for own in [None, Some(own())] {
+            assert_eq!(elsewhere(whole(command, &none, own).unwrap()), found);
+        }
+    }
+    // The directory's own Project keeps its context.
+    let own_one = whole((Some("box/main/app"), None, None), &none, Some(own())).unwrap();
+    assert_eq!(here(own_one), ["box/main", "", "", ""]);
+    let narrowed = whole((Some("app"), None, Some("web")), &none, Some(own())).unwrap();
+    assert_eq!(here(narrowed), ["", "web", "", ""]);
+}
+
+#[test]
+fn outside_a_project_the_variables_address_names_the_project() {
+    let set = variables(None, Some("box/main/shop/web"));
+    let found = ("box/main".to_owned(), "shop".to_owned(), VARIABLE);
+    let settled = whole((None, None, None), &set, None).unwrap();
+    assert_eq!(elsewhere(settled), found);
+    // In a Project it says nothing about the commands of the whole of it.
+    let settled = whole((None, None, None), &set, Some(own())).unwrap();
+    assert_eq!(here(settled), ["", "", "", ""]);
+    let error = whole((None, None, None), &Variables::default(), None).unwrap_err();
+    assert_eq!(error, ScopeError::Projectless);
+}
+
+#[test]
+fn a_project_is_named_once_and_never_by_the_context_of_another() {
+    let none = Variables::default();
+    let code = |command| whole(command, &none, Some(own())).unwrap_err().code();
+    assert_eq!(
+        code((Some("shop"), None, Some("shop/web"))),
+        "invalid_input"
+    );
+    assert_eq!(
+        code((Some("box/main/shop"), Some("lab/main"), None)),
+        "invalid_input"
+    );
+    assert_eq!(code((Some("shop"), Some("@"), None)), "context");
+    assert_eq!(code((Some("shop"), None, Some("@"))), "context");
+}
+
+/// Else `deploy --release @` of another Project would deploy its default.
+#[test]
+fn an_object_of_the_context_is_never_one_of_another_project() {
+    let on = on(None, Some("shop/web"));
+    let at = Some(crate::options::At::Smart);
+    let scope = Scope::installation(&on).object(at, crate::scope::Field::Release);
+    let error = super::settle(&scope, &Variables::default(), Some(own())).unwrap_err();
+    assert_eq!(error.code(), "context");
 }

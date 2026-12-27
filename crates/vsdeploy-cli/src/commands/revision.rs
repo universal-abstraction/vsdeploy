@@ -2,9 +2,11 @@
 use super::{
     PruneArgs, PruneQuestion, at,
     deploy::{keeps_files_hint, revision_to_copy},
+    typed,
 };
 use crate::{
     confirm::Weight,
+    elsewhere::Seeking,
     error::Result,
     options::{Agreed, OnInstallation, Waiting, Written},
     progress::Ui,
@@ -94,7 +96,8 @@ pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
         RevisionCommand::List { on, limit, after } => list(&on, limit, after, ui).await,
         RevisionCommand::Show { revision, on } => {
             let scope = Scope::installation(&on).object(at(revision.as_ref()), Field::Revision);
-            let mut stage = Stage::open(ui, scope).await?;
+            let seeking = Seeking::reads("revision show").with(typed(revision.as_ref()));
+            let mut stage = Stage::reach(ui, scope, seeking.by("-i")).await?;
             let chosen = stage.place.revision(revision.as_ref(), Unwritten::Context);
             let chosen = stage.place.required(chosen, "Revision")?;
             let (installation, revision) = stage.revision(chosen).await?;
@@ -120,7 +123,8 @@ pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
 
 async fn list(on: &OnInstallation, limit: u16, after: Option<RevisionRef>, ui: &Ui) -> Result<()> {
     let limit = PageLimit::new(limit)?;
-    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let seeking = Seeking::reads("revision list").by("-i");
+    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
     let (installation, before) = match after {
         // A number needs no lookup: its Revision may have been removed since.
         Some(RevisionRef::Number(number)) => (stage.installation().await?, Some(number)),
@@ -147,7 +151,8 @@ async fn copy(
     ui: &Ui,
 ) -> Result<()> {
     let scope = Scope::installation(on).object(at(Some(revision)), Field::Revision);
-    let mut stage = Stage::open(ui, scope).await?;
+    let seeking = Seeking::changes("revision copy").with(typed(Some(revision)));
+    let mut stage = Stage::reach(ui, scope, seeking.by("-i")).await?;
     let chosen = stage.place.revision(Some(revision), Unwritten::Default);
     let chosen = stage.place.required(chosen, "Revision")?;
     let (installation, source, origin) = revision_to_copy(&mut stage, chosen).await?;
@@ -181,7 +186,8 @@ async fn remove(
     let scope = Scope::installation(on)
         .object(at(Some(revision)), Field::Revision)
         .unattended(yes);
-    let mut stage = Stage::open(ui, scope).await?;
+    let seeking = Seeking::removes("revision remove").with(typed(Some(revision)));
+    let mut stage = Stage::reach(ui, scope, seeking.by("-i")).await?;
     let chosen = stage.place.revision(Some(revision), Unwritten::Default);
     let chosen = stage.place.required(chosen, "Revision")?;
     let origin = chosen.origin;
@@ -206,7 +212,8 @@ async fn remove(
 
 async fn prune(keep: usize, decision: PruneArgs, on: &OnInstallation, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(on).unattended(decision.agreed.yes);
-    let mut stage = Stage::open(ui, scope).await?;
+    let seeking = Seeking::removes(format!("revision prune --keep {keep} -i"));
+    let mut stage = Stage::reach(ui, scope, seeking).await?;
     let installation = stage.installation().await?;
     let action = Action {
         command: "revision prune",

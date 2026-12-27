@@ -8,7 +8,10 @@
 //!
 //! This module only chooses; the one `Resolve` of the command then finds
 //! what was chosen, and a stale choice fails there with the server's error.
-use crate::options::{At, OnInstallation, Written};
+use crate::{
+    address::ProjectAddress,
+    options::{At, OnInstallation, Written},
+};
 use vsdeploy_domain::{IdPrefix, ReleaseRef, RevisionRef, StoreId};
 use vsdeploy_protocol::{
     InstallationSelector,
@@ -72,7 +75,7 @@ pub(crate) enum ScopeError {
     AtBesideAddress(Target),
     /// The context belongs to the Project of the directory (D61).
     #[error(
-        "an `@` form reads the context of this directory's Project, and {0} is not in it; write -t REMOTE/STORE"
+        "an `@` form reads the context of this directory's Project, and {0} is not in it; write the value"
     )]
     AtElsewhere(String),
     #[error("invalid input: {0}")]
@@ -82,6 +85,13 @@ pub(crate) enum ScopeError {
         "no Installation: outside a Project name one, as PROJECT/INSTALLATION; `vsd status` lists them all"
     )]
     Nameless,
+    /// Outside a Project nothing says which one is meant.
+    #[error(
+        "no Project: outside a Project name one, with -p PROJECT or -p REMOTE/STORE/PROJECT; `vsd status` lists them all"
+    )]
+    Projectless,
+    #[error("-p and {0} both name a Project; leave -p out")]
+    TwoProjects(String),
     /// A command that needs the files or the context of its Project.
     #[error(
         "this command works in the directory of its Project, and {0} is in another one; go there, or pass -C DIR. An Installation of this directory's Project needs its name alone"
@@ -101,9 +111,11 @@ impl ScopeError {
         match self {
             Self::NoTarget(_) => "target_not_selected",
             Self::NoInstallation { .. } | Self::Nameless => "installation_not_selected",
+            Self::Projectless => "project_not_selected",
             Self::NoObject { .. } => "object_not_selected",
             Self::Variable { .. }
             | Self::TwoTargets { .. }
+            | Self::TwoProjects(_)
             | Self::AtBesideAddress(_)
             | Self::Address(_) => "invalid_input",
             Self::AnotherProject(_) => "another_project",
@@ -264,9 +276,11 @@ pub(crate) fn brief(entry: &Entry) -> String {
 pub(crate) enum Wanted {
     /// The command acts on a Target.
     Target,
+    /// The command acts on a Project.
+    Project,
     /// The command acts on one Installation.
     Installation,
-    /// The command may be narrowed to an Installation, which never comes
+    /// The command acts on a Project and may be narrowed to an Installation, which never comes
     /// from the top of the journal (a filter is asked for, not implied).
     Filter,
 }
@@ -276,6 +290,8 @@ pub(crate) enum Wanted {
 pub(crate) struct Scope<'a> {
     pub(crate) on: &'a OnInstallation,
     pub(crate) wanted: Wanted,
+    /// `-p`, on a command that acts on a whole Project.
+    pub(crate) project: Option<&'a ProjectAddress>,
     /// The `@` form of the command's own object, with the field it names.
     pub(crate) object: Option<(At, Field)>,
     /// A removing command with `--yes`: nothing comes from the journal.
@@ -287,6 +303,7 @@ impl<'a> Scope<'a> {
         Self {
             on,
             wanted: Wanted::Installation,
+            project: None,
             object: None,
             unattended: false,
         }
@@ -296,6 +313,21 @@ impl<'a> Scope<'a> {
         Self {
             wanted: Wanted::Target,
             ..Self::installation(on)
+        }
+    }
+    /// A command of a whole Project; `on` names no Installation.
+    pub(crate) fn project(on: &'a OnInstallation, project: Option<&'a ProjectAddress>) -> Self {
+        Self {
+            wanted: Wanted::Project,
+            project,
+            ..Self::installation(on)
+        }
+    }
+    /// A command of a whole Project that `-i` may narrow.
+    pub(crate) fn filter(on: &'a OnInstallation, project: Option<&'a ProjectAddress>) -> Self {
+        Self {
+            wanted: Wanted::Filter,
+            ..Self::project(on, project)
         }
     }
     #[must_use]
@@ -331,6 +363,8 @@ pub(crate) struct Place {
     lineage: Option<Entry>,
     /// The object's `@` form named this entry.
     object: Option<Entry>,
+    /// The Project, when it is not the directory's: as an address names it.
+    project: Option<String>,
 }
 
 /// The local sources of a command's scope.
@@ -516,7 +550,7 @@ impl Sources<'_> {
             object,
             variables,
         } = draft;
-        if installation.is_none() && wanted != Wanted::Target {
+        if installation.is_none() && matches!(wanted, Wanted::Installation | Wanted::Filter) {
             installation = object
                 .filter(|(_, field)| field.under_installation())
                 .and_then(|(entry, _)| entry_installation(entry));
@@ -556,12 +590,13 @@ impl Sources<'_> {
         }
         let agrees = |entry: &&Entry| match (&installation, wanted) {
             (Some(chosen), _) => selects(&chosen.value, entry.installation.as_ref()),
-            (None, Wanted::Target | Wanted::Filter) => true,
+            (None, Wanted::Target | Wanted::Project | Wanted::Filter) => true,
             (None, Wanted::Installation) => false,
         };
         Ok(Place {
             lineage: anchor.or(top.filter(agrees)).cloned(),
             object: object.cloned(),
+            project: None,
             target,
             installation,
         })
@@ -682,13 +717,24 @@ impl Place {
     /// nothing about.
     pub(crate) fn elsewhere(
         target: Chosen<Target>,
+        project: &str,
         installation: Option<Chosen<InstallationSelector>>,
     ) -> Self {
         Self {
-            target,
+            project: Some(project.to_owned()),
             installation,
+            ..Self::store(target)
+        }
+    }
+
+    /// A Store alone, outside of every Project.
+    pub(crate) fn store(target: Chosen<Target>) -> Self {
+        Self {
+            target,
+            installation: None,
             lineage: None,
             object: None,
+            project: None,
         }
     }
 
@@ -740,7 +786,16 @@ impl Place {
                 value: InstallationSelector::Name(name),
                 ..
             }) => format!("{name} on {}", self.target.value),
-            Some(_) | None => self.target.value.to_string(),
+            Some(_) | None => self.whole(),
+        }
+    }
+
+    /// The Store with the Project that is not the directory's:
+    /// "box/main/app", or "box/main".
+    pub(crate) fn whole(&self) -> String {
+        match &self.project {
+            Some(project) => format!("{}/{project}", self.target.value),
+            None => self.target.value.to_string(),
         }
     }
 

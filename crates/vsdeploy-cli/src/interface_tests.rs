@@ -155,7 +155,8 @@ fn only_the_directory_is_global_and_output_options_follow_their_command() {
     );
 }
 
-/// D34: where a command acts is `-t` and `-i`, the same on every command,
+/// D34, D61: where a command acts is `-t` and `-i`, or `-p` for a whole
+/// Project outside of its directory, the same on every command,
 /// and a command has at most one positional argument.
 #[test]
 fn the_scope_is_named_by_the_same_options_everywhere() {
@@ -198,7 +199,17 @@ fn the_scope_is_named_by_the_same_options_everywhere() {
         } else {
             assert!(target && installation, "{path} takes -t and -i");
         }
-        for old in ["force", "project", "ignore_local", "before", "git_revision"] {
+        let whole = [
+            "release list",
+            "release show",
+            "release remove",
+            "release prune",
+            "installation list",
+            "operation list",
+        ];
+        let project = has(&command, "project");
+        assert_eq!(project, whole.contains(&path.as_str()), "{path} -p");
+        for old in ["force", "ignore_local", "before", "git_revision"] {
             assert!(!has(&command, old), "{path} --{old}");
         }
     }

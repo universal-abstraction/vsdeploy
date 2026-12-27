@@ -7,11 +7,11 @@
 )]
 use super::settings::{self, Changing};
 use crate::{
-    address::Address,
+    address::{Address, shell},
     confirm::{self, Weight},
     elsewhere::Seeking,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, OnTarget, Values, Waiting, Written},
+    options::{Agreed, OnInstallation, OnProject, OnTarget, Values, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, on_target},
     scope::{Chosen, Origin, Scope},
@@ -65,7 +65,7 @@ pub(crate) enum InstallationCommand {
     #[command(visible_alias = "ls")]
     List {
         #[command(flatten)]
-        on: OnTarget,
+        on: OnProject,
         /// Rows per page (1 to 500)
         #[arg(long, value_name = "COUNT", default_value_t = 20)]
         limit: u16,
@@ -92,7 +92,7 @@ pub(crate) enum InstallationCommand {
     #[command(after_help = "Examples:\n  vsd installation edit\n  \
                             vsd installation edit production")]
     Edit {
-        /// The Installation, by name, ID or ID prefix [context;
+        /// The Installation, by name, ID, ID prefix or address [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
         installation: Option<Written<Address>>,
@@ -113,7 +113,7 @@ pub(crate) enum InstallationCommand {
                             vsd installation set production --port app.admin=false"
     )]
     Set {
-        /// The Installation, by name, ID or ID prefix [context;
+        /// The Installation, by name, ID, ID prefix or address [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
         installation: Option<Written<Address>>,
@@ -131,7 +131,7 @@ pub(crate) enum InstallationCommand {
     /// The file is deploy/installations/NAME.toml. One that exists keeps its
     /// comments; only values that differ change.
     Export {
-        /// The Installation, by name, ID or ID prefix [context;
+        /// The Installation, by name, ID, ID prefix or address [context;
         /// VSD_INSTALLATION]
         #[arg(value_name = "INSTALLATION")]
         installation: Option<Written<Address>>,
@@ -144,7 +144,7 @@ pub(crate) enum InstallationCommand {
     /// Remove an Installation with its resources and configuration
     #[command(visible_alias = "rm")]
     Remove {
-        /// The Installation, by name, ID or ID prefix
+        /// The Installation, by name, ID, ID prefix or address
         #[arg(value_name = "INSTALLATION")]
         installation: Written<Address>,
         #[command(flatten)]
@@ -223,7 +223,7 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
         } => {
             let how = deploying.of("installation set", agreed);
             let on = OnInstallation { on, installation };
-            set(&on, values.change()?, &how, ui).await
+            set(&on, &values, &how, ui).await
         }
         InstallationCommand::Export {
             installation,
@@ -249,18 +249,18 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
     }
 }
 
-async fn list(on: &OnTarget, limit: u16, after: Option<InstallationName>, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::target(&on_target(on))).await?;
+async fn list(on: &OnProject, limit: u16, after: Option<InstallationName>, ui: &Ui) -> Result<()> {
+    let target = on_target(&on.on);
+    let scope = Scope::project(&target, on.project.as_ref());
+    let seeking = Seeking::reads("installation list").by("-p");
+    let mut stage = Stage::reach(ui, scope, seeking).await?;
     let limit = PageLimit::new(limit)?;
     let page = installations::list(&mut stage.link, limit, after).await?;
     stage.finish(page).await
 }
 
 async fn show(on: &OnInstallation, ui: &Ui) -> Result<()> {
-    let seeking = Seeking {
-        command: "installation show",
-        changes: false,
-    };
+    let seeking = Seeking::reads("installation show");
     let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
     let installation = stage.installation().await?;
     let detail = installations::show(&mut stage.link, installation.id).await?;
@@ -268,7 +268,8 @@ async fn show(on: &OnInstallation, ui: &Ui) -> Result<()> {
 }
 
 async fn edit(on: &OnInstallation, how: &Changing, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let seeking = Seeking::changes("installation edit");
+    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
     let installation = stage.installation().await?;
     if let Some(view) = settings::edit(&mut stage, &installation, how).await? {
         return stage.finish(view).await;
@@ -277,7 +278,8 @@ async fn edit(on: &OnInstallation, how: &Changing, ui: &Ui) -> Result<()> {
     stage.finish(Unchanged { installation }).await
 }
 
-async fn set(on: &OnInstallation, change: SettingsChange, how: &Changing, ui: &Ui) -> Result<()> {
+async fn set(on: &OnInstallation, values: &Values, how: &Changing, ui: &Ui) -> Result<()> {
+    let change = values.change()?;
     if change.is_empty() {
         return Err(CliError::Usage(
             "name a value to change: --port, --network or --alias; `vsd installation edit` opens \
@@ -285,7 +287,8 @@ async fn set(on: &OnInstallation, change: SettingsChange, how: &Changing, ui: &U
                 .into(),
         ));
     }
-    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let seeking = Seeking::changes("installation set").with(Some(values));
+    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
     let installation = stage.installation().await?;
     let detail = values_of(&mut stage.link, installation.id).await?;
     let view = settings::change(&mut stage, &installation, &detail, change.into(), how).await?;
@@ -294,7 +297,14 @@ async fn set(on: &OnInstallation, change: SettingsChange, how: &Changing, ui: &U
 
 /// `installation export`.
 async fn write_file(on: &OnInstallation, file: Option<PathBuf>, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let scope = Scope::installation(on);
+    let mut stage = if let Some(path) = &file {
+        // Its place needs no Project directory.
+        let path = format!("installation export --file {}", shell(path.display()));
+        Stage::reach(ui, scope, Seeking::reads(path)).await?
+    } else {
+        Stage::open(ui, scope).await?
+    };
     let installation = stage.installation().await?;
     let detail = values_of(&mut stage.link, installation.id).await?;
     let path = match file {
@@ -363,7 +373,8 @@ async fn create(
 
 async fn remove(on: &OnInstallation, (wait, yes): (bool, bool), ui: &Ui) -> Result<()> {
     let scope = Scope::installation(on).unattended(yes);
-    let mut stage = Stage::open(ui, scope).await?;
+    let seeking = Seeking::removes("installation remove");
+    let mut stage = Stage::reach(ui, scope, seeking).await?;
     let installation = stage.installation().await?;
     let action = Action {
         command: "installation remove",

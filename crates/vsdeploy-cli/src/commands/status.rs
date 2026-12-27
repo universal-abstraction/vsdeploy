@@ -86,10 +86,7 @@ pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
     let stage = match settled? {
         Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
         Settled::Elsewhere(wanted) => {
-            let seeking = Seeking {
-                command: "status",
-                changes: false,
-            };
+            let seeking = Seeking::reads("status");
             let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
             Stage::found(ui, ground, sought)?
         }
@@ -119,11 +116,7 @@ async fn here<'a>(site: Site, scope: &Scope<'_>, ui: &'a Ui) -> Result<Stage<'a>
 async fn one(mut stage: Stage<'_>, detailed: bool) -> Result<()> {
     let installation = stage.installation().await?;
     let own = stage.site.work.is_some();
-    let copy = if own {
-        Some(stage.copy(&installation)?)
-    } else {
-        None
-    };
+    let copy = stage.copy_here(&installation)?;
     let server = status::server(&mut stage.link, installation.id).await?;
     let copy = match copy {
         Some(copy) => Some(status::copy(&mut stage.link, &copy, &installation).await?),

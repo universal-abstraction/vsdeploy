@@ -1,6 +1,7 @@
 //! The commands and options behind what a rule says a person can do: the core
 //! names the way on ([`Remedy`]), this turns it into words of `vsd`.
 use super::advice::scope;
+use crate::address::shell;
 use vsdeploy_domain::{
     ConfigName, InstallationName, LogicalName, NetworkName, ReleaseSequence, Remedy,
     settings::HostBinding,
@@ -13,12 +14,16 @@ use vsdeploy_workspace::target::{InstallationOn, Target};
 pub(super) struct Place {
     store: String,
     installation: String,
+    /// The same for a command that takes the Installation as its argument.
+    argument: String,
 }
 impl Place {
     pub(super) fn new(target: Option<&Target>, installation: Option<&InstallationName>) -> Self {
         let store = target.map_or_else(String::new, |target| format!(" -t {target}"));
         let on = installation.map_or_else(String::new, |name| format!(" -i {name}"));
+        let argument = installation.map_or_else(String::new, |name| format!(" {name}"));
         Self {
+            argument: format!("{argument}{store}"),
             installation: format!("{store}{on}"),
             store,
         }
@@ -30,6 +35,10 @@ impl Place {
         match InstallationOn::of(operation, target) {
             Some(on) => Self {
                 installation: format!(" {}", scope(&on)),
+                argument: match on.project {
+                    Some(_) => format!(" {}", shell(&on)),
+                    None => format!(" {}{}", on.name, place.store),
+                },
                 ..place
             },
             None => place,
@@ -53,6 +62,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
     let Place {
         store,
         installation: on,
+        argument,
     } = place;
     match remedy {
         Remedy::CreateNetwork(network) => create_network(network, store),
@@ -75,7 +85,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
         ),
         Remedy::ChooseSettings => two(
-            format!("vsd installation export{on}, which writes the server's into the file"),
+            format!("vsd installation export{argument}, which writes the server's into the file"),
             OVERWRITE,
         ),
         Remedy::SendNewestFile => two("deploy the newest commit", OVERWRITE),
@@ -179,6 +189,10 @@ mod tests {
         assert_eq!(
             lines(&Remedy::PushConfig, &web),
             one("vsd config push -t box/main -i web")
+        );
+        assert_eq!(
+            lines(&Remedy::ChooseSettings, &web)[0].1,
+            "vsd installation export web -t box/main, which writes the server's into the file"
         );
         assert_eq!(
             lines(&Remedy::CreateNetwork("edge".parse().unwrap()), &web),

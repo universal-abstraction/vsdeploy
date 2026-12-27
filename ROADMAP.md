@@ -90,10 +90,9 @@ release may change a published format; the
 
 - **Work without the Project directory:** `vsd status` as a tree of every server
   with its Stores (`--depth`), and
-  one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for `status`, `logs`, `start`, `stop`,
-  `restart` and `installation show`: done on the main branch. Then the same
-  for `rollback`, a deploy of a published Release, the lists of Releases, Revisions and
-  operations, and names completed with Tab.
+  one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for everything the server holds, from
+  `logs` to `rollback` and a deploy of a published Release: done on the main
+  branch. Then names completed with Tab.
 - **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
   operation whose output lands in the operation log.
 - **Single-service control:** restart or stop one service of an

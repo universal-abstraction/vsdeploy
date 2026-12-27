@@ -7,7 +7,7 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
-use crate::address::Address;
+use crate::address::{Address, ProjectAddress};
 use crate::error::CliError;
 use crate::output::Format;
 use clap::{
@@ -78,6 +78,23 @@ pub(crate) struct OnTarget {
         display_order = 900
     )]
     pub(crate) target: Option<Written<Target>>,
+}
+
+/// The Project a command acts on as a whole, with its Target (D61).
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct OnProject {
+    #[command(flatten)]
+    pub(crate) on: OnTarget,
+    /// The Project, by name, ID or ID prefix, or its address
+    /// REMOTE/STORE/PROJECT [default: the one of the directory]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PROJECT",
+        help_heading = "Scope",
+        display_order = 905
+    )]
+    pub(crate) project: Option<ProjectAddress>,
 }
 
 /// The Installation a command acts on, with its Target.
@@ -157,6 +174,51 @@ impl Values {
                 .map_err(|error| CliError::Usage(error.to_string()))?;
         }
         Ok(change)
+    }
+}
+
+impl std::fmt::Display for Values {
+    /// The options again, as a person would type them.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let all = [&self.ports, &self.networks, &self.aliases];
+        for (at, setting) in all.into_iter().flatten().enumerate() {
+            let space = if at == 0 { "" } else { " " };
+            write!(f, "{space}{}", option(setting))?;
+        }
+        Ok(())
+    }
+}
+
+fn option(setting: &Setting) -> String {
+    let closed = || "false".to_owned();
+    match setting {
+        Setting::Port {
+            service,
+            port,
+            host,
+        } => {
+            let host = host.map_or_else(closed, |host| host.to_string());
+            format!("--port {service}.{port}={host}")
+        }
+        Setting::Network {
+            network,
+            connection,
+        } => match connection {
+            Connection::Out => format!("--network {network}=false"),
+            Connection::Network(name) => format!("--network {network}={name}"),
+        },
+        Setting::Aliases {
+            service,
+            network,
+            names,
+        } => {
+            let joined = |names: &std::collections::BTreeSet<LogicalName>| {
+                let names: Vec<&str> = names.iter().map(LogicalName::as_str).collect();
+                names.join(",")
+            };
+            let names = names.as_ref().map_or_else(closed, joined);
+            format!("--alias {service}.{network}={names}")
+        }
     }
 }
 
