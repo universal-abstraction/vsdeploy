@@ -39,5 +39,6 @@ server's Store in [store](../contracts/store.md).
 
 ## Status
 
-This guide describes vsd 0.9.0 ([release notes](../releases/0.9.0.md)). What
-comes next is in the [roadmap](../../ROADMAP.md#010).
+This guide describes `main`, which becomes vsd 0.10.0. For the released 0.9.0,
+read [the guide of that version](https://github.com/universal-abstraction/vsdeploy/blob/v0.9.0/docs/guide/README.md).
+What comes next is in the [roadmap](../../ROADMAP.md#010).
