@@ -1745,7 +1745,8 @@ places that say where a command acts.
 - **One address, `REMOTE/STORE/PROJECT/INSTALLATION`**, which may be written from its end:
   `web`, `app/web` or all four parts. Three parts could mean two things and are refused.
   In a Project directory one word is an Installation, elsewhere a Project with only
-  one. `-i`, `VSD_INSTALLATION` and `context use` take the same address.
+  one. `-i` and `VSD_INSTALLATION` take the same address, and `context use` a whole one
+  in place of a Target.
 - **What is not written** comes from the variables, then from the context, as before.
   Outside a Project nothing is remembered: a missing part is filled only when there is a
   single thing it can be.

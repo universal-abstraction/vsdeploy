@@ -2210,6 +2210,32 @@ lab/main
         let (stdout, _) = bench.ok(&["context"]);
         assert!(stdout.contains("box/main"), "{stdout}");
         names_that_do_not_fit(&bench);
+        what_is_here_does_not_matter_elsewhere(&bench);
+    }
+
+    /// Another Project's address works whatever `.vsd/` of this directory
+    /// is like, and a written Store leaves the variable's address out.
+    fn what_is_here_does_not_matter_elsewhere(bench: &Bench) {
+        use std::os::unix::fs::PermissionsExt;
+        let private = bench.app().join(".vsd");
+        let mode = |mode| {
+            std::fs::set_permissions(&private, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o755);
+        let app = bench.app().display().to_string();
+        let refused = bench.run(&["-C", &app, "logs", "box/main/shop/web"], &[]);
+        let (_, stderr) = texts(&refused);
+        assert!(stderr.starts_with("Error [not_found]:"), "{stderr}");
+        let own = bench.run(&["-C", &app, "logs", "web"], &[]);
+        assert!(texts(&own).1.starts_with("Error [private_directory]:"));
+        mode(0o700);
+        let named = [("VSD_INSTALLATION", "box/main/example-service/web")];
+        let output = bench.run(&["status", "-t", "lab/main"], &named);
+        let (stdout, stderr) = texts(&output);
+        assert!(
+            stdout.starts_with("lab/main\n└─ example-service"),
+            "{stderr}"
+        );
     }
 
     fn names_that_do_not_fit(bench: &Bench) {

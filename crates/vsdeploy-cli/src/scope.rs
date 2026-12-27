@@ -84,7 +84,7 @@ pub(crate) enum ScopeError {
     Nameless,
     /// A command that needs the files or the context of its Project.
     #[error(
-        "this command works in the directory of its Project, and {0} is in another one; go there, or pass -C DIR"
+        "this command works in the directory of its Project, and {0} is in another one; go there, or pass -C DIR. An Installation of this directory's Project needs its name alone"
     )]
     AnotherProject(String),
     #[error("{variable}={value:?}: {reason}")]

@@ -110,12 +110,10 @@ async fn asked(home: &Home, fleet: &Fleet) -> Vec<(Target, Answer)> {
         return vec![(endpoint.target().clone(), answer)];
     }
     let asked = fleet::overview(fleet.stores.clone(), &home.tickets(), Patience::default()).await;
-    let mut answers = Vec::new();
-    for (endpoint, answer) in asked {
-        let target = endpoint.target().clone();
-        answers.push((target, answer.map(|(_, rows)| rows)));
-    }
-    answers
+    asked
+        .into_iter()
+        .map(|(endpoint, answer)| (endpoint.target().clone(), answer))
+        .collect()
 }
 
 async fn alone(home: &Home, endpoint: &Endpoint) -> Answer {

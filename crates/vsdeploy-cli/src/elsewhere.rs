@@ -7,7 +7,7 @@ use crate::{
     error::Result,
     scope::{Chosen, Origin, Place},
 };
-use vsdeploy_domain::ProjectId;
+use vsdeploy_domain::{ProjectId, ProjectName};
 use vsdeploy_protocol::{FOUND_MAX, Find, FoundProjects, InstallationSelector, ProjectLabel};
 use vsdeploy_workspace::{
     fleet::{self, Fleet, Patience},
@@ -55,6 +55,10 @@ pub(crate) enum SeekError {
         more: bool,
         silent: Vec<Silent>,
     },
+    /// More Projects than a server answers with, so nothing shows that an
+    /// Installation is the only one that fits.
+    #[error("{project} names more than {FOUND_MAX} Projects on {}, name one by its ID", listed(.on))]
+    Crowded { project: String, on: Vec<Target> },
     /// A change with several Stores configured and none named.
     #[error(
         "`vsd {command}` changes what runs, and this machine knows several Stores: name one. {named} is on {}{}",
@@ -116,7 +120,7 @@ impl SeekError {
         match self {
             Self::NoStore | Self::NoStoreNamed { .. } => "target_not_selected",
             Self::NotFound { .. } | Self::NoInstallation { .. } => "not_found",
-            Self::Several { .. } => "ambiguous_address",
+            Self::Several { .. } | Self::Crowded { .. } => "ambiguous_address",
         }
     }
 
@@ -126,7 +130,10 @@ impl SeekError {
             Self::Several { fits, .. } | Self::NoStoreNamed { fits, .. } => {
                 fits.iter().map(ToString::to_string).collect()
             }
-            Self::NoStore | Self::NotFound { .. } | Self::NoInstallation { .. } => Vec::new(),
+            Self::NoStore
+            | Self::NotFound { .. }
+            | Self::NoInstallation { .. }
+            | Self::Crowded { .. } => Vec::new(),
         }
     }
 
@@ -141,6 +148,9 @@ impl SeekError {
             ),
             Self::NotFound { .. } | Self::NoInstallation { .. } => {
                 one("vsd status, which lists everything")
+            }
+            Self::Crowded { .. } => {
+                one("vsd status, which shows the IDs of Projects with the same name")
             }
             Self::Several { command, fits, .. } | Self::NoStoreNamed { command, fits, .. } => {
                 let labels = std::iter::once("try").chain(std::iter::repeat("or"));
@@ -271,7 +281,8 @@ fn one(
 ) -> std::result::Result<Fit, SeekError> {
     let command = seeking.command;
     let named = wanted.named();
-    let mut fits = fits(answers);
+    crowded(answers, wanted)?;
+    let mut fits = fits(answers, &wanted.project);
     let without_store =
         seeking.changes && wanted.target.is_none() && answers.len() + silent.len() > 1;
     if fits.len() == 1 && !without_store {
@@ -300,11 +311,8 @@ fn one(
         });
     }
     let full = |found: &FoundProjects| {
-        found.projects.len() == FOUND_MAX
-            || found
-                .projects
-                .iter()
-                .any(|it| it.installations.len() == FOUND_MAX)
+        let mut projects = found.projects.iter();
+        projects.any(|it| it.installations.len() == FOUND_MAX)
     };
     let more = answers.iter().any(|(_, found)| full(found));
     let fits: Vec<InstallationOn> = fits.into_iter().map(|fit| fit.on).collect();
@@ -326,9 +334,29 @@ fn one(
     })
 }
 
+/// Refuse to choose when a server knows more such Projects than it said.
+fn crowded(
+    answers: &[(Target, FoundProjects)],
+    wanted: &Elsewhere,
+) -> std::result::Result<(), SeekError> {
+    let on: Vec<Target> = answers
+        .iter()
+        .filter(|(_, found)| found.more)
+        .map(|(target, _)| target.clone())
+        .collect();
+    if on.is_empty() {
+        return Ok(());
+    }
+    Err(SeekError::Crowded {
+        project: wanted.project.to_string(),
+        on,
+    })
+}
+
 /// Every Installation the servers found, each by an address that finds it
-/// alone.
-fn fits(answers: &[(Target, FoundProjects)]) -> Vec<Fit> {
+/// alone. A Project that was asked for by its ID keeps it: nothing was
+/// said about others with its name.
+fn fits(answers: &[(Target, FoundProjects)], asked: &ProjectName) -> Vec<Fit> {
     let mut fits = Vec::new();
     for (server, (target, found)) in answers.iter().enumerate() {
         let twins = |label: &ProjectLabel| {
@@ -340,7 +368,7 @@ fn fits(answers: &[(Target, FoundProjects)]) -> Vec<Fit> {
         };
         for it in &found.projects {
             let ProjectLabel { name, id } = &it.project;
-            let project = if twins(&it.project) {
+            let project = if name != asked || twins(&it.project) {
                 id.to_string()
             } else {
                 project_part(name, *id)
@@ -358,4 +386,77 @@ fn fits(answers: &[(Target, FoundProjects)]) -> Vec<Fit> {
         }
     }
     fits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsdeploy_domain::InstallationId;
+    use vsdeploy_protocol::{FoundInstallation, FoundProject};
+
+    const STOP: Seeking = Seeking {
+        command: "stop",
+        changes: true,
+    };
+
+    fn asked(project: &str) -> Elsewhere {
+        Elsewhere {
+            target: Some(Chosen::written("box/main".parse().unwrap())),
+            project: project.parse().unwrap(),
+            installation: None,
+            origin: Origin::Written,
+        }
+    }
+
+    /// The Project `books` with these Installations.
+    fn books(names: &[&str], more: bool) -> Vec<(Target, FoundProjects)> {
+        let installations = names.iter().map(|name| FoundInstallation {
+            id: InstallationId::generate(),
+            name: name.parse().unwrap(),
+        });
+        let project = ProjectLabel {
+            name: "books".parse().unwrap(),
+            id: "11110000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let projects = vec![FoundProject {
+            project,
+            installations: installations.collect(),
+        }];
+        vec![(
+            "box/main".parse().unwrap(),
+            FoundProjects { projects, more },
+        )]
+    }
+
+    #[test]
+    fn one_fit_among_projects_that_were_not_all_named_is_not_the_only_one() {
+        let one = |more| super::one(&books(&["web"], more), Vec::new(), &asked("books"), STOP);
+        assert!(one(false).is_ok());
+        let Err(error) = one(true) else {
+            panic!("an incomplete answer never chooses");
+        };
+        assert_eq!(error.code(), "ambiguous_address");
+        assert_eq!(
+            error.to_string(),
+            "books names more than 20 Projects on box/main, name one by its ID"
+        );
+    }
+
+    #[test]
+    fn a_project_named_by_its_id_keeps_it_in_the_commands_to_choose_from() {
+        let addresses = |project: &str| {
+            let answers = books(&["prod", "web"], false);
+            let error = one(&answers, Vec::new(), &asked(project), STOP).err();
+            error.map_or_else(Vec::new, |error| error.addresses())
+        };
+        assert_eq!(
+            addresses("books"),
+            ["box/main/books/prod", "box/main/books/web"]
+        );
+        let id = "box/main/11110000-0000-4000-8000-000000000001";
+        assert_eq!(
+            addresses("1111"),
+            [format!("{id}/prod"), format!("{id}/web")]
+        );
+    }
 }

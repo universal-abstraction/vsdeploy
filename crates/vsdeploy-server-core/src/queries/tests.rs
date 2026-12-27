@@ -379,3 +379,33 @@ fn a_project_is_found_by_its_name_or_the_start_of_its_id() {
     );
     assert_eq!(find("nothing", None), []);
 }
+
+/// D61: a client that sees one fit must know whether it saw every Project.
+#[test]
+fn a_search_says_when_it_did_not_name_every_project() {
+    use vsdeploy_domain::release::ProjectRegistration;
+    use vsdeploy_protocol::{FOUND_MAX, Find};
+    let mut fixture = Fixture::new();
+    for count in 1..=FOUND_MAX + 1 {
+        let registration = ProjectRegistration::new(
+            ProjectId::generate(),
+            "books".parse().unwrap(),
+            crate::store::testing::at(5),
+        );
+        let mut tx = fixture.store.write().unwrap();
+        projects::insert(&mut tx, &registration).unwrap();
+        tx.commit().unwrap();
+        let query = Find {
+            project: "books".parse().unwrap(),
+            installation: None,
+        };
+        let QueryResult::FoundProjects(found) = answer(&fixture.store, None, &query.into(), None)
+            .unwrap()
+            .result
+        else {
+            panic!("a search answers with what it found");
+        };
+        assert_eq!(found.projects.len(), count.min(FOUND_MAX));
+        assert_eq!(found.more, count > FOUND_MAX);
+    }
+}

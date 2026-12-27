@@ -74,6 +74,9 @@ impl Query for Find {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundProjects {
     pub projects: Vec<FoundProject>,
+    /// There are more Projects than [`FOUND_MAX`], so what is here does not
+    /// show that an Installation is the only one that fits.
+    pub more: bool,
 }
 
 /// A Project with the Installations that were asked for; none when it has no

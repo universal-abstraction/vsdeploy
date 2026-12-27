@@ -126,8 +126,10 @@ pub fn locate(start: &Path) -> Result<LocatedProject> {
 /// `project.name` of a manifest that may be wrong everywhere else.
 fn project_name(deploy: &Directory) -> Option<String> {
     let (bytes, _) = deploy.read(MANIFEST, MANIFEST_MAX_BYTES as u64).ok()?;
-    let document: toml::Table = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
-    let name = document.get("project")?.get("name")?.as_str()?;
+    // What can be read of a file that is being edited is enough.
+    let (document, _) = toml::de::DeTable::parse_recoverable(std::str::from_utf8(&bytes).ok()?);
+    let project = document.get_ref().get("project")?.get_ref();
+    let name = project.get("name")?.get_ref().as_str()?;
     Some(name.to_owned())
 }
 pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {

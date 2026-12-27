@@ -78,8 +78,8 @@ impl Fleet {
     }
 }
 
-/// What one Store answered, with the open link to it.
-pub type Asked<T> = (Endpoint, Result<(Link, T)>);
+/// What one Store answered.
+pub type Asked<T> = (Endpoint, Result<T>);
 
 /// Ask each Store, at most [`AT_ONCE`] at a time; the answers come in the
 /// order of `stores`.
@@ -92,7 +92,7 @@ async fn each<T, F, Asking>(
 where
     T: Send + 'static,
     F: Fn(Link) -> Asking + Clone + Send + 'static,
-    Asking: Future<Output = Result<(Link, T)>> + Send,
+    Asking: Future<Output = Result<T>> + Send,
 {
     let turns = Arc::new(Semaphore::new(AT_ONCE));
     let mut asking = JoinSet::new();
@@ -109,7 +109,7 @@ where
             (index, answer)
         });
     }
-    let mut answers: Vec<Option<Result<(Link, T)>>> = stores.iter().map(|_| None).collect();
+    let mut answers: Vec<Option<Result<T>>> = stores.iter().map(|_| None).collect();
     while let Some(done) = asking.join_next().await {
         if let Ok((index, answer)) = done {
             answers[index] = Some(answer);
@@ -146,26 +146,26 @@ pub async fn look(link: &mut Link) -> Result<Vec<OverviewRow>> {
     }
 }
 
-/// Everything each Store runs.
+/// Everything each Store runs. The session of a Store ends with its answer.
 pub async fn overview(
     stores: Vec<Endpoint>,
     tickets: &Tickets,
     patience: Patience,
 ) -> Vec<Asked<Vec<OverviewRow>>> {
     each(stores, tickets, patience, |mut link: Link| async move {
-        let rows = look(&mut link).await?;
-        Ok((link, rows))
+        look(&mut link).await
     })
     .await
 }
 
-/// The Projects each Store has under this name.
+/// The Projects each Store has under this name, with the open link to the
+/// Store: the command goes on with one of them.
 pub async fn search(
     stores: Vec<Endpoint>,
     tickets: &Tickets,
     patience: Patience,
     query: Find,
-) -> Vec<Asked<FoundProjects>> {
+) -> Vec<Asked<(Link, FoundProjects)>> {
     each(stores, tickets, patience, move |mut link: Link| {
         let query = query.clone();
         async move {

@@ -646,12 +646,13 @@ old/main          no answer in 5 s
 ```
 
 The columns are the state as the server observes it, the Release that is active and
-the addresses its ports are published at; `needs attention` at the end is explained by `vsd status
-PROJECT/INSTALLATION`. With `--detailed` each service has a line with its state, its
+the addresses its ports are published at; `needs attention` at the end is explained by `vsd status`
+with the address of the row, such as `box/main/zapis/staging`. With `--detailed` each service has a line with its state, its
 health and its ports. Projects of one Store with the same name, and all of them in
 `wide`, show their IDs. In JSON, `stores` has one object per Store with `remote`,
 `target`, `projects` (`id`, `name` and `installations`, each a `summary` and a `runtime`
-as in `installation list`) and, instead of `projects`, `error` (`code`, `message`);
+as in `installation list`); for a Store that did not answer `projects` is `null` and
+there is an `error` (`code`, `message`);
 `target` is `null` for a profile that cannot be read.
 
 A Store that did not answer keeps its line, and the command then exits 1. An

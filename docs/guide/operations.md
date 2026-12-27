@@ -38,8 +38,8 @@ have a [Remote profile](install.md) for:
 ```sh
 vsd status                   # outside a Project directory
 vsd status --all             # in one
-vsd status -t box/main       # one Store
-vsd status --detailed        # with the services
+vsd status --all -t box/main # one Store
+vsd status --all --detailed  # with the services
 ```
 
 ```text
@@ -63,8 +63,8 @@ vsd restart box/main/zapis/staging
 
 With several servers a command that changes something needs the whole path. Without
 it, it changes nothing and prints the commands to choose from
-([the address](concepts.md#outside-a-project-directory)). A server that does not answer
-within 5 seconds keeps its line, and the command exits 1. Servers whose SSH key
+([the address](concepts.md#outside-a-project-directory)). With several servers
+each has 5 seconds to connect and 15 more to answer. One that does not keeps its line, and the command exits 1. Servers whose SSH key
 needs a passphrase must have it in `ssh-agent` here, because several servers are
 asked at once.
 

@@ -218,10 +218,12 @@ error names the shell's startup files.
 - Once a session is lost or a reply is missing, no later request uses it.
 
 A command that asks several servers (`vsd status`, or a search for a Project)
-opens one session per Store, at most four at a time, and starts their `ssh`
+opens one session per Store, asks at most four at a time, and starts their `ssh`
 without a terminal of its own (`setsid`, `SSH_ASKPASS_REQUIRE=never`): several
 prompts at once could not be answered, and one server that asks must not hold the
-others. `BatchMode` alone does not reach the `ssh` of a jump host.
+others. `BatchMode` alone does not reach the `ssh` of a jump host. macOS has no
+`setsid`, so a jump host that needs a password may still ask there. A search keeps
+the sessions that answered until it knows which of them the command goes on with.
 
 A lost session ends the command. The client never opens another by itself
 ([decision 56](../decisions.md#d56-a-lost-connection-ends-the-command)). What is

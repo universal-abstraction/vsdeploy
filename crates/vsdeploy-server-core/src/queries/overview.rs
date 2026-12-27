@@ -78,8 +78,9 @@ pub(super) fn overview(
 /// an answer too: it tells a wrong Installation from a wrong Project.
 pub(super) fn find(db: &Connection, query: &Find) -> Result<FoundProjects, PipelineError> {
     let prefix = query.project.as_str().parse().ok();
-    let found = projects::called(db, &query.project, prefix.as_ref(), FOUND_MAX)?;
-    let projects = found.into_iter().map(|(name, id)| {
+    let found = projects::called(db, &query.project, prefix.as_ref(), FOUND_MAX + 1)?;
+    let more = found.len() > FOUND_MAX;
+    let projects = found.into_iter().take(FOUND_MAX).map(|(name, id)| {
         let installations = selected(db, id, query.installation.as_ref())?;
         let installations = installations.iter().map(|installation| FoundInstallation {
             id: installation.id(),
@@ -92,6 +93,7 @@ pub(super) fn find(db: &Connection, query: &Find) -> Result<FoundProjects, Pipel
     });
     Ok(FoundProjects {
         projects: projects.collect::<Result<_, _>>()?,
+        more,
     })
 }
 

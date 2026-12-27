@@ -51,6 +51,70 @@ pub(crate) fn here() -> Result<(WorkingCopy, Option<String>)> {
     Ok((copy, found.name))
 }
 
+/// What a command knows before it is settled whose context it may read: the
+/// person's directories and settings, and the Project of its directory.
+/// Another Project's address must not depend on what is under `.vsd/` here.
+pub(crate) struct Ground {
+    pub(crate) home: Home,
+    user: UserConfig,
+    here: Option<(WorkingCopy, Option<String>)>,
+}
+impl Ground {
+    fn new(here: Option<(WorkingCopy, Option<String>)>) -> Result<Self> {
+        let home = Home::from_environment()?;
+        let user = UserConfig::load(&home.user_config())?;
+        Ok(Self { home, user, here })
+    }
+
+    /// The Project of the current directory, or none outside of one.
+    pub(crate) fn anywhere() -> Result<Self> {
+        match here() {
+            Ok(here) => Self::new(Some(here)),
+            Err(error) if outside(&error) => Self::new(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether a command acts in the directory's Project or in another one.
+    pub(crate) fn settle(&self, scope: &Scope<'_>) -> Result<Settled> {
+        let own = self.here.as_ref().map(|(copy, name)| Own {
+            id: copy.project(),
+            name: name.as_deref(),
+        });
+        Ok(settle(scope.on, scope.wanted, &Variables::read(), own)?)
+    }
+
+    /// The site, with the journal of the directory's Project. One that
+    /// cannot be read is not used, and the command says so: every command
+    /// works without it when its values are given (D31).
+    pub(crate) fn site(self) -> Result<Site> {
+        let Self { home, user, here } = self;
+        let work = match here {
+            Some((copy, name)) => {
+                let journal = copy.journal()?;
+                Some(Work {
+                    copy,
+                    journal,
+                    name,
+                })
+            }
+            None => None,
+        };
+        let entries = work.as_ref().and_then(|work| {
+            work.journal.read().unwrap_or_else(|error| {
+                eprintln!("vsd: the context is not used: {error}");
+                None
+            })
+        });
+        Ok(Site {
+            home,
+            user,
+            work,
+            entries,
+        })
+    }
+}
+
 /// What a command finds on this machine before it reaches a server: the
 /// person's directories and settings, the working copy with its journal as
 /// it is now, and the scope variables of the environment.
@@ -127,49 +191,15 @@ pub(crate) fn outside(error: &CliError) -> bool {
 }
 
 impl Site {
-    /// The site of the Project the command runs in. A journal that cannot
-    /// be read is not used, and the command says so: every command works
-    /// without it when its values are given (D31).
+    /// The site of the Project the command runs in.
     pub(crate) fn find() -> Result<Self> {
-        Self::with(Some(here()?))
+        Ground::new(Some(here()?))?.site()
     }
 
     /// [`Site::find`] for a command that needs no Project: outside of one
     /// there is no context.
     pub(crate) fn anywhere() -> Result<Self> {
-        match here() {
-            Ok(here) => Self::with(Some(here)),
-            Err(error) if outside(&error) => Self::with(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn with(here: Option<(WorkingCopy, Option<String>)>) -> Result<Self> {
-        let home = Home::from_environment()?;
-        let user = UserConfig::load(&home.user_config())?;
-        let work = match here {
-            Some((copy, name)) => {
-                let journal = copy.journal()?;
-                Some(Work {
-                    copy,
-                    journal,
-                    name,
-                })
-            }
-            None => None,
-        };
-        let entries = work.as_ref().and_then(|work| {
-            work.journal.read().unwrap_or_else(|error| {
-                eprintln!("vsd: the context is not used: {error}");
-                None
-            })
-        });
-        Ok(Self {
-            home,
-            user,
-            work,
-            entries,
-        })
+        Ground::anywhere()?.site()
     }
 
     /// The working copy of a command that runs only in a Project.
@@ -196,12 +226,6 @@ impl Site {
     pub(crate) fn place(&self, scope: &Scope<'_>) -> Result<Place> {
         let own = self.work.as_ref().map(Work::own);
         place(scope, (self.entries(), own), &self.home.remotes())
-    }
-
-    /// Whether a command acts in the directory's Project or in another one.
-    pub(crate) fn settle(&self, scope: &Scope<'_>) -> Result<Settled> {
-        let own = self.work.as_ref().map(Work::own);
-        Ok(settle(scope.on, scope.wanted, &Variables::read(), own)?)
     }
 
     /// Where a value came from that the command did not say itself: the
@@ -316,21 +340,26 @@ impl<'a> Stage<'a> {
     /// acts in the directory's Project, or looks for the one it names on the
     /// servers (D61). There the context neither gives nor takes anything.
     pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, seeking: Seeking) -> Result<Stage<'a>> {
-        let site = Site::anywhere()?;
-        match site.settle(&scope)? {
+        let ground = Ground::anywhere()?;
+        match ground.settle(&scope)? {
             Settled::Here { .. } => {
+                let site = ground.site()?;
                 let place = site.place(&scope)?;
                 Self::at(ui, site, place).await
             }
             Settled::Elsewhere(wanted) => {
-                let sought = elsewhere::seek(&site.home, wanted, seeking).await?;
-                Ok(Self::found(ui, site, sought))
+                let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
+                Self::found(ui, ground, sought)
             }
         }
     }
 
     /// Go on with what a search found.
-    pub(crate) fn found(ui: &'a Ui, mut site: Site, sought: elsewhere::Sought) -> Stage<'a> {
+    pub(crate) fn found(
+        ui: &'a Ui,
+        mut ground: Ground,
+        sought: elsewhere::Sought,
+    ) -> Result<Stage<'a>> {
         let Sought {
             link,
             place,
@@ -338,12 +367,8 @@ impl<'a> Stage<'a> {
         } = sought;
         // A manifest that names the Project otherwise than the server does:
         // it is this directory's after all.
-        let own = |work: &Work| work.copy.project() == project;
-        site.work = site.work.filter(own);
-        if site.work.is_none() {
-            site.entries = None;
-        }
-        Self::over(ui, site, place, link)
+        ground.here = ground.here.filter(|(copy, _)| copy.project() == project);
+        Ok(Self::over(ui, ground.site()?, place, link))
     }
 
     /// Open the session with the server of a place that was [`located`].

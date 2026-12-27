@@ -35,7 +35,9 @@ known:
 | `box/main/app/web` | that one; no `-t` is needed | the same |
 
 Three parts are refused. The Project is named as its manifest names it or by the
-start of its ID; one with a `/` in its name goes by its ID. A `-t` beside a whole
+start of its ID; one with a `/` in its name goes by its ID. In a Project directory the name of
+its manifest always means that Project; another one with the same name goes by its
+ID. A `-t` beside a whole
 address must name the same Store. Questions and errors print the whole address, so
 it can be copied into the next command.
 
@@ -51,8 +53,10 @@ With several:
 - A command that changes something never chooses. It ends with
   `target_not_selected` and prints itself again with the whole address of each
   Installation that fits.
-- Several that fit are `ambiguous_address`, with the same lines (`addresses` in the
-  JSON error).
+- Several that fit a command that reads, or one that was given its Store, are
+  `ambiguous_address`, with the same lines. Both errors carry `addresses` in JSON.
+  More than 20 Projects with the name are `ambiguous_address` without them: the
+  Project goes by its ID then.
 
 Every other command works in the directory of its Project. There `-i` and
 `VSD_INSTALLATION` also take the longer forms, and another Project's address is an

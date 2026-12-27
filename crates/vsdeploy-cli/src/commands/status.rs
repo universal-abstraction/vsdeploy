@@ -8,11 +8,11 @@ use crate::{
     commands::tree,
     elsewhere::{self, Seeking},
     error::{CliError, Problem, Result},
-    options::OnAddress,
+    options::{OnAddress, Written},
     output,
     progress::Ui,
-    run::{self, Site, Stage},
-    scope::{Place, Scope, Variables},
+    run::{self, Ground, Site, Stage},
+    scope::{Place, Scope, ScopeError, Variables},
 };
 use serde::Serialize;
 use vsdeploy_workspace::{
@@ -59,27 +59,31 @@ pub(crate) struct Status {
 }
 
 pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
-    let site = Site::anywhere()?;
+    let ground = Ground::anywhere()?;
     let on = args.on.scope();
-    let unnamed = || on.installation.is_none() && Variables::read().installation.is_none();
-    if args.all || (site.work.is_none() && unnamed()) {
+    let scope = Scope::installation(&on);
+    let settled = ground.settle(&scope);
+    // Outside a Project nothing names an Installation.
+    let nameless = matches!(settled, Err(CliError::Scope(ScopeError::Nameless)));
+    if args.all || nameless {
+        let home = ground.home.clone();
         let target = match &on.on.target {
-            Some(_) => Some(site.place(&Scope::target(&on))?.target.value),
+            Some(Written::Value(target)) => Some(target.clone()),
+            Some(Written::At(_)) => Some(ground.site()?.place(&Scope::target(&on))?.target.value),
             None if args.all => None,
             None => Variables::read().target()?.map(|chosen| chosen.value),
         };
-        return tree::show(&site.home, target, args.detailed, ui).await;
+        return tree::show(&home, target, args.detailed, ui).await;
     }
-    let scope = Scope::installation(&on);
-    let stage = match site.settle(&scope)? {
-        Settled::Here { .. } => here(site, &scope, ui).await?,
+    let stage = match settled? {
+        Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
         Settled::Elsewhere(wanted) => {
             let seeking = Seeking {
                 command: "status",
                 changes: false,
             };
-            let sought = elsewhere::seek(&site.home, wanted, seeking).await?;
-            Stage::found(ui, site, sought)
+            let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
+            Stage::found(ui, ground, sought)?
         }
     };
     one(stage, args.detailed).await
