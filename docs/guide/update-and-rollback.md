@@ -168,8 +168,8 @@ the database keeps the new password. Go back with [the old code and today's
 files](#roll-back-the-code-and-keep-the-configuration) then.
 
 **After a rollback** the local copy in `.vsd/` goes back too: it holds the files
-that run now, and the command names the Revision with the files it had. So a
-setting is changed as always, with `config edit`, `config push` and `deploy`, and
+that run now, and the command says so. The files it had are still on the server, in
+their Revision (`vsd config pull --revision N`). So a setting is changed as always, with `config edit`, `config push` and `deploy`, and
 the code stays the one you went back to.
 
 Edits you had not pushed are kept instead, and the command says so. They are still

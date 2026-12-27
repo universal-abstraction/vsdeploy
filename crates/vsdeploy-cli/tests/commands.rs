@@ -1138,7 +1138,7 @@ mod tests {
         assert!(
             stderr.contains(
                 "The local configuration copy of web has the files of Revision #3 now; `vsd \
-                 config pull -t box/main -i web --revision 2` takes the ones it had\n"
+                 config pull -t box/main -i web --revision N` takes those of another one\n"
             ),
             "{stderr}"
         );

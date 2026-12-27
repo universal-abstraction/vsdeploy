@@ -200,6 +200,18 @@ pub async fn pull(
             return Err(copy.never_pushed(changed).into());
         }
     }
+    take(link, copy, revision, None, discard_local).await
+}
+
+/// Replace the copy with the files of `revision`. The next push starts from
+/// `base`, else from the newest Revision there is.
+async fn take(
+    link: &mut Link,
+    copy: &LocalCopy,
+    revision: Option<RevisionId>,
+    base: Option<RevisionNumber>,
+    discard_local: bool,
+) -> Result<ConfigPullView> {
     let query = RevisionConfigGet {
         installation: copy.installation(),
         revision,
@@ -208,7 +220,7 @@ pub async fn pull(
     let set =
         ConfigSet::decode(&bytes).map_err(|error| WorkspaceError::Transport(error.to_string()))?;
     let base = Base {
-        number: download.base,
+        number: base.unwrap_or(download.base),
         release: download.release,
     };
     copy.replace(set.files(), base, discard_local)?;
@@ -216,7 +228,7 @@ pub async fn pull(
         installation: copy.installation(),
         revision: download.revision,
         release: download.release,
-        base: download.base,
+        base: base.number,
         directory: copy.directory().to_path_buf(),
         files: set.files().keys().cloned().collect(),
     })
@@ -229,31 +241,33 @@ pub enum AfterRollback {
     /// This machine has no copy of it.
     NoCopy,
     /// The copy holds what runs now.
-    Follows {
-        /// The Revision whose files it had.
-        before: Option<RevisionNumber>,
-        now: ConfigPullView,
-    },
+    Follows(ConfigPullView),
     /// The copy has changes only this machine has, and keeps them.
     Kept(LocalChanges),
 }
 
-/// Take the files and the Release of the Revision a rollback made, unless the
-/// copy has something the server does not. What it had stays on the server.
-/// Without this the copy goes on with the code that was left, and the next
-/// push of a setting is refused.
-pub async fn follow_rollback(link: &mut Link, copy: &LocalCopy) -> Result<AfterRollback> {
-    let Some(state) = copy.load()? else {
+/// Take the files and the Release of `made`, the Revision a rollback made,
+/// unless the copy has something the server does not. What it had stays on the
+/// server. Without this the copy goes on with the code that was left, and the
+/// next push of a setting is refused. A Revision somebody pushed meanwhile is
+/// not what runs: the copy starts from `made`, so its push names that one as
+/// unseen.
+pub async fn follow_rollback(
+    link: &mut Link,
+    copy: &LocalCopy,
+    made: (RevisionId, RevisionNumber),
+) -> Result<AfterRollback> {
+    if copy.load()?.is_none() {
         return Ok(AfterRollback::NoCopy);
-    };
+    }
+    link.catch_up(copy).await?.none(copy, is_a_push)?;
     let changed = copy.unpushed()?;
     if !changed.is_empty() {
         return Ok(AfterRollback::Kept(changed));
     }
-    Ok(AfterRollback::Follows {
-        before: state.base.map(|base| base.number),
-        now: pull(link, copy, None, false).await?,
-    })
+    let (revision, number) = made;
+    let now = take(link, copy, Some(revision), Some(number), false).await?;
+    Ok(AfterRollback::Follows(now))
 }
 
 /// What `config push` did.

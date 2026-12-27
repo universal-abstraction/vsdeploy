@@ -19,9 +19,9 @@ Revision are in [concepts](concepts.md).
 | `ports: ["8000:8000"]` | `ports = { http = 8000 }` says the container's port; the port of the server is asked at `vsd installation create` and is `127.0.0.1` unless you say otherwise |
 | `volumes: ["data:/app/data"]` | `[resources.data]` and `volumes = { data = "/app/data" }` |
 | `volumes: ["./app:/app"]` (a directory of yours) | not possible: `COPY` it into the image; a file that differs between servers is a config |
-| `depends_on:` | `depends_on = ["db"]`, which always waits until `db` is healthy |
+| `depends_on:` | `depends_on = ["db"]`, which waits until `db` is healthy, or only until it runs when it has no health check |
 | `healthcheck.test: ["CMD", …]` | `test = […]` without the `CMD`; a shell line is `["sh", "-c", "…"]` |
-| `restart: always` | nothing: a service that fails is started again, and all come back after a reboot |
+| `restart: always` | nothing: a service that fails is started again, and all come back after a reboot. One that ends without an error stays stopped |
 | `mem_limit`, `deploy.resources` | `limits = { memory = "256m" }`, required |
 | `networks:` | nothing for services of one application; [shared networks](configuration.md#shared-networks) between applications |
 | `init: true` | `services.NAME.container = { RunInit = "true" }` in the [backend section](projects.md#podman-options-the-backend-section) |
@@ -62,7 +62,9 @@ volumes:
   pgdata:
 ```
 
-After:
+After, `vsd project init --name notes` in the same directory makes the Project and its
+identity, `deploy/.project-id`. Then replace the manifest it wrote and add the other
+files:
 
 ```toml
 # deploy/project.toml
@@ -206,8 +208,8 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
 
 ## Move the data
 
-Deploy first, so that the volumes exist, and stop the old application, so that
-nothing is written after the copy. The names of containers and volumes and the
+Deploy first, so that the volumes exist. On the old server stop what writes, so that
+nothing is written after the copy, but not the database: `docker compose stop web`. The names of containers and volumes and the
 prefix `$RUN` are explained in [a shell](operations.md#a-shell-or-a-one-off-command).
 
 **A database server.** Dump the old one, copy the file to the server, and
@@ -215,7 +217,7 @@ prefix `$RUN` are explained in [a shell](operations.md#a-shell-or-a-one-off-comm
 empty tables the application just made:
 
 ```sh
-docker compose exec -T db pg_dump -U app --no-owner app | gzip > app.sql.gz
+docker compose exec -T db pg_dump -U app --no-owner app > app.sql && gzip app.sql
 ```
 
 **SQLite and folders of files** live in a volume. Copy a SQLite file only from a
@@ -224,12 +226,14 @@ a file in use can be broken. Pack the files, stop the application, unpack the
 archive into the volume, start again:
 
 ```sh
-tar -C ./uploads -cf uploads.tar .          # where the files are now
+# where the files are now; `docker volume ls` prints the name of the volume
+docker run --rm -v notes_uploads:/data docker.io/library/alpine tar -C /data -cf - . > uploads.tar
 scp uploads.tar admin@box:/tmp/
 ssh admin@box                               # then on the server, with $RUN:
 $RUN podman container inspect CONTAINER --format '{{range .Mounts}}{{.Name}} {{.Destination}}{{println}}{{end}}'
 ```
 
+For a directory of the host instead of a volume: `tar -C ./uploads -cf uploads.tar .`
 The last command prints the volume behind each path of the service. Stop the
 application (`vsd stop -i production` on your machine), then:
 

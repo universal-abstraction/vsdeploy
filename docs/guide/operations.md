@@ -284,9 +284,10 @@ Installation's whole ID). In direct mode, `ssh vsd@box` and run
 
 Do not change containers, units or volumes by hand: vsd treats what it
 created as its own and refuses to continue when, for example, a volume is
-missing. A unit file somebody edited, or a drop-in beside it, stops the next
-deploy before it touches anything; the application goes on running. `vsd
-restart` puts back what vsd installed, and the deploy works again. What you
+missing. When somebody edited the unit file of a running service, or put a drop-in
+beside it, a deploy that would keep this service is refused before it stops
+anything, and the application goes on running. (A deploy that replaces the service
+installs vsd's file with it.) `vsd restart` puts back what vsd installed, and the deploy works again. What you
 wanted to change belongs in the manifest. Reading, `exec` and `pg_dump` are
 fine.
 
@@ -298,7 +299,8 @@ Backups of application data are [planned](../../ROADMAP.md#014) with managed sta
 nightly `pg_dump` through the route above:
 
 ```sh
-$RUN podman exec CONTAINER_NAME pg_dump -U app app | gzip > /var/backups/app-$(date +%F).sql.gz
+FILE=/var/backups/app-$(date +%F).sql
+$RUN podman exec CONTAINER_NAME pg_dump -U app app > $FILE && gzip $FILE    # no .gz when the dump failed
 ```
 
 [Put a database dump back](#put-a-database-dump-back) is the way back. A
@@ -349,6 +351,7 @@ of the web-postgres example. The old content of the database is dropped, so
 save it first if you may still want it.
 
 ```sh
+gunzip -c DUMP | tail -n 9 | grep 'dump complete'    # prints nothing: DUMP is cut off, stop here
 $RUN systemctl --user stop UNIT-api.service     # every service but the database
 $RUN podman exec UNIT-db dropdb -U app app      # refuses while something is connected
 $RUN podman exec UNIT-db createdb -U app app
@@ -356,7 +359,9 @@ gunzip -c DUMP | $RUN podman exec -i UNIT-db \
   psql -q -U app -v ON_ERROR_STOP=1 --single-transaction app
 ```
 
-The dump goes in whole or not at all. Then start the application again, from
+The first line matters: a file that was cut off would go in as far as it reaches.
+An error inside the dump leaves the new database empty. Keep DUMP until you have
+looked at the data. Then start the application again, from
 your machine:
 
 ```sh

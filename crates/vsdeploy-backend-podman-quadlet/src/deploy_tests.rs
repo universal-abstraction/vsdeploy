@@ -464,7 +464,8 @@ fn a_running_service_whose_installed_files_are_not_the_plans_is_altered() {
         let mut work = Script::new(move |line: &str| all(line, state));
         fixture.runtime.altered(&plan, &mut work).unwrap()
     };
-    assert_eq!(altered("active"), BTreeSet::new(), "nothing is installed");
+    assert_eq!(altered("inactive"), BTreeSet::new(), "a first deploy");
+    assert_eq!(altered("active").len(), 2, "running without any file");
     let mut work = Script::new(|line: &str| all(line, "inactive"));
     fixture.runtime.start(&plan, &[], &mut work).unwrap();
     assert_eq!(altered("active"), BTreeSet::new(), "as installed");

@@ -149,7 +149,8 @@ git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
 ./install.sh      # builds, then vsd into ~/.local/bin, vsd-server into ~/.local/libexec/vsdeploy
 ```
 
-The `make` targets work offline: `cargo fetch --locked` once before the first
+The `make` targets work offline: `CARGO_HOME="$PWD/.cargo-home" cargo fetch --locked`
+once before the first
 ([development](docs/development.md)).
 
 `make archive` builds the release archive, with both binaries linked

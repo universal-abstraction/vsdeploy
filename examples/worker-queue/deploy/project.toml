@@ -38,7 +38,9 @@ user = "999:1000"   # the redis user of the alpine image
 # this Installation, so protected mode is not needed.
 command = ["redis-server", "--appendonly", "yes", "--protected-mode", "no"]
 volumes = { queue-data = "/data" }
-healthcheck = { test = ["redis-cli", "ping"], interval = "5s" }
+# Failing checks after start_period kill the service. Redis answers none while
+# it reads its file, so the period is long; a normal start does not wait for it.
+healthcheck = { test = ["redis-cli", "ping"], interval = "5s", start_period = "10m" }
 limits = { memory = "128m" }
 
 # The three application services share the artifact `app` and differ only in

@@ -370,9 +370,10 @@ before. Ask the server what happened, here with `jq`:
 
 ```sh
 active='.result.summary.active.selection.revision'
-before=$(vsd installation show -o json | jq -r "$active")
+before=$(vsd installation show -o json) || exit 1
+before=$(echo "$before" | jq -r "$active")
 if ! vsd deploy --release RELEASE --yes; then
-  after=$(vsd installation show -o json)
+  after=$(vsd installation show -o json) || { echo "nobody knows what runs"; exit 1; }
   if echo "$after" | jq -e '.result.summary.attention == null' >/dev/null; then
     echo "refused before anything stopped; what ran goes on running"
   elif [ "$(echo "$after" | jq -r "$active")" = "$before" ]; then

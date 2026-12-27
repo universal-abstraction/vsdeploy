@@ -421,12 +421,19 @@ pub(crate) fn altered(
     work: &mut dyn Work,
 ) -> Result<BTreeSet<LogicalName>, BackendError> {
     let directory = native.unit_dir(plan.installation_id());
-    if !directory.exists() {
-        return Ok(BTreeSet::new());
-    }
     let units = NativePlan::of(plan)?;
     let networks = networks::of_plan(native, plan, &units);
-    let changes = unit_changes(&directory, units.files(&networks)?)?;
+    let files = units.files(&networks)?;
+    // Without the directory every file is missing, also under a service that
+    // runs.
+    let changes = if directory.exists() {
+        unit_changes(&directory, files)?
+    } else {
+        files
+            .into_iter()
+            .map(|(name, text)| (name, Some(text)))
+            .collect()
+    };
     let edited: Vec<(&LogicalName, String)> = units
         .services
         .iter()

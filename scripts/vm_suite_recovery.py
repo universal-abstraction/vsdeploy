@@ -23,6 +23,7 @@ import subprocess
 import time
 
 import local_vm
+import vm_suite_configuration
 from vm_common import (
     TARGET,
     deploy,
@@ -260,12 +261,15 @@ def lost_server(vsd, booted, root, installation, report):
     )
     require(saved.returncode == 0, f"backup: {saved.stderr.decode()}")
     names = volumes(booted, installation)
+    configs = vm_suite_configuration.remote_files(booted, installation)
     lose_server(booted)
     require(fetch(booted, SHOP_PORT) is None, "nothing answers on the lost server")
 
     restored = runtime(booted, "vsd-server store restore main ~/store.tar")
     require(restored.returncode == 0, f"store restore: {restored.stderr.decode()}")
     require(vsd("store", "show", "-t", TARGET)["id"] == vsd.store, "the Store keeps its ID")
+    kept = vm_suite_configuration.remote_files(booted, installation)
+    require(configs and kept == configs, f"the same files with the same modes: {configs}, now {kept}")
     release = succeeded(vsd("release", "publish", project=root, timeout=3600), "publish")["Release"]
     # Another machine: the configuration comes from the Store.
     vsd("config", "pull", "-i", "shop", "--discard-local", project=root)

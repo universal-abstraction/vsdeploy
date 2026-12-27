@@ -1720,8 +1720,9 @@ the title of a site got a refusal about code, and the advice to allow the bad co
 again.
 
 - **A copy without unpushed changes takes the files and the Release of the Revision
-  that runs now**, as `vsd config pull` does. Nothing is lost: what it held is a
-  Revision on the server, and the command names it.
+  that runs now**, the one the rollback made. Nothing is lost: what it held is in a
+  Revision on the server. Its next push starts from that Revision, so one that
+  somebody pushed during the rollback is still named as unseen.
 - **A copy with changes that were never pushed is kept whole**, since nobody else has
   them. The refusal of its push offers the Release that runs, before
   `--allow-rolled-back`.

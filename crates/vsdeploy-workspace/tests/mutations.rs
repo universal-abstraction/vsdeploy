@@ -31,7 +31,7 @@ mod tests {
     };
     use vsdeploy_workspace::{
         WorkspaceError,
-        config::{self, Push},
+        config::{self, AfterRollback, Push},
         deploy::{self, Basis, Deployable, NextRevision, PromoteOptions, Then},
         history, installations,
         interrupt::Interrupt,
@@ -531,6 +531,43 @@ mod tests {
             copy.state().unwrap().base.unwrap().number,
             RevisionNumber::new(2)
         );
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// D60: the copy follows the Revision the rollback made, which runs, and not
+    /// one that somebody pushed meanwhile: that one is still unseen, so the
+    /// next push is refused as stale.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_follows_the_rollback_and_not_a_push_made_meanwhile() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (_, copy) = machine.installed(&mut link).await;
+        write_config(&copy, "app.env", b"A=runs\n");
+        push_waited(&mut link, &copy).await;
+        let made = (newest_revision(&mut link).await, pushed_number(&copy));
+        write_config(&copy, "app.env", b"A=theirs\n");
+        push_waited(&mut link, &copy).await;
+
+        let after = config::follow_rollback(&mut link, &copy, made)
+            .await
+            .unwrap();
+        assert!(matches!(after, AfterRollback::Follows(now) if now.base == made.1));
+        assert_eq!(pushed_number(&copy), made.1);
+        let file = copy.path(&ConfigName::new("app.env").unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"A=runs\n");
+
+        write_config(&copy, "app.env", b"A=mine\n");
+        let installation = bound(&mut link).await;
+        let push = Push {
+            wait: true,
+            ..Push::default()
+        };
+        let answer = config::push(&mut link, &copy, &installation, push)
+            .await
+            .unwrap();
+        let state = format!("{:?}", answer.operation.operation.state);
+        assert!(state.contains("was pushed since"), "{state}");
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
