@@ -57,6 +57,15 @@ pub(crate) enum AccessView {
     Direct,
 }
 
+pub(crate) fn access_view(access: &Access) -> AccessView {
+    match access {
+        Access::Sudo { runtime_user } => AccessView::Sudo {
+            runtime_user: runtime_user.as_str().to_owned(),
+        },
+        Access::Direct => AccessView::Direct,
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct StoreView {
     pub(crate) id: StoreId,
@@ -85,12 +94,7 @@ impl Profile {
                 .ssh_config
                 .as_ref()
                 .map(|it| it.as_str().to_owned()),
-            access: match remote.access() {
-                Access::Sudo { runtime_user } => AccessView::Sudo {
-                    runtime_user: runtime_user.as_str().to_owned(),
-                },
-                Access::Direct => AccessView::Direct,
-            },
+            access: access_view(remote.access()),
             server_binary: remote.server().to_owned(),
             stores: stores.collect(),
         }

@@ -31,7 +31,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_protocol::{
     OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload, OperationPage,
-    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow,
+    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow, StoreDescribe,
 };
 
 /// What reads of the running system need: the backend's observation and logs,
@@ -128,6 +128,15 @@ pub fn answer(
         }
         QueryRequest::NetworkShow(query) => {
             network_show(&db, query).map(|network| QueryResult::from(network).into())
+        }
+        QueryRequest::Overview(query) => {
+            overview::overview(&db, query, probe).map(|page| QueryResult::from(page).into())
+        }
+        QueryRequest::Find(query) => {
+            overview::find(&db, query).map(|found| QueryResult::from(found).into())
+        }
+        QueryRequest::StoreDescribe(StoreDescribe {}) => {
+            Ok(QueryResult::from(overview::describe(store, probe)).into())
         }
     }
 }
@@ -351,8 +360,6 @@ fn installation_show(
     })
 }
 
-/// The observed state of the active Plan; a backend that cannot answer makes
-/// the view unavailable, never the query fail.
 /// What runs of each Installation, observed together: one look at the
 /// backend for all of them. A backend that cannot
 /// answer makes the views unavailable, never the query fail.
@@ -671,6 +678,7 @@ fn operation_log(
 }
 
 mod detail;
+mod overview;
 mod resolve;
 mod views;
 

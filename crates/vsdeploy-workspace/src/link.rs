@@ -15,7 +15,10 @@ use crate::{
 };
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
-use vsdeploy_client::{session::Session, transport::Connection};
+use vsdeploy_client::{
+    session::Session,
+    transport::{Connection, ssh::Ssh},
+};
 use vsdeploy_domain::{ProjectId, StoreId, Version};
 use vsdeploy_protocol::{
     Query,
@@ -51,6 +54,20 @@ impl Endpoint {
             remote,
             profile,
         })
+    }
+    /// A Store as `Remotes::list` read it from its profile.
+    pub(crate) fn listed(
+        target: Target,
+        store: StoreEntry,
+        remote: Remote,
+        profile: PathBuf,
+    ) -> Self {
+        Self {
+            target,
+            store,
+            remote,
+            profile,
+        }
     }
     /// Where a ticket was sent. The profile of its Target may name another
     /// Store by now; the operation is not there.
@@ -107,7 +124,23 @@ impl Link {
         tickets: Tickets,
     ) -> Result<Self> {
         let ssh = endpoint.remote().ssh();
-        let session = Session::open(&ssh, endpoint.target().store(), endpoint.store())
+        Self::by(&ssh, endpoint, project, tickets).await
+    }
+
+    /// [`Link::open`] over an `ssh` that never asks a person anything: one
+    /// of several at once, which would ask over each other.
+    pub(crate) async fn open_unasked(endpoint: Endpoint, tickets: Tickets) -> Result<Self> {
+        let ssh = endpoint.remote().ssh().unasked();
+        Self::by(&ssh, endpoint, None, tickets).await
+    }
+
+    async fn by(
+        ssh: &Ssh,
+        endpoint: Endpoint,
+        project: Option<ProjectId>,
+        tickets: Tickets,
+    ) -> Result<Self> {
+        let session = Session::open(ssh, endpoint.target().store(), endpoint.store())
             .await
             .map_err(|error| endpoint.remote().unreached(error))?;
         Ok(Self::over(session, endpoint, project, tickets))
@@ -172,8 +205,20 @@ impl Link {
         }
     }
 
+    /// Ask and send for `project` from here on: a link that found the
+    /// Project its command names goes on in it (D61).
+    #[must_use]
+    pub fn within(mut self, project: ProjectId) -> Self {
+        self.project = Some(project);
+        self
+    }
+
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+    /// The Project of the command, if it acts in one.
+    pub fn project(&self) -> Option<ProjectId> {
+        self.project
     }
     pub fn target(&self) -> &Target {
         self.endpoint.target()

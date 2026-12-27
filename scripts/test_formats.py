@@ -15,7 +15,7 @@ NAMED = {
     "docs/contracts/protocol.md": [(r"session protocol, version (\d+)", formats.PROTOCOL)],
     "docs/contracts/store.md": [(r"Store format, schema (\d+)", formats.STORE)],
     "docs/guide/install.md": [
-        (r"`0\.9\.0 protocol (\d+)`", formats.PROTOCOL),
+        (r"`0\.10\.0 protocol (\d+)`", formats.PROTOCOL),
         (r"Store main \S+, schema (\d+)", formats.STORE),
     ],
     "docs/guide/recipes.md": [(r'"schema": (\d+)', formats.CLI_JSON)],

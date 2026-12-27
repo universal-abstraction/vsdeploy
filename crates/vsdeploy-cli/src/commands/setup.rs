@@ -1,19 +1,24 @@
 //! Setup commands, which need no Project: `server install|upgrade`,
 //! `store init|show` and `version`. They reach a Remote without a session.
 use crate::{
+    address::Own,
     error::{CliError, Problem, Result},
     options::OnTarget,
     output::{self, Format},
     render::{self, Render},
     run::{self, on_target},
-    scope::{Chosen, Origin, ScopeError, Sources, Variables, Wanted},
+    scope::{Chosen, Origin, Scope, ScopeError},
 };
 use clap::Subcommand;
 use serde::Serialize;
 use std::path::PathBuf;
 use vsdeploy_setup::{self as setup, ServerBinary};
 use vsdeploy_workspace::{
-    VERSION, home::Home, remote::RemoteName, target::Target, workdir::context::Entries,
+    VERSION,
+    home::Home,
+    remote::RemoteName,
+    target::Target,
+    workdir::{WorkingCopy, context::Entries},
 };
 
 #[derive(Subcommand)]
@@ -88,31 +93,37 @@ pub(crate) async fn server(command: ServerCommand, format: Format) -> Result<()>
     output::result(&installation, format)
 }
 
-/// The context of the working copy the command runs in; none outside a
-/// Project.
-fn journal() -> Result<Option<Entries>> {
-    match run::working_copy() {
-        Ok(copy) => Ok(copy.journal()?.read()?),
-        Err(error) if run::outside(&error) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The Target of a command that also runs outside a Project: written, the
 /// variable, else the context of the working copy the command runs in, if
-/// it runs in one.
+/// it runs in one; outside, the only Store there is.
 fn target(on: &OnTarget) -> Result<Chosen<Target>> {
-    let entries = journal().unwrap_or_else(|error| {
-        eprintln!("vsd: the context is not used: {error}");
-        None
-    });
-    let variables = Variables::read();
-    let sources = Sources {
-        journal: entries.as_ref(),
-        variables: &variables,
-        unattended: false,
+    let here = match run::here() {
+        Ok(here) => Some(here),
+        Err(error) if run::outside(&error) => None,
+        Err(error) => {
+            unused(&error);
+            None
+        }
     };
-    Ok(sources.place(&on_target(on), Wanted::Target, None)?.target)
+    let own = here.as_ref().map(|(copy, name)| Own {
+        id: copy.project(),
+        name: name.as_deref(),
+    });
+    let journal = |copy: &WorkingCopy| -> Result<Option<Entries>> { Ok(copy.journal()?.read()?) };
+    let entries = here.as_ref().and_then(|(copy, _)| {
+        journal(copy).unwrap_or_else(|error| {
+            unused(&error);
+            None
+        })
+    });
+    let remotes = Home::from_environment()?.remotes();
+    let on = on_target(on);
+    let place = run::place(&Scope::target(&on), (entries.as_ref(), own), &remotes)?;
+    Ok(place.target)
+}
+
+fn unused(error: &CliError) {
+    eprintln!("vsd: the context is not used: {error}");
 }
 
 pub(crate) async fn store(command: StoreCommand, format: Format) -> Result<()> {
@@ -196,8 +207,9 @@ pub(crate) async fn version(args: &VersionArgs, format: Format) -> Result<()> {
 /// `None` for a command without a Target.
 async fn version_of_server(args: &VersionArgs) -> Result<Option<ServerVersion>> {
     let chosen = match target(&args.on) {
-        Ok(chosen) => chosen,
-        Err(CliError::Scope(ScopeError::NoTarget(_))) => return Ok(None),
+        Ok(chosen) if chosen.origin != Origin::Only => chosen,
+        // `vsd version` alone asks no server a person did not choose.
+        Ok(_) | Err(CliError::Scope(ScopeError::NoTarget(_))) => return Ok(None),
         Err(error) => return Err(error),
     };
     let remotes = Home::from_environment()?.remotes();

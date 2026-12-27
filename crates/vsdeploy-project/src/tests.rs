@@ -794,6 +794,11 @@ async fn a_project_is_located_by_its_identity_whatever_its_manifest_says() {
     let found = project::locate(&below).unwrap();
     assert_eq!(found.project_id, id);
     assert_eq!(found.root, root.path().canonicalize().unwrap());
+    // A manifest somebody is editing still says whose it is.
+    let edited = "schema = \n[project]\nname = \"located\"\n[services.web\n";
+    std::fs::write(root.path().join("deploy/project.toml"), edited).unwrap();
+    let named = project::locate(&below).unwrap().name;
+    assert_eq!(named.as_deref(), Some("located"));
     std::fs::remove_file(root.path().join("deploy/project.toml")).unwrap();
     assert_eq!(project::locate(&below).unwrap().project_id, id);
     std::fs::remove_file(root.path().join("deploy/.project-id")).unwrap();

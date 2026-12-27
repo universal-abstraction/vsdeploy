@@ -7,6 +7,7 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
+use crate::address::Address;
 use crate::error::CliError;
 use crate::output::Format;
 use clap::{
@@ -18,7 +19,6 @@ use vsdeploy_domain::{
     LogicalName, NetworkName,
     settings::{Connection, HostBinding, Setting, SettingsChange},
 };
-use vsdeploy_protocol::InstallationSelector;
 use vsdeploy_workspace::target::Target;
 
 /// An `@` form: a value taken from the context journal (D31).
@@ -85,7 +85,8 @@ pub(crate) struct OnTarget {
 pub(crate) struct OnInstallation {
     #[command(flatten)]
     pub(crate) on: OnTarget,
-    /// The Installation, by name, ID or ID prefix [context; VSD_INSTALLATION]
+    /// The Installation, by name, ID or ID prefix, or its whole address
+    /// REMOTE/STORE/PROJECT/INSTALLATION [context; VSD_INSTALLATION]
     #[arg(
         short = 'i',
         long,
@@ -93,7 +94,31 @@ pub(crate) struct OnInstallation {
         help_heading = "Scope",
         display_order = 910
     )]
-    pub(crate) installation: Option<Written<InstallationSelector>>,
+    pub(crate) installation: Option<Written<Address>>,
+}
+
+/// The Installation a command acts on, which it also takes as its argument:
+/// a command that needs no Project directory (D61).
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct OnAddress {
+    /// The Installation: PROJECT/INSTALLATION or
+    /// REMOTE/STORE/PROJECT/INSTALLATION; one word is an Installation in a
+    /// Project directory, elsewhere a Project that has only one [context;
+    /// VSD_INSTALLATION]
+    #[arg(value_name = "INSTALLATION", conflicts_with = "installation")]
+    address: Option<Written<Address>>,
+    #[command(flatten)]
+    on: OnInstallation,
+}
+impl OnAddress {
+    /// The two ways to write the Installation as one.
+    pub(crate) fn scope(&self) -> OnInstallation {
+        let OnInstallation { on, installation } = self.on.clone();
+        OnInstallation {
+            on,
+            installation: self.address.clone().or(installation),
+        }
+    }
 }
 
 /// A person's agreement given in advance.
@@ -326,7 +351,7 @@ fn formats(ids: bool) -> Vec<Arg> {
                 PossibleValuesParser::new(formats)
                     .try_map(|value| <Format as clap::ValueEnum>::from_str(&value, false)),
             )
-            .help("The answer's format: text by default; json is CLI JSON schema 15")
+            .help("The answer's format: text by default; json is CLI JSON schema 16")
             .display_order(1100),
         Arg::new("json")
             .long("json")
@@ -448,7 +473,7 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         // A name has the grammar of D35, so it never starts with `@`.
-        let name = "@web".parse::<Written<InstallationSelector>>();
+        let name = "@web".parse::<Written<Address>>();
         assert!(name.is_err());
     }
 }

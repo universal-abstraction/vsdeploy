@@ -5,8 +5,8 @@
 use crate::{InstallationSelector, query::Query};
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    IdPrefix, InstallationName, Reference, ReleaseId, ReleaseRef, ReleaseSequence, RevisionId,
-    RevisionNumber, RevisionRef, Timestamp, Version, operation::Subject,
+    IdPrefix, InstallationName, ProjectName, Reference, ReleaseId, ReleaseRef, ReleaseSequence,
+    RevisionId, RevisionNumber, RevisionRef, Timestamp, Version, operation::Subject,
 };
 
 /// The most lookups one [`Resolve`] may carry; a command names a few objects.
@@ -95,6 +95,8 @@ pub enum Label {
     Release(ReleaseLabel),
     Installation {
         name: InstallationName,
+        /// The Project it belongs to.
+        project: ProjectName,
         /// The newest Revision number given: the base a new Revision names
         /// (D29).
         newest_number: Option<RevisionNumber>,

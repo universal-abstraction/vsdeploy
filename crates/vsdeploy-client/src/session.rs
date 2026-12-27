@@ -118,8 +118,14 @@ impl Session {
         session.send(&hello).await?;
         let reply = session.greeting().await?;
         if let Some(reason) = reply.refused {
+            if reply.protocol != PROTOCOL {
+                return Err(ClientError::OtherVersion {
+                    server: reply.server_version,
+                    protocol: reply.protocol,
+                    message: format!("the server refused the session: {reason}"),
+                });
+            }
             let code = match reply.store {
-                _ if reply.protocol != PROTOCOL => ErrorCode::VersionMismatch,
                 Some(_) => ErrorCode::StoreMismatch,
                 // It could not open the Store: there is none to compare.
                 None => ErrorCode::Refused,
@@ -601,9 +607,10 @@ fn accepted(reply: &HelloReply, expected: StoreId) -> Result<()> {
         })
     };
     if reply.protocol != PROTOCOL {
-        return refuse(
-            ErrorCode::VersionMismatch,
-            format!(
+        return Err(ClientError::OtherVersion {
+            server: reply.server_version.clone(),
+            protocol: reply.protocol,
+            message: format!(
                 "the server speaks protocol {}, this client {PROTOCOL}; upgrade the {}",
                 reply.protocol,
                 if reply.protocol > PROTOCOL {
@@ -612,7 +619,7 @@ fn accepted(reply: &HelloReply, expected: StoreId) -> Result<()> {
                     "server"
                 }
             ),
-        );
+        });
     }
     match reply.store {
         Some(store) if store == expected => Ok(()),
@@ -827,10 +834,6 @@ mod tests {
                 ErrorCode::StoreMismatch,
             ),
             (greeting(None, PROTOCOL), ErrorCode::StoreMismatch),
-            (
-                greeting(Some(expected), PROTOCOL + 1),
-                ErrorCode::VersionMismatch,
-            ),
         ] {
             let refused = Session::start(fake_server(reply.clone(), never), expected).await;
             let Err(ClientError::Server { code: found, .. }) = refused else {
@@ -839,7 +842,6 @@ mod tests {
             assert_eq!(found, code, "{reply:?}");
         }
         for (store, protocol, code) in [
-            (Some(expected), PROTOCOL + 1, ErrorCode::VersionMismatch),
             (
                 Some(StoreId::generate()),
                 PROTOCOL,
@@ -862,6 +864,18 @@ mod tests {
             };
             assert_eq!(found, code);
             assert!(message.ends_with("the reason"), "{message}");
+        }
+        // A server of another version says which, refused or not.
+        for refused in [None, Some("the reason".to_owned())] {
+            let reply = HelloReply {
+                refused,
+                ..greeting(Some(expected), PROTOCOL + 1)
+            };
+            let other = Session::start(fake_server(reply, never), expected).await;
+            let Err(ClientError::OtherVersion { protocol, .. }) = other else {
+                panic!("another protocol must end the session");
+            };
+            assert_eq!(protocol, PROTOCOL + 1);
         }
         let session = Session::start(
             fake_server(greeting(Some(expected), PROTOCOL), never),
@@ -906,6 +920,7 @@ mod tests {
                 accepted_at: Timestamp::from_unix_millis(1),
                 finished_at: None,
                 installation_name: None,
+                project_name: None,
                 detail: None,
             };
             Self {

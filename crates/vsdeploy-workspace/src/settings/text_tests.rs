@@ -24,6 +24,7 @@ fn view(values: &str) -> SettingsView {
 fn on() -> InstallationOn {
     InstallationOn {
         target: "box/main".parse().unwrap(),
+        project: None,
         name: "web".parse().unwrap(),
     }
 }

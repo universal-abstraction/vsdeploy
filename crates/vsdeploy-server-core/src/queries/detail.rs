@@ -3,7 +3,7 @@
 use super::views;
 use crate::{
     pipeline::PipelineError,
-    store::{checks, installations, networks, operations, plans, releases, revisions},
+    store::{checks, installations, networks, operations, plans, projects, releases, revisions},
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
@@ -14,7 +14,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_protocol::{CancelledOperation, CheckRunsView, OperationDetail, OperationView};
 
-/// The view of `operation` with the name of its Installation and, when
+/// The view of `operation` with the names of its Project and Installation and, when
 /// `detailed` and it succeeded, its detail.
 pub(crate) fn operation_view(
     db: &Connection,
@@ -25,6 +25,9 @@ pub(crate) fn operation_view(
     let mut view = OperationView::from(operation);
     if let Some(id) = operation.scope().installation_id() {
         view.installation_name = installations::get(db, id)?.map(|found| found.name().clone());
+    }
+    if let Some(id) = operation.scope().project_id() {
+        view.project_name = projects::get(db, id)?.map(|found| found.name().clone());
     }
     if detailed && let OperationState::Succeeded { result } = operation.state() {
         view.detail = detail(db, store, operation, result)?.map(Box::new);

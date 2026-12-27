@@ -3,7 +3,7 @@
 //! (`vsdeploy-workspace`), where the command acts when that cannot be told
 //! (`crate::scope`), and a command line that asks for something that cannot
 //! be done as written.
-use crate::scope::ScopeError;
+use crate::{elsewhere::SeekError, scope::ScopeError};
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
 use vsdeploy_setup::{ServerBinaryError, SetupError};
@@ -20,13 +20,16 @@ pub(crate) enum CliError {
     ServerBinary(Box<ServerBinaryError>),
     #[error(transparent)]
     Scope(#[from] ScopeError),
+    /// The Installation a command names outside its directory (D61).
+    #[error(transparent)]
+    Seek(Box<SeekError>),
     /// The server did not find what the command names, and the command
     /// took some of it from the context or the environment (D31): `taken`
     /// says what came from where.
     #[error("{source}")]
     Unresolved {
         #[source]
-        source: WorkspaceError,
+        source: Box<WorkspaceError>,
         taken: Vec<String>,
     },
     /// Arguments that clap accepted and that still make no command.
@@ -38,6 +41,10 @@ pub(crate) enum CliError {
     /// status says so, the report says which.
     #[error("{problems} of {checks} checks found a problem")]
     Problems { problems: usize, checks: usize },
+    /// The tree the command printed lacks what these Stores run; their rows
+    /// say why.
+    #[error("the tree is incomplete: {missing} of {stores} did not answer")]
+    Partial { missing: usize, stores: usize },
     /// The command printed what it knows without the answer it did not get
     /// (`status`, `version`): that is its one document, and this is why the
     /// rest is missing.
@@ -61,6 +68,12 @@ impl Problem {
 }
 
 pub(crate) type Result<T> = std::result::Result<T, CliError>;
+
+impl From<SeekError> for CliError {
+    fn from(error: SeekError) -> Self {
+        Self::Seek(Box::new(error))
+    }
+}
 
 impl From<SetupError> for CliError {
     fn from(error: SetupError) -> Self {
@@ -98,12 +111,15 @@ impl CliError {
     pub(crate) fn code(&self) -> &str {
         match self {
             Self::Project(error) => error.code(),
-            Self::Workspace(error) | Self::Unresolved { source: error, .. } => error.code(),
+            Self::Workspace(error) => error.code(),
+            Self::Unresolved { source, .. } => source.code(),
             Self::ServerBinary(_) => "server_binary",
             Self::Scope(error) => error.code(),
+            Self::Seek(error) => error.code(),
             Self::Usage(_) => "invalid_input",
             Self::Io(_) => "local_io",
             Self::Problems { .. } => "host_problems",
+            Self::Partial { .. } => "transport",
             Self::Reported(error) => error.code(),
         }
     }
@@ -111,13 +127,16 @@ impl CliError {
     /// The workspace's error, which alone carries operations and steps.
     pub(crate) fn workspace(&self) -> Option<&WorkspaceError> {
         match self {
-            Self::Workspace(error) | Self::Unresolved { source: error, .. } => Some(error),
+            Self::Workspace(error) => Some(error),
+            Self::Unresolved { source, .. } => Some(source),
             Self::Reported(error) => error.workspace(),
             Self::Project(_)
             | Self::ServerBinary(_)
             | Self::Scope(_)
+            | Self::Seek(_)
             | Self::Usage(_)
             | Self::Io(_)
+            | Self::Partial { .. }
             | Self::Problems { .. } => None,
         }
     }
@@ -153,6 +172,15 @@ impl CliError {
         self.workspace().and_then(WorkspaceError::operation)
     }
 
+    /// The Installations that fit an address that is not one of them.
+    pub(crate) fn addresses(&self) -> Vec<String> {
+        if let Self::Seek(error) = self {
+            error.addresses()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The values the command took from the context or the environment,
     /// when the server did not find what it names.
     pub(crate) fn taken(&self) -> &[String] {
@@ -163,8 +191,10 @@ impl CliError {
             | Self::Workspace(_)
             | Self::ServerBinary(_)
             | Self::Scope(_)
+            | Self::Seek(_)
             | Self::Usage(_)
             | Self::Io(_)
+            | Self::Partial { .. }
             | Self::Problems { .. } => &[],
         }
     }

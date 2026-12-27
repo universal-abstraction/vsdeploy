@@ -1,4 +1,4 @@
-//! Human output and the versioned JSON presentation contract (schema 15).
+//! Human output and the versioned JSON presentation contract (schema 16).
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, plan::Canvas};
 use serde::Serialize;
@@ -6,7 +6,7 @@ use std::io::IsTerminal as _;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
 use vsdeploy_workspace::{WorkspaceError, error::Sent};
 
-const SCHEMA: u32 = 15;
+const SCHEMA: u32 = 16;
 
 /// What a command prints on standard output (`-o`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -54,6 +54,9 @@ struct ErrorView<'a> {
     /// What an ambiguous prefix matched (D27a).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     candidates: &'a [vsdeploy_protocol::selector::Candidate],
+    /// The Installations that fit an address that is not one of them (D61).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<String>,
     /// The values the command took from the context or the environment,
     /// when the server did not find what it names (D31).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -138,7 +141,12 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 pub(crate) fn error(error: &CliError, json: bool) {
     // What the command printed is the one document; the exit status says
     // that it found problems or lacks a part.
-    if json && matches!(error, CliError::Problems { .. } | CliError::Reported(_)) {
+    if json
+        && matches!(
+            error,
+            CliError::Problems { .. } | CliError::Partial { .. } | CliError::Reported(_)
+        )
+    {
         return;
     }
     if !json {
@@ -187,6 +195,7 @@ fn failure(error: &CliError) -> Failure<'_> {
             steps: error.steps(),
             remedy: cause.and_then(WorkspaceError::remedy),
             candidates: error.candidates(),
+            addresses: error.addresses(),
             taken: error.taken(),
         },
     }
@@ -258,6 +267,7 @@ mod tests {
             accepted_at: Timestamp::from_unix_millis(1),
             finished_at: Some(Timestamp::from_unix_millis(2)),
             installation_name: None,
+            project_name: None,
             detail: None,
         };
         let error = CliError::from(WorkspaceError::OperationFailed {

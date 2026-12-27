@@ -3,7 +3,7 @@
 //! command would take its Target and Installation from the context or the
 //! environment, which may name others.
 use super::{remedy::Place, unfinished::Unfinished};
-use crate::error::CliError;
+use crate::{address::shell, error::CliError};
 use vsdeploy_domain::{
     OperationId,
     operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
@@ -18,9 +18,19 @@ use vsdeploy_workspace::{
     workdir::copy::CopyError,
 };
 
-/// "-t box/main -i web".
+/// "-i box/main/app/web", which acts there in any directory; "-t box/main
+/// -i web" where the Project is not known.
 pub(crate) fn scope(on: &InstallationOn) -> String {
-    format!("-t {} -i {}", on.target, on.name)
+    match on.project {
+        Some(_) => format!("-i {}", shell(on)),
+        None => format!("-t {} -i {}", on.target, on.name),
+    }
+}
+
+/// [`scope`] of the Installation an operation acts on.
+pub(super) fn scope_of(view: &OperationView, target: &Target) -> String {
+    InstallationOn::of(view, target)
+        .map_or_else(|| format!("-t {target} -i INSTALLATION"), |on| scope(&on))
 }
 
 /// The `try`, `then` and `or` lines of an error, and what a command leaves
@@ -29,6 +39,9 @@ pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
     if let CliError::Project(vsdeploy_project::ProjectError::Configuration(_)) = error {
         let remedy = "complete deploy/project.toml, then vsd project check";
         return vec![("try", remedy.to_owned())];
+    }
+    if let CliError::Seek(error) = error {
+        return error.advice();
     }
     let Some((cause, steps)) = error.cause() else {
         return Vec::new();
@@ -47,12 +60,11 @@ fn remedy(cause: &WorkspaceError) -> Vec<(&'static str, String)> {
     let Some(remedy) = cause.remedy() else {
         return Vec::new();
     };
-    let installation = if let WorkspaceError::OperationFailed { operation, .. } = cause {
-        operation.installation_name.as_ref()
+    let place = if let WorkspaceError::OperationFailed { operation, target } = cause {
+        Place::of(target, operation)
     } else {
-        None
+        Place::new(cause.target(), None)
     };
-    let place = Place::new(cause.target(), installation);
     super::remedy::lines(&remedy, &place)
 }
 
@@ -107,6 +119,14 @@ fn show(operation: OperationId, then: &str) -> Vec<(&'static str, String)> {
 const UNKNOWN_STORE: &str = "vsd store show -t REMOTE/STORE for a Store that exists, \
                              vsd store init REMOTE/STORE for a new one";
 
+fn unpushed(copy: &InstallationOn) -> Vec<(&'static str, String)> {
+    let without = "--allow-unpushed, which takes the newest Revision without them";
+    vec![
+        ("try", format!("vsd config push {}", scope(copy))),
+        ("or", without.to_owned()),
+    ]
+}
+
 fn after(
     cause: &WorkspaceError,
     (chain, withdrawn): (Option<Chain>, bool),
@@ -116,16 +136,11 @@ fn after(
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
             refused(*code)
         }
+        WorkspaceError::OtherVersion { .. } => refused(ErrorCode::VersionMismatch),
         WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
-        WorkspaceError::UnpushedChanges { copy, .. } => vec![
-            ("try", format!("vsd config push {}", scope(copy))),
-            (
-                "or",
-                "--allow-unpushed, which takes the newest Revision without them".to_owned(),
-            ),
-        ],
+        WorkspaceError::UnpushedChanges { copy, .. } => unpushed(copy),
         WorkspaceError::CopyAwaits { operation, .. } => {
             show(operation.operation, " --wait, then this command again")
         }
@@ -167,6 +182,7 @@ fn after(
         | WorkspaceError::Input(_)
         | WorkspaceError::Transport(_)
         | WorkspaceError::Lost(_)
+        | WorkspaceError::Unanswered { .. }
         | WorkspaceError::UploadInterrupted
         | WorkspaceError::ChainStopped { .. }
         | WorkspaceError::ForeignSubmission { .. }
@@ -277,11 +293,7 @@ fn way_on(
     else {
         return Vec::new();
     };
-    let name = view
-        .installation_name
-        .as_ref()
-        .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
-    let on = format!("-t {target} -i {name}");
+    let on = scope_of(view, target);
     match (phase, view.kind) {
         (Phase::Promote(PromotePhase::StoppingApplication), _) => match before {
             Before::Nothing => vec![("installed", "nothing yet, no service was started".to_owned())],
@@ -388,6 +400,7 @@ mod tests {
     fn on() -> InstallationOn {
         InstallationOn {
             target: "box/main".parse().unwrap(),
+            project: None,
             name: "web".parse().unwrap(),
         }
     }

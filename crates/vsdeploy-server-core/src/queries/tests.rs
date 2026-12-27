@@ -260,3 +260,152 @@ fn installation_page_returns_a_query_error_for_an_oversized_first_entry() {
     assert_eq!(error.code(), ErrorCode::InvalidRequest);
     assert!(error.reply().message.contains("Installation oversized"));
 }
+
+/// A Store with two Projects of one name, one of them without an
+/// Installation, and a third with two.
+fn three_projects() -> (Fixture, [ProjectId; 3]) {
+    use crate::store::testing::installed_in;
+    use vsdeploy_domain::release::ProjectRegistration;
+    let mut fixture = Fixture::new();
+    let first: ProjectId = "11110000-0000-4000-8000-000000000001".parse().unwrap();
+    let twin: ProjectId = "22220000-0000-4000-8000-000000000002".parse().unwrap();
+    let named: ProjectId = "33330000-0000-4000-8000-000000000003".parse().unwrap();
+    for (id, name) in [(first, "books"), (twin, "books"), (named, "1111")] {
+        let mut tx = fixture.store.write().unwrap();
+        let at = crate::store::testing::at(5);
+        projects::insert(
+            &mut tx,
+            &ProjectRegistration::new(id, name.parse().unwrap(), at),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    installed_in(&mut fixture, first, "web");
+    installed_in(&mut fixture, named, "staging");
+    installed_in(&mut fixture, named, "production");
+    (fixture, [first, twin, named])
+}
+
+/// D61: the overview names every Project of the Store, also one without an
+/// Installation, and a page continues where the one before stopped.
+#[test]
+fn an_overview_lists_every_project_of_the_store_in_pages() {
+    use vsdeploy_protocol::Overview;
+    let (mut fixture, [first, twin, named]) = three_projects();
+    // Without an Installation before the others: it must not take the state
+    // that was observed for the next one.
+    let empty = ProjectId::generate();
+    let registration = vsdeploy_domain::release::ProjectRegistration::new(
+        empty,
+        "0".parse().unwrap(),
+        crate::store::testing::at(5),
+    );
+    let mut tx = fixture.store.write().unwrap();
+    projects::insert(&mut tx, &registration).unwrap();
+    tx.commit().unwrap();
+    for limit in [1, 2, 3, 4, 5, 6] {
+        let limit = PageLimit::new(limit).unwrap();
+        let mut rows = Vec::new();
+        let mut after = None;
+        loop {
+            let query = Overview { limit, after };
+            let QueryResult::Overviews(page) = answer(&fixture.store, None, &query.into(), None)
+                .unwrap()
+                .result
+            else {
+                panic!("an overview answers with a page");
+            };
+            assert!(page.rows.len() <= usize::from(limit.get()));
+            rows.extend(page.rows.into_iter().map(|row| {
+                let installation = row.installation.map(|entry| entry.summary.name.to_string());
+                (row.project.id, installation)
+            }));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        let some = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            rows,
+            [
+                (empty, None),
+                (named, some("production")),
+                (named, some("staging")),
+                (first, some("web")),
+                (twin, None),
+            ],
+            "{limit:?}"
+        );
+    }
+}
+
+/// D61: a name finds every Project called so, and hex digits also the one
+/// whose ID starts with them; a Project without the Installation is told.
+#[test]
+fn a_project_is_found_by_its_name_or_the_start_of_its_id() {
+    use vsdeploy_protocol::Find;
+    let (fixture, [first, twin, named]) = three_projects();
+    let find = |project: &str, installation: Option<&str>| {
+        let query = Find {
+            project: project.parse().unwrap(),
+            installation: installation.map(|text| text.parse().unwrap()),
+        };
+        let QueryResult::FoundProjects(found) = answer(&fixture.store, None, &query.into(), None)
+            .unwrap()
+            .result
+        else {
+            panic!("a search answers with what it found");
+        };
+        let found = found.projects.into_iter().map(|found| {
+            let installations = found.installations.iter().map(|it| it.name.to_string());
+            (
+                found.project.id,
+                installations.collect::<Vec<_>>().join(","),
+            )
+        });
+        found.collect::<Vec<_>>()
+    };
+    let row = |id, names: &str| (id, names.to_owned());
+    assert_eq!(find("books", None), [row(first, "web"), row(twin, "")]);
+    assert_eq!(find("books", Some("prod")), [row(first, ""), row(twin, "")]);
+    // The name of one Project is the start of another's ID: both are meant.
+    let both = [row(named, "production,staging"), row(first, "web")];
+    assert_eq!(find("1111", None), both);
+    assert_eq!(find("2222", None), [row(twin, "")]);
+    assert_eq!(
+        find("33330000-0000-4000-8000-000000000003", Some("staging")),
+        [row(named, "staging")]
+    );
+    assert_eq!(find("nothing", None), []);
+}
+
+/// D61: a client that sees one fit must know whether it saw every Project.
+#[test]
+fn a_search_says_when_it_did_not_name_every_project() {
+    use vsdeploy_domain::release::ProjectRegistration;
+    use vsdeploy_protocol::{FOUND_MAX, Find};
+    let mut fixture = Fixture::new();
+    for count in 1..=FOUND_MAX + 1 {
+        let registration = ProjectRegistration::new(
+            ProjectId::generate(),
+            "books".parse().unwrap(),
+            crate::store::testing::at(5),
+        );
+        let mut tx = fixture.store.write().unwrap();
+        projects::insert(&mut tx, &registration).unwrap();
+        tx.commit().unwrap();
+        let query = Find {
+            project: "books".parse().unwrap(),
+            installation: None,
+        };
+        let QueryResult::FoundProjects(found) = answer(&fixture.store, None, &query.into(), None)
+            .unwrap()
+            .result
+        else {
+            panic!("a search answers with what it found");
+        };
+        assert_eq!(found.projects.len(), count.min(FOUND_MAX));
+        assert_eq!(found.more, count > FOUND_MAX);
+    }
+}

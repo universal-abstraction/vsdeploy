@@ -10,6 +10,7 @@ mod catch_up;
 pub mod config;
 pub mod deploy;
 pub mod error;
+pub mod fleet;
 pub mod history;
 pub mod home;
 pub mod installations;

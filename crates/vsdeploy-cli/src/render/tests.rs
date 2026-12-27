@@ -32,6 +32,7 @@ fn succeeded(kind: OperationKind, result: OperationResult) -> OperationView {
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: Some(Timestamp::from_unix_millis(1)),
         installation_name: Some(InstallationName::new("staging").unwrap()),
+        project_name: None,
         detail: None,
     }
 }
@@ -340,7 +341,7 @@ const INSTALLATION_HEAD: [&str; 3] = [
 ];
 
 /// A running service whose health check passes, restarted never.
-fn healthy_service() -> vsdeploy_protocol::ServiceView {
+pub(super) fn healthy_service() -> vsdeploy_protocol::ServiceView {
     vsdeploy_protocol::ServiceView {
         on_change: vsdeploy_domain::manifest::OnChange::Restart,
         state: vsdeploy_domain::status::RunState::Running,
@@ -441,7 +442,7 @@ fn a_change_of_the_installation_config_shows_the_values_before_and_after() {
 }
 
 /// Revision #3 of staging runs, in a network of before 0.9.0.
-fn staging() -> InstallationDetail {
+pub(super) fn staging() -> InstallationDetail {
     use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
     use vsdeploy_protocol::{ActiveView, InstallationSummary};
     let selection = Selection::new(fixed_id::<RevisionId>(13), fixed_id::<PlanId>(14));
@@ -887,7 +888,7 @@ fn deploying_an_earlier_revision_says_how_to_continue_from_what_runs() {
     assert!(
         hint.ends_with(
             "To continue from Revision #6, make a copy of it the newest:\n  \
-             vsd revision copy 6 -i staging -t stage/main"
+             vsd revision copy 6 -t stage/main -i staging"
         ),
         "{hint}"
     );

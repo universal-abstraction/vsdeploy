@@ -81,6 +81,7 @@ fn step(kind: OperationKind, finished: bool) -> OperationAnswer {
             accepted_at: Timestamp::from_unix_millis(1),
             finished_at: finished.then(|| Timestamp::from_unix_millis(2)),
             installation_name: Some("web".parse().unwrap()),
+            project_name: None,
             detail: detail.map(Box::new),
         },
     }
@@ -204,6 +205,7 @@ fn an_unknown_submission_says_how_to_find_out_and_what_to_do_if_it_never_started
         not_promoted(
             &plan(),
             &InstallationOn {
+                project: None,
                 target,
                 name: "web".parse().unwrap()
             }
@@ -247,6 +249,7 @@ fn a_chain_ended_between_prepare_and_check_does_not_call_its_plan_checked() {
 fn a_declined_promote_says_what_the_chain_left() {
     let on = InstallationOn {
         target: target(),
+        project: None,
         name: "web".parse().unwrap(),
     };
     let declined = not_promoted(&plan(), &on);

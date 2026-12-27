@@ -399,6 +399,7 @@ fn finished(
         accepted_at: Timestamp::from_unix_millis(1),
         finished_at: Some(Timestamp::from_unix_millis(2)),
         installation_name: Some(installation.name.clone()),
+        project_name: None,
         detail: detail.map(Box::new),
     }
 }

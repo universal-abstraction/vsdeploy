@@ -82,7 +82,7 @@ ends:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
-Error [check_failed]: deploy stopped: check "files" of web on box/main failed (exited with 2)
+Error [check_failed]: deploy stopped: check "files" of box/main/my-app/web failed (exited with 2)
   credential-master: the file is missing or empty.
   …
 ```

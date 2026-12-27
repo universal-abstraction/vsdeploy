@@ -987,6 +987,17 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
         logs: &deploying.backend,
         work: &mut work,
     };
+    let described = answer(
+        &deploying.fixture.store,
+        None,
+        &vsdeploy_protocol::StoreDescribe {}.into(),
+        Some(&mut probe),
+    );
+    let QueryResult::StoreDescription(described) = described.unwrap().result else {
+        panic!("expected a description");
+    };
+    assert_eq!(described.backend_version, Some("5.4.2".parse().unwrap()));
+    assert!(described.free_bytes.is_some());
     let shown = answer(
         &deploying.fixture.store,
         Some(PROJECT),
@@ -1343,6 +1354,7 @@ fn publish_push_prepare_and_check_answer_with_their_objects() {
         "{check:?}"
     );
     assert_eq!(deploying.view().installation_name.unwrap().as_str(), "main");
+    assert!(deploying.view().project_name.is_some());
 }
 
 /// What a first deploy does to every service.

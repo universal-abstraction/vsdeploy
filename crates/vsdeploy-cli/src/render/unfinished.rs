@@ -152,11 +152,14 @@ impl Unfinished<'_> {
     /// How a chain goes on that made its Revision: running it again would
     /// make another one.
     fn to_the_made(self, made: Made) -> String {
-        let name = self
+        let on = self
             .steps
             .iter()
-            .find_map(|step| step.operation.installation_name.as_ref())
-            .map_or_else(|| "INSTALLATION".to_owned(), ToString::to_string);
+            .find_map(|step| InstallationOn::of(&step.operation, self.target))
+            .map_or_else(
+                || format!("-t {} -i INSTALLATION", self.target),
+                |on| scope(&on),
+            );
         let number = self
             .steps
             .iter()
@@ -165,7 +168,6 @@ impl Unfinished<'_> {
                 _ => None,
             })
             .map_or_else(|| "NUMBER".to_owned(), |number| number.get().to_string());
-        let on = format!("-t {} -i {name}", self.target);
         format!(
             "`vsd deploy {on}{}` deploys it, with the --restart options of this command; \
              `vsd revision rm {number} {on}` drops it",
@@ -180,11 +182,7 @@ impl Unfinished<'_> {
             let Some(OperationDetail::Prepared(plan)) = view.detail.as_deref() else {
                 return None;
             };
-            let on = InstallationOn {
-                target: self.target.clone(),
-                name: view.installation_name.clone()?,
-            };
-            Some((&**plan, on))
+            Some((&**plan, InstallationOn::of(view, self.target)?))
         })
     }
 

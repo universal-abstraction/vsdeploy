@@ -2,7 +2,7 @@
 //! "Status").
 use super::{
     Render, Style,
-    details::{attention, fields, running, state_line},
+    details::{attention, fields, running, runtime_table, state_line},
     operations::{release_name, revision_name},
     table::NONE,
 };
@@ -126,7 +126,15 @@ impl Render for Status {
             },
             |server| server_rows(server, style),
         );
-        rows.extend(copy_rows(self.copy.as_ref(), style));
-        Ok(fields(format!("Status of {}", self.place), &rows))
+        if self.own {
+            rows.extend(copy_rows(self.copy.as_ref(), style));
+        }
+        let text = fields(format!("Status of {}", self.place), &rows);
+        let server = self.server.as_ref().filter(|_| self.detailed);
+        let runtime = server.and_then(|server| server.installation.runtime.as_ref());
+        Ok(match runtime {
+            Some(runtime) => format!("{text}\n\n{}", runtime_table(runtime, style)?),
+            None => text,
+        })
     }
 }

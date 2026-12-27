@@ -91,6 +91,16 @@ pub enum WorkspaceError {
     /// The connection of an open session was lost.
     #[error("{0}")]
     Lost(Failure),
+    /// The server is of a version that speaks another protocol.
+    #[error("{message}")]
+    OtherVersion {
+        server: vsdeploy_domain::Version,
+        protocol: u32,
+        message: String,
+    },
+    /// One of several servers asked at once took longer than it is given.
+    #[error("no answer in {seconds} s")]
+    Unanswered { seconds: u64 },
     /// The server refused or failed a request; `code` is the protocol's. An
     /// ambiguous prefix lists what it matched (D27a).
     #[error("{message}")]
@@ -251,6 +261,15 @@ impl From<vsdeploy_client::ClientError> for WorkspaceError {
                 candidates,
                 remedy,
             },
+            ClientError::OtherVersion {
+                server,
+                protocol,
+                message,
+            } => Self::OtherVersion {
+                server,
+                protocol,
+                message,
+            },
             ClientError::InvalidValue(error) => Self::InvalidValue(error),
         }
     }
@@ -405,7 +424,11 @@ impl WorkspaceError {
             Self::CopyAwaits { .. } => "busy",
             Self::InvalidId(_) => "invalid_id",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
-            Self::Transport(_) | Self::Unreachable { .. } | Self::Lost(_) => "transport",
+            Self::Transport(_)
+            | Self::Unreachable { .. }
+            | Self::Lost(_)
+            | Self::Unanswered { .. } => "transport",
+            Self::OtherVersion { .. } => server_code(ErrorCode::VersionMismatch),
             Self::Ticket { .. } => "ticket",
             Self::NotConfirmed(_) => "not_confirmed",
             Self::Rule(_) => server_code(vsdeploy_protocol::ErrorCode::Refused),

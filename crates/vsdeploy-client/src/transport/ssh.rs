@@ -183,6 +183,16 @@ pub fn quote(value: &str) -> String {
 const LAUNCHER: &str = r#"trap '' INT
 command -v ssh >/dev/null || { echo 'vsd: no ssh on PATH' >&2; exit 254; }
 exec ssh "$@""#;
+/// [`LAUNCHER`] for an `ssh` that must not ask: without a terminal of its
+/// own neither it nor a jump host behind it finds one to ask on, and they
+/// fail at once. `BatchMode` alone does not reach the jump host. Without
+/// `setsid` (macOS) such a jump host may still ask.
+const UNASKED: &str = r#"trap '' INT
+SSH_ASKPASS_REQUIRE=never
+export SSH_ASKPASS_REQUIRE
+command -v ssh >/dev/null || { echo 'vsd: no ssh on PATH' >&2; exit 254; }
+command -v setsid >/dev/null && exec setsid ssh "$@"
+exec ssh "$@""#;
 /// The exit status of [`LAUNCHER`] without `ssh` and what it says then: a
 /// command on the server may end with the same status.
 const NO_SSH: i32 = 254;
@@ -195,10 +205,26 @@ const NOT_INSTALLED: Failure =
 pub struct Ssh {
     settings: SshSettings,
     launch: Launch,
+    /// The script that starts `ssh`.
+    launcher: &'static str,
 }
 impl Ssh {
     pub fn new(settings: SshSettings, launch: Launch) -> Self {
-        Self { settings, launch }
+        Self {
+            settings,
+            launch,
+            launcher: LAUNCHER,
+        }
+    }
+
+    /// The same, without a terminal to ask a person on: for one of several
+    /// connections made at once.
+    #[must_use]
+    pub fn unasked(self) -> Self {
+        Self {
+            launcher: UNASKED,
+            ..self
+        }
     }
 
     /// `ssh` arguments up to the destination: fixed safety options, then one
@@ -270,7 +296,7 @@ impl Ssh {
 
     fn spawn(&self, command: &str, classify: Classify) -> Result<Connection> {
         let child = Command::new("sh")
-            .args(["-c", LAUNCHER, "ssh"])
+            .args(["-c", self.launcher, "ssh"])
             .args(self.args())
             .arg(command)
             .stdin(Stdio::piped())

@@ -4,13 +4,15 @@
 //! what the person named, say what the command acts on, ask if its policy
 //! says so, and have its operations recorded in the context journal.
 use crate::{
+    address::{Own, Settled, settle},
     confirm::{Asking, Policy, Weight},
+    elsewhere::{self, Seeking, Sought},
     error::{CliError, Result},
     options::{OnInstallation, OnTarget},
     output::{self, Format},
     progress::Ui,
     render::Render,
-    scope::{Chosen, Origin, Place, Scope, Sources, Variables},
+    scope::{Chosen, Origin, Place, Scope, ScopeError, Sources, Variables, Wanted},
 };
 use std::path::Path;
 use vsdeploy_domain::{ReleaseId, RevisionId};
@@ -20,12 +22,14 @@ use vsdeploy_protocol::{
     selector::{Found, Lookup, ReleaseLabel, ReleaseLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
+    fleet::Fleet,
     home::Home,
     link::{Endpoint, Link},
     operations::{self, OperationAnswer},
     references::{self, BoundInstallation, BoundRelease, BoundRevision},
     releases,
-    target::InstallationOn,
+    remote::Remotes,
+    target::{InstallationOn, project_part},
     user::UserConfig,
     workdir::{
         WorkingCopy,
@@ -39,10 +43,76 @@ use vsdeploy_workspace::{
 /// The working copy of the Project the command runs in: the current
 /// directory or the nearest parent with one, after `-C` changed into its
 /// directory. Its identity is enough: a manifest that is being edited does
-/// not stand in the way of a command that reads none of it.
-pub(crate) fn working_copy() -> Result<WorkingCopy> {
+/// not stand in the way of a command that reads none of it. With it comes the
+/// name the manifest gives the Project, if it can be read.
+pub(crate) fn here() -> Result<(WorkingCopy, Option<String>)> {
     let found = project::locate(Path::new("."))?;
-    Ok(WorkingCopy::new(found.root, found.project_id)?)
+    let copy = WorkingCopy::new(found.root, found.project_id)?;
+    Ok((copy, found.name))
+}
+
+/// What a command knows before it is settled whose context it may read: the
+/// person's directories and settings, and the Project of its directory.
+/// Another Project's address must not depend on what is under `.vsd/` here.
+pub(crate) struct Ground {
+    pub(crate) home: Home,
+    user: UserConfig,
+    here: Option<(WorkingCopy, Option<String>)>,
+}
+impl Ground {
+    fn new(here: Option<(WorkingCopy, Option<String>)>) -> Result<Self> {
+        let home = Home::from_environment()?;
+        let user = UserConfig::load(&home.user_config())?;
+        Ok(Self { home, user, here })
+    }
+
+    /// The Project of the current directory, or none outside of one.
+    pub(crate) fn anywhere() -> Result<Self> {
+        match here() {
+            Ok(here) => Self::new(Some(here)),
+            Err(error) if outside(&error) => Self::new(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether a command acts in the directory's Project or in another one.
+    pub(crate) fn settle(&self, scope: &Scope<'_>) -> Result<Settled> {
+        let own = self.here.as_ref().map(|(copy, name)| Own {
+            id: copy.project(),
+            name: name.as_deref(),
+        });
+        Ok(settle(scope.on, scope.wanted, &Variables::read(), own)?)
+    }
+
+    /// The site, with the journal of the directory's Project. One that
+    /// cannot be read is not used, and the command says so: every command
+    /// works without it when its values are given (D31).
+    pub(crate) fn site(self) -> Result<Site> {
+        let Self { home, user, here } = self;
+        let work = match here {
+            Some((copy, name)) => {
+                let journal = copy.journal()?;
+                Some(Work {
+                    copy,
+                    journal,
+                    name,
+                })
+            }
+            None => None,
+        };
+        let entries = work.as_ref().and_then(|work| {
+            work.journal.read().unwrap_or_else(|error| {
+                eprintln!("vsd: the context is not used: {error}");
+                None
+            })
+        });
+        Ok(Site {
+            home,
+            user,
+            work,
+            entries,
+        })
+    }
 }
 
 /// What a command finds on this machine before it reaches a server: the
@@ -54,14 +124,62 @@ pub(crate) struct Site {
     /// The Project the command runs in, if it runs in one.
     pub(crate) work: Option<Work>,
     entries: Option<Entries>,
-    variables: Variables,
 }
 
 /// The working copy of a Project and its context journal.
 pub(crate) struct Work {
     pub(crate) copy: WorkingCopy,
     pub(crate) journal: Journal,
+    /// The Project's name, if its manifest can be read.
+    name: Option<String>,
 }
+impl Work {
+    pub(crate) fn own(&self) -> Own<'_> {
+        Own {
+            id: self.copy.project(),
+            name: self.name.as_deref(),
+        }
+    }
+}
+
+/// Where a command acts that stays in the Project of its directory or on a
+/// Target alone. Outside a Project the only Store there is needs no name
+/// (D61).
+pub(crate) fn place(
+    scope: &Scope<'_>,
+    (journal, own): (Option<&Entries>, Option<Own<'_>>),
+    remotes: &Remotes,
+) -> Result<Place> {
+    let outside = own.is_none();
+    let settled = settle(scope.on, scope.wanted, &Variables::read(), own)?;
+    let (on, variables) = match settled {
+        Settled::Here { on, variables } => (on, variables),
+        Settled::Elsewhere(elsewhere) => {
+            return Err(ScopeError::AnotherProject(elsewhere.named()).into());
+        }
+    };
+    let sources = Sources {
+        journal,
+        variables,
+        unattended: scope.unattended,
+    };
+    match sources.place(&on, scope.wanted, scope.object) {
+        Err(ScopeError::NoTarget(_))
+            if outside && scope.wanted == Wanted::Target && !scope.unattended =>
+        {
+            let fleet = Fleet::of(remotes)?;
+            let only = fleet.only().ok_or(ScopeError::NoTarget(OUTSIDE_HINT))?;
+            let target = Chosen {
+                value: only.target().clone(),
+                origin: Origin::Only,
+            };
+            Ok(Place::elsewhere(target, None))
+        }
+        placed => Ok(placed?),
+    }
+}
+
+const OUTSIDE_HINT: &str = "pass -t REMOTE/STORE or set VSD_TARGET; `vsd remote list` shows them";
 
 /// Whether the command runs outside a Project: no candidate is found from
 /// the current directory up.
@@ -73,46 +191,15 @@ pub(crate) fn outside(error: &CliError) -> bool {
 }
 
 impl Site {
-    /// The site of the Project the command runs in. A journal that cannot
-    /// be read is not used, and the command says so: every command works
-    /// without it when its values are given (D31).
+    /// The site of the Project the command runs in.
     pub(crate) fn find() -> Result<Self> {
-        Self::with(Some(working_copy()?))
+        Ground::new(Some(here()?))?.site()
     }
 
     /// [`Site::find`] for a command that needs no Project: outside of one
     /// there is no context.
     pub(crate) fn anywhere() -> Result<Self> {
-        match working_copy() {
-            Ok(copy) => Self::with(Some(copy)),
-            Err(error) if outside(&error) => Self::with(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn with(copy: Option<WorkingCopy>) -> Result<Self> {
-        let home = Home::from_environment()?;
-        let user = UserConfig::load(&home.user_config())?;
-        let work = match copy {
-            Some(copy) => {
-                let journal = copy.journal()?;
-                Some(Work { copy, journal })
-            }
-            None => None,
-        };
-        let entries = work.as_ref().and_then(|work| {
-            work.journal.read().unwrap_or_else(|error| {
-                eprintln!("vsd: the context is not used: {error}");
-                None
-            })
-        });
-        Ok(Self {
-            home,
-            user,
-            work,
-            entries,
-            variables: Variables::read(),
-        })
+        Ground::anywhere()?.site()
     }
 
     /// The working copy of a command that runs only in a Project.
@@ -137,23 +224,40 @@ impl Site {
     /// Where a command acts, by what it names, the environment and the
     /// journal.
     pub(crate) fn place(&self, scope: &Scope<'_>) -> Result<Place> {
-        let sources = Sources {
-            journal: self.entries(),
-            variables: &self.variables,
-            unattended: scope.unattended,
-        };
-        Ok(sources.place(scope.on, scope.wanted, scope.object)?)
+        let own = self.work.as_ref().map(Work::own);
+        place(scope, (self.entries(), own), &self.home.remotes())
     }
 
     /// Where a value came from that the command did not say itself: the
     /// current context, another entry of the journal, a variable.
-    fn origin(&self, origin: Origin) -> String {
+    fn source(&self, origin: Origin) -> Option<String> {
         match origin {
-            Origin::Written | Origin::Default => String::new(),
-            Origin::Variable(variable) => format!(" ({variable})"),
-            Origin::Entry(serial) if Some(serial) == self.top() => " (context)".to_owned(),
-            Origin::Entry(serial) => format!(" (@{serial})"),
+            Origin::Written | Origin::Default => None,
+            Origin::Variable(variable) => Some(variable.to_owned()),
+            Origin::Entry(serial) if Some(serial) == self.top() => Some("context".to_owned()),
+            Origin::Entry(serial) => Some(format!("@{serial}")),
+            Origin::Only => Some("the only one".to_owned()),
+            Origin::Found => Some("found".to_owned()),
         }
+    }
+
+    /// [`Site::source`] after a value: " (context)".
+    fn origin(&self, origin: Origin) -> String {
+        let source = self.source(origin);
+        source.map_or_else(String::new, |source| format!(" ({source})"))
+    }
+
+    /// Where the parts of an address came from: " (context)", or each part
+    /// on its own when they differ: " (Store: context)".
+    fn origins(&self, target: Origin, installation: Origin) -> String {
+        let (target, installation) = (self.source(target), self.source(installation));
+        if target == installation {
+            return target.map_or_else(String::new, |source| format!(" ({source})"));
+        }
+        let store = target.map(|source| format!("Store: {source}"));
+        let installation = installation.map(|source| format!("Installation: {source}"));
+        let parts: Vec<String> = store.into_iter().chain(installation).collect();
+        format!(" ({})", parts.join(", "))
     }
 }
 
@@ -232,6 +336,41 @@ impl<'a> Stage<'a> {
         Self::connect(ui, site, place, endpoint).await
     }
 
+    /// [`Stage::open`] for a command that needs no Project directory: it
+    /// acts in the directory's Project, or looks for the one it names on the
+    /// servers (D61). There the context neither gives nor takes anything.
+    pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, seeking: Seeking) -> Result<Stage<'a>> {
+        let ground = Ground::anywhere()?;
+        match ground.settle(&scope)? {
+            Settled::Here { .. } => {
+                let site = ground.site()?;
+                let place = site.place(&scope)?;
+                Self::at(ui, site, place).await
+            }
+            Settled::Elsewhere(wanted) => {
+                let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
+                Self::found(ui, ground, sought)
+            }
+        }
+    }
+
+    /// Go on with what a search found.
+    pub(crate) fn found(
+        ui: &'a Ui,
+        mut ground: Ground,
+        sought: elsewhere::Sought,
+    ) -> Result<Stage<'a>> {
+        let Sought {
+            link,
+            place,
+            project,
+        } = sought;
+        // A manifest that names the Project otherwise than the server does:
+        // it is this directory's after all.
+        ground.here = ground.here.filter(|(copy, _)| copy.project() == project);
+        Ok(Self::over(ui, ground.site()?, place, link))
+    }
+
     /// Open the session with the server of a place that was [`located`].
     pub(crate) async fn connect(
         ui: &'a Ui,
@@ -240,20 +379,24 @@ impl<'a> Stage<'a> {
         endpoint: Endpoint,
     ) -> Result<Stage<'a>> {
         let project = site.work.as_ref().map(|work| work.copy.project());
-        let link = Link::open(endpoint, project, site.home.tickets())
-            .await?
+        let link = Link::open(endpoint, project, site.home.tickets()).await?;
+        Ok(Self::over(ui, site, place, link))
+    }
+
+    fn over(ui: &'a Ui, site: Site, place: Place, link: Link) -> Stage<'a> {
+        let link = link
             .observed(ui.progress.clone())
             .interruptible(ui.interrupt.clone());
         let link = match &site.work {
             Some(work) => link.recorded_in(work.journal.clone()),
             None => link,
         };
-        Ok(Self {
+        Self {
             ui,
             site,
             place,
             link,
-        })
+        }
     }
 
     pub(crate) fn format(&self) -> Format {
@@ -273,7 +416,7 @@ impl<'a> Stage<'a> {
     fn taken(&self) -> Vec<String> {
         let mut taken = Vec::new();
         let mut note = |what: &str, origin: Origin| match origin {
-            Origin::Written | Origin::Default => {}
+            Origin::Written | Origin::Default | Origin::Only | Origin::Found => {}
             Origin::Variable(variable) => taken.push(format!("the {what} from {variable}")),
             Origin::Entry(serial) => taken.push(format!("the {what} from the context (@{serial})")),
         };
@@ -299,7 +442,7 @@ impl<'a> Stage<'a> {
             return error.into();
         }
         CliError::Unresolved {
-            source: error,
+            source: Box::new(error),
             taken,
         }
     }
@@ -375,8 +518,10 @@ impl<'a> Stage<'a> {
 
     /// The Installation as an error or a hint about it names it.
     pub(crate) fn on(&self, installation: &BoundInstallation) -> InstallationOn {
+        let project = self.link.project();
         InstallationOn {
             target: self.link.target().clone(),
+            project: project.map(|id| project_part(&installation.project, id)),
             name: installation.name.clone(),
         }
     }
@@ -402,11 +547,13 @@ impl<'a> Stage<'a> {
     pub(crate) fn acting(&self, action: &Action<'_>) -> String {
         let site = &self.site;
         let mut parts = vec![action.command.to_owned()];
-        if let (Some(bound), Some(chosen)) = (action.installation, &self.place.installation) {
-            parts.push(format!("of {}{}", bound.name, site.origin(chosen.origin)));
-        }
         let target = &self.place.target;
-        parts.push(format!("on {}{}", target.value, site.origin(target.origin)));
+        if let (Some(bound), Some(chosen)) = (action.installation, &self.place.installation) {
+            let origins = site.origins(target.origin, chosen.origin);
+            parts.push(format!("of {}{origins}", self.on(bound)));
+        } else {
+            parts.push(format!("on {}{}", target.value, site.origin(target.origin)));
+        }
         if let Some(object) = &action.object {
             parts.push(format!("· {}{}", object.value, site.origin(object.origin)));
         }

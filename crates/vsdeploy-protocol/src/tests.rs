@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "4628509f2fd6682677977957a5b402470b03ae39344e7e241d45585b8c6b0798";
+const MESSAGES_SCHEMA: &str = "caf25d121f77b9613ba0578be7fed2ad08de3554bce826b3142a7c4a6d242c75";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -91,7 +91,8 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         ReleaseUseKind,
         SourceProvenance,
         vsdeploy_domain::manifest::OnChange,
-        vsdeploy_domain::manifest::Storage
+        vsdeploy_domain::manifest::Storage,
+        vsdeploy_domain::manifest::BackendKind
     );
     trace!(
         tracer,

@@ -754,7 +754,7 @@ def f18(c):
         "├ ✗ files  exited with 2 ",
         "└ ○ token  not run\n",
         "  ✗ check    files failed · 2 of 3 ran ",
-        'Error [check_failed]: deploy stopped: check "files" of checked on ',
+        f'Error [check_failed]: deploy stopped: check "files" of {TARGET}/example-service/checked failed (exited with 2)',
         "\n  credential-master: missing\n  create it\n",
     )
     require("\x1b" not in err, f"the check's output is cleaned: {err!r}")
