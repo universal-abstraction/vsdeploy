@@ -12,7 +12,10 @@ use crate::{
     operations::{Mutation, OperationAnswer, into_outcome},
     references::{self, BoundInstallation, BoundRevision},
     settings,
-    workdir::{copy::LocalCopy, git::came_before},
+    workdir::{
+        copy::{LocalChanges, LocalCopy},
+        git::came_before,
+    },
 };
 use serde::Serialize;
 use std::{collections::BTreeSet, path::Path};
@@ -158,6 +161,22 @@ async fn nothing_unpushed(
     link.catch_up(copy).await?.none(copy, |_| true)?;
     let mut changed = copy.unpushed()?;
     changed.release &= !for_release;
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(WorkspaceError::UnpushedChanges {
+        copy: Box::new(copy.of_installation()),
+        changed,
+    })
+}
+
+/// Refuse to make a Revision from nothing while the copy has configs: the
+/// server lost its own with the last Revision, whatever was pushed once.
+fn nothing_only_here(copy: &LocalCopy) -> Result<()> {
+    let changed = LocalChanges {
+        files: copy.read()?.into_keys().collect(),
+        release: false,
+    };
     if changed.is_empty() {
         return Ok(());
     }
@@ -347,14 +366,6 @@ pub async fn deploy(
     view.finish(link, Chain::Deploy, result)
 }
 
-/// Whether a `deploy` that names nothing has to make its Revision: there is
-/// none yet, or all were removed. What the server has now counts, not the
-/// newest number, which stays when its Revision is removed (D29).
-pub async fn needs_a_revision(link: &mut Link, installation: InstallationId) -> Result<bool> {
-    let detail = settings::of(link, installation).await?;
-    Ok(detail.latest_revision.is_none())
-}
-
 /// What a new Revision is made from. A `deploy` has it only once nothing of
 /// the local copy is missing on the server, which is why its Release cannot
 /// be said here directly.
@@ -381,11 +392,13 @@ impl Basis {
         if let Some(copy) = copy {
             nothing_unpushed(link, installation, copy, named.is_some()).await?;
         }
+        let without = config::needs_a_revision(link, installation.id).await?;
+        if without && let Some(copy) = copy {
+            nothing_only_here(copy)?;
+        }
         let release = match named {
             Some(release) => Some(release),
-            None if needs_a_revision(link, installation.id).await? => {
-                Some(config::newest_release(link).await?)
-            }
+            None if without => Some(config::newest_release(link).await?),
             None => None,
         };
         Ok(Self { release })

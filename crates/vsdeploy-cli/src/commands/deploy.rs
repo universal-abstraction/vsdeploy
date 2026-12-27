@@ -30,6 +30,7 @@ use vsdeploy_protocol::{
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
+    config,
     deploy::{self, Basis, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
     references::{self, BoundInstallation, BoundPlan},
     releases,
@@ -398,7 +399,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::open(ui, scope).await?;
     if args.revision.is_none() {
         let installation = stage.installation().await?.id;
-        if deploy::needs_a_revision(&mut stage.link, installation).await? {
+        if config::needs_a_revision(&mut stage.link, installation).await? {
             return deploy_next(stage, args, change).await;
         }
     }

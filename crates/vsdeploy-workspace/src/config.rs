@@ -35,6 +35,14 @@ pub async fn newest_release(link: &mut Link) -> Result<ReleaseId> {
         .ok_or_else(|| WorkspaceError::Input("the Project has no Release yet; publish one".into()))
 }
 
+/// Whether a `deploy` that names nothing has to make its Revision: there is
+/// none yet, or all were removed. What the server has now counts, not the
+/// newest number, which stays when its Revision is removed (D29).
+pub async fn needs_a_revision(link: &mut Link, installation: InstallationId) -> Result<bool> {
+    let detail = settings::of(link, installation).await?;
+    Ok(detail.latest_revision.is_none())
+}
+
 /// Which Release `config init` puts the copy on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitRelease {
@@ -297,6 +305,7 @@ fn same_files(entry: &RevisionEntry) -> bool {
 
 /// What a new Revision with the server's files, for `release` if one is
 /// named, changes in the copy: one that stands on the same files goes along.
+/// Made where there is no Revision, it has no files, whatever was pushed once.
 /// With the copy as it is now, for [`LocalCopy::unmade`].
 pub(crate) async fn goes_along(
     link: &mut Link,
@@ -317,6 +326,11 @@ pub(crate) async fn goes_along(
     if !since.is_some_and(|since| since.iter().all(same_files)) {
         return Ok(None);
     }
+    let files = if needs_a_revision(link, installation.id).await? {
+        BTreeMap::new()
+    } else {
+        state.pushed.clone()
+    };
     let effect = LocalEffect::Pushed {
         root: copy.root().to_path_buf(),
         name: installation.name.clone(),
@@ -324,7 +338,7 @@ pub(crate) async fn goes_along(
             base: Some(base.number),
             release: release.unwrap_or(base.release),
             copy: Placement::of(&state),
-            files: state.pushed.clone(),
+            files,
         },
     };
     Ok(Some((state, effect)))

@@ -1258,6 +1258,13 @@ mod tests {
         support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
         let scope = [("VSD_TARGET", "box/main"), ("VSD_INSTALLATION", "web")];
         bench.ok_with(&["revision", "rm", "1", "--yes"], &scope);
+        // The config went with the Revision; only the copy has it now.
+        let unpushed = "has changes that were not pushed (settings.json)";
+        let release = ["deploy", "--release", "1", "--yes"];
+        for deploy in [&["deploy", "--yes"][..], &release] {
+            let stderr = bench.refused(deploy);
+            assert!(stderr.contains(unpushed), "{stderr}");
+        }
         // Declined, its Revision is removed again: there is none after it.
         let path = file.to_str().unwrap();
         let send = ["deploy", "--settings", path, "--allow-unpushed"];
@@ -1268,6 +1275,12 @@ mod tests {
         assert!(shown.contains("first start, Revision #3"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("port app.http: 127.0.0.1:3457"), "{shown}");
+        // Made without the copy's config, it is not one the copy is up to
+        // date with.
+        let stderr = bench.refused(&["deploy", "--yes"]);
+        assert!(stderr.contains(unpushed), "{stderr}");
+        bench.ok(&["config", "push", "--yes"]);
+        bench.ok(&["deploy", "--yes"]);
     }
 
     /// What the current context is about.
