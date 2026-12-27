@@ -41,10 +41,8 @@ release may change a published format; the
 
 ## 0.9
 
-**A clear picture of the state and an easier start.** Not released yet; the
-[release notes](docs/releases/0.9.0.md) describe what is done.
-
-### Done
+**A clear picture of the state and an easier start.** Released; the
+[release notes](docs/releases/0.9.0.md) have every change.
 
 - **Named checks with their reasons.** Each check of a Release can have a
   name; the Check step shows every check and prints the output of the one
@@ -85,12 +83,6 @@ release may change a published format; the
   the question leaves no Revision behind.
 - **A core without Podman.** Only the backend and the registry of backends name
   it, which prepares [0.12](#012).
-
-### Still open
-
-- **The release itself:** the [release
-  qualification](docs/native-testing.md#release-qualification), the tag and the
-  first published archive. Until then vsd is built from source.
 
 ## 0.10
 

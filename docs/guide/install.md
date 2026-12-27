@@ -14,11 +14,10 @@ vsd --version
 ```
 
 Or, for an x86-64 Linux client and server, from a release archive with both
-statically linked binaries. **No archive has been published yet**; the first one
-comes with [0.9.0](../../ROADMAP.md#09), and until then `make archive` builds
-one ([development](../development.md)). Once there is one, download the archive and its `.sha256` from the
-[GitHub Releases](https://github.com/universal-abstraction/vsdeploy/releases) page, put them in one directory
-and run these commands there.
+statically linked binaries. Download the archive and its `.sha256` from the
+[GitHub Releases](https://github.com/universal-abstraction/vsdeploy/releases)
+page, put them in one directory and run these commands there. The first
+published archive is that of 0.9.0.
 
 ```sh
 sha256sum -c vsdeploy-VERSION-x86_64-linux-musl.tar.gz.sha256
