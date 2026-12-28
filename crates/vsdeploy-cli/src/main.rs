@@ -1,5 +1,7 @@
 mod address;
 mod again;
+mod bash_line;
+mod candidates;
 mod cli;
 mod commands;
 mod confirm;
@@ -80,8 +82,31 @@ fn habit(line: &[std::ffi::OsString]) -> Option<String> {
     ))
 }
 
+/// The two calls of completion, which no person types and no help lists:
+/// one prints a shell's script, the other answers it. `None`: this is
+/// neither.
+fn for_a_shell() -> Option<bool> {
+    let mut words = std::env::args_os().skip(1);
+    let first = words.next()?;
+    let words = || -> Vec<String> { words.map(|it| it.to_string_lossy().into_owned()).collect() };
+    if first == candidates::ASK {
+        Some(candidates::answer(&words()))
+    } else if first == commands::completions::PRINT {
+        Some(commands::completions::print(&words()))
+    } else {
+        None
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    if let Some(done) = for_a_shell() {
+        return if done {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     let mut command = help::command();
     let line: Vec<_> = std::env::args_os().collect();
     if let Some(message) = habit(&line) {

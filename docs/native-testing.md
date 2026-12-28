@@ -120,8 +120,8 @@ runner's machine-ID and hostname checks for every lifecycle test.
    digest. Extract into an empty directory, run its `install.sh PREFIX` into a
    temporary prefix and invoke both installed binaries (`PREFIX/bin/vsd`,
    `PREFIX/libexec/vsdeploy/vsd-server`). Verify their matching
-   versions, with no `-dev` suffix, static linkage and architecture. Generate completions with that
-   `vsd`. Load each in its shell and complete a subcommand and an option.
+   versions, with no `-dev` suffix, static linkage and architecture. Load each completion script from
+   `PREFIX/share` in its shell and complete a subcommand and an option.
    Include `bash -n`, `zsh -n` and `fish --no-execute`. The offline Rust
    tests exercise bash and inspect the generated zsh and fish text.
 3. Walk through install, first deploy, an update, a failed Check, a failed

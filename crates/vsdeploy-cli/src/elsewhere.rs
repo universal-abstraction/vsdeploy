@@ -11,12 +11,14 @@ use crate::{
 use std::fmt;
 use vsdeploy_domain::{InstallationId, ProjectId, ProjectName};
 use vsdeploy_protocol::{
-    FOUND_MAX, Find, FoundInstallation, FoundProjects, InstallationSelector, ProjectLabel,
+    FOUND_MAX, Find, FoundInstallation, FoundProject, FoundProjects, InstallationSelector,
+    ProjectLabel,
 };
 use vsdeploy_workspace::{
     fleet::{self, Fleet, Patience},
     home::Home,
     link::{Endpoint, Link},
+    names::KnownProject,
     target::{Target, project_part},
 };
 
@@ -248,6 +250,7 @@ pub(crate) async fn seek(home: &Home, wanted: Elsewhere, seeking: Seeking<'_>) -
     let target = endpoint.target().clone();
     let mut link = Link::open(endpoint, None, home.tickets()).await?;
     let found = fleet::find(&mut link, query).await?;
+    learn(home, link.endpoint(), &wanted.part, &found);
     let answers = vec![(target, found)];
     let fit = one(&answers, Vec::new(), &wanted, seeking)?;
     Ok(sought(link, &fit, &wanted, origin))
@@ -281,6 +284,7 @@ async fn search(
         for (answer, target) in server.answers.into_iter().zip(&mut targets) {
             match answer {
                 Ok((link, found)) => {
+                    learn(home, link.endpoint(), &wanted.part, &found);
                     answers.push((target, found));
                     links.push(link);
                 }
@@ -310,6 +314,33 @@ async fn search(
     }
     let link = links.swap_remove(fit.server);
     Ok(sought(link, &fit, wanted, Origin::Found))
+}
+
+/// Keep what a server answered for completion: the Projects with all their
+/// Installations, or that they do not have the one that was named.
+fn learn(home: &Home, endpoint: &Endpoint, part: &Part, found: &FoundProjects) {
+    let names = home.names();
+    for FoundProject {
+        project,
+        installations,
+    } in &found.projects
+    {
+        match part {
+            Part::Project | Part::Only if installations.len() < FOUND_MAX => {
+                let known = KnownProject {
+                    id: project.id,
+                    name: project.name.clone(),
+                    installations: installations.iter().map(|it| it.name.clone()).collect(),
+                };
+                names.project(endpoint, &known);
+            }
+            Part::Installation(InstallationSelector::Name(name)) if installations.is_empty() => {
+                names.forget(endpoint, project.id, name);
+            }
+            // The Installation the command goes on with is learned there.
+            Part::Project | Part::Only | Part::Installation(_) => {}
+        }
+    }
 }
 
 fn sought(link: Link, fit: &Fit, wanted: &Elsewhere, target: Origin) -> Sought {
@@ -489,7 +520,6 @@ fn fits(answers: &[(Target, FoundProjects)], wanted: &Elsewhere) -> Vec<Fit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vsdeploy_protocol::FoundProject;
 
     fn to(effect: Effect, typed: &Again) -> Seeking<'_> {
         Seeking { effect, typed }

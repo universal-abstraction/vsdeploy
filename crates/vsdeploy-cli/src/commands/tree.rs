@@ -17,6 +17,7 @@ use vsdeploy_workspace::{
     fleet::{self, Asked, Fleet, Patience, StoreLook},
     home::Home,
     link::Endpoint,
+    names::{KnownProject, Names},
     remote::{Remote, RemoteLoadError},
     target::Target,
 };
@@ -136,6 +137,7 @@ pub(crate) async fn show(home: &Home, target: Option<Target>, depth: Depth, ui: 
     servers.extend(broken.map(|(remote, error)| ServerBranch::broken(remote, error)));
     servers.sort_by(|one, other| one.remote.cmp(&other.remote));
     let tree = Tree { servers, depth };
+    tree.remember(&home.names());
     output::result(&tree, ui.format)?;
     match tree.missing() {
         0 => Ok(()),
@@ -147,6 +149,23 @@ pub(crate) async fn show(home: &Home, target: Option<Target>, depth: Depth, ui: 
 }
 
 impl Tree {
+    /// Keep every name for completion.
+    fn remember(&self, names: &Names) {
+        for store in self.servers.iter().flat_map(|it| &it.stores).flatten() {
+            let Some(projects) = &store.projects else {
+                continue;
+            };
+            let known = projects.iter().map(|project| KnownProject {
+                id: project.id,
+                name: project.name.clone(),
+                installations: (project.installations.iter())
+                    .map(|it| it.summary.name.clone())
+                    .collect(),
+            });
+            names.whole(&store.target, store.id, &known.collect::<Vec<_>>());
+        }
+    }
+
     /// The Stores, and the profiles that cannot say theirs.
     fn places(&self) -> usize {
         let count = |server: &ServerBranch| server.stores.as_ref().map_or(1, Vec::len);

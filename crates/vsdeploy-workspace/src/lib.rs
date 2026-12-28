@@ -17,6 +17,7 @@ pub mod home;
 pub mod installations;
 pub mod interrupt;
 pub mod link;
+pub mod names;
 pub mod networks;
 pub mod once;
 pub mod operations;

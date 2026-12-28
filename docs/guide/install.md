@@ -63,35 +63,42 @@ not newer than the server's, or use the archive. You also need OpenSSH
 
 ### Shell completion
 
-`vsd completions bash|zsh|fish` prints a completion script for your shell.
-It only prints: you choose where the script goes, and nothing else on your
-machine is read or changed.
+`install.sh` also installs TAB completion for bash, zsh and fish into `~/.local/share` (`PREFIX/share`),
+and writes it again with every upgrade. Open a new terminal afterwards.
+
+- **fish** needs nothing more with the default prefix.
+- **bash** needs nothing more with the default prefix and the `bash-completion` package.
+- **zsh**, and the other two in other cases, need one line in the shell's configuration. When
+  your shell (`$SHELL`) does not complete `vsd` yet, `install.sh` shows the line and asks whether to add it.
+  To find that out it starts your shell once, as a new terminal does. Without a terminal it only
+  prints the line and changes nothing.
+
+The lines, for any shell you set up yourself:
 
 ```sh
-# bash, with the bash-completion package (loaded when you first complete vsd)
-mkdir -p ~/.local/share/bash-completion/completions
-vsd completions bash > ~/.local/share/bash-completion/completions/vsd
+# ~/.config/fish/config.fish, for another PREFIX
+set -ga fish_complete_path PREFIX/share/fish/vendor_completions.d
 
-# bash without that package: in ~/.bashrc
-source <(vsd completions bash)
+# ~/.bashrc
+source ~/.local/share/bash-completion/completions/vsd
 
-# zsh: a directory of $fpath, named before compinit in ~/.zshrc
-mkdir -p ~/.zfunc
-vsd completions zsh > ~/.zfunc/_vsd
-#   fpath=(~/.zfunc $fpath)
-#   autoload -Uz compinit && compinit
-
-# fish (loaded when you first complete vsd)
-mkdir -p ~/.config/fish/completions
-vsd completions fish > ~/.config/fish/completions/vsd.fish
+# ~/.zshrc, at the end
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit }
+autoload -Uz ~/.local/share/zsh/site-functions/_vsd && compdef _vsd vsd
 ```
 
-Open a new shell afterwards. TAB then completes commands and their short
-forms (`ls`, `rm`), options, the values an option lists (`-o json`,
-`--template web-postgres`) and file names where a value is a path (`-C`,
-`--file`). It does not complete the names of your Targets, Installations,
-Releases or Revisions: the script is made from vsd's commands alone, without
-reading your profiles or asking a server.
+TAB completes commands and their short forms (`ls`, `rm`), options, the values an option lists
+(`-o json`, `--template web-postgres`) and file names where a value is a path (`-C`, `--file`).
+
+It also completes what your servers have: `vsd logs my<TAB>` becomes `vsd logs my-app/web`. These
+are names that this machine has seen, so TAB answers at once and never asks a server. Run `vsd
+status` outside a Project directory, or `vsd status --all`, to learn everything your servers have. In a
+Project directory TAB also knows the numbers of the Releases and Revisions you worked with there (`vsd
+rollback <TAB>`), and it knows the last operations you started. What TAB does not know works all the same.
+
+Before 0.10 the script came from `vsd completions`, a command that does not exist any more. Remove
+what you set up for it: a line with `vsd completions` in `~/.bashrc`, `~/.zfunc/_vsd`, or
+`~/.config/fish/completions/vsd.fish`. `install.sh` names the ones it finds.
 
 ## 2. The server
 
@@ -298,9 +305,7 @@ server whose Stores you then restore from the backup.
 
 A `vsd-server` of another build than the client (one left from an earlier
 `install.sh`) is refused once it is uploaded and asked for its build, before
-anything is installed. If you use [shell
-completion](#shell-completion), write its script again: it lists the
-commands of the vsd that printed it. `vsd version` shows both builds, and
+anything is installed. `vsd version` shows both builds, and
 which side to upgrade, also when they differ.
 
 ## Next

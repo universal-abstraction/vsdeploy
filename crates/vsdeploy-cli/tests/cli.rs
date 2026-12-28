@@ -111,11 +111,11 @@ fn version_needs_no_project_and_context_needs_one() {
     );
 }
 
-/// `completions` only prints: outside a Project, with no Target and no
+/// The call `install.sh` makes only prints: outside a Project, with no Target and no
 /// profile, with no program to start (so no `ssh`), and without writing
 /// anything where a person's settings and state are kept.
 #[test]
-fn completions_print_a_script_and_touch_nothing() {
+fn the_completion_scripts_are_printed_and_nothing_is_touched() {
     /// What is in `directory`: nothing, not even an empty directory, when
     /// the command wrote nothing.
     fn entries(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -143,27 +143,95 @@ fn completions_print_a_script_and_touch_nothing() {
         ("zsh", "#compdef vsd\n"),
         ("fish", "complete -c vsd "),
     ] {
-        let output = run(&["completions", shell]);
+        let output = run(&["__completions", shell]);
         assert!(output.status.success(), "{shell}: {output:?}");
         assert!(output.stderr.is_empty(), "{shell}: {output:?}");
         let script = String::from_utf8(output.stdout).unwrap();
         assert!(script.contains(mark), "{shell}: {script}");
         // The script is this binary's own command tree.
-        for word in ["deploy", "completions", "rollback", "no-wait"] {
+        for word in ["deploy", "rollback", "no-wait"] {
             assert!(script.contains(word), "{shell}: {word}");
         }
     }
     assert_eq!(entries(directory.path()), Vec::<std::path::PathBuf>::new());
 
-    // Another shell, or an answer format, is a usage error.
     for args in [
-        ["completions", "powershell"].as_slice(),
-        &["completions"],
-        &["completions", "bash", "--json"],
+        ["__completions", "powershell"].as_slice(),
+        &["__completions"],
+        &["__completions", "bash", "zsh"],
+        // It is no command a person types.
+        &["completions", "bash"],
     ] {
         let output = run(args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(!output.status.success(), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(entries(directory.path()), Vec::<std::path::PathBuf>::new());
     }
+}
+
+/// The bash script asks the binary for a name, quotes it for the line, and
+/// completes everything else by itself; no server is reached.
+#[test]
+fn tab_completes_an_address_from_what_this_machine_knows() {
+    use vsdeploy_domain::{ProjectId, StoreId};
+    use vsdeploy_workspace::names::{KnownProject, Names};
+
+    const DRIVER: &str = r#"
+source <(vsd __completions bash)
+complete_line() {
+    COMP_LINE=$1 COMP_POINT=${#1} COMPREPLY=()
+    _vsd vsd "$2" "" 2>/dev/null
+    printf '%s\n' "${COMPREPLY[@]}" --
+}
+complete_line 'vsd restart ' ''
+complete_line 'vsd restart My\ s' 'My\ s'
+complete_line 'vsd restart "My s' 'My s'
+complete_line 'vsd restart --target=b' b
+COMP_WORDS=(vsd rest) COMP_CWORD=1
+complete_line 'vsd rest' rest
+"#;
+    let directory = tempfile::tempdir().unwrap();
+    let store = StoreId::generate();
+    let remotes = directory.path().join("vsdeploy/remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    let profile = format!(
+        "schema = 2\n[connection]\nhost = \"box.invalid\"\n[access]\nmode = \"direct\"\n\
+         [server]\nbinary = \"/usr/bin/vsd-server\"\n[stores.main]\nid = \"{store}\"\n"
+    );
+    std::fs::write(remotes.join("box.toml"), profile).unwrap();
+    let project = |name: &str| KnownProject {
+        id: ProjectId::generate(),
+        name: name.parse().unwrap(),
+        installations: vec!["web".parse().unwrap()],
+    };
+    let projects = [project("app"), project("My site")];
+    Names::new(directory.path()).whole(&"box/main".parse().unwrap(), store, &projects);
+    let vsd = std::path::Path::new(env!("CARGO_BIN_EXE_vsd"));
+    let path = std::env::var("PATH").unwrap();
+    let output = Command::new("bash")
+        .args(["--norc", "--noprofile", "-c", DRIVER])
+        .current_dir(directory.path())
+        .env(
+            "PATH",
+            format!("{}:{path}", vsd.parent().unwrap().display()),
+        )
+        .env("XDG_CONFIG_HOME", directory.path())
+        .env("XDG_STATE_HOME", directory.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let offered: Vec<Vec<&str>> = stdout
+        .split("--\n")
+        .map(|names| names.lines().collect())
+        .collect();
+    assert_eq!(
+        offered[..5],
+        [
+            vec!["My\\ site/web", "app/web"],
+            vec!["My\\ site/web"],
+            vec!["My site/web"],
+            vec!["box/main"],
+            vec!["restart"],
+        ]
+    );
 }

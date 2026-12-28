@@ -391,10 +391,10 @@ fn formats(ids: bool) -> Vec<Arg> {
     args
 }
 
-/// Whether a command prints an answer that has formats. `completions`
-/// prints a script in the one form its shell reads, `remote example` a file.
+/// Whether a command prints an answer that has formats. `remote
+/// example` prints a file.
 pub(crate) fn answers(path: &str) -> bool {
-    !matches!(path, "completions" | "remote example")
+    path != "remote example"
 }
 
 /// Commands whose answer is a table (`--columns`).
