@@ -17,7 +17,7 @@ of truth; [CONTRIBUTING](../CONTRIBUTING.md) says when to run them.
 - cargo-deny, for the dependency checks of `make check` and `make
   advisories` (`deny.toml`); the Makefile finds it on `PATH` or in
   `.cargo-home/bin`.
-- bash: the CLI's tests run the completion script `vsd completions bash`
+- bash: the CLI's tests run the completion script `vsd __completions bash`
   prints (`crates/vsdeploy-cli/src/commands/completions_tests.rs`).
 
 ```sh

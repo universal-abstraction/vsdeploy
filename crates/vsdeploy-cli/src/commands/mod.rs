@@ -54,7 +54,6 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Store { command } => setup::store(command, ui.format).await,
         Command::Version(args) => setup::version(&args, ui.format).await,
         Command::Doctor(args) => setup::doctor(&args, ui.format).await,
-        Command::Completions(args) => completions::run(&args),
     }
 }
 

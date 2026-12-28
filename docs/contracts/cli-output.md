@@ -47,7 +47,7 @@ options belong to the commands they change and are written after the
 command (`vsd release list --json`, not `vsd --json release list`); a
 command that has no use for one refuses it as an unknown argument: `-o` and
 `--json` on every command that prints an answer (`-o` offers `id` only where
-IDs are printed; `completions` prints a script for a shell, `remote example` a file, and they take none),
+IDs are printed; `remote example` prints a file and takes none),
 `-q` on commands that print IDs (the list above), `--columns` on lists,
 `--no-trunc` where text abbreviates IDs. The rules are
 `crates/vsdeploy-cli/src/options.rs`; the scope options `-t` and `-i` are

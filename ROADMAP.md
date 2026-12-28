@@ -63,8 +63,9 @@ The `main` branch is now on the way to 0.10.
 - **Work without the Project directory:** `vsd status` as a tree of every server
   with its Stores (`--depth`), and
   one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for everything the server holds, from
-  `logs` to `rollback` and a deploy of a published Release: done on the main
-  branch. Then names completed with Tab.
+  `logs` to `rollback` and a deploy of a published Release, and TAB for names
+  and numbers this machine knows, installed by `install.sh`: done on the main
+  branch. Then TAB for Releases and Revisions that others made.
 - **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
   operation whose output lands in the operation log.
 - **Single-service control:** restart or stop one service of an
@@ -198,7 +199,6 @@ Planned, not yet given a release; each can land in any minor release:
 - **Proxy settings for builds,** given to vsd instead of to Podman
   ([#40](https://github.com/universal-abstraction/vsdeploy/issues/40)).
 - **Provenance:** the Git commit of a publish from a plain directory.
-- **Installing completion scripts** for you.
 - **Lists sorted by the field you choose.**
 
 Deferred capabilities and the hooks kept for them are in

@@ -11,6 +11,7 @@
 use crate::{
     error::{Result, Sent, WorkspaceError},
     link::Link,
+    names::Names,
     recording::Recording,
     target::{InstallationOn, Target},
     ticket::{LocalEffect, Ticket, TicketState},
@@ -310,6 +311,7 @@ impl Link {
             view = next;
         }
         self.settle(&view);
+        self.settle_names(&view);
         Ok(view)
     }
 
@@ -363,6 +365,7 @@ impl Link {
             });
         }
         self.settle(&view);
+        self.settle_names(&view);
         Ok(view)
     }
 
@@ -420,6 +423,28 @@ impl Link {
         }
         self.settle_ticket(view);
         self.write_context(view.operation, |recording| recording.learned(view));
+    }
+
+    /// Keep for completion that an Installation is there or is gone. A list of
+    /// old operations says neither: the name may have been given again.
+    fn settle_names(&self, view: &OperationView) {
+        let (Some(id), Some(project)) = (view.scope.project_id(), &view.project_name) else {
+            return;
+        };
+        if !matches!(view.state, OperationState::Succeeded { .. }) {
+            return;
+        }
+        let names = Names::beside(&self.tickets);
+        if let Some(OperationDetail::InstallationCreated(created)) = view.detail.as_deref() {
+            // It says how the Installation is now, not how it was made.
+            if created.lifecycle == vsdeploy_domain::installation::Lifecycle::Active {
+                names.installation(&self.endpoint, (id, project), &created.name);
+            }
+        } else if let (OperationKind::InstallationRemove, Some(name)) =
+            (view.kind, &view.installation_name)
+        {
+            names.forget(&self.endpoint, id, name);
+        }
     }
 
     /// The command whose last operation is `operation` changed nothing: the
