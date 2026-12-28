@@ -1,8 +1,8 @@
 //! Where this user's vsd state lives: Remote profiles and the user's
-//! configuration under the XDG configuration directory, tickets under the
-//! XDG state directory. [`Home::from_environment`] is the one place of the
+//! configuration under the XDG configuration directory, tickets and the names
+//! it has seen under the XDG state directory. [`Home::from_environment`] is the one place of the
 //! workspace that reads the environment; everything else is given a `Home`.
-use crate::{remote::Remotes, ticket::Tickets};
+use crate::{names::Names, remote::Remotes, ticket::Tickets};
 use std::path::{Path, PathBuf};
 
 /// Why the user's directories cannot be told.
@@ -65,6 +65,11 @@ impl Home {
     /// The tickets of the operations this user sent from this machine.
     pub fn tickets(&self) -> Tickets {
         Tickets::new(&self.state)
+    }
+
+    /// The names this machine has seen, for completion.
+    pub fn names(&self) -> Names {
+        Names::new(&self.state)
     }
 
     /// The user's own configuration of vsd.

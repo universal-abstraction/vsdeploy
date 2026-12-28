@@ -83,6 +83,8 @@ const FILE: &str = "cover.tar";
 
 const DRIVER: &str = r#"
 source "$1"
+# The script alone: an installed vsd is not asked for names.
+_vsd_names() { return 1; }
 while IFS= read -r line; do
     IFS=$'\t' read -r -a COMP_WORDS <<< "$line"
     [[ $line == *$'\t' ]] && COMP_WORDS+=("")
@@ -213,18 +215,16 @@ fn bash_completes_every_command_alias_option_and_listed_value() {
 }
 
 #[test]
-fn bash_completes_a_command_being_typed_and_the_shells_of_completions() {
+fn bash_completes_a_command_and_a_listed_value_being_typed() {
     let line = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
     let offered = bash(&[
         line(&["vsd", "rel"]),
         line(&["vsd", "release", "l"]),
-        line(&["vsd", "completions", ""]),
         line(&["vsd", "project", "scaffold", "--template", "web-"]),
     ]);
     assert_eq!(offered[0], set(["release"]));
     assert_eq!(offered[1], set(["list", "ls"]));
-    assert!(offered[2].is_superset(&set(["bash", "zsh", "fish"])));
-    assert_eq!(offered[3], set(["web-sqlite", "web-postgres"]));
+    assert_eq!(offered[2], set(["web-sqlite", "web-postgres"]));
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn value_endings(arg: &Arg) -> (String, String) {
         );
     }
     let (zsh, fish) = match completes(arg) {
-        Completes::Nothing => ("", " -r -f"),
+        Completes::Nothing => ("", " -r -f -a \"(__fish_vsd_names)\""),
         Completes::Files => ("_files", " -r -F"),
         Completes::Directories => ("_files -/", " -r -f -a \"(__fish_complete_directories)\""),
     };

@@ -167,7 +167,6 @@ fn the_scope_is_named_by_the_same_options_everywhere() {
         "server",
         "store init",
         "operation list",
-        "completions",
     ];
     let of_target = [
         "release",

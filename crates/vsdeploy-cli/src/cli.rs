@@ -10,7 +10,6 @@
 use crate::{
     again::Again,
     commands::{
-        completions::CompletionsArgs,
         config::ConfigCommand,
         context::ContextCommand,
         deploy::{
@@ -331,20 +330,6 @@ Then, once per server and Store:
 
     /// Show the client's version and the version of the Target's server
     Version(VersionArgs),
-
-    /// Print a completion script for a shell
-    ///
-    /// The script completes the commands, options and listed values of this
-    /// vsd, and file names where a value is a path; it is made from the
-    /// commands themselves, so print it again after an upgrade. It does not
-    /// complete the names of Targets, Installations or other objects. The
-    /// command only prints: it needs no Project and no Target, and writes
-    /// no file.
-    #[command(after_help = "Examples:\n  \
-                      vsd completions bash > ~/.local/share/bash-completion/completions/vsd\n  \
-                      vsd completions zsh > ~/.zfunc/_vsd      (a directory of $fpath)\n  \
-                      vsd completions fish > ~/.config/fish/completions/vsd.fish")]
-    Completions(CompletionsArgs),
 }
 
 impl Command {
@@ -374,8 +359,7 @@ impl Command {
             | Self::Server { .. }
             | Self::Store { .. }
             | Self::Version(_)
-            | Self::Doctor(_)
-            | Self::Completions(_) => false,
+            | Self::Doctor(_) => false,
         }
     }
 
@@ -413,8 +397,7 @@ impl Command {
             | Self::Server { .. }
             | Self::Store { .. }
             | Self::Version(_)
-            | Self::Doctor(_)
-            | Self::Completions(_) => None,
+            | Self::Doctor(_) => None,
         }
     }
 
@@ -443,8 +426,7 @@ impl Command {
             | Self::Remote { .. }
             | Self::Server { .. }
             | Self::Version(_)
-            | Self::Doctor(_)
-            | Self::Completions(_) => false,
+            | Self::Doctor(_) => false,
         }
     }
 }
