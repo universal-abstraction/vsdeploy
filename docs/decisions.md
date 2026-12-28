@@ -1753,6 +1753,16 @@ places that say where a command acts.
 - **A change never chooses a Store.** With several configured it ends and prints the
   whole commands, even if one Store has the Project now: the answer would depend on which
   servers replied. A read looks everywhere and goes on when one Installation fits.
+- **A Project is named by the beginning of the address**, with `-p`: `app` or
+  `REMOTE/STORE/app`. Only commands of a whole Project take it (its Releases, Installations and
+  operations); `-i` already says the Project of an Installation. The three parts
+  that `-i` refuses mean one thing here.
+- **Everything the server holds is managed from any directory.** What needs the files of the
+  Project stays in its directory: publishing, the configuration copy, the context, and a new
+  Installation, whose values may come from the Project's file. A deploy without the
+  directory cannot see changes that were not pushed, so it says that.
+- **A removal needs the name of the Installation.** "The only one there is" may be
+  another one than yesterday.
 - **Another Project's address neither reads nor moves the context** of the directory
   the command runs in.
 - **`status`, `logs`, `start`, `stop` and `restart` take it as their argument.** They have

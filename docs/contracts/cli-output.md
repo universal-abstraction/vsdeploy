@@ -192,7 +192,7 @@ say which values of a command came from the context or the environment when
 the server did not find what the command names (`not_found`,
 `ambiguous_prefix`): one of them may be stale. Where a command acts is
 decided before the server is asked; its errors are `target_not_selected`,
-`installation_not_selected`, `object_not_selected` and `context` (an `@`
+`project_not_selected`, `installation_not_selected`, `object_not_selected` and `context` (an `@`
 form that names no entry, a journal recorded for another Store), and a
 question that could not be asked is `not_confirmed`. A stopped `deploy` starts with `deploy
 stopped:`; its finished steps were printed above.

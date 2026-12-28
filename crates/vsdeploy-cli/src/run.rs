@@ -6,7 +6,7 @@
 use crate::{
     address::{Own, Settled, settle},
     confirm::{Asking, Policy, Weight},
-    elsewhere::{self, Seeking, Sought},
+    elsewhere::{self, Effect, Seeking, Sought},
     error::{CliError, Result},
     options::{OnInstallation, OnTarget},
     output::{self, Format},
@@ -81,7 +81,7 @@ impl Ground {
             id: copy.project(),
             name: name.as_deref(),
         });
-        Ok(settle(scope.on, scope.wanted, &Variables::read(), own)?)
+        Ok(settle(scope, &Variables::read(), own)?)
     }
 
     /// The site, with the journal of the directory's Project. One that
@@ -151,7 +151,7 @@ pub(crate) fn place(
     remotes: &Remotes,
 ) -> Result<Place> {
     let outside = own.is_none();
-    let settled = settle(scope.on, scope.wanted, &Variables::read(), own)?;
+    let settled = settle(scope, &Variables::read(), own)?;
     let (on, variables) = match settled {
         Settled::Here { on, variables } => (on, variables),
         Settled::Elsewhere(elsewhere) => {
@@ -173,7 +173,7 @@ pub(crate) fn place(
                 value: only.target().clone(),
                 origin: Origin::Only,
             };
-            Ok(Place::elsewhere(target, None))
+            Ok(Place::store(target))
         }
         placed => Ok(placed?),
     }
@@ -339,7 +339,7 @@ impl<'a> Stage<'a> {
     /// [`Stage::open`] for a command that needs no Project directory: it
     /// acts in the directory's Project, or looks for the one it names on the
     /// servers (D61). There the context neither gives nor takes anything.
-    pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, seeking: Seeking) -> Result<Stage<'a>> {
+    pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, effect: Effect) -> Result<Stage<'a>> {
         let ground = Ground::anywhere()?;
         match ground.settle(&scope)? {
             Settled::Here { .. } => {
@@ -348,6 +348,8 @@ impl<'a> Stage<'a> {
                 Self::at(ui, site, place).await
             }
             Settled::Elsewhere(wanted) => {
+                let typed = &ui.typed;
+                let seeking = Seeking { effect, typed };
                 let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
                 Self::found(ui, ground, sought)
             }
@@ -507,6 +509,15 @@ impl<'a> Stage<'a> {
         Ok((references::installation(installation)?, Some(release)))
     }
 
+    /// [`Stage::copy`] of a command that needs none: outside the directory of
+    /// the Project there is no copy.
+    pub(crate) fn copy_here(&self, installation: &BoundInstallation) -> Result<Option<LocalCopy>> {
+        match self.site.work {
+            Some(_) => self.copy(installation).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// The configuration copy of an Installation in this working copy.
     pub(crate) fn copy(&self, installation: &BoundInstallation) -> Result<LocalCopy> {
         let target = self.link.target();
@@ -552,7 +563,8 @@ impl<'a> Stage<'a> {
             let origins = site.origins(target.origin, chosen.origin);
             parts.push(format!("of {}{origins}", self.on(bound)));
         } else {
-            parts.push(format!("on {}{}", target.value, site.origin(target.origin)));
+            let origin = site.origin(target.origin);
+            parts.push(format!("on {}{origin}", self.place.whole()));
         }
         if let Some(object) = &action.object {
             parts.push(format!("· {}{}", object.value, site.origin(object.origin)));

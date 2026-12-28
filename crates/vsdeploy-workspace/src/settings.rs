@@ -158,19 +158,30 @@ impl Edited {
 pub struct Draft {
     file: tempfile::NamedTempFile,
     /// Keeps the directory from being swept meanwhile.
-    _staging: private_files::Staging,
+    _staging: Option<private_files::Staging>,
+    /// The directory of a file outside every working copy.
+    _own: Option<tempfile::TempDir>,
 }
 impl Draft {
-    /// `root` is the working copy whose `.vsd/` holds the file.
-    pub fn new(root: &Path, text: &str) -> Result<Self> {
-        let staging = crate::workdir::staging(root)?;
-        let file = tempfile::Builder::new()
-            .suffix(".toml")
-            .tempfile_in(staging.path())?;
+    /// `root` is the working copy whose `.vsd/` holds the file; without one
+    /// it lies in a private temporary directory.
+    pub fn new(root: Option<&Path>, text: &str) -> Result<Self> {
+        let file_in = |directory: &Path| {
+            let mut file = tempfile::Builder::new();
+            file.suffix(".toml").tempfile_in(directory)
+        };
+        let (file, staging, own) = if let Some(root) = root {
+            let staging = crate::workdir::staging(root)?;
+            (file_in(staging.path())?, Some(staging), None)
+        } else {
+            let own = tempfile::tempdir()?;
+            (file_in(own.path())?, None, Some(own))
+        };
         std::fs::write(file.path(), text)?;
         Ok(Self {
             file,
             _staging: staging,
+            _own: own,
         })
     }
     pub fn path(&self) -> &Path {

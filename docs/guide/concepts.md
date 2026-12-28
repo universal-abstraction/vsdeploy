@@ -114,6 +114,8 @@ box / main / my-app / web
 vsd status                          # everything on every server
 vsd logs my-app/web                 # finds the server that has it
 vsd restart box/main/my-app/web     # the whole address: works everywhere
+vsd rollback -i box/main/my-app/web # after -i where a command has another argument
+vsd release list -p my-app          # a whole Project: the address without its end
 ```
 
 You write as much of the address as is needed. `vsd status my-app` is enough when
@@ -122,8 +124,19 @@ changes something wants the whole address; without it, it prints the commands to
 from and changes nothing. The context belongs to a Project directory and is not
 used here.
 
-`status`, `logs`, `start`, `stop`, `restart` and `installation show` work this way today. The
-others need the directory of their Project; more of them are [planned](../../ROADMAP.md#010).
+For a series of commands in one terminal, set the address once:
+
+```sh
+export VSD_INSTALLATION=box/main/my-app/web
+vsd revision list
+vsd deploy --release 5
+```
+
+Everything about what the server has works this way. The directory of the Project is
+needed for its files: `vsd release publish`, `vsd config`, `vsd installation create`, `vsd
+project` and `vsd context`. A deploy from elsewhere uses the configs on the server and does not
+see edits in the directory that you did not push; it says so. Completing names with
+Tab is [planned](../../ROADMAP.md#010).
 
 ## How a deploy flows
 

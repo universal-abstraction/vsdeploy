@@ -16,6 +16,7 @@ same on every command:
 | --- | --- | --- |
 | `-C DIR` (global, before or after the command) | | change into `DIR` first, as `git -C`; the Project and its `.vsd/` are found from there |
 | `-t, --target REMOTE/STORE` | `VSD_TARGET` | one Store of a Remote profile |
+| `-p, --project PROJECT` | | a Project by name, ID or ID prefix, or by its address (below); on commands of a whole Project |
 | `-i, --installation INSTALLATION` | `VSD_INSTALLATION` | an Installation by name, ID or ID prefix, or by its address (below) |
 
 `status`, `logs`, `start`, `stop` and `restart` also take the Installation as
@@ -41,24 +42,45 @@ ID. A `-t` beside a whole
 address must name the same Store. Questions and errors print the whole address, so
 it can be copied into the next command.
 
-**Without a Project directory** run `status`, `logs`, `start`, `stop`, `restart` and
-`installation show`, also for another Project than the directory's. There is no
-context then, and the one of this directory is neither read nor changed. The Store
+The address of a Project is the same without its last part: `app` or
+`box/main/app`. `-p` takes it on the commands that act on a whole Project: `release
+list|show|remove|prune`, `installation list` and `operation list`. In a Project directory they need
+none. Outside of one, the address in `VSD_INSTALLATION` names the Project too, and
+nothing at all is `project_not_selected`.
+
+**Without a Project directory** run these commands, also for another Project than the
+directory's:
+
+- `status`, `logs`, `start`, `stop`, `restart`;
+- `deploy`, `rollback`, `prepare`, `check`, `promote` and `revision …`, with the address after `-i`;
+- `installation show|edit|set|remove`, and `installation export` with `--file`;
+- `release list|show|remove|prune`, `installation list` and `operation list`, with `-p`.
+
+There is no context then, and the one of this directory is neither read nor changed: an `@`
+form for another Project is an error. There is no configuration copy either, so
+`deploy` and `prepare` take what the server has and say that they did not look for changes
+that were not pushed, and `rollback` leaves a copy elsewhere as it is. The Store
 is the one written, else `VSD_TARGET`, else the only one the Remote profiles list.
 With several:
 
 - A command that only reads asks every Store for the Project, and goes on when
-  exactly one Installation fits. A server that could not say is named on standard
+  exactly one fits; a command of a whole Project says on standard error which one it
+  found. A server that could not say is named on standard
   error.
 - A command that changes something never chooses. It ends with
   `target_not_selected` and prints itself again with the whole address of each
-  Installation that fits.
+  Installation or Project that fits and every option that was written
+  (`vsd rollback 4 --restart db -i box/main/app/web`), except `--yes`: that was agreed
+  to before it was known where the command acts. One that was named by its ID keeps it.
+- A command that removes never takes the only Installation of a Project for the
+  one meant: it has to be named (`installation_not_selected`).
 - Several that fit a command that reads, or one that was given its Store, are
-  `ambiguous_address`, with the same lines. Both errors carry `addresses` in JSON.
+  `ambiguous_address`, with the same lines. All three errors carry `addresses` in JSON.
   More than 20 Projects with the name are `ambiguous_address` without them: the
   Project goes by its ID then.
 
-Every other command works in the directory of its Project. There `-i` and
+`release publish`, `installation create`, `config …`, `context …` and `project …` work in the
+directory of their Project. There `-i` and
 `VSD_INSTALLATION` also take the longer forms, and another Project's address is an
 error (`another_project`). Commands of a Target alone (`network …`, `store show`,
 `doctor`) use the only Store too when they run outside a Project.
@@ -116,15 +138,17 @@ the Target's profile names now is not used.
 | `config pull` | context | context | `--revision`: never (the newest) |
 | `revision list`, `revision show [REVISION]` | context | context | `show`: context |
 | `revision copy REVISION`, `revision remove REVISION`, `revision prune` | context | context | required |
-| `release publish`, `release list`, `release prune` | context | | |
-| `release show [RELEASE]` | context | | context |
-| `release remove RELEASE` | context | | required |
-| `installation create NAME`, `installation list` | context | | `NAME`: required |
+| `release publish` | context | | |
+| `release list`, `release prune` | context | `-p`: the Project, else the directory's | |
+| `release show [RELEASE]` | context | `-p` as above | context |
+| `release remove RELEASE` | context | `-p` as above | required |
+| `installation create NAME` | context | | required |
+| `installation list` | context | `-p` as above | |
 | `installation show [INSTALLATION]`, `installation edit\|set\|export [INSTALLATION]` | context | | context |
 | `installation remove INSTALLATION` | context | | required |
 | `network create NAME`, `network show NAME`, `network remove NAME` | context | | required |
 | `network list` | context | | |
-| `operation list` | context | never (a filter) | |
+| `operation list` | context | never (a filter); `-p` as above | |
 | `operation show [OPERATION]`, `operation log [OPERATION]` | the ticket's for a whole ID this machine sent, else context | | context (its last operation) |
 | `operation cancel OPERATION` | the same | | required |
 | `store show` | context | | |

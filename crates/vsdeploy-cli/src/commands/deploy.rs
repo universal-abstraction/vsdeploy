@@ -9,7 +9,7 @@
 use super::{at, settings};
 use crate::{
     confirm::{Asking, Question, UNCHANGED, Weight},
-    elsewhere::Seeking,
+    elsewhere::Effect,
     error::{CliError, Result},
     options::{Agreed, OnAddress, OnInstallation, Values, Waiting, Written},
     output::{self, Format},
@@ -294,7 +294,7 @@ async fn to_deploy(
     let copy = if allow_unpushed {
         None
     } else {
-        Some(stage.copy(&installation)?)
+        stage.copy_here(&installation)?
     };
     let origin = Origin::Default;
     match Deployable::newest(&mut stage.link, &installation, copy.as_ref()).await {
@@ -365,16 +365,19 @@ pub(super) async fn consent(
 /// code in the directory is another one, say so and go on: it may be work
 /// in progress, or a publish that was forgotten.
 async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> Result<()> {
+    let Some(work) = &stage.site.work else {
+        return Ok(());
+    };
+    let root = work.copy.root().to_path_buf();
     let release = releases::show(&mut stage.link, label.release)
         .await?
         .summary;
-    let root = stage.site.copy()?.root().to_path_buf();
-    match project::directory_digest(root, manifest_definitions()).await {
+    match project::directory_digest(root.clone(), manifest_definitions()).await {
         Ok(Some(directory)) if releases::differs_from(&release, directory) == Some(true) => {
             eprintln!(
                 "vsd: the code in {} is not the code of {}, which this deploys; `vsd release \
                  publish` publishes it, `vsd config push --release N` takes a Release that has it",
-                stage.site.copy()?.root().display(),
+                root.display(),
                 release_label(&label.release_label)
             );
         }
@@ -382,6 +385,17 @@ async fn unpublished_code_hint(stage: &mut Stage<'_>, label: &RevisionLabel) -> 
         Err(error) => eprintln!("vsd: cannot tell whether the code here is published: {error}"),
     }
     Ok(())
+}
+
+/// Outside the Project's directory nothing tells whether its configuration
+/// copy has changes a deploy would refuse to leave behind.
+fn unseen_copy_hint(stage: &Stage<'_>, allow_unpushed: bool) {
+    if stage.site.work.is_none() && !allow_unpushed {
+        eprintln!(
+            "vsd: this deploys the configs the server has; what was not pushed from the directory \
+             of the Project is not seen here"
+        );
+    }
 }
 
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
@@ -395,11 +409,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let makes = args.release.is_some() || args.settings.is_some() || !change.is_empty();
     if makes {
         let scope = Scope::installation(&args.on).object(at(args.release.as_ref()), Field::Release);
-        let stage = Stage::open(ui, scope).await?;
+        let stage = Stage::reach(ui, scope, Effect::Changes).await?;
         return deploy_next(stage, args, change).await;
     }
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let mut stage = Stage::open(ui, scope).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     if args.revision.is_none() {
         let installation = stage.installation().await?.id;
         if config::needs_a_revision(&mut stage.link, installation).await? {
@@ -421,6 +435,7 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     };
     eprintln!("{}", stage.acting(&action));
     if args.revision.is_none() {
+        unseen_copy_hint(&stage, args.allow_unpushed);
         unpublished_code_hint(&mut stage, &revision.label).await?;
         settings::other_file_hint(&mut stage, &installation).await?;
     }
@@ -456,8 +471,8 @@ async fn deploy_next(
         .place
         .release(args.release.as_ref(), Unwritten::Default);
     let (installation, release) = stage.release(chosen).await?;
-    let copy = stage.copy(&installation)?;
-    let checked = (!args.allow_unpushed).then_some(&copy);
+    let copy = stage.copy_here(&installation)?;
+    let checked = copy.as_ref().filter(|_| !args.allow_unpushed);
     let release_named = release.as_ref().map(|release| release.value.id);
     let basis = Basis::of_deploy(&mut stage.link, &installation, checked, release_named).await?;
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
@@ -480,6 +495,7 @@ async fn deploy_next(
         yes: args.agreed.yes,
     };
     eprintln!("{}", stage.acting(&action));
+    unseen_copy_hint(&stage, args.allow_unpushed);
     let asking = stage.asking(&action);
     asking.possible()?;
     let context = stage.context(Some(&installation));
@@ -493,7 +509,7 @@ async fn deploy_next(
     let (format, on) = (stage.format(), stage.on(&installation));
     let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Next, plan).await;
     let link = &mut stage.link;
-    let of = (&installation, Some(&copy));
+    let of = (&installation, copy.as_ref());
     let view = deploy::configure(link, of, next, consent).await?;
     settings::changed(&mut stage, &installation, &view).await;
     stage.finish(view).await
@@ -501,7 +517,7 @@ async fn deploy_next(
 
 pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let mut stage = Stage::open(ui, scope).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     let chosen = stage
         .place
         .revision(args.revision.as_ref(), Unwritten::Default)
@@ -548,8 +564,15 @@ async fn copy_after_rollback(
 ) {
     let on = render::advice::scope(&stage.on(installation));
     let name = &installation.name;
-    let after = match stage.copy(installation) {
-        Ok(copy) => config::follow_rollback(&mut stage.link, &copy, made)
+    let after = match stage.copy_here(installation) {
+        Ok(None) => {
+            eprintln!(
+                "A configuration copy of {name} in the directory of its Project does not follow: \
+                 there, `vsd config pull {on}` takes the files that run now"
+            );
+            return;
+        }
+        Ok(Some(copy)) => config::follow_rollback(&mut stage.link, &copy, made)
             .await
             .map_err(CliError::from),
         Err(error) => Err(error),
@@ -576,8 +599,8 @@ async fn copy_after_rollback(
 /// A copied Revision is the newest now, and the local configuration copy
 /// still has the files from before: say what continues from which.
 pub(crate) fn keeps_files_hint(stage: &Stage<'_>, installation: &BoundInstallation) {
-    let copy = stage.copy(installation);
-    if copy.is_ok_and(|copy| matches!(copy.load(), Ok(Some(_)))) {
+    let copy = stage.copy_here(installation);
+    if copy.is_ok_and(|copy| copy.is_some_and(|copy| matches!(copy.load(), Ok(Some(_))))) {
         let on = render::advice::scope(&stage.on(installation));
         eprintln!(
             "The local configuration copy of {} was not changed: `vsd config pull {on}` takes \
@@ -602,9 +625,12 @@ pub(crate) async fn revision_to_copy(
 
 pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let mut stage = Stage::open(ui, scope).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     let (installation, deployable, origin) =
         to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
+    if args.revision.is_none() {
+        unseen_copy_hint(&stage, args.allow_unpushed);
+    }
     let revision = deployable.revision();
     let action = Action {
         command: "prepare",
@@ -671,7 +697,7 @@ fn on_plan<'a>(
 }
 
 pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&args.on), Effect::Changes).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("check", Weight::Changes, args.agreed.yes);
     let action = on_plan(command, &installation, (&plan, origin));
@@ -684,7 +710,7 @@ pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
 }
 
 pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
-    let mut stage = Stage::open(ui, Scope::installation(&args.on)).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&args.on), Effect::Changes).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("promote", Weight::Runs, args.agreed.yes);
     let action = on_plan(command, &installation, (&plan, origin));
@@ -738,12 +764,8 @@ pub(crate) async fn control(control: Control, args: ControlArgs, ui: &Ui) -> Res
         Control::Stop => "stop",
         Control::Restart => "restart",
     };
-    let seeking = Seeking {
-        command,
-        changes: true,
-    };
     let on = args.on.scope();
-    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&on), Effect::Changes).await?;
     let installation = stage.installation().await?;
     let action = Action {
         command,
@@ -770,12 +792,8 @@ pub(crate) async fn logs(args: LogsArgs, ui: &Ui) -> Result<()> {
         filter: args.filter()?,
         services: named(args.services),
     };
-    let seeking = Seeking {
-        command: "logs",
-        changes: false,
-    };
     let on = args.on.scope();
-    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&on), Effect::Reads).await?;
     let installation = stage.installation().await?;
     let link = &mut stage.link;
     let view = deploy::logs(link, installation.id, &selection, None).await?;

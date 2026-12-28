@@ -34,7 +34,7 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Command::Deploy(args) => Box::pin(deploy::deploy(args, ui)).await,
         Command::Prepare(args) => deploy::prepare(args, ui).await,
         Command::Check(args) => deploy::check(args, ui).await,
-        Command::Promote(args) => deploy::promote(args, ui).await,
+        Command::Promote(args) => Box::pin(deploy::promote(args, ui)).await,
         Command::Rollback(args) => deploy::rollback(args, ui).await,
         Command::Start(args) => deploy::control(deploy::Control::Start, args, ui).await,
         Command::Stop(args) => deploy::control(deploy::Control::Stop, args, ui).await,

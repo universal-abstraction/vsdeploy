@@ -7,13 +7,14 @@ use super::at;
 use crate::{
     address::Address,
     confirm::{Asking, Policy, Weight},
+    elsewhere::Effect,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, OnTarget, Written},
+    options::{Agreed, OnInstallation, OnProject, OnTarget, Written},
     output::{self, Format},
     progress::Ui,
     render::{self, Render},
     run::{Site, Stage, close, on_target, outside},
-    scope::{Field, Origin, Scope, Unwritten, Wanted},
+    scope::{Field, Origin, Scope, Unwritten},
 };
 use clap::Subcommand;
 use vsdeploy_domain::{IdPrefix, OperationId};
@@ -34,9 +35,9 @@ pub(crate) enum OperationCommand {
     #[command(visible_alias = "ls")]
     List {
         #[command(flatten)]
-        on: OnTarget,
-        /// Only this Installation's operations, by name, ID or ID prefix
-        /// [default: the whole Project]
+        on: OnProject,
+        /// Only this Installation's operations, by name, ID or ID prefix, or
+        /// by its address [default: the whole Project]
         #[arg(
             short = 'i',
             long,
@@ -59,7 +60,7 @@ pub(crate) enum OperationCommand {
         after: Option<IdPrefix>,
         /// List the tickets of operations this machine started, in any
         /// Project and on any Target, all of them
-        #[arg(long, conflicts_with_all = ["installation", "after", "target", "limit"])]
+        #[arg(long, conflicts_with_all = ["installation", "after", "target", "project", "limit"])]
         local: bool,
         /// Also list tickets the server refused before recording them
         #[arg(long)]
@@ -127,8 +128,12 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
             local: false,
             all,
         } => {
-            let on = OnInstallation { on, installation };
-            list(&on, (limit, after), all, ui).await
+            let named = OnInstallation {
+                on: on.on,
+                installation,
+            };
+            let scope = Scope::filter(&named, on.project.as_ref());
+            list(scope, (limit, after), all, ui).await
         }
         OperationCommand::Log {
             operation,
@@ -160,17 +165,13 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
 /// The history of the Project, or of the Installation `-i` names: a filter
 /// that is asked for, never taken from the context.
 async fn list(
-    on: &OnInstallation,
+    scope: Scope<'_>,
     (limit, after): (u16, Option<IdPrefix>),
     refused: bool,
     ui: &Ui,
 ) -> Result<()> {
     let limit = PageLimit::new(limit)?;
-    let scope = Scope {
-        wanted: Wanted::Filter,
-        ..Scope::installation(on)
-    };
-    let mut stage = Stage::open(ui, scope).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let filter = stage.place.installation.clone().map(|chosen| chosen.value);
     // The filter and the row a page continues after are found together.
     let row = |operation: IdPrefix| Lookup::Operation {

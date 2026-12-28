@@ -2,8 +2,9 @@
 use super::{PruneArgs, PruneQuestion, at};
 use crate::{
     confirm::Weight,
+    elsewhere::Effect,
     error::Result,
-    options::{Agreed, OnTarget, Waiting, Written},
+    options::{Agreed, OnProject, OnTarget, Waiting, Written},
     progress::Ui,
     run::{Action, Site, Stage, on_target, release_label},
     scope::{Chosen, Field, Scope, Unwritten},
@@ -50,7 +51,7 @@ pub(crate) enum ReleaseCommand {
     #[command(visible_alias = "ls")]
     List {
         #[command(flatten)]
-        on: OnTarget,
+        on: OnProject,
         /// Rows per page (1 to 500)
         #[arg(long, value_name = "COUNT", default_value_t = 20)]
         limit: u16,
@@ -65,7 +66,7 @@ pub(crate) enum ReleaseCommand {
         #[arg(value_name = "RELEASE")]
         release: Option<Written<ReleaseRef>>,
         #[command(flatten)]
-        on: OnTarget,
+        on: OnProject,
     },
     /// Remove a Release that nothing uses, and the images only it used
     #[command(visible_alias = "rm")]
@@ -74,7 +75,7 @@ pub(crate) enum ReleaseCommand {
         #[arg(value_name = "RELEASE")]
         release: Written<ReleaseRef>,
         #[command(flatten)]
-        on: OnTarget,
+        on: OnProject,
         #[command(flatten)]
         waiting: Waiting,
         #[command(flatten)]
@@ -95,7 +96,7 @@ pub(crate) enum ReleaseCommand {
         #[command(flatten)]
         decision: PruneArgs,
         #[command(flatten)]
-        on: OnTarget,
+        on: OnProject,
     },
 }
 
@@ -117,8 +118,9 @@ pub(crate) async fn run(command: ReleaseCommand, ui: &Ui) -> Result<()> {
             publish(&on, publishing, ui).await
         }
         ReleaseCommand::List { on, limit, after } => {
-            let on = on_target(&on);
-            let mut stage = Stage::open(ui, Scope::target(&on)).await?;
+            let target = on_target(&on.on);
+            let scope = Scope::project(&target, on.project.as_ref());
+            let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
             let limit = PageLimit::new(limit)?;
             let before = after.map(ReleaseSequence::new);
             let page = releases::list(&mut stage.link, limit, before).await?;
@@ -233,10 +235,10 @@ async fn found(
     Ok(references::release(release)?)
 }
 
-async fn show(release: Option<&Written<ReleaseRef>>, on: &OnTarget, ui: &Ui) -> Result<()> {
-    let on = on_target(on);
-    let scope = Scope::target(&on).object(at(release), Field::Release);
-    let mut stage = Stage::open(ui, scope).await?;
+async fn show(release: Option<&Written<ReleaseRef>>, on: &OnProject, ui: &Ui) -> Result<()> {
+    let target = on_target(&on.on);
+    let scope = Scope::project(&target, on.project.as_ref()).object(at(release), Field::Release);
+    let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let chosen = stage.place.release(release, Unwritten::Context);
     let chosen = stage.place.required(chosen, "Release")?;
     let release = found(&mut stage, chosen).await?;
@@ -246,15 +248,15 @@ async fn show(release: Option<&Written<ReleaseRef>>, on: &OnTarget, ui: &Ui) -> 
 
 async fn remove(
     release: &Written<ReleaseRef>,
-    on: &OnTarget,
+    on: &OnProject,
     (wait, yes): (bool, bool),
     ui: &Ui,
 ) -> Result<()> {
-    let on = on_target(on);
-    let scope = Scope::target(&on)
+    let target = on_target(&on.on);
+    let scope = Scope::project(&target, on.project.as_ref())
         .object(at(Some(release)), Field::Release)
         .unattended(yes);
-    let mut stage = Stage::open(ui, scope).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Removes).await?;
     let chosen = stage.place.release(Some(release), Unwritten::Default);
     let chosen = stage.place.required(chosen, "Release")?;
     let origin = chosen.origin;
@@ -276,10 +278,10 @@ async fn remove(
     stage.sent(answer, wait).await
 }
 
-async fn prune(keep: usize, decision: PruneArgs, on: &OnTarget, ui: &Ui) -> Result<()> {
-    let on = on_target(on);
-    let scope = Scope::target(&on).unattended(decision.agreed.yes);
-    let mut stage = Stage::open(ui, scope).await?;
+async fn prune(keep: usize, decision: PruneArgs, on: &OnProject, ui: &Ui) -> Result<()> {
+    let target = on_target(&on.on);
+    let scope = Scope::project(&target, on.project.as_ref()).unattended(decision.agreed.yes);
+    let mut stage = Stage::reach(ui, scope, Effect::Removes).await?;
     let action = Action {
         command: "release prune",
         weight: Weight::Removes,

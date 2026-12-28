@@ -7,7 +7,7 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
-use crate::address::Address;
+use crate::address::{Address, ProjectAddress};
 use crate::error::CliError;
 use crate::output::Format;
 use clap::{
@@ -78,6 +78,23 @@ pub(crate) struct OnTarget {
         display_order = 900
     )]
     pub(crate) target: Option<Written<Target>>,
+}
+
+/// The Project a command acts on as a whole, with its Target (D61).
+#[derive(clap::Args, Clone, Debug, Default)]
+pub(crate) struct OnProject {
+    #[command(flatten)]
+    pub(crate) on: OnTarget,
+    /// The Project, by name, ID or ID prefix, or its address
+    /// REMOTE/STORE/PROJECT [default: the one of the directory]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PROJECT",
+        help_heading = "Scope",
+        display_order = 905
+    )]
+    pub(crate) project: Option<ProjectAddress>,
 }
 
 /// The Installation a command acts on, with its Target.

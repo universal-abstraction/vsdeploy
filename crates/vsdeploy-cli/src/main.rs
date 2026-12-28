@@ -1,4 +1,5 @@
 mod address;
+mod again;
 mod cli;
 mod commands;
 mod confirm;
@@ -58,10 +59,11 @@ fn unknown_command(error: clap::Error) -> clap::Error {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    let matches = help::command()
-        .try_get_matches()
+    let mut command = help::command();
+    let matches = command
+        .try_get_matches_from_mut(std::env::args_os())
         .unwrap_or_else(|error| unknown_command(error).exit());
-    let cli = Cli::from_matches(&matches).unwrap_or_else(|error| error.exit());
+    let cli = Cli::from_matches(&command, &matches).unwrap_or_else(|error| error.exit());
     if let Err(message) = cli.check_format() {
         help::command()
             .error(clap::error::ErrorKind::ArgumentConflict, message)

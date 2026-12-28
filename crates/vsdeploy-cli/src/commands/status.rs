@@ -6,7 +6,7 @@
 use crate::{
     address::Settled,
     commands::tree::{self, Depth},
-    elsewhere::{self, Seeking},
+    elsewhere::{self, Effect, Seeking},
     error::{CliError, Problem, Result},
     options::{OnAddress, Written},
     output,
@@ -87,8 +87,8 @@ pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
         Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
         Settled::Elsewhere(wanted) => {
             let seeking = Seeking {
-                command: "status",
-                changes: false,
+                effect: Effect::Reads,
+                typed: &ui.typed,
             };
             let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
             Stage::found(ui, ground, sought)?
@@ -119,11 +119,7 @@ async fn here<'a>(site: Site, scope: &Scope<'_>, ui: &'a Ui) -> Result<Stage<'a>
 async fn one(mut stage: Stage<'_>, detailed: bool) -> Result<()> {
     let installation = stage.installation().await?;
     let own = stage.site.work.is_some();
-    let copy = if own {
-        Some(stage.copy(&installation)?)
-    } else {
-        None
-    };
+    let copy = stage.copy_here(&installation)?;
     let server = status::server(&mut stage.link, installation.id).await?;
     let copy = match copy {
         Some(copy) => Some(status::copy(&mut stage.link, &copy, &installation).await?),

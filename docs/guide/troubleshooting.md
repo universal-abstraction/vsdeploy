@@ -133,8 +133,9 @@ about each problem ([install](install.md#5-create-a-store)).
 | `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: run the `try` line of the error first |
 | `submission_not_sent` | the connection was lost before the operation was sent. It did not start: run the command again, or the one in the `left` line |
 | `wait_lost` | the connection was lost while vsd waited. The operation goes on at the server: the `try` line waits for it. A `deploy` does not go on with its next step by itself; the `left` line says whether the Promote was started, and `then` what to run after it |
-| `target_not_selected`: `… changes what runs, and this machine knows several Stores: name one` | you are outside the Project directory and named only the Project: run the printed command with the whole address |
-| `ambiguous_address` | the name fits several Installations: the `try` and `or` lines name each |
+| `target_not_selected`: `this command changes a server, and this machine knows several Stores: name one` | you are outside the Project directory and named no server: run the printed command with the whole address |
+| `project_not_selected` | outside a Project directory a command of a whole Project needs its name: `vsd release list -p my-app` |
+| `ambiguous_address` | the name fits several Installations or Projects: the `try` and `or` lines name each |
 | `another_project` | the command needs the directory of the Project you named: go there, or pass `-C DIR` |
 | `busy` | another operation of the same Installation is running: `vsd operation list -i web` shows it, `vsd operation log ID --follow` waits with it. If the message says that its worker is gone and that it could not be ended, the reason follows; vsd tries again with every command |
 | `image … of the Release is not on this host; publish the Release again` | the image was removed outside vsd; publish again |
