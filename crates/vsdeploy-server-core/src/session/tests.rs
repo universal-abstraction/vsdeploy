@@ -82,6 +82,18 @@ fn replies(bytes: &[u8]) -> (HelloReply, Vec<ServerMessage>, Vec<Chunk>) {
     (hello, messages, chunks)
 }
 
+/// What a session wrote, while it may still write.
+#[derive(Clone, Default)]
+struct Output(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Host {
     fixture: Fixture,
     launcher: FakeLauncher,
@@ -104,7 +116,7 @@ impl Host {
         &mut self,
         script: Script,
     ) -> (HelloReply, Vec<ServerMessage>, Result<(), SessionError>) {
-        let mut output = Vec::new();
+        let output = Output::default();
         let stores = self.fixture.stores();
         let mutations = self.mutations.clone();
         let result = session(
@@ -112,8 +124,9 @@ impl Host {
             (&self.launcher, &self.quiescence),
             mutations,
             script,
-            &mut output,
+            output.clone(),
         );
+        let output = output.0.lock().unwrap();
         let (hello, messages, chunks) = replies(&output);
         self.chunks = chunks;
         (hello, messages, result)
@@ -126,7 +139,7 @@ fn session(
     (launcher, quiescence): (&dyn Launcher, &dyn Quiescence),
     mutations: Result<(), String>,
     script: Script,
-    output: &mut Vec<u8>,
+    output: Output,
 ) -> Result<(), SessionError> {
     let version = Version::new("0.9.0").unwrap();
     let input = std::io::Cursor::new(script.0);
@@ -143,6 +156,7 @@ fn session(
         work_for: &mut work_for,
         mutations,
         probe: None,
+        commands: None,
     };
     serve(session, connection)
 }
@@ -167,7 +181,7 @@ fn publish(archive: &[u8]) -> Submission {
 fn body(message: &ServerMessage) -> &Reply {
     match message {
         ServerMessage::Reply { body, .. } => body,
-        ServerMessage::Pong(_) | ServerMessage::Closing(_) => {
+        ServerMessage::Pong(_) | ServerMessage::Closing(_) | ServerMessage::Exec(_) => {
             panic!("expected a reply, got {message:?}")
         }
     }
@@ -222,30 +236,30 @@ fn only_an_accepted_session_migrates_the_store() {
         Script::default().hello(PROTOCOL - 1, None),
         Script::default().hello(PROTOCOL, Some(StoreId::generate())),
     ] {
-        let mut output = Vec::new();
+        let output = Output::default();
         session(
             &stores,
             (&launcher, &FakeQuiescence::default()),
             Ok(()),
             hello,
-            &mut output,
+            output.clone(),
         )
         .unwrap();
-        let (hello, _, _) = replies(&output);
+        let (hello, _, _) = replies(&output.0.lock().unwrap());
         assert!(hello.refused.is_some() && hello.store.is_some());
         assert_eq!(schema(), 11);
     }
-    let mut output = Vec::new();
+    let output = Output::default();
     let hello = Script::default().hello(PROTOCOL, None);
     session(
         &stores,
         (&launcher, &FakeQuiescence::default()),
         Ok(()),
         hello,
-        &mut output,
+        output.clone(),
     )
     .unwrap();
-    assert_eq!(replies(&output).0.refused, None);
+    assert_eq!(replies(&output.0.lock().unwrap()).0.refused, None);
     assert_eq!(schema(), 15);
 }
 
@@ -253,7 +267,7 @@ fn only_an_accepted_session_migrates_the_store() {
 #[test]
 fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let refused = |stores: &StoresDir| {
-        let mut output = Vec::new();
+        let output = Output::default();
         let hello = Script::default().hello(PROTOCOL, None);
         let launcher = FakeLauncher::default();
         let result = session(
@@ -261,10 +275,10 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
             (&launcher, &FakeQuiescence::default()),
             Ok(()),
             hello,
-            &mut output,
+            output.clone(),
         );
         assert!(matches!(result, Err(SessionError::Store(_))), "{result:?}");
-        let (hello, _, _) = replies(&output);
+        let (hello, _, _) = replies(&output.0.lock().unwrap());
         assert_eq!(hello.store, None);
         hello.refused.unwrap()
     };
@@ -470,17 +484,17 @@ fn an_operation_whose_worker_cannot_start_fails_with_the_reason() {
         .hello(PROTOCOL, None)
         .put(9, archive(&bytes), &bytes)
         .request(1, ClientRequest::Submit(submission.into()));
-    let mut output = Vec::new();
+    let output = Output::default();
     let stores = fixture.stores();
     session(
         &stores,
         (&BrokenLauncher, &FakeQuiescence::default()),
         Ok(()),
         script,
-        &mut output,
+        output.clone(),
     )
     .unwrap();
-    let (_, messages, _) = replies(&output);
+    let (_, messages, _) = replies(&output.0.lock().unwrap());
     let Reply::Accepted(view) = body(&messages[1]) else {
         panic!("{:?}", messages[1]);
     };

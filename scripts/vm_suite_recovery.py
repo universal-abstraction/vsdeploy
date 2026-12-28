@@ -110,19 +110,19 @@ CHECK = 'command = ["python", "/app/app.py", "check"]'
 READY = 'test = ["python", "/app/app.py", "ready"]'
 
 
-def failed_job(vsd, booted, root, report):
-    """The guide's script for a CI job, run by a shell as CI does."""
-    require(shutil.which("jq"), "the script of the guide needs jq on this machine")
+def with_vsd(vsd, root):
+    """The environment of a shell on this machine that finds `vsd`."""
     tools = root.parent / "ci-bin"
     tools.mkdir(exist_ok=True)
     (tools / "vsd").write_text(f'#!/bin/sh\nexec {shlex.quote(str(vsd.binary))} "$@"\n')
     (tools / "vsd").chmod(0o755)
-    env = {
-        **vsd.env,
-        "PATH": f"{tools}:{os.environ['PATH']}",
-        "VSD_TARGET": TARGET,
-        "VSD_INSTALLATION": "web",
-    }
+    return {**vsd.env, "PATH": f"{tools}:{os.environ['PATH']}", "VSD_TARGET": TARGET}
+
+
+def failed_job(vsd, booted, root, report):
+    """The guide's script for a CI job, run by a shell as CI does."""
+    require(shutil.which("jq"), "the script of the guide needs jq on this machine")
+    env = {**with_vsd(vsd, root), "VSD_INSTALLATION": "web"}
 
     def active():
         return vsd("installation", "show", "web", project=root)["summary"]["active"]
@@ -225,6 +225,17 @@ def on_server(commands):
     )
 
 
+def on_this_machine(vsd, root, commands):
+    """Run the commands of a person's shell, without those for the server and
+    the start, which asks."""
+    here = [line for line in commands.splitlines() if not line.startswith(("$RUN ", "vsd start "))]
+    script = "set -eo pipefail\n" + "\n".join(here)
+    done = subprocess.run(
+        ["bash", "-c", script], cwd=root, env=with_vsd(vsd, root), capture_output=True, text=True, timeout=300
+    )
+    require(done.returncode == 0, f"the guide's commands: {script}\n{done.stdout}{done.stderr}")
+
+
 def psql(booted, installation, query):
     db = container(booted, installation, "db")
     answer = runtime(booted, f"podman exec {db} psql -U app -At -c {shlex.quote(query)} app")
@@ -253,13 +264,10 @@ def lost_server(vsd, booted, root, installation, report):
     from a new publish, the database from its dump."""
     http(booted, SHOP_PORT)
     before = psql(booted, installation, "SELECT id FROM visits ORDER BY id")
-    db = container(booted, installation, "db")
-    saved = runtime(
-        booted,
-        "umask 077; vsd-server store backup main ~/store.tar && "
-        f"podman exec {db} pg_dump -U app app | gzip > ~/app.sql.gz",
-    )
+    saved = runtime(booted, "umask 077; vsd-server store backup main ~/store.tar")
     require(saved.returncode == 0, f"backup: {saved.stderr.decode()}")
+    dump = root.parent / "app.sql"
+    on_this_machine(vsd, root, f"vsd exec -i shop db pg_dump -U app app > {dump} && gzip {dump}")
     names = volumes(booted, installation)
     configs = vm_suite_configuration.remote_files(booted, installation)
     lose_server(booted)
@@ -283,9 +291,11 @@ def lost_server(vsd, booted, root, installation, report):
     require(volumes(booted, installation) == names, "the volume is the one the Store knows")
     deploy(vsd, root, "shop")
     unit = f"vsdeploy-{vsd.store}-{installation}-0"
-    commands = documented("Put a database dump back", UNIT=unit, DUMP="$HOME/app.sql.gz")
-    put = runtime(booted, on_server(commands), timeout=300)
+    commands = documented("Put a database dump back", UNIT=unit, DUMP=f"{dump}.gz", NAME="shop")
+    stopped = "\n".join(line for line in commands.splitlines() if line.startswith("$RUN "))
+    put = runtime(booted, on_server(stopped), timeout=300)
     require(put.returncode == 0, f"the guide's commands: {put.stdout.decode()}{put.stderr.decode()}")
+    on_this_machine(vsd, root, commands)
     succeeded(vsd("start", "-i", "shop", project=root), "start")
     versions = psql(booted, installation, "SELECT version FROM schema_version")
     report["schema_versions"] = versions

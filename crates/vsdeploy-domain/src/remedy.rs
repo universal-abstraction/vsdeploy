@@ -58,4 +58,6 @@ pub enum Remedy {
     PushForRelease(ReleaseSequence),
     /// Stop the application and start it again as it was deployed.
     Restart,
+    /// Start the application.
+    Start,
 }

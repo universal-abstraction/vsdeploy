@@ -308,8 +308,8 @@ the context holds for staging.
   operations of a deploy, the rows of a list, the objects a prune removes.
   A command without one (`logs`, `project files`, …) refuses `-o id` before
   it runs (exit 2).
-- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 16, "result": …}`
-  or `{"schema": 16, "error": {"code": …, "message": …}}`. Exit 0 means success,
+- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 17, "result": …}`
+  or `{"schema": 17, "error": {"code": …, "message": …}}`. Exit 0 means success,
   1 an error and 2 a usage error. A completed Check that reports a failed test
   exits 3 (`check_failed`). A stopped deploy includes every accepted step in
   `.error.steps`, in submission order. Reading a ticket with `operation show`
@@ -333,6 +333,8 @@ the context holds for staging.
   push, `.result.operation.state.Succeeded.result.Revision`; the running
   Revision, `.result.summary.active.selection.revision` of `installation
   show`; the Revisions, `.result.revisions[].revision.id` of `revision list`.
+- `vsd exec SERVICE COMMAND` exits with the command's own code, and with 125 when vsd failed
+  ([codes](operations.md#exit-codes-of-vsd-exec)).
 - ssh runs non-interactively (`BatchMode=yes`): give CI a key and a
   `known_hosts` entry; in sudo mode the narrow sudo rule is all it needs.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID

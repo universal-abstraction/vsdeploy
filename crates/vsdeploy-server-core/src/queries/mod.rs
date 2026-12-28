@@ -5,8 +5,8 @@
 use crate::{
     pipeline::{Missing, PipelineError, check_project, named},
     store::{
-        Store, StoreError, StoreRoot, changes, installations, logs, networks, operations, payloads,
-        plans, releases, revisions, scoped,
+        Store, StoreError, StoreRoot, changes, execs, installations, logs, networks, operations,
+        payloads, plans, releases, revisions, scoped,
     },
 };
 use rusqlite::Connection;
@@ -21,10 +21,11 @@ use vsdeploy_domain::{
     release::Release,
 };
 use vsdeploy_protocol::{
-    ChangeCursor, ChangePage, ChangeRecord, ConfigDownload, ExamplesDownload, InstallationDetail,
-    InstallationList, InstallationPage, InstallationSelector, InstallationShow, NetworkDetail,
-    NetworkList, NetworkPage, NetworkShow, PageLimit, QueryRequest, QueryResult, ReleaseDetail,
-    ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ResourceView, RevisionConfigGet,
+    ChangeCursor, ChangePage, ChangeRecord, ConfigDownload, ExamplesDownload, ExecList, ExecPage,
+    InstallationDetail, InstallationList, InstallationPage, InstallationSelector, InstallationShow,
+    NetworkDetail, NetworkList, NetworkPage, NetworkShow, PageLimit, QueryRequest, QueryResult,
+    ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ResourceView,
+    RevisionConfigGet,
 };
 use vsdeploy_protocol::{
     InstallationEntry, InstallationLogs, LogsDownload, RuntimeView, ServiceView,
@@ -138,6 +139,9 @@ pub fn answer(
         }
         QueryRequest::Find(query) => {
             overview::find(&db, query).map(|found| QueryResult::from(found).into())
+        }
+        QueryRequest::ExecList(query) => {
+            exec_list(&db, named(project)?, query).map(|page| QueryResult::from(page).into())
         }
         QueryRequest::StoreDescribe(StoreDescribe {}) => {
             Ok(QueryResult::from(overview::describe(store, probe)).into())
@@ -455,6 +459,30 @@ fn active_plan(
         .flatten())
 }
 
+/// The active Plan of an Installation that has one.
+pub(crate) fn running_plan(
+    db: &Connection,
+    installation: &Installation,
+) -> Result<vsdeploy_domain::plan::Plan, PipelineError> {
+    active_plan(db, installation)?.ok_or_else(|| {
+        PipelineError::Refused(format!(
+            "Installation {} runs nothing yet; promote a Plan first",
+            installation.id()
+        ))
+    })
+}
+
+fn exec_list(
+    db: &Connection,
+    project: ProjectId,
+    query: &ExecList,
+) -> Result<ExecPage, PipelineError> {
+    let installation =
+        resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
+    let execs = execs::newest(db, installation.id(), query.limit.get())?;
+    Ok(ExecPage { execs })
+}
+
 /// The active Plan, whose logs `query` asks for.
 fn logged_plan(
     db: &Connection,
@@ -464,12 +492,7 @@ fn logged_plan(
     let installation =
         resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
     installation.ensure_active()?;
-    active_plan(db, &installation)?.ok_or_else(|| {
-        PipelineError::Refused(format!(
-            "Installation {} runs nothing yet; promote a Plan first",
-            installation.id()
-        ))
-    })
+    running_plan(db, &installation)
 }
 
 /// Bounded logs of the active Plan: a private read, never stored.

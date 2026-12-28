@@ -24,9 +24,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 terminal_size.workspace = true
+rustix = { workspace = true, features = ["system", "termios"] }
 
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["process", "pty"] }
 vsdeploy-backend.workspace = true
 vsdeploy-server-core.workspace = true
 tar.workspace = true

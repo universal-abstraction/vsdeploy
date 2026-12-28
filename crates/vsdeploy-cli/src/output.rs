@@ -1,4 +1,4 @@
-//! Human output and the versioned JSON presentation contract (schema 16).
+//! Human output and the versioned JSON presentation contract (schema 17).
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, plan::Canvas};
 use serde::Serialize;
@@ -7,7 +7,7 @@ use vsdeploy_domain::check::clean_output;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
 use vsdeploy_workspace::{WorkspaceError, error::Sent};
 
-const SCHEMA: u32 = 16;
+const SCHEMA: u32 = 17;
 
 /// What a command prints on standard output (`-o`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -186,8 +186,9 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 }
 
 pub(crate) fn error(error: &CliError, json: bool) {
-    // Nobody reads the answer any more, and nothing else went wrong.
-    if matches!(error, CliError::ClosedOutput) {
+    // Nobody reads the answer any more and nothing else went wrong, or the
+    // command inside the service printed what it had to say.
+    if matches!(error, CliError::ClosedOutput | CliError::Exited(_)) {
         return;
     }
     // What the command printed is the one document; the exit status says
@@ -254,6 +255,9 @@ fn failure(error: &CliError) -> Failure<'_> {
 
 pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
     use vsdeploy_workspace::operations::negative_check;
+    if let CliError::Exited(code) = error {
+        return std::process::ExitCode::from(*code);
+    }
     let code = match error.cause() {
         Some((
             WorkspaceError::Detached { .. }

@@ -261,8 +261,10 @@ ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 
 /// Indexes for a long history: the operations of one Installation or Project
 /// in the order they were stored, and the Revision each start made run, which
-/// only the outcome names ([`RAN`], [`STARTED`]). Schema 15.
-const HISTORY: &str = concat!(
+/// only the outcome names ([`RAN`], [`STARTED`]).
+/// And who ran a command inside a service, when, and how it ended: a server
+/// of schema 14 does not know them.
+const SCHEMA_15: &str = concat!(
     "
 DROP INDEX operations_installation;
 CREATE INDEX operations_installation ON operations(installation_id);
@@ -272,6 +274,18 @@ CREATE INDEX operations_ran ON operations(installation_id, ",
     ") WHERE ",
     started!(),
     ";
+CREATE TABLE execs (
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  service TEXT NOT NULL,
+  caller TEXT NOT NULL,
+  terminal INTEGER NOT NULL CHECK (terminal IN (0, 1)),
+  started_at INTEGER NOT NULL,
+  ended TEXT
+) STRICT;
+CREATE INDEX execs_installation ON execs(installation_id, position);
+CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
 "
 );
 
@@ -288,7 +302,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, CHECK_RUNS),
     (12, NETWORKS),
     (13, SETTINGS),
-    (14, HISTORY),
+    (14, SCHEMA_15),
 ];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.

@@ -14,12 +14,13 @@ use std::{
 };
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, Completed,
-    ConfigFile, Definitions, Launcher, Lifecycle, NativeCommand, PlanInput, Plans, Quiescence,
-    Rendered, Resources, RunError, SnapshotFiles, StoredImage, VolumeRef, Work,
+    ConfigFile, Definitions, EnterRequest, Execution, Inside, Launcher, Lifecycle, NativeCommand,
+    PlanInput, Plans, Quiescence, Rendered, Resources, RunError, SnapshotFiles, StoredImage,
+    VolumeRef, Work,
 };
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId, RelativePath,
-    StoreId, StoreName, Timestamp, Version,
+    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId,
+    RelativePath, StoreId, StoreName, Timestamp, Version,
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
     manifest::{BackendKind, IDENTITY_PATH, MANIFEST_PATH, ProjectDefinition, identity_file},
@@ -30,7 +31,8 @@ use vsdeploy_domain::{
 };
 use vsdeploy_server_core::{
     pipeline::{Clock, Deploy, Pipeline, PipelineError, Ports},
-    session::{self, Session as ServerSession},
+    process::ProcessWork,
+    session::{self, Commands, Session as ServerSession},
     store::{Store, StoresDir},
 };
 
@@ -116,6 +118,44 @@ impl Definitions for Backend {
     }
     fn check(&self, _: &ProjectDefinition, _: &SnapshotFiles<'_>) -> Result<(), BackendError> {
         Ok(())
+    }
+}
+
+/// While this file is in a server's home, none of its services runs.
+pub(crate) const STOPPED_FILE: &str = "stopped";
+
+/// Runs the commands of `vsd exec` on this host, by the server core's own
+/// process runner: only the container is left out.
+struct Local(PathBuf);
+impl Execution for Local {
+    fn inside(
+        &self,
+        _: &Plan,
+        _: &LogicalName,
+        _: &mut dyn Work,
+    ) -> Result<Option<Inside>, BackendError> {
+        let runs = !self.0.join(STOPPED_FILE).exists();
+        Ok(runs.then(|| Inside("container".to_owned())))
+    }
+    fn still_runs(&self, _: &Inside, _: &mut dyn Work) -> Result<bool, BackendError> {
+        Ok(!self.0.join(STOPPED_FILE).exists())
+    }
+    fn enter(&self, request: &EnterRequest<'_>) -> NativeCommand {
+        // Descriptor 3 is where a server that is a child of a test answers.
+        NativeCommand::new("sh")
+            .args(["-c", "exec env \"$@\" 3>&-", "sh"])
+            .arg(format!("VSD_EXEC={}", request.exec))
+            .args(request.command.words().iter().cloned())
+    }
+    fn end(&self, exec: ExecId, work: &mut dyn Work) -> Result<(), BackendError> {
+        let script = "for file in $(grep -lszxF \"$1\" /proc/[0-9]*/environ); do \
+                      pid=${file#/proc/}; kill -KILL \"${pid%/environ}\"; done; exit 0";
+        let command = NativeCommand::new("sh")
+            .args(["-c", script, "sh"])
+            .arg(format!("VSD_EXEC={exec}"));
+        work.run(&command)
+            .map(|_| ())
+            .map_err(|error| BackendError::failed(error.to_string()))
     }
 }
 
@@ -444,11 +484,7 @@ fn work(home: &Path, operation: OperationId) {
     let root = store.root().clone();
     let mut pipeline = Pipeline::new(&mut store, clock(mode), version());
     let mut notes = Notes;
-    let account = vsdeploy_backend::RuntimeAccount {
-        name: "vsd".to_owned(),
-        uid: std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(home).unwrap()),
-        home: home.to_path_buf(),
-    };
+    let account = account(home);
     let mut process = match mode {
         Some(CheckMode::Run) => Some(
             vsdeploy_server_core::process::ProcessWork::for_operation(
@@ -479,6 +515,14 @@ fn work(home: &Path, operation: OperationId) {
         work,
     };
     pipeline.run(operation, &mut ports).unwrap();
+}
+
+fn account(home: &Path) -> vsdeploy_backend::RuntimeAccount {
+    vsdeploy_backend::RuntimeAccount {
+        name: "vsd".to_owned(),
+        uid: std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(home).unwrap()),
+        home: home.to_path_buf(),
+    }
 }
 
 /// The fixed clock of the tests, or the system's for [`CheckMode::Run`].
@@ -566,7 +610,7 @@ pub(crate) fn create_store(home: &Path) -> StoreId {
 /// Serve one session of the Store in `home` on `input` and `output`, as
 /// one `vsd-server session` process does. Workers start as threads and are
 /// recorded in `started`.
-pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
+pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write + Send + 'static>(
     home: &Path,
     started: &Started,
     input: R,
@@ -582,6 +626,13 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
         started: started.clone(),
     };
     let mut work_for = |_| Ok::<Box<dyn Work>, PipelineError>(Box::new(Notes));
+    let account = account(home);
+    let root = store.root().clone();
+    let commands = Commands {
+        execution: &Local(home.to_path_buf()),
+        work: ProcessWork::for_reads(&account, &root),
+        login: "admin".to_owned(),
+    };
     let serving = ServerSession {
         store: &mut store,
         clock: clock(deploy_mode(home)),
@@ -591,6 +642,7 @@ pub(crate) fn serve<R: std::io::Read + Send + 'static, W: std::io::Write>(
         work_for: &mut work_for,
         mutations: Ok(()),
         probe: None,
+        commands: Some(commands),
     };
     session::serve(serving, connection).unwrap();
 }

@@ -12,7 +12,7 @@ vsdeploy-domain.workspace = true
 vsdeploy-backend.workspace = true
 vsdeploy-protocol.workspace = true
 rusqlite = { version = "0.42", features = ["bundled", "backup"] }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["event", "process", "pty", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true

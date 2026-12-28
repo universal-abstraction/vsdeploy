@@ -47,7 +47,7 @@ check is a function of that file and a row here.
 
 | ID | Check | Expected |
 | --- | --- | --- |
-| F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 16, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
+| F1 | Formats: a list with `-o text`, `-o wide`, `-o json`, `-o id`, `-q`, `--json`; `logs -i NAME -q`; `--columns in-use,seq` on `release ls`; `--no-trunc` | text is a table, wide adds columns and whole IDs, json is `{"schema": 17, …}`, id one whole ID per line; `logs -q` exits 2 before contacting the server; columns by any spelling |
 | F2 | Result lines: publish, `installation create`, `config push`, `prepare`, `check`, `promote`, `stop`, `start`, `restart`, `deploy` (step lines on stderr, the result on stdout), a removal, `--no-wait`; a `deploy` between the second publish and its push | one line each as in the [CLI contract](contracts/cli-output.md#forms-by-group); Revisions as `#N`; `--no-wait` prints 8 hex digits and a hint with the whole ID; the deploy before the push exits 1 with `unpushed_changes` naming `the Release` (the publish moved the copy of the context's Installation, [decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) |
 | F3 | IDs: the 8 digits `text` shows typed back to `release show`, `revision show`, `deploy --revision … --allow-downgrade`, `operation show`, `operation log` | each resolves to the shown object |
 | F4 | Lists: `release ls` (an Installation using a Release only through a Revision is marked `(revision)`), `revision ls` (`#`, CHANGES `first`/`changed …`, STATUS), `operation ls` | as in the contract; `release ls --after N` and `revision ls --after N` page |
@@ -67,6 +67,7 @@ check is a function of that file and a row here.
 | F18 | Named checks: a copy of the single template with three `[[checks]]` (`config` passes, `files` prints a colored line and exits 2, `token`), published and deployed without a terminal; `operation show` of the Check as JSON | the deploy exits 3; under `· check    runs 3 checks` come `├ ✓ config`, `├ ✗ files  exited with 2` and `└ ○ token  not run`, then `✗ check    files failed · 2 of 3 ran`; the error names `check "files"` and is followed by the output without escape sequences; JSON has `declared` with the three names and two runs |
 | F19 | Networks of the Store: a Release that declares `edge` and `mon`; `network create`; Installations `shop` (on `edge` as `shop`), `blog` (on `mon` as `blog`), `caller` (on both) and `outsider` (on none); `shop` created before `edge` exists; `blog` asking for the name `shop` on `edge`; a new configuration of `shop`; `network remove` in use; `shop` detached; the removals | the missing network is refused at the creation; `caller` opens `http://shop:8080` and `http://blog:8080` and reaches the internet; `outsider` reaches neither the name nor either address of `shop`, and `blog` not the name; the second `shop` is refused by Prepare; a deploy of `shop` keeps `caller`'s container; the removal is refused while used; `installation set shop --network edge=false` shows the network as `not joined` and the name is gone; removing `caller` leaves both networks, removing the networks leaves none in Podman |
 | F20 | A service without internet: a second service `inner` with `internet = false` next to `app`, its port published; deployed, then `vsd restart`; then the same without the mark; the removal | both times `app` and `inner` open each other by name, `app` reaches the internet, `inner` neither a name nor an address outside, and the published port of `inner` answers on the host; without the mark `inner` reaches the internet; the removal leaves no network of the Installation |
+| F21 | `vsd exec` in a deployed service: a command with its user and exit codes, one that does not exist, 10 MB in and out, `vsd` killed while the command runs, `vsd restart` while one runs, `--history`, a stopped Installation | the exit code is the command's, 127 for a program that does not exist; the bytes come back the same; no process of the killed one is left in the guest; the one under the restart exits 125 and says that the service stopped; the history has the login and the ends and no word of the commands; the stopped service is refused with `vsd start` |
 
 ## Stage 4: after something went wrong
 
@@ -90,14 +91,14 @@ concerns and so which to read first.
 | Changed | Stages |
 | --- | --- |
 | documentation only | none; 4 for the commands of [operations](guide/operations.md) and the CI script of [recipes](guide/recipes.md) |
-| `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12 |
+| `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12, F21 |
 | `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, 4, F9, F13 |
 | `vsdeploy-workspace`: tickets, operations | 1, F7, F8 |
 | `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles; `vsdeploy-setup` | 1, 2a, F17 |
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
-| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, 4, F14, F19 |
-| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, 4, F5, F6, F14, F15, F16, F19, F20 |
+| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, 4, F14, F19, F21 |
+| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, 4, F5, F6, F14, F15, F16, F19–F21 |
 | `examples/` | 1, 2b, 4 |
 | a release | `make verify` |
 
@@ -109,7 +110,7 @@ if review or the final version changes it. Use fresh guest credentials and the
 runner's machine-ID and hostname checks for every lifecycle test.
 [Build and VM commands](development.md)
 
-1. Run `make verify` through stages 1, 2a, 2b, 3 (F1–F20) and 4. Inspect the
+1. Run `make verify` through stages 1, 2a, 2b, 3 (F1–F21) and 4. Inspect the
    reports for all five templates, update and rollback, refusal of a bad
    Check, volume ownership, interrupted publishes, Store restore, live logs
    and doctor. Also run `make advisories` with the current advisory database.

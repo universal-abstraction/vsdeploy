@@ -1796,3 +1796,30 @@ commands resolve names with, which is wrong as soon as somebody else deploys; th
 dynamic engine of `clap_complete`, still unstable; two parts read as `STORE/PROJECT` when no
 Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
 line, a shape that changes with the second Store.
+
+## D63. A command inside a service is a session of its own
+
+**Accepted**.
+
+A person wants a shell in the running application, a `psql`, a dump into a file. Other tools hand
+this to the engine's own command over `ssh -t`, and each pays for it: the words of the command land
+in the sudo log, a lost connection leaves the program running and holding its locks, a cut
+output ends with exit 0, a key sequence of the engine is swallowed.
+
+- **`vsd exec` is a request of the ordinary session** and takes the whole session. So it has the same login, the
+  same sudo rule, the same check of the version, and needs no second way into the server.
+- **It is no operation.** It would block deploys while somebody reads a table, and there is nothing to
+  resume or to wait for.
+- **The command never outlives its client.** Podman does not end a command when its own client goes
+  (checked with 5.4). So vsd marks what it starts with an environment variable and ends by this
+  mark, at every way out, also after a server process was killed.
+- **The exit code comes after the last byte, and its absence is an error.** A dump that ended with 0 is whole.
+- **Input is sent on credit,** so a command that reads nothing cannot hold up the pings of its session.
+- **The record says who, where and when, never what.** An administrator can see that somebody was in
+  production. The words may hold a password, so they are in no record and no log.
+- **No `-i` and no `-t`.** They name the Installation and the Target everywhere else. What they ask for in
+  Docker is found out: input always passes, a terminal is given when there is one.
+- **vsd's own failure is 125,** as Docker and Podman have it, since 1 belongs to the commands.
+
+Rejected: `ssh -t … podman exec`, for the reasons above; a record of the command with its secrets masked,
+because no rule finds every secret; ending the command only when its input ends, which `sleep` never notices.

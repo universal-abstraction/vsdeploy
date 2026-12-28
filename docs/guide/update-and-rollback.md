@@ -243,5 +243,5 @@ are your rollback window.
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
 | `these files are for Release …, whose code this Installation went back from` | your edits were made before the rollback, or for a Release that was left | `vsd config push --release N` with the Release the error names ([after a rollback](#roll-back)) |
-| `the installed definition of … was changed on the server by something other than vsd` | somebody edited a unit file; nothing was stopped | `vsd restart`, then deploy again ([by hand](operations.md#a-shell-or-a-one-off-command)) |
+| `the installed definition of … was changed on the server by something other than vsd` | somebody edited a unit file; nothing was stopped | `vsd restart`, then deploy again ([by hand](operations.md#on-the-server-by-hand)) |
 | `the local copy of web on box/main has changes that were not pushed (…)` on deploy | the copy differs from the Revision it is based on: files, or the Release after a publish | `vsd config push`, then deploy; `--allow-unpushed` deploys the newest Revision without them |

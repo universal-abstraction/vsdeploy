@@ -29,6 +29,7 @@ use vsdeploy_domain::{
 
 use crate::{
     PageLimit, PlanView,
+    exec::{ExecList, ExecPage},
     overview::{Find, FoundProjects, Overview, OverviewPage, StoreDescribe, StoreDescription},
     selector::Resolve,
 };
@@ -144,6 +145,7 @@ queries!(
     Overview => Overviews(OverviewPage),
     Find => FoundProjects(FoundProjects),
     StoreDescribe => StoreDescription(StoreDescription),
+    ExecList => Execs(ExecPage),
 );
 
 /// Answers that are messages only.
@@ -171,6 +173,7 @@ no_download!(
     OverviewPage,
     FoundProjects,
     StoreDescription,
+    ExecPage,
 );
 
 /// The Releases of the expected Project, newest first.
