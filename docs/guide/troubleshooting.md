@@ -55,7 +55,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `artifacts.A: declare exactly one of build (from the sources) or image (a registry image)` | an artifact has both or neither ([projects](projects.md#images-artifacts-and-containerfiles)) |
 | `artifacts.A.image: expected REGISTRY/PATH[:TAG]@sha256:DIGEST, pinned by digest` (or another rule of the reference) | write the full reference with its digest, `docker.io/library/NAME:TAG@sha256:…` |
 | `unknown field role, …` | `role` is gone: a deploy replaces only what changed; for a database write `on_change = "confirm"` ([projects](projects.md#processes-services)) |
-| `unknown field X, expected one of …` | a field vsd does not have (`restart`, `replicas`, `networks`, …); see [limitations](limitations.md) |
+| `unknown field X, expected one of …` | a field vsd does not have (`restart`, `replicas`, `init`, …); see [limitations](limitations.md) |
 | `… line N: node:22 names no registry` or `… is not a literal image` | write `FROM docker.io/library/node:22`; no `ARG` in `FROM` |
 | `… is not pinned by digest, which pull = "pinned" needs` | add the digest (`skopeo inspect --format '{{.Digest}}' docker://IMAGE` prints it), or use `pull = "refresh"` |
 | `Selected inputs are missing: …` | a file the manifest needs (an example, a Containerfile) is not selected by `[sources].include` |

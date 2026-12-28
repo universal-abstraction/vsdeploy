@@ -41,48 +41,20 @@ release may change a published format; the
 
 ## 0.9
 
-**A clear picture of the state and an easier start.** Released; the
-[release notes](docs/releases/0.9.0.md) have every change.
+**A clear picture of the state and an easier start.** Released. The main points;
+the [release notes](docs/releases/0.9.0.md) have every change:
 
-- **Named checks with their reasons.** Each check of a Release can have a
-  name; the Check step shows every check and prints the output of the one
-  that failed.
-- **An upgrade that sees a new server.** `vsd server upgrade` compares the
-  protocol as well as the version, and install and upgrade print only the
-  steps still needed.
-- **Failures that say why.** A failed deploy ends with the last words of the
-  application or of Podman, says what is installed now and names the next
-  command.
-- **More is refused before anything stops.** Promote reads the configuration
-  files and tries new host ports while the earlier version still runs.
-- **A check of the whole Project:** `vsd project check` lists every problem at
-  once and refuses what a publish would refuse.
-- **Upgrades and backups without surprises.** A Store changes its format only
-  for a client the server accepts, and a backup taken during an operation can
-  be restored.
-- **Nothing left behind.** A cancelled or interrupted operation ends its builds
-  and checks, and removed configuration is gone from the server.
-- **A service without internet.** `internet = false` leaves a service, such as
-  a database, only the services of its Installation.
-- **Networks between Installations.** Services of several Installations meet
-  on a network of the Store, for example behind one tunnel, and everything
-  else of an Installation is closed to the others.
-- **A lost connection ends in a clear error.** vsd notices within about a minute
-  that the server is gone, says why the session ended, which operation was
-  running and what to run next. It does not connect again or go on with a deploy
-  by itself ([decision 56](docs/decisions.md#d56-a-lost-connection-ends-the-command)).
-- **Diagnostics that name the cause.** `vsd doctor` fails on a wrong Store ID in
-  the profile, and says whether SSH refused the login, the server binary is
-  missing or sudo does not work.
-- **`vsd status`:** what runs, what is prepared, what is not deployed yet, and
-  what the local configuration copy is based on, side by side.
-- **`vsd remote list/show/example`:** the local profiles, shown without SSH.
-- **`vsd version` answers without the server.**
-- **Honest availability.** The table before a deploy says which services go down,
-  `vsd installation show` says when a version did not become ready, and Ctrl-C at
-  the question leaves no Revision behind.
-- **A core without Podman.** Only the backend and the registry of backends name
+- **What runs and what a deploy changes:** `vsd status`, and a table before the
+  question of a deploy or a rollback.
+- **Failures that say why:** the output of the failed check or service, what is
+  installed now and the next command.
+- **Ports and networks kept by the server,** changed with one command, and local
+  files that go back with a rollback.
+- **Networks between Installations,** and services without internet access.
+- **A core without Podman:** only the backend and the registry of backends name
   it, which prepares [0.12](#012).
+
+The `main` branch is now on the way to 0.10.
 
 ## 0.10
 

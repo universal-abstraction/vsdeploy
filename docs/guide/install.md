@@ -283,7 +283,7 @@ server, in this order:
    ```
 
    A newer server may update the Store in its first session, and an older one
-   cannot open it after that. This backup is the only way back to 0.8.0.
+   cannot open it after that. This backup is the only way back to the older version.
 3. Install the new `vsd` on your machine ([the client](#1-the-client)).
 4. `vsd server upgrade box`, and run the printed `sudo install` line on the
    server. The sudo rule and linger stay as they were, so `upgrade` does not
