@@ -28,6 +28,7 @@ Revision are in [concepts](concepts.md).
 | `docker compose up -d --build` | `vsd release publish`, then `vsd deploy --release @` ([update](update-and-rollback.md)) |
 | `docker compose ps`, `logs -f`, `down` | `vsd status`, `vsd logs --follow`, `vsd stop` |
 | `docker compose exec db psql …`, `exec -T` | `vsd exec db psql …`; without a terminal it needs no option ([a shell](operations.md#a-shell-or-a-one-off-command)) |
+| `docker compose run --rm app …` | `vsd run app …`, which has no input and waits for no other service |
 
 A container also has less freedom than with Docker: its file system is
 read-only, it has no Linux capabilities, and it does not run as root of the

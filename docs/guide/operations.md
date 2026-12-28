@@ -205,7 +205,7 @@ variable is named. When all of it came from one place, that is said once. Then:
 | `deploy`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment |
 | `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
-| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check`, `exec` | never |
+| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check`, `exec`, `run` | never |
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
@@ -319,10 +319,25 @@ lists this machine's tickets of every Project.
 
 ## A shell or a one-off command
 
-`vsd exec` runs a command in the container that serves right now, with the service's user, files and
-limits, not those of an administrator. On standard output is only what the command prints, and the exit
-code is the command's. Options of vsd go before the service; everything behind the command belongs to the
-command. On a protected Target it asks, and a script needs `--yes`.
+Two commands, for two kinds of work:
+
+| | `vsd exec SERVICE COMMAND…` | `vsd run SERVICE COMMAND…` |
+| --- | --- | --- |
+| runs in | the container that serves right now | a new container of the active version, removed at the end |
+| needs | the service running | an active version; the application may be stopped |
+| input | a terminal, a pipe or a file | none |
+| output | passed through, not kept | shown live and kept in the operation log |
+| the connection is lost | the server ends the command | the command goes on |
+| meanwhile | a deploy or a restart may end it | other changes of the Installation wait |
+| the server records | who, where, when and the exit code, not the command | an operation, with the command and its output |
+| good for | a shell, `psql`, a dump, a look at a file | a migration, a seed, a long import |
+
+Both print on standard output only what the command prints and exit with its exit
+code. Both have the service's user, files and limits, not those of an administrator.
+Options of vsd go before the service; everything behind the command belongs to the command.
+On a protected Target both ask, and a script needs `--yes`.
+
+### In the running service: `vsd exec`
 
 ```sh
 vsd exec app                                    # a shell (sh)
@@ -339,7 +354,8 @@ passes, and a command gets a terminal when vsd has one on both sides. `-T` (`--n
 gives it none. In a `while read` loop add `--no-stdin`, or the command eats the lines of the loop.
 
 - **The command never outlives you.** When vsd is interrupted or the connection breaks, the
-  server ends the command inside the container; no forgotten `psql` keeps a lock.
+  server ends the command inside the container; no forgotten `psql` keeps a lock. For
+  work that must go on, use `vsd run`.
 - **A restart or a deploy ends it** with its container. Then vsd says so and exits with 125.
 - **What it changes outside a volume** is gone with the container.
 - **An output that was cut is an error.** The exit code comes after the last byte, so exit 0 of a
@@ -349,15 +365,40 @@ gives it none. In a `while read` loop add `--no-stdin`, or the command eats the 
 verifies), the service and how each command ended; the newest 1000 of an Installation are kept. The words of a command are never recorded, because
 they may hold a password.
 
-### Exit codes of `vsd exec`
+### In a container of its own: `vsd run`
+
+```sh
+vsd run app ./manage.py migrate
+vsd run --timeout 6h --no-wait app ./reindex    # prints the operation's ID and returns
+vsd run db sh -c 'du -sh /var/lib/postgresql/data'
+```
+
+The container has what the service of the active version has: image, user, environment,
+configuration files, volumes, networks and limits (but for the CPU limit). It publishes no port and no other service
+finds it by name. The entry point of the image is not used: the command is
+the program that runs.
+
+- **The service is not touched.** If it runs, both use its volumes at once. Most databases do
+  not survive that: run nothing that writes to the data directory of a running one.
+- **It is an operation.** `vsd operation list` shows it, `vsd operation log ID` has what it printed, up
+  to 16 MiB. A deploy, a restart or another `run` of the Installation is refused as busy until it ends.
+- **Ctrl-C ends the wait, not the command.** `vsd operation cancel ID` ends the command.
+- **It has a time limit**, one hour unless `--timeout` says otherwise (at most `168h`). At the limit
+  the command is asked to end and is killed ten seconds later.
+- **The command is recorded**, with its arguments: they are no place for a password. A configuration file is.
+- **Its output is text.** Control characters become spaces. For a binary file use `vsd exec`.
+
+### Exit codes of both
 
 The command's own, and besides:
 
 | Code | Means |
 | --- | --- |
+| 124 | `run`: the command was ended at `--timeout` |
 | 125 | vsd failed, or the command had no end of its own; standard error says why |
 | 126, 127 | the program cannot be executed, or there is none of this name |
-| 141 | nobody read the output any more, as in `vsd exec … \| head` |
+| 130 | `run`: Ctrl-C ended the wait |
+| 141 | nobody read the output of `exec` any more, as in `vsd exec … \| head` |
 
 ### On the server, by hand
 
@@ -390,7 +431,7 @@ wanted to change belongs in the manifest. Reading is fine.
 Backups of application data are [planned](../../ROADMAP.md#014) with managed state. Until then, there are two separate things to back up:
 
 **Your data (volumes).** Use the application's own tool, for example a
-nightly `pg_dump` through [`vsd exec`](#a-shell-or-a-one-off-command), run by cron on a machine that has a
+nightly `pg_dump` through [`vsd exec`](#in-the-running-service-vsd-exec), run by cron on a machine that has a
 Remote profile (with `--yes` for a protected Target):
 
 ```sh

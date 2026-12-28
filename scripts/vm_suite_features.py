@@ -1,4 +1,4 @@
-"""Native feature checks F1-F21 of docs/native-testing.md.
+"""Native feature checks F1-F22 of docs/native-testing.md.
 
 They run in order and share a single-template Project with its first Release;
 F2 creates the Installation the later checks use. Text output is read from the
@@ -1025,10 +1025,55 @@ def f21(c):
     require(all(entry["caller"]["login"] == "vmoperator" for entry in history), f"callers: {history}")
     require("outlives" not in json.dumps(history), f"the command is recorded: {history}")
 
-    # Nothing to enter in a stopped service.
+    # Nothing to enter in a stopped service, and what does it instead.
     c.cli("stop", "-i", "inside")
     _, err = c.cli(*on, "true", expected=125)
-    matches(err, "service app does not run", "vsd start")
+    matches(err, "service app does not run", "vsd start", "vsd run")
+
+
+def f22(c):
+    """`vsd run` gives a command a container of its own with what the service
+    has, also while the application is stopped, and leaves none behind."""
+    on = ("run", "-i", "inside")
+    code = "import os, sys; print(os.getuid(), open('/config/settings.json').read()); open('/data/a', 'w').write('kept')"
+    out, err = c.cli(*on, "app", "python", "-c", code)
+    require(out.startswith("1000 ") and '"inside"' in out and not err, f"{out!r} {err!r}")
+    _, err = c.cli(*on, "app", "sh", "-c", "exit 9", expected=9)
+    matches(err, "exited with 9", "vsd operation log ")
+    c.cli("start", "-i", "inside")
+    # The service sees what the command wrote, and the command the service.
+    require(c.cli("exec", "-i", "inside", "app", "cat", "/data/a")[0] == "kept", "the volume is shared")
+    out, _ = c.cli(
+        *on, "app", "python", "-c", "import urllib.request as r; print(r.urlopen('http://app:8080/').read())"
+    )
+    matches(out, "inside")
+    # The name of the service means the service alone while a command runs.
+    addresses = "import socket; print(len({a[4][0] for a in socket.getaddrinfo('app', 80, socket.AF_INET)}))"
+    require(c.cli(*on, "app", "python", "-c", addresses)[0] == "1", "the command has the service's name")
+    c.cli(*on, "app", "no-such-program", expected=127)
+
+    # A command that ignores the signal ends at its limit.
+    stubborn = "trap '' TERM; echo begun; while :; do sleep 0.2; done; : stubborn"
+    out, err = c.cli(*on, "--timeout", "2s", "app", "sh", "-c", stubborn, expected=124)
+    require(out == "begun", f"what it printed before: {out!r}")
+    matches(err, "was ended at its time limit")
+    processes(c, "stubborn", 0)
+
+    # Without the client it goes on, the Installation is busy, a cancel ends it.
+    child = c.start(*on, "app", "sh", "-c", stubborn)
+    require(child.stdout.readline() == b"begun\n", "the output comes while it runs")
+    child.kill()
+    child.wait()
+    processes(c, "stubborn", 1)
+    _, err = c.cli("restart", "-i", "inside", expected=1)
+    matches(err, "[busy]")
+    operation = c.data("operation", "list", "-i", "inside", "--limit", "1")["operations"][0]
+    operation = operation["operation"]
+    c.cli("operation", "cancel", operation, "--yes")
+    c.cli("operation", "show", operation, "--wait", expected=1)
+    processes(c, "stubborn", 0)
+    c.guest("podman ps -aq --filter label=io.vsdeploy.check | grep .", expected=1)
+    c.cli("installation", "remove", "inside", "--yes", "-t", TARGET)
 
 
 def diagnostics(c):
@@ -1087,6 +1132,7 @@ def cases(vsd, booted, directory, report):
         f19,
         f20,
         f21,
+        f22,
     ):
         name = check.__name__.upper()
         c.entries = []

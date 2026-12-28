@@ -470,6 +470,7 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
         // What runs is the server's to tell, never the journal's (D30).
         OperationResult::Prepared(_)
         | OperationResult::Check(_)
+        | OperationResult::Ran(_)
         | OperationResult::Selection(_)
         | OperationResult::Promoted(_)
         | OperationResult::Network(_)

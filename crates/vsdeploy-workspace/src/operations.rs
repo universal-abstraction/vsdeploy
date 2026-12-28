@@ -23,6 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use vsdeploy_client::SubmitError;
+use vsdeploy_domain::once::Ran;
 use vsdeploy_domain::{
     ConfigName, IdPrefix, InstallationId, OperationId, ReleaseSequence, RevisionNumber, Timestamp,
     Version,
@@ -651,6 +652,7 @@ pub fn command_name(kind: OperationKind) -> &'static str {
         OperationKind::Start => "start",
         OperationKind::Stop => "stop",
         OperationKind::Restart => "restart",
+        OperationKind::Run => "run",
         OperationKind::Cancel => "operation cancel",
         OperationKind::NetworkCreate => "network create",
         OperationKind::NetworkRemove => "network remove",
@@ -678,6 +680,10 @@ pub fn failure(view: &OperationView, target: &Target) -> String {
     {
         let place = whereabouts(view, target);
         return format!("check \"{}\" {place} failed ({})", run.name, run.ended());
+    }
+    if let Some(ran) = failed_command(&view.state) {
+        let place = whereabouts(view, target);
+        return format!("the command in {} {place} {}", ran.service, ran.end);
     }
     format!(
         "{} {}",
@@ -711,9 +717,30 @@ pub fn negative_check(state: &OperationState) -> bool {
     matches!(state, OperationState::Succeeded { result: OperationResult::Check(check) } if !check.passed)
 }
 
+/// The command a `vsd run` ran when it did not exit with 0: the operation
+/// succeeded, because the command ran to its end.
+pub fn failed_command(state: &OperationState) -> Option<&Ran> {
+    match state {
+        OperationState::Succeeded {
+            result: OperationResult::Ran(ran),
+        } if !ran.end.succeeded() => Some(ran),
+        OperationState::Accepted
+        | OperationState::Running { .. }
+        | OperationState::Succeeded { .. }
+        | OperationState::Failed { .. }
+        | OperationState::Interrupted { .. }
+        | OperationState::Unknown { .. } => None,
+    }
+}
+
+/// Whether a succeeded operation reports something that did not.
+pub fn negative(state: &OperationState) -> bool {
+    negative_check(state) || failed_command(state).is_some()
+}
+
 /// Whether the operation and its reported result both succeeded.
 pub fn succeeded(view: &OperationView) -> bool {
-    matches!(view.state, OperationState::Succeeded { .. }) && !negative_check(&view.state)
+    matches!(view.state, OperationState::Succeeded { .. }) && !negative(&view.state)
 }
 
 /// How a failed operation is called: "failed while rendering the plan". One
@@ -728,6 +755,9 @@ pub fn failed_text(phase: Option<Phase>) -> String {
 
 /// How an operation ended, for people.
 pub fn outcome_text(state: &OperationState) -> String {
+    if let Some(ran) = failed_command(state) {
+        return format!("ran its command, which {}", ran.end);
+    }
     let phase =
         |phase: &Option<Phase>| phase.map_or(String::new(), |phase| format!(" while {phase}"));
     match state {

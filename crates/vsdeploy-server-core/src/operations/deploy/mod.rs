@@ -4,10 +4,12 @@
 mod control;
 mod prepare;
 mod promote;
+mod run;
 
 pub(super) use control::{restart, start, stop};
 pub(super) use prepare::{check, prepare};
 pub(super) use promote::promote;
+pub(super) use run::run;
 
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},

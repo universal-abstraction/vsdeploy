@@ -67,7 +67,8 @@ check is a function of that file and a row here.
 | F18 | Named checks: a copy of the single template with three `[[checks]]` (`config` passes, `files` prints a colored line and exits 2, `token`), published and deployed without a terminal; `operation show` of the Check as JSON | the deploy exits 3; under `· check    runs 3 checks` come `├ ✓ config`, `├ ✗ files  exited with 2` and `└ ○ token  not run`, then `✗ check    files failed · 2 of 3 ran`; the error names `check "files"` and is followed by the output without escape sequences; JSON has `declared` with the three names and two runs |
 | F19 | Networks of the Store: a Release that declares `edge` and `mon`; `network create`; Installations `shop` (on `edge` as `shop`), `blog` (on `mon` as `blog`), `caller` (on both) and `outsider` (on none); `shop` created before `edge` exists; `blog` asking for the name `shop` on `edge`; a new configuration of `shop`; `network remove` in use; `shop` detached; the removals | the missing network is refused at the creation; `caller` opens `http://shop:8080` and `http://blog:8080` and reaches the internet; `outsider` reaches neither the name nor either address of `shop`, and `blog` not the name; the second `shop` is refused by Prepare; a deploy of `shop` keeps `caller`'s container; the removal is refused while used; `installation set shop --network edge=false` shows the network as `not joined` and the name is gone; removing `caller` leaves both networks, removing the networks leaves none in Podman |
 | F20 | A service without internet: a second service `inner` with `internet = false` next to `app`, its port published; deployed, then `vsd restart`; then the same without the mark; the removal | both times `app` and `inner` open each other by name, `app` reaches the internet, `inner` neither a name nor an address outside, and the published port of `inner` answers on the host; without the mark `inner` reaches the internet; the removal leaves no network of the Installation |
-| F21 | `vsd exec` in a deployed service: a command with its user and exit codes, one that does not exist, 10 MB in and out, `vsd` killed while the command runs, `vsd restart` while one runs, `--history`, a stopped Installation | the exit code is the command's, 127 for a program that does not exist; the bytes come back the same; no process of the killed one is left in the guest; the one under the restart exits 125 and says that the service stopped; the history has the login and the ends and no word of the commands; the stopped service is refused with `vsd start` |
+| F21 | `vsd exec` in a deployed service: a command with its user and exit codes, one that does not exist, 10 MB in and out, `vsd` killed while the command runs, `vsd restart` while one runs, `--history`, a stopped Installation | the exit code is the command's, 127 for a program that does not exist; the bytes come back the same; no process of the killed one is left in the guest; the one under the restart exits 125 and says that the service stopped; the history has the login and the ends and no word of the commands; the stopped service is refused with `vsd start` and `vsd run` |
+| F22 | `vsd run` on a stopped and on a running Installation with a volume: exit codes, both outputs, the shared volume, the other services by name, a command that ignores TERM at `--timeout`, `vsd` killed while it waits, a second `run` meanwhile, `operation cancel` | the exit code is the command's, 124 at the limit; standard output and standard error stay apart; the service sees the file, and its name still has one address; the command goes on without its client; the second one is `busy`; no container is left |
 
 ## Stage 4: after something went wrong
 
@@ -91,14 +92,14 @@ concerns and so which to read first.
 | Changed | Stages |
 | --- | --- |
 | documentation only | none; 4 for the commands of [operations](guide/operations.md) and the CI script of [recipes](guide/recipes.md) |
-| `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12, F21 |
+| `vsdeploy-cli` rendering, help, output | 1, F1–F4, F10, F12, F21, F22 |
 | `vsdeploy-workspace`: configuration copy, deploy | 1, 2a, 4, F9, F13 |
 | `vsdeploy-workspace`: tickets, operations | 1, F7, F8 |
 | `vsdeploy-client` (transport, session); `vsdeploy-workspace`: Remote profiles; `vsdeploy-setup` | 1, 2a, F17 |
 | `vsdeploy-domain`: manifest; `vsdeploy-project` | 1, 2b, F10, F11 |
 | `vsdeploy-protocol`, `vsdeploy-server-core` queries | 1, 2a, F4–F7 |
-| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, 4, F14, F19, F21 |
-| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, 4, F5, F6, F14, F15, F16, F19–F21 |
+| `vsdeploy-server-core` pipeline, operations, Store | 1, 2a, 2b, 4, F14, F19, F21, F22 |
+| `vsdeploy-backend-podman-quadlet`, `vsdeploy-backends` | 1, 2a, 2b, 4, F5, F6, F14, F15, F16, F19–F22 |
 | `examples/` | 1, 2b, 4 |
 | a release | `make verify` |
 
@@ -110,7 +111,7 @@ if review or the final version changes it. Use fresh guest credentials and the
 runner's machine-ID and hostname checks for every lifecycle test.
 [Build and VM commands](development.md)
 
-1. Run `make verify` through stages 1, 2a, 2b, 3 (F1–F21) and 4. Inspect the
+1. Run `make verify` through stages 1, 2a, 2b, 3 (F1–F22) and 4. Inspect the
    reports for all five templates, update and rollback, refusal of a bad
    Check, volume ownership, interrupted publishes, Store restore, live logs
    and doctor. Also run `make advisories` with the current advisory database.

@@ -51,6 +51,13 @@ pub enum ControlPhase {
     WaitingForReadiness,
 }
 
+/// The phase of a command run once in a new container; what it needs is
+/// verified before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RunPhase {
+    RunningCommand,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RemovalPhase {
     RemovingRuntime,
@@ -69,6 +76,7 @@ pub enum Phase {
     Promote(PromotePhase),
     Control(ControlPhase),
     Removal(RemovalPhase),
+    Run(RunPhase),
 }
 impl Phase {
     pub fn step_kind(self) -> StepKind {
@@ -97,6 +105,7 @@ impl std::fmt::Display for Phase {
             Self::Promote(PromotePhase::WaitingForReadiness)
             | Self::Control(ControlPhase::WaitingForReadiness) => "waiting for readiness",
             Self::Promote(PromotePhase::EnablingAutostart) => "turning on autostart",
+            Self::Run(RunPhase::RunningCommand) => "running the command",
             Self::Removal(RemovalPhase::RemovingRuntime) => "removing the runtime",
             Self::Removal(RemovalPhase::RemovingData) => "removing data",
             Self::Removal(RemovalPhase::RemovingNetwork) => "removing the network",
@@ -136,6 +145,7 @@ families!(
     PromotePhase => Promote,
     ControlPhase => Control,
     RemovalPhase => Removal,
+    RunPhase => Run,
 );
 
 impl From<NoPhase> for Phase {

@@ -50,15 +50,15 @@ pub(in crate::operations) fn restart(
 
 /// The active selection with everything its start needs, read before anything
 /// stops.
-struct Startable {
-    active: ActiveSelection,
-    files: Files,
+pub(super) struct Startable {
+    pub(super) active: ActiveSelection,
+    pub(super) files: Files,
 }
 
 /// The active selection of an Installation that may start: not being
 /// removed, every recorded volume present (invariant 6), its networks usable,
 /// its configuration readable.
-fn startable<C: Command>(
+pub(super) fn startable<C: Command>(
     steps: &Steps<'_, '_, C>,
     id: InstallationId,
     ports: &mut Ports<'_>,

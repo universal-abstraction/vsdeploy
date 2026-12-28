@@ -15,8 +15,8 @@ use std::{
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, Completed,
     ConfigFile, Definitions, EnterRequest, Execution, Inside, Launcher, Lifecycle, NativeCommand,
-    PlanInput, Plans, Quiescence, Rendered, Resources, RunError, SnapshotFiles, StoredImage,
-    VolumeRef, Work,
+    PlanInput, Plans, Quiescence, Rendered, Resources, RunError, RunRequest, SnapshotFiles,
+    StoredImage, VolumeRef, Work,
 };
 use vsdeploy_domain::{
     Digest, ExecId, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId,
@@ -24,6 +24,7 @@ use vsdeploy_domain::{
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
     manifest::{BackendKind, IDENTITY_PATH, MANIFEST_PATH, ProjectDefinition, identity_file},
+    once::OnceEnd,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::{ArtifactIdentity, SourceProvenance},
     resource::NativeIdentity,
@@ -267,6 +268,27 @@ impl Plans for FakeDeploy {
             services,
         })
     }
+    /// The command on this host, as [`CheckMode::Run`] runs checks, in every
+    /// mode: a test of `vsd run` needs its output and its end.
+    fn run_once(
+        &self,
+        request: &RunRequest<'_>,
+        work: &mut dyn Work,
+    ) -> Result<OnceEnd, BackendError> {
+        let words = request.command.words();
+        let command = NativeCommand::new(words[0].clone())
+            .args(words[1..].iter().cloned())
+            .timeout(request.limit.as_duration())
+            .mark_output()
+            .complete_on_timeout();
+        let completed = work
+            .run(&command)
+            .map_err(|error| BackendError::unfinished("the command", &error))?;
+        Ok(match completed.code {
+            Some(code) => OnceEnd::Exited(u8::try_from(code).unwrap()),
+            None => OnceEnd::TimedOut,
+        })
+    }
     fn check(
         &self,
         request: &CheckRequest<'_>,
@@ -483,24 +505,9 @@ fn work(home: &Path, operation: OperationId) {
     let mode = deploy_mode(home);
     let root = store.root().clone();
     let mut pipeline = Pipeline::new(&mut store, clock(mode), version());
-    let mut notes = Notes;
     let account = account(home);
-    let mut process = match mode {
-        Some(CheckMode::Run) => Some(
-            vsdeploy_server_core::process::ProcessWork::for_operation(
-                &account,
-                &root,
-                operation,
-                &vsdeploy_server_core::process::NeverCancelled,
-            )
-            .unwrap(),
-        ),
-        _ => None,
-    };
-    let work: &mut dyn Work = match &mut process {
-        Some(process) => process,
-        None => &mut notes,
-    };
+    let cancel = &vsdeploy_server_core::process::NeverCancelled;
+    let mut work = ProcessWork::for_operation(&account, &root, operation, cancel).unwrap();
     let fake = mode.map(FakeDeploy);
     let deploy = fake.as_ref().map(|fake| Deploy {
         plans: fake,
@@ -512,7 +519,7 @@ fn work(home: &Path, operation: OperationId) {
         definitions: &Backend,
         quiescence: &Backend,
         deploy,
-        work,
+        work: &mut work,
     };
     pipeline.run(operation, &mut ports).unwrap();
 }

@@ -278,7 +278,7 @@ impl RuleError {
             Self::NothingPrepared | Self::NotPrepared(_) => Remedy::LookAtWhatRuns,
             Self::Downgrade { .. } => Remedy::AllowDowngrade,
             Self::DefinitionChanged(_) => Remedy::Restart,
-            Self::ServiceNotRunning(_) => Remedy::Start,
+            Self::ServiceNotRunning(service) => Remedy::StartOrRunOnce(service.clone()),
             Self::ConfirmationNeeded { service, .. } => Remedy::AllowRestart(service.clone()),
             _ => return None,
         })

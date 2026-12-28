@@ -230,6 +230,7 @@ fn mutations_take_yes_and_lists_take_after() {
         "stop",
         "restart",
         "exec",
+        "run",
         "release publish",
         "release remove",
         "release prune",

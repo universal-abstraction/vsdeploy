@@ -19,7 +19,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_workspace::{
     history::{HistoryEntry, OperationHistory},
-    operations::negative_check,
+    operations::{failed_command, negative_check},
     ticket::{Ticket, TicketState},
 };
 
@@ -289,6 +289,9 @@ pub(super) fn state(state: &OperationState) -> String {
         OperationState::Accepted => "accepted".to_owned(),
         OperationState::Running { phase } => phase.to_string(),
         OperationState::Succeeded { .. } if negative_check(state) => "check failed".to_owned(),
+        OperationState::Succeeded { .. } if failed_command(state).is_some() => {
+            "command failed".to_owned()
+        }
         OperationState::Succeeded { .. } => "succeeded".to_owned(),
         OperationState::Failed { .. } => "failed".to_owned(),
         OperationState::Interrupted { .. } => "interrupted".to_owned(),

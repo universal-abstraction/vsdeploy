@@ -263,7 +263,7 @@ ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 /// in the order they were stored, and the Revision each start made run, which
 /// only the outcome names ([`RAN`], [`STARTED`]).
 /// And who ran a command inside a service, when, and how it ended: a server
-/// of schema 14 does not know them.
+/// of schema 14 knows neither them nor operations of the kind `Run`.
 const SCHEMA_15: &str = concat!(
     "
 DROP INDEX operations_installation;

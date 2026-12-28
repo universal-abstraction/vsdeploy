@@ -46,7 +46,8 @@ limits = { memory = "512m" }
   --restart db` (the database mounts the file, so it restarts, and the API
   that depends on it with it).
 - **Migrations** belong to the application, at start, under a lock
-  (`pg_advisory_lock`), as in the example's `app.py`.
+  (`pg_advisory_lock`), as in the example's `app.py`. A long one can run by itself with
+  [`vsd run`](operations.md#in-a-container-of-its-own-vsd-run), once the version that has it is active.
 - **Backups**: `pg_dump` ([operations](operations.md#backups)).
 
 ## Redis
@@ -333,8 +334,8 @@ the context holds for staging.
   push, `.result.operation.state.Succeeded.result.Revision`; the running
   Revision, `.result.summary.active.selection.revision` of `installation
   show`; the Revisions, `.result.revisions[].revision.id` of `revision list`.
-- `vsd exec SERVICE COMMAND` exits with the command's own code, and with 125 when vsd failed
-  ([codes](operations.md#exit-codes-of-vsd-exec)).
+- `vsd run SERVICE COMMAND` and `vsd exec SERVICE COMMAND` exit with the command's own code, and with
+  125 when vsd failed ([codes](operations.md#exit-codes-of-both)).
 - ssh runs non-interactively (`BatchMode=yes`): give CI a key and a
   `known_hosts` entry; in sudo mode the narrow sudo rule is all it needs.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID

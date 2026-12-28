@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vsdeploy_backend::{Capture, NativeCommand, RunError};
+use vsdeploy_domain::{logs::LogStream, once::Printed};
 
 /// How long the supervisor writes the log between looks at the child.
 const TICK: Duration = Duration::from_millis(50);
@@ -67,12 +68,14 @@ pub(super) struct Finished {
 pub(super) struct Running {
     child: Child,
     group: Pid,
-    lines: Receiver<String>,
+    lines: Receiver<Printed<String>>,
     readers: Vec<JoinHandle<()>>,
     capture: Option<JoinHandle<Vec<u8>>>,
     /// The command wrote more than its capture limit.
     overflow: Arc<AtomicBool>,
     capture_mode: Capture,
+    /// The log tells the command's output from other lines.
+    marked: bool,
     kill_at: Option<Instant>,
     /// The newest logged lines, at most `keep` bytes.
     tail: String,
@@ -88,12 +91,12 @@ impl Running {
         let missing = || RunError::Start("the child has no output pipes".to_owned());
         let stdout = child.stdout.take().ok_or_else(missing)?;
         let stderr = child.stderr.take().ok_or_else(missing)?;
-        let mut readers = vec![forward(stderr, sender.clone())];
+        let mut readers = vec![forward(stderr, LogStream::Stderr, sender.clone())];
         let limit = command.capture_limit_bytes();
         let beyond = Arc::clone(&overflow);
         let capture = match command.capture() {
             Capture::Log => {
-                readers.push(forward(stdout, sender));
+                readers.push(forward(stdout, LogStream::Stdout, sender));
                 None
             }
             Capture::All | Capture::Head => Some(std::thread::spawn(move || {
@@ -111,6 +114,7 @@ impl Running {
             capture,
             overflow,
             capture_mode: command.capture(),
+            marked: command.marks_output(),
             kill_at: None,
             tail: String::new(),
             keep: command.log_tail_bytes(),
@@ -153,12 +157,16 @@ impl Running {
         }
     }
 
-    fn write(&mut self, line: &str, log: &mut OperationLog) {
-        log.line(&format!("| {line}"));
+    fn write(&mut self, line: &Printed<String>, log: &mut OperationLog) {
+        if self.marked {
+            log.line(&line.logged());
+        } else {
+            log.line(&format!("| {}", line.text));
+        }
         if self.keep == 0 {
             return;
         }
-        self.tail.push_str(line);
+        self.tail.push_str(&line.text);
         self.tail.push('\n');
         if self.tail.len() > self.keep {
             let mut cut = self.tail.len() - self.keep;
@@ -238,7 +246,19 @@ impl Running {
 }
 
 /// Send the output as lines; long lines are split, invalid UTF-8 replaced.
-fn forward(mut stream: impl Read + Send + 'static, lines: SyncSender<String>) -> JoinHandle<()> {
+fn forward(
+    mut stream: impl Read + Send + 'static,
+    from: LogStream,
+    lines: SyncSender<Printed<String>>,
+) -> JoinHandle<()> {
+    let send = move |bytes: &[u8], whole| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let _ = lines.send(Printed {
+            stream: from,
+            whole,
+            text,
+        });
+    };
     std::thread::spawn(move || {
         let mut pending = Vec::new();
         let mut buffer = [0; 8192];
@@ -247,19 +267,31 @@ fn forward(mut stream: impl Read + Send + 'static, lines: SyncSender<String>) ->
                 break;
             }
             for &byte in &buffer[..read] {
-                if byte == b'\n' || pending.len() >= LINE_MAX {
-                    let _ = lines.send(String::from_utf8_lossy(&pending).into_owned());
+                if byte == b'\n' {
+                    send(&pending, true);
                     pending.clear();
+                    continue;
                 }
-                if byte != b'\n' {
-                    pending.push(byte);
+                if pending.len() >= LINE_MAX {
+                    let rest = pending.split_off(whole_characters(&pending));
+                    send(&pending, false);
+                    pending = rest;
                 }
+                pending.push(byte);
             }
         }
         if !pending.is_empty() {
-            let _ = lines.send(String::from_utf8_lossy(&pending).into_owned());
+            send(&pending, false);
         }
     })
+}
+
+/// How many of the bytes come before a character that was only begun.
+fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => error.valid_up_to(),
+        Ok(_) | Err(_) => bytes.len(),
+    }
 }
 
 /// Keep the first `limit` bytes, raising `overflow` when later ones go; the
@@ -303,6 +335,21 @@ mod tests {
     use super::*;
 
     const LIMIT: usize = 100_000;
+
+    /// A long line is cut between characters, and its pieces say so.
+    #[test]
+    fn the_pieces_of_a_long_line_join_to_what_was_printed() {
+        let text = format!("a{}\nend", "ж".repeat(LINE_MAX));
+        let (sender, lines) = sync_channel(QUEUE_LINES);
+        let printed = std::io::Cursor::new(text.clone().into_bytes());
+        forward(printed, LogStream::Stdout, sender).join().unwrap();
+        let mut joined = String::new();
+        for piece in lines {
+            joined.push_str(&piece.text);
+            joined.push_str(if piece.whole { "\n" } else { "" });
+        }
+        assert_eq!(joined, text);
+    }
 
     /// The head keeps the first bytes and the tail the last, each saying
     /// when it dropped any.

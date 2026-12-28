@@ -25,7 +25,7 @@ use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, ConfigFile,
     Definitions, EnterRequest, Execution, Inside, InstanceStatus, Lifecycle, LogRequest, LogText,
     Logs, NativeCommand, Observation, PlanInput, Plans, Quiescence, Rendered, Resources,
-    RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
+    RunRequest, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,7 @@ use vsdeploy_domain::{
     StoreId, ValueError, Version,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
+    once::OnceEnd,
     plan::Plan,
     resource::NativeIdentity,
     settings::HostBinding,
@@ -127,6 +128,13 @@ impl Plans for PodmanRuntime {
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
         probe::check(&self.native, request, work, progress)
+    }
+    fn run_once(
+        &self,
+        request: &RunRequest<'_>,
+        work: &mut dyn Work,
+    ) -> Result<OnceEnd, BackendError> {
+        probe::run_once(&self.native, request, work)
     }
 }
 impl Resources for PodmanRuntime {

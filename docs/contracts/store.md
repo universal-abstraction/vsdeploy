@@ -474,6 +474,7 @@ What an operation's answer shows ([decision 25](../decisions.md#d25-a-finished-o
 - `execs` has a row for each command of `vsd exec`, written before the command starts and completed at
   its end. An Installation keeps its newest 1000. The command itself is not in it, since its
   words may hold a password; they are on no log either. No change entry announces a row.
+- A `Run` keeps its command in the journal and its output in the operation log, as every operation.
 - `release_starts` is the last successful Promote, start or restart of a
   Revision of the Release, written in that operation's last transaction.
 - The results in `operations.state`: a Prepare records the volumes it

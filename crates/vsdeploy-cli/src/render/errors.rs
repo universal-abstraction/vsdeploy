@@ -8,7 +8,9 @@ use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::{
     WorkspaceError,
-    operations::{description, failed_run, failed_text, failure, negative_check, outcome_text},
+    operations::{
+        description, failed_run, failed_text, failure, negative, negative_check, outcome_text,
+    },
 };
 
 /// The whole human form of an error, ending with a newline.
@@ -38,7 +40,7 @@ pub(crate) fn human(error: &CliError) -> String {
     };
     let head = match (error, error.cause()) {
         (_, Some((WorkspaceError::OperationFailed { target, operation }, _)))
-            if negative_check(&operation.state) =>
+            if negative(&operation.state) =>
         {
             format!("{stopped}{}", failure(operation, target))
         }

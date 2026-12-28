@@ -81,7 +81,9 @@ fn unknown_command(error: clap::Error) -> clap::Error {
 fn habit(line: &[std::ffi::OsString]) -> Option<String> {
     const HABITS: [&str; 5] = ["-it", "-ti", "--interactive", "--tty", "-itd"];
     let words: Vec<_> = line.iter().map(|word| word.to_string_lossy()).collect();
-    let command = words.iter().position(|word| word == "exec")?;
+    let command = words
+        .iter()
+        .position(|word| word == "exec" || word == "run")?;
     let options = words.get(command + 1..)?;
     let habit = options
         .iter()
@@ -90,7 +92,8 @@ fn habit(line: &[std::ffi::OsString]) -> Option<String> {
     let (option, rest) = (options.get(habit)?, options.get(habit + 1..)?);
     Some(format!(
         "vsd takes no {option}: a command gets a terminal and its input by itself, and -i and -t \
-         say where it runs\n\n  tip: vsd exec {}",
+         say where it runs\n\n  tip: vsd {} {}",
+        words.get(command)?,
         rest.join(" ")
     ))
 }
@@ -139,7 +142,8 @@ async fn main() -> std::process::ExitCode {
     }
     // The exit status of a command inside a service is its own, so a failure
     // of `vsd` has one that programs rarely use.
-    let carries = matches!(&cli.command, cli::Command::Exec(args) if !args.history);
+    let carries = matches!(&cli.command, cli::Command::Run(_))
+        || matches!(&cli.command, cli::Command::Exec(args) if !args.history);
     let json = cli.format() == output::Format::Json;
     output::present(output::Presentation {
         columns: cli.shared.columns.clone(),
@@ -153,8 +157,8 @@ async fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             output::error(&error, json);
-            if carries && !matches!(error, error::CliError::Exited(_)) {
-                std::process::ExitCode::from(125)
+            if carries {
+                output::exit_code_of_command(&error)
             } else {
                 output::exit_code(&error)
             }

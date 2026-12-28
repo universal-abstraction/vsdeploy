@@ -79,6 +79,7 @@ pub(crate) fn dispatch(
         OperationRequest::Restart(command) => {
             deploy::restart(command, Steps::new(pipeline, id), ports)
         }
+        OperationRequest::Run(command) => deploy::run(command, Steps::new(pipeline, id), ports),
         OperationRequest::NetworkCreate(command) => {
             network::create(command, Steps::new(pipeline, id))
         }

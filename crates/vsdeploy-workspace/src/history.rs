@@ -15,8 +15,9 @@ use vsdeploy_protocol::{
     RevisionPage, RevisionShow,
 };
 
-/// How often a followed log is read again.
-const FOLLOW_POLL: Duration = Duration::from_secs(1);
+/// How soon a followed log is read again: at once after something new, then
+/// more and more rarely.
+const FOLLOW_POLL: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(1));
 
 /// One page of an Installation's Revisions, newest first; `before` is the
 /// number of the last Revision of the page before.
@@ -181,6 +182,8 @@ pub async fn operation_log(
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<OperationAnswer> {
     let mut offset = 0;
+    let (soonest, latest) = FOLLOW_POLL;
+    let mut pause = soonest;
     let view = loop {
         let (part, bytes) = link.ask(OperationLog { operation, offset }).await?;
         sink(&bytes)?;
@@ -189,8 +192,11 @@ pub async fn operation_log(
         if part.complete || (!follow && !read_something) {
             break part.operation;
         }
-        if !read_something {
-            tokio::time::sleep(FOLLOW_POLL).await;
+        if read_something {
+            pause = soonest;
+        } else {
+            tokio::time::sleep(pause).await;
+            pause = latest.min(pause * 2);
         }
     };
     // The whole log of a finished operation is read: a session lost before
