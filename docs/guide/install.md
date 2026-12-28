@@ -239,7 +239,7 @@ Doctor of box/main · vsd 0.10.0 (protocol 37) · vsd-server 0.10.0 (protocol 37
   ok       network       network-online.target is active
   ok       journal       /var/log/journal keeps the journal
   ok       isolation     no Installation reaches another's services by address
-  ok       store         Store main 4b1e3c1a-…, schema 14
+  ok       store         Store main 4b1e3c1a-…, schema 15
   ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
 ```
 
@@ -259,8 +259,8 @@ Do it for a Store with production in it. The context remembers the Installation 
 your last command, so after `vsd deploy -i production` the next command without
 `-i` acts on production too, and with `--yes` nobody asks.
 
-On a protected Target a command of one Installation asks you to type the
-Installation's name ([confirmation](operations.md#confirmation)).
+On a protected Target a command of one Installation asks you to type its
+whole address, such as `prod/main/shop/web` ([confirmation](operations.md#confirmation)).
 
 ## 6. Point a working copy at the Target
 

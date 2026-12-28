@@ -82,6 +82,18 @@ fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
              {number}, which your rollback or `vsd revision copy` made",
             copy.name
         ),
+        LocalNote::Placeholders { copy, left } => {
+            let places: Vec<String> = left
+                .iter()
+                .map(|(file, line)| format!("{file} line {line}"))
+                .collect();
+            format!(
+                "The configuration of {} still has the example value CHANGEME: {}; it is sent as \
+                 it is, so write the real value before you deploy",
+                copy.name,
+                places.join(", ")
+            )
+        }
         LocalNote::MovedOn { copy, kind } => format!(
             "vsd: the configuration copy of {copy} moved on since `{}` {operation} was sent; \
              its outcome changed nothing in the copy",

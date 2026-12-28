@@ -5,7 +5,7 @@
 //! asks `vsd` when TAB is pressed (`crate::candidates`), which answers from
 //! this machine alone. `install.sh` puts the scripts where the shells look
 //! for them; no command a person types prints one.
-use std::io::Write;
+use crate::error::Result;
 
 /// The first argument of the call that prints a script, followed by the
 /// name of the shell. No help lists it: `install.sh` and packages call it.
@@ -112,17 +112,16 @@ fn fish_values(script: &str) -> String {
 }
 
 /// Print the script of the shell the one word names. `false`: it names
-/// none, or the script was not written whole.
-pub(crate) fn print(words: &[String]) -> bool {
+/// none.
+pub(crate) fn print(words: &[String]) -> Result<bool> {
     let [shell] = words else {
-        return false;
+        return Ok(false);
     };
     let Some(shell) = Shell::named(shell) else {
-        return false;
+        return Ok(false);
     };
-    let mut stdout = std::io::stdout().lock();
-    let written = stdout.write_all(&script(shell));
-    written.and_then(|()| stdout.flush()).is_ok()
+    crate::output::write(&script(shell))?;
+    Ok(true)
 }
 
 #[cfg(test)]

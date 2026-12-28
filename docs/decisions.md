@@ -566,6 +566,9 @@ written twice).
 - `NotAccepted` on the sole attempt marks the ticket `refused`; on a later
   attempt it stays `pending`, because an earlier attempt may still commit.
   `Accepted` marks it `accepted`. A lost reply leaves it `pending`.
+- A pending ticket the server does not know an hour after it was last sent never
+  arrived. It is marked `absent`: `operation list` still shows it and does not ask
+  the server about it at every call.
 - Tickets are never deleted automatically: a wrong mark can be corrected, a
   deleted recovery handle cannot. `operation list --local` hides refused
   tickets unless `--all`; removing old tickets is part of batch cleanup
@@ -818,7 +821,8 @@ the setting. `deploy` and `rollback` ask between Check and Promote, when the
 plan is known and nothing runs differently yet. On a protected Target
 (`protected = true` in the Store's entry of the Remote profile) every
 mutation asks, whatever the setting, and a command of one Installation asks
-for its name. This guards a person against their own mistake; it authorizes
+for its whole address (until 0.9 for its name, which is often the same on staging and
+in production). This guards a person against their own mistake; it authorizes
 nothing (D13). Without a terminal a command never asks: where it would, it
 needs `--yes`. `--yes` answers in advance; a removing command with `--yes`
 takes nothing from the journal, not even an `@` form, so an unattended

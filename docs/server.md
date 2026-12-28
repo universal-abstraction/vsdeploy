@@ -196,7 +196,7 @@ the operation's log.
   and a cancel hold meanwhile.
 - **B3. Images by content** ([decision 22](decisions.md#d22-artifacts-are-content-addressed-objects-of-the-store)). `Definitions` checks each Containerfile at
   publish: literal `FROM IMAGE [AS STAGE]` with a fully qualified image (no
-  build arguments or platform), `COPY --from` naming an earlier stage, and,
+  build arguments or platform), `COPY --from` and `RUN --mount=…,from=` naming an earlier stage, and,
   with the pull policy `pinned`, every external image by `@sha256:` digest. The
   build pulls each base image when it is missing (`pinned`) or always
   (`refresh`), rewrites the `FROM` lines to the resolved image IDs in a copy of

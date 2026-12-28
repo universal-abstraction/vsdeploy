@@ -3,7 +3,8 @@ use crate::again::Again;
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, paint, plan::Canvas};
 use serde::Serialize;
-use std::io::IsTerminal as _;
+use std::{borrow::Cow, io::IsTerminal as _};
+use vsdeploy_domain::check::clean_output;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
 use vsdeploy_workspace::{WorkspaceError, error::Sent};
 
@@ -64,11 +65,57 @@ struct ErrorView<'a> {
     taken: &'a [String],
 }
 
+/// The exit code when the reader of standard output is gone, the one a shell
+/// reports for a program that ended by SIGPIPE.
+const CLOSED_OUTPUT: u8 = 141;
+
+/// Write to standard output, the one way a command does it: `println!`
+/// panics when the reader is gone (`vsd release list | head -1`).
+pub(crate) fn write(bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(bytes)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::BrokenPipe {
+                CliError::ClosedOutput
+            } else {
+                CliError::Io(error)
+            }
+        })
+}
+
+pub(crate) fn line(text: &str) -> Result<()> {
+    write(format!("{text}\n").as_bytes())
+}
+
+/// What an application printed, as standard output may show it: a terminal
+/// gets no control sequences, because the application may log what
+/// strangers send it. A file or a pipe gets the text as it is.
+pub(crate) fn application_text(text: &str) -> Cow<'_, str> {
+    if std::io::stdout().is_terminal() {
+        Cow::Owned(clean_lines(text))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Each line on its own, so a sequence that one line opens and never ends
+/// does not hide the lines after it.
+fn clean_lines(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(line) => clean_output(line) + "\n",
+            None => clean_output(line),
+        })
+        .collect()
+}
+
 fn print<T: Serialize>(value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value)
         .map_err(|_| CliError::Usage("output serialization failed".into()))?;
-    println!("{text}");
-    Ok(())
+    line(&text)
 }
 
 /// The presentation flags of this invocation (`--columns`, `--no-trunc`),
@@ -141,7 +188,7 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
                 .ids()
                 .ok_or_else(|| CliError::Usage("this command prints no ID".into()))?;
             for id in ids {
-                println!("{id}");
+                line(&id)?;
             }
             Ok(())
         }
@@ -149,7 +196,7 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
             let style = presentation().style(format == Format::Wide);
             let text = value.text(&style)?;
             if !text.is_empty() {
-                println!("{text}");
+                line(&text)?;
             }
             if let Some(hint) = value.hint() {
                 eprintln!("{hint}");
@@ -160,6 +207,10 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 }
 
 pub(crate) fn error(error: &CliError, json: bool) {
+    // Nobody reads the answer any more, and nothing else went wrong.
+    if matches!(error, CliError::ClosedOutput) {
+        return;
+    }
     // What the command printed is the one document; the exit status says
     // that it found problems or lacks a part.
     if json
@@ -238,6 +289,7 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
             3
         }
         None if matches!(error, CliError::Project(ProjectError::Interrupted)) => 130,
+        None if matches!(error, CliError::ClosedOutput) => CLOSED_OUTPUT,
         Some(_) | None => 1,
     };
     std::process::ExitCode::from(code)
@@ -266,6 +318,12 @@ mod tests {
         message: String,
         target: String,
         operation: OperationView,
+    }
+
+    #[test]
+    fn a_line_of_an_application_changes_neither_the_terminal_nor_other_lines() {
+        let text = "a \u{1b}]0;title\u{7}b\n\u{1b}[2Jcleared\n\u{1b}]never ended\nnext\rfake\nlast";
+        assert_eq!(clean_lines(text), "a b\ncleared\n\nnextfake\nlast");
     }
 
     #[test]

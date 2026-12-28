@@ -45,3 +45,5 @@ expect_used = "deny"
 panic = "deny"
 wildcard_enum_match_arm = "warn"
 allow_attributes_without_reason = "deny"
+# It panics when the reader is gone; standard output has one writer.
+print_stdout = "deny"

@@ -232,6 +232,66 @@ async fn a_health_check_of_the_containerfile_alone_is_warned_about() {
     }
 }
 
+/// A module next to a published one is easily left out of `include`; what
+/// is excluded, or is of another kind, was left out on purpose.
+#[tokio::test]
+async fn a_file_like_the_published_ones_next_to_them_is_warned_about() {
+    let app = App::new("\"app.py\", \"lib/a.py\"", "");
+    for file in [
+        "app.py",
+        "helpers.py",
+        "README.md",
+        "lib/a.py",
+        "lib/b.py",
+        "tests/t.py",
+    ] {
+        app.write(file, "");
+    }
+    let advice = async || {
+        let inspected = project::inspect(app.root(), directory(), checks()).await;
+        inspected.unwrap().configuration.advice.join("\n")
+    };
+    let told = advice().await;
+    assert!(
+        told.contains("are: helpers.py, lib/b.py; add them to include"),
+        "{told}"
+    );
+    let manifest = fs::read_to_string(app.at("deploy/project.toml")).unwrap();
+    let excluded = "exclude = [\"helpers.py\", \"lib/b.py\"]\n";
+    app.write(
+        "deploy/project.toml",
+        &manifest.replace("[sources]\n", &format!("[sources]\n{excluded}")),
+    );
+    assert_eq!(advice().await, "");
+}
+
+/// Adding a symbolic link to `include` would only be refused.
+#[tokio::test]
+async fn a_link_next_to_the_published_files_is_not_recommended() {
+    let app = App::new("\"app.py\"", "");
+    app.write("app.py", "");
+    symlink("app.py", app.at("helpers.py")).unwrap();
+    let app = app.committed();
+    for source in [directory(), head()] {
+        let inspected = project::inspect(app.root(), source, checks()).await;
+        assert_eq!(inspected.unwrap().configuration.advice.join("\n"), "");
+    }
+}
+
+/// Nothing has checked the name of a file that is not published.
+#[tokio::test]
+async fn a_warning_shows_the_control_characters_of_a_name() {
+    let app = App::new("\"app.py\"", "");
+    app.write("app.py", "");
+    app.write("\u{1b}[2Jhelpers.py", "");
+    let inspected = project::inspect(app.root(), directory(), checks()).await;
+    let advice = inspected.unwrap().configuration.advice.join("\n");
+    assert!(
+        advice.contains("are: \\u{1b}[2Jhelpers.py; add"),
+        "{advice}"
+    );
+}
+
 #[tokio::test]
 async fn the_digest_of_a_directory_is_that_of_its_bundle() {
     let app = App::new("\"a\"", "");

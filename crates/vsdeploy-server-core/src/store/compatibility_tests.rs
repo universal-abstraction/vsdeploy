@@ -20,6 +20,9 @@ use vsdeploy_domain::{
     settings::InstallationSettings,
 };
 
+/// The versions with a fixture, and the schema of their Stores.
+const RELEASED: [(&str, i64); 2] = [("0.8.0", 11), ("0.9.0", 14)];
+
 type Services = std::collections::BTreeMap<vsdeploy_domain::LogicalName, ServicePlan>;
 
 fn column<T: rusqlite::types::FromSql>(db: &Connection, query: &str) -> Vec<T> {
@@ -114,7 +117,7 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
     let version = |db: &Connection| schema::version(db).unwrap();
     assert_eq!(version(&Connection::open(database).unwrap()), 11);
     let store = Store::open(&stores, &name()).unwrap();
-    assert_eq!(version(&store.db), 14);
+    assert_eq!(version(&store.db), SCHEMA);
     let results: Vec<CheckResult> = column::<String>(&store.db, "SELECT result FROM checks")
         .iter()
         .map(|result| serde_json::from_str(result).unwrap())
@@ -135,7 +138,6 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
 /// those of a new Store.
 #[test]
 fn a_migrated_store_keeps_the_order_of_its_rows_and_equals_a_new_one() {
-    let (_home, stores) = store_of_080();
     let ordered = |db: &Connection| {
         ["operations", "changes"].map(|table| {
             let query = format!("SELECT rowid || ' ' || project_id FROM {table} ORDER BY rowid");
@@ -148,11 +150,16 @@ fn a_migrated_store_keeps_the_order_of_its_rows_and_equals_a_new_one() {
             "SELECT name || ': ' || sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
         )
     };
-    let before = ordered(&Connection::open(stores.root(&name()).database()).unwrap());
-    assert!(before.iter().all(|rows| !rows.is_empty()));
-    let store = Store::open(&stores, &name()).unwrap();
-    assert_eq!(ordered(&store.db), before);
-    assert_eq!(tables(&store.db), tables(&Fixture::new().store.db));
+    for (version, schema) in RELEASED {
+        let (_home, stores) = store_of(version);
+        let old = Connection::open(stores.root(&name()).database()).unwrap();
+        assert_eq!(schema::version(&old).unwrap(), schema);
+        let before = ordered(&old);
+        assert!(before.iter().all(|rows| !rows.is_empty()));
+        let store = Store::open(&stores, &name()).unwrap();
+        assert_eq!(ordered(&store.db), before);
+        assert_eq!(tables(&store.db), tables(&Fixture::new().store.db));
+    }
 }
 
 /// Looking at a Store, and copying it before an upgrade, leaves it to the
@@ -169,7 +176,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 14"),
+        detail.ends_with("schema 11; the next session updates it to 15"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);
@@ -178,15 +185,23 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let manifest: serde_json::Value = serde_json::from_reader(manifest).unwrap();
     assert_eq!(manifest["schema"], 11);
     let copy = StoreName::new("copy").unwrap();
-    let info = Store::restore(&stores, &copy, &backup).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = StoresDir::of_home(elsewhere.path());
+    let info = Store::restore(&elsewhere, &copy, &backup).unwrap();
     assert_eq!(info, found.info());
-    let copy = FoundStore::open(&stores, &copy).unwrap();
-    assert_eq!(copy.schema().unwrap(), 14);
+    let copy = FoundStore::open(&elsewhere, &copy).unwrap();
+    assert_eq!(i64::from(copy.schema().unwrap()), SCHEMA);
 }
 
 #[test]
-fn every_record_of_a_080_store_loads_through_its_repository() {
-    let (_home, stores) = store_of_080();
+fn every_record_of_a_released_store_loads_through_its_repository() {
+    for (version, _) in RELEASED {
+        every_record_loads(version);
+    }
+}
+
+fn every_record_loads(version: &str) {
+    let (_home, stores) = store_of(version);
     let store = Store::open(&stores, &name()).unwrap();
     let db = &store.db;
     let ids = |table: &str| column::<String>(db, &format!("SELECT id FROM {table}"));

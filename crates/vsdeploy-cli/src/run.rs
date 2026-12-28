@@ -589,7 +589,7 @@ impl<'a> Stage<'a> {
         };
         Asking {
             question: policy.question(action.installation.is_some()),
-            name: action.installation.map(|bound| bound.name.clone()),
+            address: action.installation.map(|bound| self.on(bound).to_string()),
             target: self.place.target.value.to_string(),
             what: self.acting(action),
             root: self
@@ -656,7 +656,7 @@ impl<'a> Stage<'a> {
         } else if let Format::Text | Format::Wide = format {
             let id = operation.operation;
             let style = output::presentation().style(format == Format::Wide);
-            println!("{}", style.id(id));
+            output::line(&style.id(id))?;
             eprintln!("Follow with `vsd operation show {id} --wait`");
         } else {
             output::result(&answer, format)?;

@@ -4,7 +4,7 @@
 use crate::{
     error::Result,
     link::Link,
-    operations::{LocalNote, OperationAnswer},
+    operations::{LocalNote, OperationAnswer, now},
     ticket::{Ticket, TicketState},
 };
 use serde::Serialize;
@@ -72,25 +72,30 @@ pub struct OperationHistory {
 
 /// The tickets the server has no record of. Asking about a pending ticket
 /// the server knows settles it, so it is not asked about again (D30) and
-/// what its operation changed here is applied (D33).
+/// what its operation changed here is applied (D33). One that never arrived
+/// is asked about until it is old enough, so what piles up here over the
+/// years costs a later listing nothing.
 async fn unconfirmed(
     link: &mut Link,
     mine: Vec<Ticket>,
     listed: &[HistoryEntry],
 ) -> Result<Vec<Ticket>> {
     let mut unconfirmed = Vec::new();
-    for ticket in mine {
+    for mut ticket in mine {
+        let on_page = listed
+            .iter()
+            .any(|entry| entry.operation.operation == ticket.operation);
         if ticket.is_refused() {
             unconfirmed.push(ticket);
             continue;
         }
-        if !matches!(ticket.state, TicketState::Pending) {
+        if on_page || !matches!(ticket.state, TicketState::Pending) {
             continue;
         }
-        let on_page = listed
-            .iter()
-            .any(|entry| entry.operation.operation == ticket.operation);
-        if !on_page && link.known(ticket.operation).await?.is_none() {
+        if ticket.absent {
+            unconfirmed.push(ticket);
+        } else if link.known(ticket.operation).await?.is_none() {
+            link.write_ticket(&mut ticket, |stored| stored.unknown_at(now()));
             unconfirmed.push(ticket);
         }
     }

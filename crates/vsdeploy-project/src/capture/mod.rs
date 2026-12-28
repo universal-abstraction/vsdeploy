@@ -35,6 +35,8 @@ pub(super) struct Capture {
     /// Links to directories that no pattern selects, though one could select
     /// what lies below: nothing there is captured.
     pub(super) linked_directories: Vec<String>,
+    /// Paths next to captured files that no pattern selects or excludes.
+    pub(super) passed_over: Vec<String>,
 }
 
 pub(crate) fn capture(root: &Path, options: &SourceOptions, checks: Checks) -> Result<Capture> {

@@ -11,7 +11,7 @@ use super::{
     FoundStore, Store, StoreError, StoreInfo, StoreRoot, StoresDir, encoding, files, load_info,
     revisions, schema,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -19,7 +19,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use vsdeploy_domain::{Digest, Hasher, StoreName};
+use vsdeploy_domain::{Digest, Hasher, StoreId, StoreName};
 
 const MANIFEST: &str = "manifest.json";
 const DATABASE: &str = "store.sqlite3";
@@ -170,7 +170,9 @@ impl FoundStore {
 }
 
 impl Store {
-    /// Restore the backup `source` as the new Store `name`.
+    /// Restore the backup `source` as the new Store `name`. It keeps its ID,
+    /// by which the backend names what runs, so it is refused while this
+    /// account has a Store with that ID.
     pub fn restore(
         stores: &StoresDir,
         name: &StoreName,
@@ -188,6 +190,15 @@ impl Store {
         );
         let result = unpack(&staging, source).and_then(|()| {
             let info = check_restored(&staging)?;
+            // Until the Store has its name: two restores of one backup at
+            // once would not see each other.
+            let _one = lock(stores.path())?;
+            if let Some(other) = with_id(stores, info.id)? {
+                return Err(StoreError::SameStore {
+                    name: other,
+                    stores: stores.path().to_path_buf(),
+                });
+            }
             files::rename_new(staging.path(), root.path()).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     StoreError::Exists(name.clone())
@@ -204,6 +215,26 @@ impl Store {
         files::sync_dir(stores.path())?;
         Ok(info)
     }
+}
+
+/// Hold the only lock on `directory` until the answer is dropped.
+fn lock(directory: &Path) -> Result<File, StoreError> {
+    let opened = File::open(directory).map_err(files::io("cannot open", directory))?;
+    opened.lock().map_err(files::io("cannot lock", directory))?;
+    Ok(opened)
+}
+
+/// The Store of this account that has `id`. One whose database cannot be
+/// read is no reason to refuse: a restore may be there to replace it.
+fn with_id(stores: &StoresDir, id: StoreId) -> Result<Option<StoreName>, StoreError> {
+    let id_of = |name: &StoreName| -> Result<String, StoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(stores.root(name).database(), flags)?;
+        schema::configure(&db)?;
+        Ok(db.query_row("SELECT id FROM store", (), |row| row.get(0))?)
+    };
+    let mut names = stores.names()?.into_iter();
+    Ok(names.find(|name| id_of(name).is_ok_and(|found| found == id.to_string())))
 }
 
 fn referenced_sources(db: &Connection) -> Result<Vec<Digest>, StoreError> {

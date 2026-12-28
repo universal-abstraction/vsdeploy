@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 14 (11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 15 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -93,8 +93,9 @@ the recovery of a later session, after what the operation left running has ended
   schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
   (0.8.0) gets the tables `check_runs`, `networks` and `plan_networks`, and `project_id` of
   `operations` and `changes` may be NULL from then on; `installations` gets the columns
-  `settings` and `rolled_back`. This is one write transaction,
-  and `store restore` of a backup of schema 11 does the same to
+  `settings` and `rolled_back`. Schema 15 changes only indexes: those of `operations` by
+  Installation and by Project, and the one of the Revision each start made run. A migration is one
+  write transaction, and `store restore` of a backup of an older schema does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
 - Only a session whose client the server accepted, or a worker, migrates a
@@ -103,7 +104,7 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the changes up to schema 14 leave every row it knows as it
+  0.8.0 does not check, and the changes up to schema 15 leave every row it knows as it
   is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
@@ -141,7 +142,9 @@ against its manifest before it gets its name. A backup that fails removes
 `FILE.partial`; one that is killed leaves it, and the next backup to the same
 FILE is refused until it is deleted. FILE is an absolute path, because the
 server works in the home of its account. `store restore NAME FILE`
-refuses an existing name, unpacks into a hidden `stores/.restore-NAME-UUID`,
+refuses an existing name, and a backup of a Store the account still has, whatever its
+name: both would have one ID and control the same services. A Store whose database cannot be
+read is not compared, because a restore may be there to replace it. It unpacks into a hidden `stores/.restore-NAME-UUID`,
 checks every member against the manifest, the format and schema, the database and
 every referenced payload, and only then renames the Store into place; the Store
 keeps its ID, so Remote profiles stay valid. Native objects (images,
@@ -204,7 +207,14 @@ CREATE TABLE operations (
 CREATE UNIQUE INDEX operations_busy ON operations(installation_id)
   WHERE finished_at IS NULL AND installation_id IS NOT NULL AND kind <> 'Cancel';
 CREATE INDEX operations_unfinished ON operations(accepted_at) WHERE finished_at IS NULL;
-CREATE INDEX operations_installation ON operations(installation_id, finished_at);
+-- In the order of acceptance: the pages of `operation list`.
+CREATE INDEX operations_installation ON operations(installation_id);
+CREATE INDEX operations_project ON operations(project_id);
+-- The Revision each finished start made run, which only its outcome names.
+CREATE INDEX operations_ran ON operations(installation_id,
+  coalesce(json_extract(state, '$.Succeeded.result.Promoted.selection.revision'),
+           json_extract(state, '$.Succeeded.result.Selection.revision')))
+  WHERE finished_at IS NOT NULL AND kind IN ('Promote', 'Start', 'Restart');
 CREATE TABLE releases (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),

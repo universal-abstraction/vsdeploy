@@ -263,6 +263,12 @@ fn local_notes_are_told_unless_the_answer_says_them() {
         note_line(id, &followed).unwrap(),
         "The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`"
     );
+    let open = LocalNote::Placeholders {
+        copy: web.clone(),
+        left: vec![("app.env".parse().unwrap(), 3)],
+    };
+    let line = note_line(id, &open).unwrap();
+    assert!(line.contains("of web still has the example value CHANGEME: app.env line 3;"));
     let moved = LocalNote::MovedOn {
         copy: web,
         kind: OperationKind::ReleasePublish,

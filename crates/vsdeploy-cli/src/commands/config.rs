@@ -312,7 +312,7 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
             agreed: editing.agreed,
         })
     };
-    let edited = config::edit(&mut stage.link, &copy, editing.config).await?;
+    let edited = config::edit(&mut stage.link, &copy, &installation, editing.config).await?;
     run_editor(&edited.path).await?;
     let push = pushed(&mut stage, &copy, &installation, sending(edited.opened)).await?;
     // Read after the push: a push that succeeded is what the copy is now

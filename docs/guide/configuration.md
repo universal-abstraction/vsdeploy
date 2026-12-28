@@ -235,6 +235,9 @@ What it does not do: encrypt files at rest, share them between colleagues, or
 rotate them. Server backups made with `vsd-server store backup` contain the
 configuration, so keep backup files as private as the secrets.
 
+A push that still has the `CHANGEME` of an example names the file and the line, and sends the
+files as they are.
+
 Use a file mounted as a config (`configs = { "db-password" = "/config/db-password" }`)
 rather than environment variables when the program can read a file:
 environment variables show up in `podman inspect` and in child processes.
@@ -245,7 +248,8 @@ Revisions of an Installation are numbered #1, #2, … in the order they were
 pushed. Every push names the number its copy is based on: the newest number
 when you last pulled or pushed. If a colleague pushed in between, your push is
 refused. A change of the ports or networks, or a copy of an earlier Revision
-with the same files, does not count: your files are still the newest.
+with the same files, does not count: your files are still the newest. Neither does a
+way to another Release and back that changed no file.
 
 ```text
 this configuration started from Revision #4, but Revision #5 of the Installation was pushed since; pull it first, or push with --allow-stale to keep these files

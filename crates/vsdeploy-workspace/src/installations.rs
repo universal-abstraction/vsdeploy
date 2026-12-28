@@ -13,9 +13,29 @@ use vsdeploy_domain::{
     settings::SettingsInput,
 };
 use vsdeploy_protocol::{
-    InstallationDetail, InstallationEntry, InstallationList, InstallationPage,
+    ErrorCode, InstallationDetail, InstallationEntry, InstallationList, InstallationPage,
     InstallationSelector, InstallationShow, PageLimit,
+    selector::{Lookup, Resolve},
 };
+
+/// Refuse a name an Installation of the Project has already. The server
+/// refuses it too, but only once the person has answered every question.
+pub async fn name_free(link: &mut Link, name: &InstallationName) -> Result<()> {
+    let named = Lookup::Installation(InstallationSelector::Name(name.clone()));
+    let query = Resolve {
+        lookups: vec![named],
+    };
+    match link.ask(query).await {
+        Ok(_) => Err(WorkspaceError::Input(format!(
+            "an Installation named {name} exists already"
+        ))),
+        Err(WorkspaceError::Server {
+            code: ErrorCode::NotFound,
+            ..
+        }) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
 
 /// Create an Installation; its first Revision starts with `settings`.
 pub async fn create(

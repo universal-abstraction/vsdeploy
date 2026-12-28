@@ -232,7 +232,7 @@ fn present(copy: &CopyAnswer, on: Option<&InstallationOn>, style: &Style<'_>) ->
     if copy.outdated == Some(true) {
         rows.push(row(
             "outdated",
-            "the server has a Revision with newer files, so `vsd config push` is refused; see `vsd revision list`",
+            "the server has a newer Revision with other files or another Release, so `vsd config push` is refused; see `vsd revision list`",
         ));
     } else if let (true, Some(on)) = (waits, on) {
         rows.push(row("push them", format!("vsd config push {}", scope(on))));

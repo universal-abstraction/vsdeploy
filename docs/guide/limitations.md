@@ -28,14 +28,7 @@ these capabilities are in [extensions](../extensions.md).
 
 ## Known problems
 
-What does not work as it should, and what to do until it is fixed. The complete
-list with its plan is in the [roadmap](../../ROADMAP.md#known-debts).
-
-| Problem | Until then |
-| --- | --- |
-| A `vsd config pull` that was killed can leave files of two Revisions, which look like your edits ([#41](https://github.com/universal-abstraction/vsdeploy/issues/41)) | `vsd config pull --discard-local` |
-| An image named in `RUN --mount=…,from=IMAGE` is not pinned, and a changed tag causes no new build ([#39](https://github.com/universal-abstraction/vsdeploy/issues/39)) | name the image in a `FROM … AS STAGE` of its own and mount from that stage |
-| `vsd logs` prints control sequences of the application as they are ([#38](https://github.com/universal-abstraction/vsdeploy/issues/38)) | `vsd logs \| cat -v` when the application logs what strangers send it |
-| `vsd … \| head` can end with a panic and exit code 101 ([#36](https://github.com/universal-abstraction/vsdeploy/issues/36)) | ignore it; in a script, write the output to a file first |
-| On a protected Target the question asks only for the Installation's name ([#16](https://github.com/universal-abstraction/vsdeploy/issues/16)) | read the Target in the line above the question |
-| A Store restored under the same account next to the original controls the same services ([#21](https://github.com/universal-abstraction/vsdeploy/issues/21)) | rehearse a restore on a separate host or VM ([backups](operations.md#backups)) |
+What does not work as it should, and what to do until it is fixed, is listed here.
+At the moment nothing is known that needs a way around. What is unfinished inside
+vsd, with its plan, is in the [roadmap](../../ROADMAP.md#known-debts); new reports are
+[issues](https://github.com/universal-abstraction/vsdeploy/issues).

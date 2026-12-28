@@ -3,7 +3,6 @@
 //! (D13). A command never asks without a terminal: where it would, it needs
 //! `--yes`.
 use std::io::{IsTerminal, Write};
-use vsdeploy_domain::InstallationName;
 use vsdeploy_workspace::{Result, WorkspaceError, user::Confirm};
 
 /// How much a command changes.
@@ -40,8 +39,9 @@ pub(crate) enum Question {
     None,
     /// "Continue? [y/N]".
     Agree,
-    /// Type the Installation's name.
-    Name,
+    /// Type the address of the Installation, its Target with it: staging and
+    /// production often use the same names.
+    Address,
 }
 
 impl Policy {
@@ -52,7 +52,7 @@ impl Policy {
         }
         if self.protected {
             return if named {
-                Question::Name
+                Question::Address
             } else {
                 Question::Agree
             };
@@ -131,20 +131,16 @@ pub(crate) async fn agree(prompt: &str, unchanged: &str) -> Result<()> {
     }
 }
 
-/// Ask for the Installation's name: the answer to a question that must not
-/// be answered by habit.
-pub(crate) async fn type_name(
-    prompt: &str,
-    name: &InstallationName,
-    unchanged: &str,
-) -> Result<()> {
+/// Ask for `answer` itself, typed out: a question that must not be answered
+/// by habit.
+pub(crate) async fn type_out(prompt: &str, answer: &str, unchanged: &str) -> Result<()> {
     let mut stderr = std::io::stderr();
     write!(
         stderr,
-        "{prompt} Type the Installation's name to continue: "
+        "{prompt} Type {answer} to continue, anything else stops: "
     )?;
     stderr.flush()?;
-    if read_answer().await? == name.as_str() {
+    if read_answer().await? == answer {
         Ok(())
     } else {
         Err(refused(unchanged))
@@ -155,9 +151,10 @@ pub(crate) async fn type_name(
 #[derive(Clone, Debug)]
 pub(crate) struct Asking {
     pub(crate) question: Question,
-    /// The Installation whose name a protected Target asks for.
-    pub(crate) name: Option<InstallationName>,
-    /// "prod/main", for the sentence that says why the name is asked.
+    /// The Installation a protected Target asks for, as the line above the
+    /// question names it: "prod/main/app/web".
+    pub(crate) address: Option<String>,
+    /// "prod/main", for the sentence that says why it is asked.
     pub(crate) target: String,
     /// "deploy of web on prod/main": what needs the confirmation.
     pub(crate) what: String,
@@ -195,12 +192,18 @@ impl Asking {
             return Ok(());
         }
         self.possible()?;
-        match (self.question, &self.name) {
-            (Question::Name, Some(name)) => {
-                type_name(&format!("{} is protected.", self.target), name, declined).await
+        self.put("Continue?", declined).await
+    }
+
+    /// Put the question: the address on a protected Target, else `prompt`.
+    pub(crate) async fn put(&self, prompt: &str, declined: &str) -> Result<()> {
+        match (self.question, &self.address) {
+            (Question::Address, Some(address)) => {
+                type_out(&format!("{} is protected.", self.target), address, declined).await
             }
-            (Question::Name | Question::Agree, _) => agree("Continue?", declined).await,
-            (Question::None, _) => Ok(()),
+            (Question::Address | Question::Agree | Question::None, _) => {
+                agree(prompt, declined).await
+            }
         }
     }
 }
@@ -254,7 +257,7 @@ mod tests {
             protected: true,
             ..policy(Weight::Changes, Confirm::Never, true)
         };
-        assert_eq!(protected.question(true), Question::Name);
+        assert_eq!(protected.question(true), Question::Address);
         assert_eq!(protected.question(false), Question::Agree);
         let agreed = Policy {
             yes: true,

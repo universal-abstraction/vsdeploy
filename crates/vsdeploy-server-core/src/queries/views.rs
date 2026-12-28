@@ -228,7 +228,6 @@ pub(super) fn revision_summary(revision: &Revision) -> RevisionSummary {
 pub(super) fn revision_entry(
     db: &Connection,
     installation: &Installation,
-    ran: &BTreeSet<RevisionId>,
     id: RevisionId,
 ) -> Result<RevisionEntry, PipelineError> {
     let revision = revisions::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Revision(id)))?;
@@ -242,7 +241,7 @@ pub(super) fn revision_entry(
         active: selected(installation.active()),
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
-        has_run: ran.contains(&id),
+        has_run: operations::has_run(db, installation.id(), id)?,
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })

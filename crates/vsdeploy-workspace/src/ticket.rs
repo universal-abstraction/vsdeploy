@@ -16,7 +16,10 @@ use crate::{
     workdir::copy::LocalCopy,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use vsdeploy_domain::{
     Digest, IdPrefix, InstallationId, InstallationName, OperationId, ProjectId, Reference, StoreId,
     Timestamp,
@@ -54,7 +57,20 @@ pub struct Ticket {
     /// that is applied or found not to apply (D33).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<LocalEffect>,
+    /// The server had no record of the operation [`ARRIVES_WITHIN`] after
+    /// it was sent: it never arrived, and the history does not ask about it
+    /// again. Sending it once more clears this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
+    /// When the submission was sent the last time, if more than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_again_at: Option<Timestamp>,
 }
+
+/// How long a submission may be on its way. A server records an operation
+/// in the session that sent it, so one it does not know after this long
+/// was lost with that session.
+const ARRIVES_WITHIN: Duration = Duration::from_hours(1);
 
 /// What an operation changes in the local state of this machine when it
 /// succeeds. It is recorded when the operation is sent and applied by
@@ -130,7 +146,27 @@ impl Ticket {
             attempts: 0,
             state: TicketState::Pending,
             effect: None,
+            absent: false,
+            sent_again_at: None,
         })
+    }
+
+    /// Count one more sending of the submission.
+    pub(crate) fn sent_again(&mut self, now: Timestamp) {
+        self.attempts += 1;
+        self.absent = false;
+        self.sent_again_at = Some(now);
+    }
+
+    /// The server has no record of the operation at `now`: a pending
+    /// ticket old enough is not asked about again.
+    pub(crate) fn unknown_at(&mut self, now: Timestamp) -> bool {
+        let sent = self.sent_again_at.unwrap_or(self.created_at).unix_millis();
+        let age = Duration::from_millis(now.unix_millis().saturating_sub(sent));
+        let lost =
+            matches!(self.state, TicketState::Pending) && !self.absent && age >= ARRIVES_WITHIN;
+        self.absent |= lost;
+        lost
     }
 
     /// `NotAccepted` marks the ticket refused only when it answers the sole
@@ -161,6 +197,7 @@ impl Ticket {
         let pending = matches!(self.state, TicketState::Pending);
         if pending {
             self.state = TicketState::Accepted;
+            self.absent = false;
         }
         pending
     }

@@ -288,6 +288,16 @@ fn a_type_error_names_its_table_and_field() {
             "include = \"app.py\"",
             "sources.include: invalid type: string \"app.py\", expected an array",
         ),
+        (
+            "ports = { http = 8080 }",
+            "ports = [\"8000\"]",
+            "services.app.ports: name each port the service listens on: ports = { http = 8000 }",
+        ),
+        (
+            "ports = { http = 8080 }",
+            "environment = { ports = [\"8000\"] }",
+            "services.app.environment.ports: invalid type: sequence, expected a string",
+        ),
     ] {
         let located = problems(&BASE.replace(old, new)).join("\n");
         assert!(located.contains(expected), "{located}");

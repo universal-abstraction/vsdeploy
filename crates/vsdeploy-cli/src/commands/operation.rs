@@ -317,7 +317,7 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
     };
     let asking = Asking {
         question: policy.question(false),
-        name: None,
+        address: None,
         what: format!("operation cancel on {target} · {}", located.operation),
         target,
         root: None,
@@ -349,19 +349,26 @@ impl Render for LogView {
 /// the whole text and the operation's state.
 async fn log(mut located: Located, follow: bool, json: bool) -> Result<()> {
     let mut text = Vec::new();
+    let mut unwritten = None;
     let mut sink = |bytes: &[u8]| -> vsdeploy_workspace::Result<()> {
         if json {
             text.extend_from_slice(bytes);
         } else {
-            use std::io::Write as _;
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(bytes)?;
-            stdout.flush()?;
+            // The loop that reads the log ends with an error of its own
+            // kind; what is told is the one of the output.
+            output::write(bytes).map_err(|error| {
+                unwritten = Some(error);
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe)
+            })?;
         }
         Ok(())
     };
     let link = &mut located.link;
-    let answer = history::operation_log(link, located.operation, follow, &mut sink).await?;
+    let answer = history::operation_log(link, located.operation, follow, &mut sink).await;
+    if let Some(error) = unwritten {
+        return Err(error);
+    }
+    let answer = answer?;
     let answer = located.link.answer(answer);
     if json {
         let view = LogView {

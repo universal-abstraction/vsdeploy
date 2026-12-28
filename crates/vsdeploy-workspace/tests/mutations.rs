@@ -39,8 +39,13 @@ mod tests {
         operations::{self, LocalNote, OperationObserver},
         pruning, references, releases,
         remote::Remotes,
+        status,
         ticket::{TicketState, Tickets},
-        workdir::{WorkingCopy, context::Context, copy::LocalCopy},
+        workdir::{
+            WorkingCopy,
+            context::Context,
+            copy::{CopyError, LocalCopy},
+        },
     };
 
     /// A machine with a server and a working copy on it: a Store in `home`,
@@ -338,7 +343,9 @@ mod tests {
         let (mut link, thread) = machine.link().await;
         let (_, copy) = machine.installed(&mut link).await;
         let installation = bound(&mut link).await;
-        let edited = config::edit(&mut link, &copy, None).await.unwrap();
+        let edited = config::edit(&mut link, &copy, &installation, None)
+            .await
+            .unwrap();
         std::fs::write(&edited.path, "A=edited\n").unwrap();
         let push = Push {
             edited: Some(edited.opened),
@@ -348,7 +355,10 @@ mod tests {
         config::push(&mut link, &copy, &installation, push.clone())
             .await
             .unwrap();
-        let opened = config::edit(&mut link, &copy, None).await.unwrap().opened;
+        let opened = config::edit(&mut link, &copy, &installation, None)
+            .await
+            .unwrap()
+            .opened;
         config::pull(&mut link, &copy, None, false).await.unwrap();
         std::fs::write(&edited.path, "A=old text\n").unwrap();
         for opened in [edited.opened, opened] {
@@ -367,6 +377,23 @@ mod tests {
         }
         let newest = bound(&mut link).await.newest_number;
         assert_eq!(newest, Some(RevisionNumber::FIRST));
+
+        // On a new machine the examples are not opened in place of the files
+        // the server has.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let new = WorkingCopy::new(elsewhere.path().to_path_buf(), machine.project).unwrap();
+        let new = new
+            .copy(link.target(), installation.id, &installation.name)
+            .unwrap();
+        let installation = bound(&mut link).await;
+        let refused = config::edit(&mut link, &new, &installation, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, WorkspaceError::Copy(CopyError::Missing(_))),
+            "{refused}"
+        );
+        assert!(new.load().unwrap().is_none());
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
@@ -429,6 +456,77 @@ mod tests {
             );
         }
         assert_eq!(pushed_number(&copy).get(), first.get() + 3);
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// The Installation went to another Release and came back, the files the
+    /// same all the way: nothing is newer than what the copy knows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_is_not_outdated_when_its_release_and_files_are_back() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        push_waited(&mut link, &copy).await;
+        let second = machine.published(&mut link, None).await;
+        for (release, outdated) in [(second, true), (first, false)] {
+            let installation = bound(&mut link).await;
+            // Without the copy, as another machine does it.
+            let basis = Basis::of_deploy(&mut link, &installation, None, Some(release))
+                .await
+                .unwrap();
+            let next = next(basis, "127.0.0.1:8000", Then::Keep);
+            deploy::configure(&mut link, (&installation, None), next, async |_| Ok(()))
+                .await
+                .unwrap();
+            let installation = bound(&mut link).await;
+            let side = status::copy(&mut link, &copy, &installation).await.unwrap();
+            let status::CopySide::Present(side) = side else {
+                panic!("the copy is there: {side:?}");
+            };
+            assert_eq!(side.outdated, Some(outdated));
+        }
+        write_config(&copy, "app.env", b"A=2\n");
+        push_waited(&mut link, &copy).await;
+        assert_eq!(
+            pushed_number(&copy),
+            bound(&mut link).await.newest_number.unwrap()
+        );
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// What a person is told before it hurts: a value an example left open,
+    /// and a name that is taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_open_value_and_a_taken_name_are_told() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let notes = std::sync::Arc::new(Notes::default());
+        link = link.observed(notes.clone());
+        let (_, copy) = machine.installed(&mut link).await;
+        for (text, line) in [
+            (&b"# CHANGEME below\nA=1\nB=CHANGEME\n"[..], Some(3)),
+            (b"# CHANGEME below\nA=1\nB=2\n", None),
+        ] {
+            write_config(&copy, "app.env", text);
+            notes.taken();
+            push_waited(&mut link, &copy).await;
+            let told = notes.taken().into_iter().find_map(|note| {
+                let LocalNote::Placeholders { left, .. } = note else {
+                    return None;
+                };
+                Some(left)
+            });
+            let expected = line.map(|line| vec![("app.env".parse().unwrap(), line)]);
+            assert_eq!(told, expected);
+        }
+        let taken = installations::name_free(&mut link, &"main".parse().unwrap()).await;
+        let error = taken.unwrap_err().to_string();
+        assert!(error.ends_with("an Installation named main exists already"));
+        installations::name_free(&mut link, &"other".parse().unwrap())
+            .await
+            .unwrap();
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }
@@ -531,6 +629,51 @@ mod tests {
             copy.state().unwrap().base.unwrap().number,
             RevisionNumber::new(2)
         );
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    /// A submission the server never got is asked about while it may still
+    /// arrive, then only listed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ticket_that_never_arrived_is_not_asked_about_for_ever() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        machine.installed(&mut link).await;
+        let installation = bound(&mut link).await;
+        let stop = Stop {
+            installation: installation.id,
+        };
+        // Sent, as the ticket says, and lost with its session.
+        let sending = link.begin(stop.into()).await.unwrap();
+        let id = sending.operation();
+        let mut lost = sending.ticket().clone();
+        lost.attempts = 1;
+        machine.tickets().save(&lost).unwrap();
+        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
+        for (age, absent) in [(0, false), (2 * 60 * 60 * 1000, true), (0, true)] {
+            machine
+                .tickets()
+                .transact(id, |ticket| {
+                    let created = ticket.created_at.unix_millis() - age;
+                    ticket.created_at = vsdeploy_domain::Timestamp::from_unix_millis(created);
+                    true
+                })
+                .unwrap();
+            let listed = history::operation_history(&mut link, None, limit, None, false)
+                .await
+                .unwrap();
+            let told: Vec<_> = listed.unconfirmed.iter().map(|t| t.operation).collect();
+            assert_eq!(told, [id]);
+            assert_eq!(machine.tickets().load(id).unwrap().absent, absent);
+        }
+        // The server has it after all.
+        assert!(!machine.tickets().confirm(id).unwrap().absent);
+        let listed = history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        assert_eq!(listed.unconfirmed.len(), 0);
+        machine.workers_done();
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }

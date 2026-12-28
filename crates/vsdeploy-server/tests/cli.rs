@@ -69,3 +69,24 @@ fn prepare_answers_any_user_about_any_account() {
     assert_eq!(root.in_place.len() + root.commands.len(), 1);
     assert_eq!(answer("no-such-account"), PrepareAnswer::NoAccount);
 }
+
+/// A connection that breaks at the end of a command leaves an error, not a
+/// panic that reads like a crash of the server.
+#[test]
+fn an_answer_nobody_reads_is_no_panic() {
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_vsd-server"))
+        .args(["prepare", "--account", "no-such-account"])
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
+        .expect("run vsd-server");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("vsd-server: cannot print the answer"),
+        "{stderr}"
+    );
+}

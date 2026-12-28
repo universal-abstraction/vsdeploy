@@ -6,7 +6,11 @@ use super::{
 };
 use crate::{ProjectError, ProjectId, Result};
 use serde::Serialize;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 use vsdeploy_domain::{
     RelativePath,
     manifest::{Artifact, ArtifactSource, MANIFEST_PATH, PrepareStep},
@@ -148,7 +152,52 @@ fn advice(capture: &Capture) -> Vec<String> {
     advice.extend(capture.linked_directories.iter().map(|path| {
         format!("{path} is a symbolic link to a directory: nothing in it is published")
     }));
+    let prepare = sections.prepare();
+    // A new `helpers.py` next to a published `app.py` is easily forgotten.
+    let published: BTreeSet<_> = capture
+        .files
+        .keys()
+        .filter_map(|file| place(file.as_str()))
+        .collect();
+    let forgotten: Vec<&str> = capture
+        .passed_over
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !prepare.is_some_and(|step| step.promises(path)))
+        .filter(|path| place(path).is_some_and(|place| published.contains(&place)))
+        .collect();
+    advice.extend(not_published(&forgotten));
     advice
+}
+
+/// The directory of a file and its extension, if it has one.
+fn place(path: &str) -> Option<(&Path, &OsStr)> {
+    let path = Path::new(path);
+    Some((path.parent()?, path.extension()?))
+}
+
+/// How many forgotten files are named.
+const NAMED: usize = 5;
+
+fn not_published(forgotten: &[&str]) -> Option<String> {
+    let (named, rest) = forgotten.split_at(forgotten.len().min(NAMED));
+    // Nothing has checked these names, and a terminal obeys what is in them.
+    let named: Vec<String> = named
+        .iter()
+        .map(|path| path.escape_debug().to_string())
+        .collect();
+    let more = match rest.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!named.is_empty()).then(|| {
+        format!(
+            "not published, though files like them next to them are: {}{more}; add them to \
+             include in [sources] of {MANIFEST_PATH}, or to exclude if the application does not \
+             need them",
+            named.join(", ")
+        )
+    })
 }
 
 /// Whether the last stage of a Containerfile sets a health check.
