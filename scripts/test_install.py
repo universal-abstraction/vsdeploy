@@ -39,10 +39,12 @@ esac
 # Prints its version, or a script for a shell that is good enough to see
 # whether the shell has loaded it.
 VSD = """#!/bin/sh
+name=$(basename "$0")
+function=$(echo "$name" | tr - _)
 case "$1 $2" in
-"__completions bash") echo '_vsd_names() { :; }; complete -W installed vsd' ;;
-"__completions zsh") echo '#compdef vsd' ;;
-"__completions fish") echo 'complete -c vsd' ;;
+"__completions bash") echo "_${function}_names() { :; }; complete -W installed $name" ;;
+"__completions zsh") echo "#compdef $name" ;;
+"__completions fish") echo "complete -c $name" ;;
 *) echo vsd VERSION ;;
 esac
 """
@@ -52,6 +54,15 @@ SCRIPTS = {
     "fish": "share/fish/vendor_completions.d/vsd.fish",
     "zsh": "share/zsh/site-functions/_vsd",
 }
+
+DEVELOPMENT = [
+    "bin/vsd-dev",
+    "libexec/vsdeploy-dev/vsd-server",
+    "libexec/vsdeploy-dev/vsd-server.sha256",
+    "share/bash-completion/completions/vsd-dev",
+    "share/fish/vendor_completions.d/vsd-dev.fish",
+    "share/zsh/site-functions/_vsd-dev",
+]
 
 
 def script(path: Path, text: str) -> None:
@@ -160,6 +171,45 @@ class Install(unittest.TestCase):
             self.assertIn(version, server)
             digest = hashlib.sha256(server.encode()).hexdigest()
             self.assertEqual(files["libexec/vsdeploy/vsd-server.sha256"], f"{digest}  vsd-server\n")
+
+    def test_a_development_version_stands_beside_the_released_one(self):
+        self.archive("1.0.0")
+        self.assertEqual(self.install(str(self.prefix)).returncode, 0)
+        released = self.files()
+        self.archive("1.1.0-dev")
+        done = self.install(str(self.prefix))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Installed vsd-dev in", done.stdout)
+        self.assertIn(f"{self.home}/.config/vsdeploy-dev/remotes", done.stdout)
+        self.assertNotIn("development version too", done.stdout)
+        files = self.files()
+        self.assertEqual({path: files.pop(path) for path in released}, released)
+        self.assertEqual(sorted(files), sorted(DEVELOPMENT))
+        self.assertIn("complete -W installed vsd-dev", files[DEVELOPMENT[3]])
+        self.assertIn("1.1.0-dev", files["libexec/vsdeploy-dev/vsd-server"])
+        # And the next release changes nothing of the development version.
+        self.archive("1.1.0")
+        self.assertEqual(self.install(str(self.prefix)).returncode, 0)
+        after = self.files()
+        self.assertEqual({path: after[path] for path in files}, files)
+        self.assertIn("vsd 1.1.0\n", self.install(str(self.prefix)).stdout)
+
+    def test_a_development_version_installed_as_vsd_is_named(self):
+        script(self.prefix / "bin/vsd", VSD.replace("VERSION", "0.10.0-dev"))
+        self.archive("0.10.0-dev")
+        done = self.install(str(self.prefix))
+        self.assertIn(f"{self.prefix}/bin/vsd is a development version too (0.10.0-dev)", done.stdout)
+
+    def test_a_development_version_gets_a_line_of_its_own(self):
+        for version, name in (("1.0.0", "vsd"), ("1.1.0-dev", "vsd-dev")):
+            self.archive(version)
+            shown = self.install_at_a_terminal("\n")
+            self.assertIn(f"Added. TAB completes {name} in a new terminal", shown)
+            self.assertIn(f"TAB completes {name} in a new terminal", self.install_at_a_terminal(""))
+        text = (self.home / ".bashrc").read_text()
+        for name in ("vsd", "vsd-dev"):
+            line = f"source {self.home}/.local/share/bash-completion/completions/{name}\n"
+            self.assertEqual(text.count(line), 1)
 
     def test_the_default_prefix_is_local_in_the_home(self):
         self.archive("1.0.0")

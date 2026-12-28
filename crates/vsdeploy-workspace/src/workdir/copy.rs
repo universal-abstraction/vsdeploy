@@ -9,6 +9,7 @@
 //! server Draft, so it is never guessed from another place.
 use super::{PrivateError, old_settings, replacement::Replacement, staging};
 use crate::{
+    edition::Edition,
     private_files::{self, Staging, bounded_read},
     target::{InstallationOn, Target},
 };
@@ -122,7 +123,9 @@ fn io(operation: &'static str, path: &Path, source: std::io::Error) -> CopyError
 
 /// Where the files of a Target's Installations are under `private`.
 pub(crate) fn directory_of(root: &Path, private: &str, target: &Target) -> PathBuf {
-    root.join(private)
+    Edition::current()
+        .private(root)
+        .join(private)
         .join(target.remote().to_string())
         .join(target.store().as_str())
 }
@@ -233,7 +236,7 @@ impl LocalCopy {
         installation: InstallationId,
         name: &InstallationName,
     ) -> Self {
-        let parent = directory_of(root, ".vsd/config", target);
+        let parent = directory_of(root, "config", target);
         Self {
             root: root.to_path_buf(),
             target: target.clone(),
@@ -249,7 +252,7 @@ impl LocalCopy {
     /// The Installations on `target` the working copy at `root` has a copy
     /// of, by the names of their state files.
     pub(crate) fn names(root: &Path, target: &Target) -> Result<Vec<InstallationName>, CopyError> {
-        let parent = directory_of(root, ".vsd/config", target);
+        let parent = directory_of(root, "config", target);
         let entries = match fs::read_dir(&parent) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -277,10 +280,10 @@ impl LocalCopy {
     fn ensure_own(&self) -> Result<(), CopyError> {
         let me = rustix::process::getuid().as_raw();
         let parent = self.state.parent().unwrap_or(&self.root);
-        let config = self.root.join(".vsd/config");
+        let private = self.root.join(".vsd");
         let mut paths: Vec<(&Path, bool)> = parent
             .ancestors()
-            .take_while(|path| path.starts_with(&config))
+            .take_while(|path| path.starts_with(&private) && *path != private)
             .map(|path| (path, true))
             .collect();
         paths.push((&self.files, true));
@@ -518,7 +521,13 @@ impl LocalCopy {
     /// all configs, nor in a shared temporary directory, since they hold
     /// secrets.
     pub(crate) fn staging(&self) -> Result<Staging, CopyError> {
-        staging(&self.root).map_err(|source| io("create", &self.root.join(".vsd/tmp"), source))
+        staging(&self.root).map_err(|source| {
+            io(
+                "create",
+                &Edition::current().private(&self.root).join("tmp"),
+                source,
+            )
+        })
     }
 
     /// Change the state of a copy that exists, as it is now: lock, read

@@ -11,6 +11,7 @@ mod old_settings;
 mod replacement;
 
 use crate::{
+    edition::Edition,
     private_files::{self, Staging, create_dir},
     target::Target,
 };
@@ -138,7 +139,7 @@ pub(crate) fn staging(root: &Path) -> std::io::Result<Staging> {
     if create_dir(&private)? {
         ignore_contents(&private)?;
     }
-    Staging::open(private.join("tmp"))
+    Staging::open(Edition::current().private(root).join("tmp"))
 }
 
 /// What `.vsd/.gitignore` holds: everything under `.vsd/`, itself included.

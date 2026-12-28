@@ -155,6 +155,11 @@ pub(crate) trait Render: Serialize {
         None
     }
 
+    /// The text is what an application printed, never what `vsd` says.
+    fn verbatim(&self) -> bool {
+        false
+    }
+
     /// What `-o id` prints, one per line: the object the command created or
     /// chose, the rows of a list, the objects a prune removes, or the
     /// operation of a command that creates nothing. `None` for a command
@@ -534,6 +539,9 @@ impl Render for vsdeploy_setup::Doctor {
 impl Render for LogsView {
     fn text(&self, _: &Style<'_>) -> Result<String> {
         Ok(self.text.trim_end_matches('\n').to_owned())
+    }
+    fn verbatim(&self) -> bool {
+        true
     }
     fn hint(&self) -> Option<String> {
         self.truncated

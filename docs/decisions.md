@@ -1848,6 +1848,30 @@ output ends with exit 0, a key sequence of the engine is swallowed.
 Rejected: `ssh -t … podman exec`, for the reasons above; a record of the command with its secrets masked,
 because no rule finds every secret; ending the command only when its input ends, which `sleep` never notices.
 
+## D64. A development version is another command
+
+**Accepted.** A person who works on vsd also deploys with a released one. Both on one machine must not
+get in each other's way: they speak different protocols, and each may write files the other cannot read.
+
+- **`install.sh` installs a `-dev` version as `vsd-dev`** and a release as `vsd`. The version decides, so
+  there is no option to forget, and an archive and a checkout behave the same.
+- **The name of the program file decides what it is** (`Edition` in `vsdeploy-workspace`), not its version. A build that runs
+  from its build tree is `vsd`, so tests and VM suites need no other name, and a release
+  commit changes only the version.
+- **Nothing on the machine is shared but the Project's files:** `vsdeploy-dev` stands in for `vsdeploy` under
+  the XDG directories and `PREFIX/libexec`. Its files in a working copy are in `.vsd/dev/`, inside the directory that
+  released versions already keep out of Git and out of a Release.
+- **Its Remotes are its own.** A development client with the profiles of the released one is one command away from
+  replacing the server that one needs, and a Store that a newer server opened does not go back. The
+  profile it prints to start from names another account and another path of `vsd-server`.
+- **A text gets the command's name where it is printed.** Every message, also one from a server, says `vsd`; the
+  CLI writes `vsd-dev` for it when that is its name. Hints are made to be copied, so a wrong name would run
+  the other version. Output of applications is not touched.
+
+Rejected: shared profiles with a field for the version, which a released vsd refuses as unknown; an option of
+`install.sh`; the version instead of the file name, which changes every text the tests compare with each release;
+the name as a parameter of every message in every crate, and of the server, which does not know it.
+
 ## D65. A one-off command is an operation in a container of its own
 
 **Accepted**.

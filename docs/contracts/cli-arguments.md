@@ -266,6 +266,8 @@ shells look for them:
 | zsh | `zsh/site-functions/_vsd` |
 | fish | `fish/vendor_completions.d/vsd.fish` |
 
+A development version is installed as `vsd-dev`: the scripts are named after it
+([decision 64](../decisions.md#d64-a-development-version-is-another-command)), and a program of that name prints them for it.
 With the default prefix `~/.local`, `XDG_DATA_HOME` takes the place of `~/.local/share`. `install.sh`
 changes a shell's configuration only after a yes at a terminal ([install](../guide/install.md#shell-completion)).
 

@@ -356,7 +356,9 @@ pub struct Remotes {
 impl Remotes {
     pub fn new(config_home: &Path) -> Self {
         Self {
-            directory: config_home.join("vsdeploy/remotes"),
+            directory: config_home
+                .join(crate::edition::Edition::current().directory())
+                .join("remotes"),
         }
     }
     /// Where the profiles are.

@@ -9,7 +9,7 @@ mod server_binary;
 
 pub use bootstrap::*;
 pub use error::{Result, SetupError};
-pub use server_binary::{INSTALLED, ServerBinary, ServerBinaryError};
+pub use server_binary::{ServerBinary, ServerBinaryError};
 
 #[cfg(test)]
 mod testing;

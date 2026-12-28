@@ -233,7 +233,9 @@ impl Tickets {
     /// ([`crate::home::Home::tickets`]).
     pub fn new(state_home: &Path) -> Self {
         Self {
-            directory: state_home.join("vsdeploy/tickets"),
+            directory: state_home
+                .join(crate::edition::Edition::current().directory())
+                .join("tickets"),
         }
     }
 

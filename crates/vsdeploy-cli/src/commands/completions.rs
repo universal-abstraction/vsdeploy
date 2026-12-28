@@ -6,6 +6,7 @@
 //! this machine alone. `install.sh` puts the scripts where the shells look
 //! for them; no command a person types prints one.
 use crate::error::Result;
+use vsdeploy_workspace::edition::Edition;
 
 /// The first argument of the call that prints a script, followed by the
 /// name of the shell. No help lists it: `install.sh` and packages call it.
@@ -46,40 +47,51 @@ pub(crate) fn script(shell: Shell) -> Vec<u8> {
     clap_complete::generate(shell.generator(), &mut command, name, &mut script);
     let script = String::from_utf8_lossy(&script);
     match shell {
-        Shell::Bash => asking_first(&script, BASH),
-        Shell::Zsh => asking_first(&script, ZSH),
-        Shell::Fish => format!("{}{FISH}", fish_values(&script)),
+        Shell::Bash => {
+            // clap_complete writes the name so, since not every bash takes a dash.
+            let function = format!("_{}", Edition::current().command().replace('-', "__"));
+            asking_first(&script, &function, &named(BASH))
+        }
+        Shell::Zsh => asking_first(&script, &named("_COMMAND"), &named(ZSH)),
+        Shell::Fish => format!("{}{}", fish_values(&script), named(FISH)),
     }
     .into_bytes()
 }
 
-/// How the generated scripts of bash and zsh begin their function.
-const BEGIN: &str = "\n_vsd() {\n";
+/// A part of a script for the command this `vsd` is installed as. One shell
+/// holds the scripts of `vsd` and `vsd-dev`, so the functions differ too.
+fn named(part: &str) -> String {
+    let command = Edition::current().command();
+    part.replace("COMMAND", command)
+        .replace("FUNCTION", &command.replace('-', "_"))
+}
 
-/// Ask `vsd` before the generated function looks at the word.
-fn asking_first(script: &str, names: &str) -> String {
-    let begin = format!("\n{names}{BEGIN}    _vsd_names \"$2\" && return 0\n");
+/// Ask `vsd` before the generated `function` looks at the word.
+fn asking_first(script: &str, function: &str, names: &str) -> String {
+    let function = format!("\n{function}() {{\n");
+    let ask = named("    _FUNCTION_names \"$2\" && return 0\n");
+    let begin = format!("\n{names}{function}{ask}");
     // bash's script begins with the function itself.
     format!("\n{script}")
-        .replacen(BEGIN, &begin, 1)
+        .replacen(&function, &begin, 1)
         .trim_start()
         .to_owned()
 }
 
 /// bash gets text for its line, quotes and all (`crate::bash_line`); `$2` is
 /// what it replaces.
-const BASH: &str = r#"_vsd_names() {
+const BASH: &str = r#"_FUNCTION_names() {
     local names
-    names=$(command vsd __complete --bash "${COMP_LINE:0:COMP_POINT}" "$1" 2>/dev/null) || return 1
+    names=$(command COMMAND __complete --bash "${COMP_LINE:0:COMP_POINT}" "$1" 2>/dev/null) || return 1
     mapfile -t COMPREPLY <<< "$names"
 }
 "#;
 
 /// zsh quotes what it inserts. `-U`: `vsd` has chosen what fits, also where
 /// the address begins with a Store that was not typed.
-const ZSH: &str = r#"_vsd_names() {
+const ZSH: &str = r#"_FUNCTION_names() {
     local answer
-    answer=$(command vsd __complete "${(@Q)words[2,CURRENT-1]}" "${(Q)PREFIX}" 2>/dev/null) || return 1
+    answer=$(command COMMAND __complete "${(@Q)words[2,CURRENT-1]}" "${(Q)PREFIX}" 2>/dev/null) || return 1
     compadd -U -- "${(@f)answer}"
 }
 "#;
@@ -87,22 +99,23 @@ const ZSH: &str = r#"_vsd_names() {
 /// The value of an option has a line of its own in fish, the word that is a
 /// command's argument has none.
 const FISH: &str = r#"
-function __fish_vsd_names
+function __fish_FUNCTION_names
     # fish takes the quotes off, but for one that is still open.
     set -l typed (commandline -ct | string replace -r '^["\']' '' | string unescape)
     set -l words (commandline -opc) "$typed"
-    command vsd __complete $words[2..] 2>/dev/null
+    command COMMAND __complete $words[2..] 2>/dev/null
 end
 
-complete -c vsd -n "__fish_vsd_names >/dev/null" -f -a "(__fish_vsd_names)"
+complete -c COMMAND -n "__fish_FUNCTION_names >/dev/null" -f -a "(__fish_FUNCTION_names)"
 "#;
 
 /// Every option whose value is neither listed nor a file asks `vsd`, which
 /// answers for those that name something.
 fn fish_values(script: &str) -> String {
+    let names = named(" -a \"(__fish_FUNCTION_names)\"");
     let value = |line: &str| {
         let asks = if line.ends_with(" -r -f") {
-            " -a \"(__fish_vsd_names)\""
+            names.as_str()
         } else {
             ""
         };

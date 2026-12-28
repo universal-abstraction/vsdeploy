@@ -1,18 +1,5 @@
-/// `eprintln!` and `eprint!` of this crate: a note that cannot be written is
-/// dropped. Those of the standard library panic when the reader of standard
-/// error is gone, in the middle of whatever the command does.
-macro_rules! eprintln {
-    ($($text:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($text)*);
-    }};
-}
-macro_rules! eprint {
-    ($($text:tt)*) => {{
-        use std::io::Write as _;
-        let _ = write!(std::io::stderr(), $($text)*);
-    }};
-}
+#[macro_use]
+mod say;
 
 mod address;
 mod again;
