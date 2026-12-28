@@ -17,6 +17,8 @@ mod tests {
         path::{Path, PathBuf},
         process::{Command, Output, Stdio},
     };
+    use vsdeploy_protocol::OperationKind;
+    use vsdeploy_workspace::ticket::{Ticket, TicketState};
 
     /// The stand-in for `ssh` runs this: one server session on standard
     /// input, answering on the descriptor the script kept for it. A real
@@ -385,6 +387,17 @@ mod tests {
         kind: String,
     }
 
+    /// Whether a command of this machine was told that its Prepare is accepted.
+    fn has_accepted_prepare(bench: &Bench) -> bool {
+        let tickets = std::fs::read_dir(bench.root().join("state/vsdeploy/tickets")).unwrap();
+        tickets.flatten().any(|ticket| {
+            let ticket = std::fs::read(ticket.path()).unwrap_or_default();
+            serde_json::from_slice::<Ticket>(&ticket).is_ok_and(|it| {
+                it.kind == OperationKind::Prepare && it.state == TicketState::Accepted
+            })
+        })
+    }
+
     /// D56: a deploy whose connection is lost ends at that step. It says
     /// which operation goes on, that the Promote was not started, and what to
     /// run next; the same facts are in its JSON document.
@@ -399,9 +412,11 @@ mod tests {
         let deploy = ["-C", "app", "deploy", "--yes", "-o", "json"];
         let output = std::thread::scope(|scope| {
             let deploy = scope.spawn(|| bench.run(&deploy, &[]));
-            // The Prepare is accepted, and held there.
-            while !bench.ok(&["operation", "list"]).0.contains("prepare") {
+            // The Prepare is held at the server, and the deploy knows that it
+            // was accepted: before that answer it would not know.
+            while !has_accepted_prepare(&bench) {
                 assert!(!deploy.is_finished(), "the deploy ended before its Prepare");
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             std::fs::write(&lost, b"").unwrap();
             deploy.join().unwrap()
