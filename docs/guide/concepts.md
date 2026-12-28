@@ -135,8 +135,10 @@ vsd deploy --release 5
 Everything about what the server has works this way. The directory of the Project is
 needed for its files: `vsd release publish`, `vsd config`, `vsd installation create`, `vsd
 project` and `vsd context`. A deploy from elsewhere uses the configs on the server and does not
-see edits in the directory that you did not push; it says so. Completing names with
-Tab is [planned](../../ROADMAP.md#010).
+see edits in the directory that you did not push; it says so.
+
+[TAB](install.md#shell-completion) completes the addresses that this machine has seen, without
+asking a server. `vsd status` learns all of them.
 
 ## How a deploy flows
 

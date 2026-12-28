@@ -254,25 +254,15 @@ Capability and group design are independent of the strategy choice.
 
 ## Completion of object names
 
-- **Hook.** `vsd completions` prints static scripts generated from the
-  command tree ([CLI arguments](contracts/cli-arguments.md#shell-completion)).
-  The tree already says which values are objects: every value that is
-  neither a listed choice nor a path is marked as such in one place
-  (`help::hinted`). What would name the candidates exists locally: the
-  Remote profiles, the context journal ([decision 31](decisions.md#d31-the-local-context-of-a-working-copy)) and the operation tickets.
-  Nothing else is kept for this: no cache, no registry, no hidden command.
-- **Plan.** Candidates are computed by `vsd` itself when TAB is pressed, in
-  the CLI layer over `vsdeploy-workspace`: Targets from the Remote profiles;
-  Installations, Releases, Revisions and operations from the journal and
-  this machine's tickets, with the `@` forms. An optional cache of server
-  objects, written by the commands that list them, may add names the
-  journal has not seen; it is never authoritative (the server still
-  resolves and checks every value) and TAB never opens a session. The
-  static scripts stay for shells and machines without it.
-- **Start with.** `-t` from the Remote profiles and `-i` from the journal.
-  To decide then: `clap_complete`'s dynamic engine (unstable in 4.6) or the
-  static scripts calling a hidden `vsd` command, and where the cache lives
-  and when it is dropped.
+- **Hook.** Remotes, Targets, Projects, Installations, Releases, Revisions and operations are completed
+  ([CLI arguments](contracts/cli-arguments.md#shell-completion), [decision 61](decisions.md#d61-one-address-for-an-installation-in-any-directory)).
+  The type of a value says which kind of object it names (`candidates::Kind`),
+  and the scripts of all shells ask one place (`candidates::answer`), so another kind
+  needs no change in them.
+- **Plan** ([0.10](../ROADMAP.md#010)). Releases and Revisions outside a Project directory and those
+  that others made, kept by the commands that list them; `--plan`; the `@` forms. TAB still
+  opens no session.
+- **Start with.** The numbers in `names.json`, written by `release list` and `revision list`.
 
 ## Push events and the server process model
 

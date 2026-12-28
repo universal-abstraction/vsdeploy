@@ -17,6 +17,8 @@ mod tests {
         path::{Path, PathBuf},
         process::{Command, Output, Stdio},
     };
+    use vsdeploy_domain::operation::OperationKind;
+    use vsdeploy_workspace::ticket::{Ticket, TicketState};
 
     /// The stand-in for `ssh` runs this: one server session on standard
     /// input, answering on the descriptor the script kept for it. A real
@@ -383,6 +385,17 @@ mod tests {
         kind: String,
     }
 
+    /// Whether a command of this machine was told that its Prepare is accepted.
+    fn has_accepted_prepare(bench: &Bench) -> bool {
+        let tickets = std::fs::read_dir(bench.root().join("state/vsdeploy/tickets")).unwrap();
+        tickets.flatten().any(|ticket| {
+            let ticket = std::fs::read(ticket.path()).unwrap_or_default();
+            serde_json::from_slice::<Ticket>(&ticket).is_ok_and(|it| {
+                it.kind == OperationKind::Prepare && it.state == TicketState::Accepted
+            })
+        })
+    }
+
     /// D56: a deploy whose connection is lost ends at that step. It says
     /// which operation goes on, that the Promote was not started, and what to
     /// run next; the same facts are in its JSON document.
@@ -397,9 +410,11 @@ mod tests {
         let deploy = ["-C", "app", "deploy", "--yes", "-o", "json"];
         let output = std::thread::scope(|scope| {
             let deploy = scope.spawn(|| bench.run(&deploy, &[]));
-            // The Prepare is accepted, and held there.
-            while !bench.ok(&["operation", "list"]).0.contains("prepare") {
+            // The Prepare is held at the server, and the deploy knows that it
+            // was accepted: before that answer it would not know.
+            while !has_accepted_prepare(&bench) {
                 assert!(!deploy.is_finished(), "the deploy ended before its Prepare");
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             std::fs::write(&lost, b"").unwrap();
             deploy.join().unwrap()
@@ -2074,7 +2089,12 @@ lab  ssh lab.invalid · vsd-server {version}
         );
         assert_eq!(steady(&stdout), tree);
         // The same from the directory with --all; one Store with -t.
+        // Names only `status` can have learned.
+        std::fs::remove_file(bench.root().join("state/vsdeploy/names.json")).unwrap();
+        assert_eq!(completed(&bench, &["logs", ""]), "");
         assert_eq!(steady(&bench.ok(&["status", "--all"]).0), tree);
+        let named = completed(&bench, &["logs", ""]);
+        assert!(named.contains("lab/main/example-service/web\n"), "{named}");
         let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
         assert!(
             stdout.ends_with(
@@ -2366,20 +2386,62 @@ lab  ssh lab.invalid · vsd-server {version}
         outside_edit(&bench, web);
         what_a_project_command_refuses(&bench);
         done(&["revision", "prune", "--keep", "0", "-i", web, "--yes"]);
-        let args = ["installation", "remove", web, "--yes"];
-        done(&args);
-        let (stdout, _) = done(&[
-            "release",
-            "prune",
-            "--keep",
-            "0",
-            "-p",
-            "box/main/example-service",
-            "--yes",
-        ]);
-        assert!(stdout.contains("1.0.0"), "{stdout}");
+        a_project_is_forgotten(&bench, web);
         // The Project's own directory was neither read nor changed.
         assert!(bench.ok(&["context"]).0.contains("web"));
+    }
+
+    /// What the commands saw is offered to TAB, until the Installation is gone.
+    fn a_project_is_forgotten(bench: &Bench, web: &str) {
+        assert_eq!(completed(bench, &["stop", ""]), format!("{web}\n"));
+        assert_eq!(completed(bench, &["-C", "app", "stop", ""]), "web\n");
+        assert_eq!(completed(bench, &["-C", "app", "rollback", ""]), "1\n");
+        assert_eq!(completed(bench, &["-C", "app", "release", "rm", ""]), "1\n");
+        let sent = completed(bench, &["operation", "show", ""]);
+        assert_eq!(sent.lines().count(), 10, "{sent}");
+        let project = web.rsplit_once('/').unwrap().0;
+        let (code, _, stderr) = outside(bench, &["installation", "remove", web, "--yes"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let args = ["release", "prune", "--keep", "0", "-p", project, "--yes"];
+        let (code, stdout, stderr) = outside(bench, &args);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("1.0.0"), "{stdout}");
+        assert_eq!(completed(bench, &["stop", ""]), "");
+    }
+
+    /// TAB offers an Installation from its creation to its removal, whichever
+    /// command learned of either.
+    #[test]
+    fn the_names_for_completion_follow_what_commands_learn() {
+        let bench = scaffolded();
+        let offered = || completed(&bench, &["-C", "app", "stop", ""]);
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["installation", "create", "web"]);
+        assert_eq!(offered(), "web\n");
+        let (id, _) = bench.ok(&["installation", "show", "web", "-o", "id"]);
+        std::fs::remove_file(bench.root().join("state/vsdeploy/names.json")).unwrap();
+        bench.ok(&["operation", "list", "-i", "web"]);
+        assert_eq!(offered(), "web\n");
+        let remove = [
+            "installation",
+            "remove",
+            "web",
+            "--yes",
+            "--no-wait",
+            "-t",
+            "box/main",
+        ];
+        let (operation, _) = bench.ok(&remove);
+        bench.ok(&["operation", "show", operation.trim(), "--wait"]);
+        assert_eq!(offered(), "");
+        // Its ID still finds the removed Installation, its name does not.
+        bench.ok(&["installation", "show", id.trim()]);
+        assert_eq!(offered(), "");
+    }
+
+    /// What TAB offers for the last word.
+    fn completed(bench: &Bench, words: &[&str]) -> String {
+        texts(&bench.run(&[&["__complete"], words].concat(), &[])).0
     }
 
     fn a_project_is_read(bench: &Bench, web: &str) {
