@@ -130,15 +130,7 @@ impl PruneQuestion<'_> {
             writeln!(stderr, "  {}  ({reason})", line(id))?;
         }
         let prompt = format!("Remove {}?", count(decided.removed.len()));
-        match (self.asking.question, &self.asking.name) {
-            (confirm::Question::Name, Some(name)) => {
-                let protected = format!("{} is protected.", self.asking.target);
-                confirm::type_name(&protected, name, "nothing was removed").await?;
-            }
-            (confirm::Question::Name | confirm::Question::Agree | confirm::Question::None, _) => {
-                confirm::agree(&prompt, "nothing was removed").await?;
-            }
-        }
+        self.asking.put(&prompt, "nothing was removed").await?;
         Ok(true)
     }
 }

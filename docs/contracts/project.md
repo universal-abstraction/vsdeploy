@@ -247,7 +247,7 @@ used again after a removal) is refused. `.vsd/` is excluded from Git before
 anything is written. `init` writes the Release's examples for missing files and
 never replaces one; `edit` opens one file in `$VISUAL`, else `$EDITOR`, else `vi`
 (split into words) and reports whether it differs from the last pulled or pushed
-Revision; `push` sends every file of the copy for the copy's Release and
+Revision, and does not start a copy from examples when the Installation has a Revision to pull; `push` sends every file of the copy for the copy's Release and
 refuses anything but regular files with config names; `pull` replaces the
 copy with a Revision's files and refuses while the copy has changes that
 were never pushed, unless `--discard-local`; a deploy or Prepare of the
@@ -270,6 +270,14 @@ made since. Every change of the state file is made under `NAME.lock`
 after reading the file again; a pull replaces files and state
 under it and looks for unpushed changes again there, and `init` and `edit`
 write a missing file under it, so a file a pull wrote meanwhile is kept.
+
+A pull replaces the copy as one step. It first writes what the copy becomes to
+`NAME.pull` (mode 0600: a line of JSON with the new state and the digests of the old
+files, then the new files), then replaces the files and the state, then deletes `NAME.pull`. A pull
+that was killed is finished by the next command that uses the copy. A file that a
+person edited in between is neither old nor new: it is kept, as a change that was not pushed.
+When the pull changes that same file, the copy keeps the base it had: the edit was made on the older file, so a push
+is refused as stale while the server has the newer one, and does not undo what it holds.
 
 vsd 0.8 kept the published ports in `NAME.settings.toml` next to the state file.
 A command that opens the copy removes that file when the server has its values,

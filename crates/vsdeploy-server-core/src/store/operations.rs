@@ -1,6 +1,9 @@
 //! The operation journal. Every write of an operation's state is a change of
 //! that operation (docs/contracts/store.md, "Changes").
-use super::{StoreError, Tx, encoding};
+use super::{
+    StoreError, Tx, encoding,
+    schema::{RAN, STARTED},
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 use vsdeploy_domain::{
     OperationId, ProjectId, StoreId, Timestamp,
@@ -129,12 +132,7 @@ pub(crate) fn page(
     project: ProjectId,
     page: &Page,
 ) -> Result<Vec<Operation>, StoreError> {
-    let mut statement = db.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM operations WHERE project_id = ?1 \
-         AND (?2 IS NULL OR installation_id = ?2) \
-         AND (?3 IS NULL OR rowid < (SELECT rowid FROM operations WHERE id = ?3)) \
-         ORDER BY rowid DESC LIMIT ?4"
-    ))?;
+    let mut statement = db.prepare_cached(&page_query(page.installation.is_some()))?;
     let rows = statement.query_map(
         (
             project.to_string(),
@@ -147,13 +145,40 @@ pub(crate) fn page(
     rows.map(|row| row?.restore(store)).collect()
 }
 
-/// The Revisions of an Installation that have run: each named by the
-/// result of a Promote, start or restart that succeeded (it became ready).
-pub(crate) fn revisions_that_ran(
+/// One text for an Installation and one for a whole Project, so that each reads
+/// its own index in the order of the rows.
+pub(super) fn page_query(of_installation: bool) -> String {
+    let of = if of_installation {
+        "installation_id = ?2 AND +project_id = ?1"
+    } else {
+        "project_id = ?1 AND ?2 IS NULL"
+    };
+    format!(
+        "SELECT {COLUMNS} FROM operations WHERE {of} \
+         AND (?3 IS NULL OR rowid < (SELECT rowid FROM operations WHERE id = ?3)) \
+         ORDER BY rowid DESC LIMIT ?4"
+    )
+}
+
+/// Whether a Revision of an Installation has run: whether a Promote, start
+/// or restart that succeeded (it became ready) names it as its result.
+pub(crate) fn has_run(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
-) -> Result<std::collections::BTreeSet<vsdeploy_domain::RevisionId>, StoreError> {
-    Ok(runs(db, installation)?.into_iter().collect())
+    revision: vsdeploy_domain::RevisionId,
+) -> Result<bool, StoreError> {
+    let ran = db
+        .prepare_cached(&has_run_query())?
+        .query_row([installation.to_string(), revision.to_string()], |row| {
+            row.get(0)
+        })?;
+    Ok(ran)
+}
+pub(super) fn has_run_query() -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM operations WHERE installation_id = ?1 AND {STARTED} \
+         AND {RAN} = ?2)"
+    )
 }
 
 /// The Revisions that ran on an Installation, the one that ran last first,
@@ -164,33 +189,16 @@ pub(crate) fn runs(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
 ) -> Result<Vec<vsdeploy_domain::RevisionId>, StoreError> {
-    use vsdeploy_domain::operation::{OperationResult, OperationState};
-    let mut statement = db.prepare_cached(
-        "SELECT kind, state FROM operations WHERE installation_id = ?1 \
-         AND finished_at IS NOT NULL ORDER BY rowid DESC",
-    )?;
-    let rows = statement.query_map([installation.to_string()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut ran = Vec::new();
-    for row in rows {
-        let (kind, state) = row?;
-        let kind: OperationKind = encoding::from_variant(RECORD, &kind)?;
-        let started = kind.run_change() == Some(true);
-        if !started {
-            continue;
-        }
-        if let OperationState::Succeeded {
-            result:
-                OperationResult::Selection(selection)
-                | OperationResult::Promoted(vsdeploy_domain::operation::Promoted { selection, .. }),
-        } = encoding::from_json(RECORD, &state)?
-            && !ran.contains(&selection.revision())
-        {
-            ran.push(selection.revision());
-        }
-    }
-    Ok(ran)
+    let mut statement = db.prepare_cached(&runs_query())?;
+    let rows = statement.query_map([installation.to_string()], |row| row.get::<_, String>(0))?;
+    rows.map(|row| encoding::parse(RECORD, &row?)).collect()
+}
+
+pub(super) fn runs_query() -> String {
+    format!(
+        "SELECT {RAN} FROM operations WHERE installation_id = ?1 AND {STARTED} \
+         AND {RAN} IS NOT NULL GROUP BY 1 ORDER BY max(rowid) DESC"
+    )
 }
 
 /// When an operation finished, if it has.
@@ -218,7 +226,8 @@ pub(crate) fn last_run_change(
     use vsdeploy_domain::operation::OperationState;
     let mut statement = db.prepare_cached(
         "SELECT kind, state, finished_at FROM operations WHERE installation_id = ?1 \
-         AND finished_at IS NOT NULL ORDER BY rowid DESC",
+         AND finished_at IS NOT NULL AND kind IN ('Promote', 'Start', 'Restart', 'Stop') \
+         ORDER BY rowid DESC",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((

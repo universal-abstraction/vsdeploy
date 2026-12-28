@@ -146,6 +146,20 @@ pub(super) fn located(text: &str, error: &toml::de::Error) -> String {
 fn located_at(text: &str, offset: usize, message: &str) -> String {
     let (line, column) = place(text, offset);
     match field_at(text, offset) {
+        // How Compose writes it.
+        Some(field)
+            if message.contains("type: sequence")
+                && field
+                    .strip_prefix("services.")
+                    .and_then(|rest| rest.strip_suffix(".ports"))
+                    .is_some_and(|service| !service.contains('.')) =>
+        {
+            format!(
+                "{MANIFEST_PATH}:{line}:{column}: {field}: name each port the service listens on: \
+             ports = {{ http = 8000 }}; the port on the host is chosen \
+             for each Installation"
+            )
+        }
         Some(field) => format!("{MANIFEST_PATH}:{line}:{column}: {field}: {message}"),
         None => format!("{MANIFEST_PATH}:{line}:{column}: {message}"),
     }

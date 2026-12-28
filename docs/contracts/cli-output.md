@@ -87,6 +87,14 @@ everywhere, `--version` on `vsd` itself.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
   code.
+- A push whose files still have the `CHANGEME` of an example says so, with file and
+  line; the files are sent as they are.
+- Control sequences of an application (colors, cursor movement, titles) are taken out of
+  `vsd logs` when standard output is a terminal, so a log line cannot redraw the screen. A
+  file or a pipe gets the text as the application wrote it.
+- A reader that goes away (`vsd logs | head`) ends the command quietly with exit code 141,
+  what a shell reports for a program ended by `SIGPIPE`. An operation that was sent goes on at
+  the server.
 - Color and redrawn lines only when the stream is a terminal and `NO_COLOR` is
   unset. Without a terminal every line is final when printed.
 
@@ -134,6 +142,7 @@ everywhere, `--version` on `vsd` itself.
 | 2 | the command line is invalid (clap's usage errors) |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
 | 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted but the removal of a Revision the command made, as after a "no". A second Ctrl-C ends vsd at once |
+| 141 | nobody reads the output any more (`vsd … \| head`); nothing is printed about it |
 
 `json` documents carry the same outcome; the exit code never contradicts them.
 
@@ -211,7 +220,7 @@ Error [wait_lost]: deploy stopped: the wait for check of box/main/app/web was cu
   operation  c0064593-40c3-4dc1-b524-d748f241533f (accepted 2026-12-25T22:01:05.494Z; when last seen it is running check 1/1 app)
   left       the check goes on at the server; the Promote was not started and nothing runs differently
   try        vsd operation show c0064593-40c3-4dc1-b524-d748f241533f --wait
-  then       once it passed, `vsd promote -t box/main -i web --restart app` runs it
+  then       once it passed, `vsd promote -t box/main -i web --plan 7d2f4c1e-0a53-4b6f-9a7e-2c81d5e0b934 --restart app` runs it
 ```
 
 | Line | Meaning |

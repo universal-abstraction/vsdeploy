@@ -56,7 +56,8 @@ build = { context = ".", file = "deploy/Containerfile", pull = "refresh", memory
 - `context` and `file` are Project paths and independent of each other.
 - Every `FROM` names a fully qualified image (`docker.io/library/python:3.13-alpine`,
   not `python:3.13-alpine`), literally: no `ARG` in `FROM`, no `--platform`.
-  `COPY --from` names an earlier stage of the same file. Multi-stage builds
+  `COPY --from` and `RUN --mount=…,from=` name an earlier stage of the same file; for
+  an image give it a stage of its own, `FROM IMAGE AS tools`. Multi-stage builds
   work ([static-site](../../examples/static-site/deploy/Containerfile)).
 - `pull = "refresh"` pulls the base images again at every publish;
   `pull = "pinned"` requires every `FROM` to carry `@sha256:` and never moves.
@@ -275,7 +276,9 @@ exclude = ["**/__pycache__/**"]
 Patterns are Project-relative: `*` and `?` within one path component, `**`
 for any number of directories, nothing else. Exclusion wins. `.gitignore` is
 not used. `vsd project files` prints the exact list. A directory needs `/**`
-(`web/**`, not `web`).
+(`web/**`, not `web`). `vsd project check` names a file that no pattern
+selects or excludes while files like it in the same directory are published:
+a new `helpers.py` next to `app.py`.
 
 Some files are refused when selected, to keep secrets out of archives:
 

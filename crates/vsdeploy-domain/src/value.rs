@@ -252,7 +252,7 @@ fn container_user(value: &str) -> Rule {
 fn image_reference(text: &str) -> Rule {
     let (name, digest) = text
         .split_once("@sha256:")
-        .ok_or("pin the image by digest: write docker.io/library/postgres:17@sha256:DIGEST; `skopeo inspect --format '{{.Digest}}' docker://IMAGE` prints the digest")?;
+        .ok_or("pin the image by digest: add @sha256:DIGEST after its tag; `skopeo inspect --format '{{.Digest}}' docker://IMAGE` prints the digest")?;
     if digest.len() != 64
         || !digest
             .bytes()

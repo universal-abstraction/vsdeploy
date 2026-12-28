@@ -108,7 +108,11 @@ pub fn answer(
             revision_config(&db, root, named(project)?, query)
         }
         QueryRequest::InstallationLogs(query) => {
-            installation_logs(&db, named(project)?, query, probe)
+            let plan = logged_plan(&db, named(project)?, query)?;
+            // The backend reads for as long as the journal is large; an open
+            // snapshot would keep the WAL from being checkpointed meanwhile.
+            drop(db);
+            installation_logs(&plan, query, probe)
         }
         QueryRequest::RevisionList(query) => {
             revision_list(&db, named(project)?, query).map(|page| QueryResult::from(page).into())
@@ -451,22 +455,29 @@ fn active_plan(
         .flatten())
 }
 
-/// Bounded logs of the active Plan: a private read, never stored.
-fn installation_logs(
+/// The active Plan, whose logs `query` asks for.
+fn logged_plan(
     db: &Connection,
     project: ProjectId,
     query: &InstallationLogs,
-    probe: Option<&mut Probe<'_>>,
-) -> Result<Answered, PipelineError> {
+) -> Result<vsdeploy_domain::plan::Plan, PipelineError> {
     let installation =
         resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
     installation.ensure_active()?;
-    let plan = active_plan(db, &installation)?.ok_or_else(|| {
+    active_plan(db, &installation)?.ok_or_else(|| {
         PipelineError::Refused(format!(
             "Installation {} runs nothing yet; promote a Plan first",
             installation.id()
         ))
-    })?;
+    })
+}
+
+/// Bounded logs of the active Plan: a private read, never stored.
+fn installation_logs(
+    plan: &vsdeploy_domain::plan::Plan,
+    query: &InstallationLogs,
+    probe: Option<&mut Probe<'_>>,
+) -> Result<Answered, PipelineError> {
     let probe = probe.ok_or_else(|| {
         PipelineError::Refused("this server cannot read its backend's logs".to_owned())
     })?;
@@ -478,10 +489,10 @@ fn installation_logs(
     };
     let text = probe
         .logs
-        .read(&plan, &request, probe.work)
+        .read(plan, &request, probe.work)
         .map_err(|error| PipelineError::Refused(error.to_string()))?;
     let answer = LogsDownload {
-        installation: installation.id(),
+        installation: query.installation,
         plan: plan.id(),
         truncated: text.truncated,
         cursor: text.cursor,
@@ -547,12 +558,11 @@ fn revision_list(
         query.before,
         query.limit.get().saturating_add(1),
     )?;
-    let ran = operations::revisions_that_ran(db, installation.id())?;
     let (revisions, next) = bounded_page(
         &found,
         limit,
         vsdeploy_domain::revision::Revision::number,
-        |revision| views::revision_entry(db, &installation, &ran, revision.id()),
+        |revision| views::revision_entry(db, &installation, revision.id()),
     )?;
     Ok(RevisionPage { revisions, next })
 }
@@ -566,8 +576,7 @@ fn revision_show(
         resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
     scoped::revision(db, installation.id(), query.revision)?
         .ok_or(PipelineError::NotFound(Missing::Revision(query.revision)))?;
-    let ran = operations::revisions_that_ran(db, installation.id())?;
-    views::revision_entry(db, &installation, &ran, query.revision)
+    views::revision_entry(db, &installation, query.revision)
 }
 
 /// The Installation's prepared Plan, with the volumes its Prepare recorded.

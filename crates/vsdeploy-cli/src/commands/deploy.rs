@@ -796,8 +796,11 @@ pub(crate) async fn logs(args: LogsArgs, ui: &Ui) -> Result<()> {
     let mut stage = Stage::reach(ui, Scope::installation(&on), Effect::Reads).await?;
     let installation = stage.installation().await?;
     let link = &mut stage.link;
-    let view = deploy::logs(link, installation.id, &selection, None).await?;
+    let mut view = deploy::logs(link, installation.id, &selection, None).await?;
     if !args.follow {
+        if matches!(ui.format, Format::Text | Format::Wide) {
+            view.text = output::application_text(&view.text).into_owned();
+        }
         return stage.finish(view).await;
     }
     follow(&mut stage, installation.id, &selection, view).await
@@ -814,7 +817,6 @@ async fn follow(
     selection: &deploy::LogSelection,
     mut view: deploy::LogsView,
 ) -> Result<()> {
-    use std::io::Write as _;
     loop {
         if view.lost {
             eprintln!(
@@ -823,11 +825,7 @@ async fn follow(
         } else if view.truncated {
             eprintln!("vsd: lines were skipped here to keep the newest 1 MiB");
         }
-        {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(view.text.as_bytes())?;
-            stdout.flush()?;
-        }
+        output::write(output::application_text(&view.text).as_bytes())?;
         tokio::time::sleep(FOLLOW_POLL).await;
         let after = view.cursor.clone();
         let next = deploy::logs(&mut stage.link, installation, selection, after.clone()).await?;

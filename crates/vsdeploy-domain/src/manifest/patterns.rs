@@ -114,6 +114,11 @@ impl SourcePatterns {
             && !self.excludes(path)
             && !of_installations(path)
     }
+    /// Whether nothing says what to do with the file `path`: no pattern
+    /// selects it and none excludes it.
+    pub fn passes_over(&self, path: &str) -> bool {
+        !self.selects(path) && !self.excludes(path) && !of_installations(path)
+    }
     /// The patterns that name one path and could only select a file there:
     /// a directory at such a path is a mistake (`web` for `web/**`), while a
     /// `*` that also matches a directory just passes it.

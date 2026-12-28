@@ -1,8 +1,12 @@
-use super::{testing::*, *};
+use super::{schema::STARTED, testing::*, *};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 use vsdeploy_domain::{
-    ProjectId, Reason, ReleaseId, ReleaseSequence, change::ChangedObject, operation::Operation,
-    payload::Payload, release::Release,
+    ProjectId, Reason, ReleaseId, ReleaseSequence, RevisionId,
+    change::ChangedObject,
+    installation::Selection,
+    operation::{Operation, OperationKind, OperationResult, OperationState, Promoted},
+    payload::Payload,
+    release::Release,
 };
 
 fn mode(path: &Path) -> u32 {
@@ -88,10 +92,10 @@ fn open_refuses_a_store_directory_others_can_read() {
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
     for (found, after) in [
-        (10, "Store schema 10, this server needs 14"),
+        (10, "Store schema 10, this server needs 15"),
         (
-            15,
-            "Store schema 15, this server needs 14: a newer vsd-server updated it, \
+            16,
+            "Store schema 16, this server needs 15: a newer vsd-server updated it, \
              install that version or a later one",
         ),
     ] {
@@ -112,19 +116,19 @@ fn a_write_after_a_newer_server_migrated_the_store_is_refused() {
     let mut fixture = Fixture::new();
     let operation = publish(&fixture.info());
     let newer = Connection::open(fixture.store.root().database()).unwrap();
-    newer.pragma_update(None, "user_version", 15).unwrap();
+    newer.pragma_update(None, "user_version", 16).unwrap();
     let error = fixture.store.write().err().unwrap();
     assert!(
         matches!(
             error,
             StoreError::Schema {
-                found: 15,
-                needed: 14
+                found: 16,
+                needed: 15
             }
         ),
         "{error}"
     );
-    newer.pragma_update(None, "user_version", 14).unwrap();
+    newer.pragma_update(None, "user_version", 15).unwrap();
     commit_new(&mut fixture.store, &operation);
 }
 
@@ -537,6 +541,13 @@ fn content_that_differs_from_its_announcement_is_never_stored() {
     assert_eq!(std::fs::read_dir(root.incoming()).unwrap().count(), 0);
 }
 
+/// Where a backup is restored: an account without Stores.
+fn another_host() -> (tempfile::TempDir, StoresDir) {
+    let home = tempfile::tempdir().unwrap();
+    let stores = StoresDir::of_home(home.path());
+    (home, stores)
+}
+
 /// A Store with one Release, its source payload and one operation log.
 fn backed_up() -> (Fixture, Release, PathBuf) {
     let mut fixture = Fixture::new();
@@ -561,16 +572,64 @@ fn a_backup_restores_as_the_same_store_under_a_new_name() {
     let (fixture, release, target) = backed_up();
     assert_eq!(mode(&target), 0o600);
     let copy = StoreName::new("copy").unwrap();
-    let info = Store::restore(&fixture.stores(), &copy, &target).unwrap();
+    let (_home, stores) = another_host();
+    let info = Store::restore(&stores, &copy, &target).unwrap();
     assert_eq!(info, fixture.info());
-    let restored = Store::open(&fixture.stores(), &copy).unwrap();
+    let restored = Store::open(&stores, &copy).unwrap();
     let loaded = releases::get(&restored.read().unwrap(), release.id()).unwrap();
     assert_eq!(loaded.unwrap().definition(), release.definition());
     let root = restored.root();
     assert_eq!(mode(&root.source(release.package())), 0o400);
     let log = std::fs::read_to_string(root.log(release.created_by())).unwrap();
     assert!(log.ends_with(" built\n"));
-    assert_eq!(fixture.stores().names().unwrap(), [copy, name()]);
+    assert_eq!(stores.names().unwrap(), [copy]);
+}
+
+/// A restored Store has the ID of the original, by which the backend names
+/// what runs: two of them would stop each other's services.
+#[test]
+fn a_backup_is_not_restored_next_to_its_original() {
+    let (fixture, _, target) = backed_up();
+    let copy = StoreName::new("copy").unwrap();
+    let stores = fixture.stores();
+    let error = Store::restore(&stores, &copy, &target).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::SameStore { name: original, .. } if *original == name()),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(stores.path()).unwrap().count(), 1);
+    // Another Store is no obstacle, nor is an original that is damaged.
+    let another = StoreName::new("another").unwrap();
+    Store::init(&stores, &another, BackendKind::PodmanQuadlet, at(2)).unwrap();
+    std::fs::write(fixture.store.root().database(), b"damaged").unwrap();
+    Store::restore(&stores, &copy, &target).unwrap();
+}
+
+/// Neither of two restores at once sees the other before it has its name.
+#[test]
+fn of_two_restores_at_once_one_makes_the_store() {
+    let (_fixture, _, target) = backed_up();
+    let (_home, stores) = another_host();
+    let restored: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..8)
+            .map(|n| {
+                let (stores, target) = (&stores, &target);
+                scope.spawn(move || {
+                    let copy = StoreName::new(format!("copy-{n}")).unwrap();
+                    Store::restore(stores, &copy, target)
+                })
+            })
+            .collect();
+        running.into_iter().map(|it| it.join().unwrap()).collect()
+    });
+    assert_eq!(restored.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        restored
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .all(|error| matches!(error, StoreError::SameStore { .. }))
+    );
+    assert_eq!(stores.names().unwrap().len(), 1);
 }
 
 #[test]
@@ -609,10 +668,11 @@ fn a_backup_taken_while_an_operation_logs_restores() {
             .map(|n| {
                 let target = fixture.home.path().join(format!("{n}.backup"));
                 let copy = StoreName::new(format!("copy-{n}")).unwrap();
+                let (_home, stores) = another_host();
                 fixture
                     .store
                     .backup(&target)
-                    .and_then(|_| Store::restore(&fixture.stores(), &copy, &target))
+                    .and_then(|_| Store::restore(&stores, &copy, &target))
             })
             .collect();
         done.store(true, Ordering::Relaxed);
@@ -767,4 +827,102 @@ fn collection_removes_what_a_killed_backup_or_restore_was_building() {
     assert!(killed.iter().all(|path| !path.exists()));
     assert!(foreign.iter().all(|path| path.exists()));
     assert!(fixture.store.root().path().exists());
+}
+
+/// A finished operation as a row; the clock of all of them stands still, so
+/// only the order they were stored in tells which came later.
+fn finished(db: &Connection, of: InstallationId, kind: OperationKind, state: &OperationState) {
+    let project = PROJECT.to_string();
+    db.execute(
+        "INSERT INTO operations (id, project_id, installation_id, kind, access, request_digest, \
+         request, state, server_version, accepted_at, finished_at) \
+         VALUES (?1, ?2, ?3, ?4, 'Mutation', '', '{}', ?5, '0.9.0', 1, 1)",
+        (
+            OperationId::generate().to_string(),
+            project,
+            of.to_string(),
+            encoding::variant("operation", &kind).unwrap(),
+            encoding::to_json("operation", state).unwrap(),
+        ),
+    )
+    .unwrap();
+}
+
+fn made_run(kind: OperationKind, revision: RevisionId) -> OperationState {
+    let selection = Selection::new(revision, vsdeploy_domain::PlanId::generate());
+    let result = if kind == OperationKind::Promote {
+        OperationResult::Promoted(Promoted {
+            selection,
+            effects: vsdeploy_domain::effect::Effects::default(),
+        })
+    } else {
+        OperationResult::Selection(selection)
+    };
+    OperationState::Succeeded { result }
+}
+
+/// The index knows the kinds that start a Revision and where an outcome
+/// names it; the domain does too, and both must say the same.
+#[test]
+fn the_revisions_that_ran_come_newest_first_from_every_kind_of_start() {
+    use OperationKind::{Check, Prepare, Promote, Restart, Start, Stop};
+    let mut fixture = Fixture::new();
+    let web = installed(&mut fixture, "web");
+    let other = installed(&mut fixture, "other");
+    let db = &fixture.store.db;
+    let ids: Vec<_> = (0..5).map(|_| RevisionId::generate()).collect();
+    let failed = OperationState::Failed {
+        phase: None,
+        error: Reason::new("no").unwrap(),
+        remedy: None,
+    };
+    finished(db, web, Promote, &made_run(Promote, ids[0]));
+    finished(db, web, Promote, &made_run(Promote, ids[1]));
+    finished(db, web, Stop, &made_run(Stop, ids[2]));
+    finished(db, web, Restart, &made_run(Restart, ids[3]));
+    finished(db, web, Start, &made_run(Start, ids[0]));
+    finished(db, web, Promote, &failed);
+    finished(db, other, Promote, &made_run(Promote, ids[4]));
+    assert_eq!(operations::runs(db, web).unwrap(), [ids[0], ids[3], ids[1]]);
+    for (at, id) in ids.iter().enumerate() {
+        let expected = [0, 1, 3].contains(&at);
+        assert_eq!(operations::has_run(db, web, *id).unwrap(), expected, "{at}");
+    }
+    for kind in [Promote, Start, Restart, Stop, Check, Prepare] {
+        let listed = STARTED.contains(&format!("'{kind:?}'"));
+        assert_eq!(listed, kind.run_change() == Some(true), "{kind:?}");
+    }
+}
+
+/// How the database reads the history: a scan of every operation would make
+/// each page slower with each deploy.
+#[test]
+fn a_long_history_is_read_through_its_indexes() {
+    let fixture = Fixture::new();
+    let plan = |query: &str| -> String {
+        let mut statement = fixture
+            .store
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap();
+        let nothing = vec![rusqlite::types::Null; statement.parameter_count()];
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(nothing), |row| row.get(3))
+            .unwrap();
+        rows.collect::<Result<Vec<String>, _>>().unwrap().join("\n")
+    };
+    let ran = plan(&operations::runs_query());
+    assert!(ran.contains("INDEX operations_ran"), "{ran}");
+    let one = plan(&operations::has_run_query());
+    let seek = "INDEX operations_ran (installation_id=? AND <expr>=?)";
+    assert!(one.contains(seek), "{one}");
+    for (of, index) in [
+        (true, "operations_installation"),
+        (false, "operations_project"),
+    ] {
+        let page = plan(&operations::page_query(of));
+        let wanted = format!("SEARCH operations USING INDEX {index}");
+        assert!(page.contains(&wanted), "{page}");
+        assert!(!page.contains("TEMP B-TREE"), "{page}");
+    }
 }

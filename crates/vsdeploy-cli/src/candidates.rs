@@ -422,7 +422,7 @@ fn part(project: &KnownProject, projects: &[KnownProject]) -> String {
 }
 
 /// Answer the script: one candidate per line. `false` leaves the word to it.
-pub(crate) fn answer(words: &[String]) -> bool {
+pub(crate) fn answer(words: &[String]) -> crate::error::Result<bool> {
     let (line, replaced) = match words {
         [bash, line, replaced] if bash == BASH => (Some(Line::read(line)), replaced.as_str()),
         _ => (None, ""),
@@ -432,10 +432,10 @@ pub(crate) fn answer(words: &[String]) -> bool {
         line.as_ref().map_or(words, |line| &line.words),
     );
     if asked.kind.is_none() {
-        return false;
+        return Ok(false);
     }
     let Some(known) = Known::read(&asked) else {
-        return false;
+        return Ok(false);
     };
     let mut any = false;
     for candidate in known.candidates(&asked) {
@@ -445,11 +445,11 @@ pub(crate) fn answer(words: &[String]) -> bool {
             None => Some(candidate),
         };
         if let Some(text) = text {
-            println!("{text}");
+            crate::output::line(&text)?;
             any = true;
         }
     }
-    any
+    Ok(any)
 }
 
 #[cfg(test)]

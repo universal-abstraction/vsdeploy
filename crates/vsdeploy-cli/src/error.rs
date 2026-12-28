@@ -37,6 +37,10 @@ pub(crate) enum CliError {
     Usage(String),
     #[error("local I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    /// The reader of standard output went away before it had the answer
+    /// (`| head`). What the command did stays done.
+    #[error("standard output was closed")]
+    ClosedOutput,
     /// A report the command printed found problems (`doctor`): the exit
     /// status says so, the report says which.
     #[error("{problems} of {checks} checks found a problem")]
@@ -117,7 +121,7 @@ impl CliError {
             Self::Scope(error) => error.code(),
             Self::Seek(error) => error.code(),
             Self::Usage(_) => "invalid_input",
-            Self::Io(_) => "local_io",
+            Self::Io(_) | Self::ClosedOutput => "local_io",
             Self::Problems { .. } => "host_problems",
             Self::Partial { .. } => "transport",
             Self::Reported(error) => error.code(),
@@ -136,6 +140,7 @@ impl CliError {
             | Self::Seek(_)
             | Self::Usage(_)
             | Self::Io(_)
+            | Self::ClosedOutput
             | Self::Partial { .. }
             | Self::Problems { .. } => None,
         }
@@ -194,6 +199,7 @@ impl CliError {
             | Self::Seek(_)
             | Self::Usage(_)
             | Self::Io(_)
+            | Self::ClosedOutput
             | Self::Partial { .. }
             | Self::Problems { .. } => &[],
         }

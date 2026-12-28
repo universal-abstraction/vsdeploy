@@ -22,8 +22,8 @@ use vsdeploy_domain::{
     settings::SettingsChange,
 };
 use vsdeploy_protocol::{
-    ConfigDownload, PageLimit, ReleaseExamples, ReleaseShow, RevisionConfigGet, RevisionEntry,
-    RevisionList,
+    ConfigChanges, ConfigDownload, PageLimit, ReleaseExamples, ReleaseShow, RevisionConfigGet,
+    RevisionEntry, RevisionList,
 };
 
 fn input(error: impl std::fmt::Display) -> WorkspaceError {
@@ -195,9 +195,8 @@ pub async fn pull(
 ) -> Result<ConfigPullView> {
     if !discard_local {
         link.catch_up(copy).await?.none(copy, is_a_push)?;
-        let changed = copy.unpushed()?;
-        if !changed.is_empty() {
-            return Err(copy.never_pushed(changed).into());
+        if let Some((state, changed)) = copy.look()? {
+            copy.no_changes(&state, changed)?;
         }
     }
     take(link, copy, revision, None, discard_local).await
@@ -316,19 +315,25 @@ impl Opened {
 
 /// The Revision number a push names: the copy's base, or the newest one
 /// when only this machine's own copies and changes of the settings were made
-/// since. The server refuses a push that names another than the newest (D29).
+/// since, or when the Installation is back at the base's Release and no file
+/// changed on the way. The server refuses a push that names another than the newest (D29).
 /// With the newest of those copies whose files the push does not have.
 pub(crate) async fn base_to_name(
     link: &mut Link,
     installation: &BoundInstallation,
-    base: Option<RevisionNumber>,
+    base: Option<Base>,
 ) -> Result<(Option<RevisionNumber>, Option<RevisionNumber>)> {
-    let (Some(from), Some(newest)) = (base, installation.newest_number) else {
-        return Ok((base, None));
+    let from = base.map(|base| base.number);
+    let (Some(base), Some(newest)) = (base, installation.newest_number) else {
+        return Ok((from, None));
     };
-    let Some(since) = made_since(link, installation.id, (from, newest)).await? else {
-        return Ok((base, None));
+    let Some(since) = made_since(link, installation.id, (base.number, newest)).await? else {
+        return Ok((from, None));
     };
+    let release = since.first().map(|entry| entry.revision.release);
+    if release == Some(base.release) && since.iter().all(no_file_changed) {
+        return Ok((Some(newest), None));
+    }
     let own_copy = |entry: &RevisionEntry| {
         entry.revision.copied_from.is_some() && link.tickets().holds(entry.revision.created_by)
     };
@@ -336,7 +341,7 @@ pub(crate) async fn base_to_name(
         .iter()
         .all(|entry| same_files(entry) || own_copy(entry))
     {
-        return Ok((base, None));
+        return Ok((from, None));
     }
     let passed_over = since.iter().find(|entry| !same_files(entry));
     Ok((Some(newest), passed_over.map(|entry| entry.revision.number)))
@@ -345,12 +350,34 @@ pub(crate) async fn base_to_name(
 /// Whether a Revision has the files and the Release of the one before it: a
 /// change of the settings, which a push takes from the server anyway.
 fn same_files(entry: &RevisionEntry) -> bool {
+    let same_release = |changes: &ConfigChanges| !changes.release_changed;
+    no_file_changed(entry) && entry.changes.as_ref().is_some_and(same_release)
+}
+
+/// Whether a Revision has the files of the one before it, for whatever
+/// Release.
+fn no_file_changed(entry: &RevisionEntry) -> bool {
     entry.changes.as_ref().is_some_and(|changes| {
-        !changes.release_changed
-            && changes.added.is_empty()
-            && changes.changed.is_empty()
-            && changes.removed.is_empty()
+        changes.added.is_empty() && changes.changed.is_empty() && changes.removed.is_empty()
     })
+}
+
+/// The lines of the files where a person still has to write a value: what
+/// an example says in its place. A comment may speak of it.
+fn placeholders(files: &BTreeMap<ConfigName, Vec<u8>>) -> Vec<(ConfigName, usize)> {
+    let left = |line: &[u8]| {
+        let line = line.trim_ascii_start();
+        !line.starts_with(b"#")
+            && !line.starts_with(b"//")
+            && line.windows(8).any(|window| window == b"CHANGEME")
+    };
+    files
+        .iter()
+        .filter_map(|(name, bytes)| {
+            let line = bytes.split(|byte| *byte == b'\n').position(left)?;
+            Some((name.clone(), line + 1))
+        })
+        .collect()
 }
 
 /// What a new Revision with the server's files, for `release` if one is
@@ -472,7 +499,7 @@ pub async fn push(
         copy: placement,
         files: digests(configs.files()),
     };
-    let (base, own_copy) = base_to_name(link, installation, sent.base).await?;
+    let (base, own_copy) = base_to_name(link, installation, state.base).await?;
     let request = RevisionCreate {
         installation: installation.id,
         release: state.release,
@@ -492,6 +519,12 @@ pub async fn push(
         }),
     };
     let operation = link.run(mutation, push.wait).await?;
+    let left = placeholders(configs.files());
+    if !left.is_empty() {
+        let copy = copy.of_installation();
+        let note = LocalNote::Placeholders { copy, left };
+        link.note(operation.operation.operation, &note);
+    }
     if let Some(number) = own_copy {
         let copy = copy.of_installation();
         let note = LocalNote::OverOwnCopy { copy, number };
@@ -517,8 +550,17 @@ pub struct Editing {
 /// Make one config of the copy ready to edit: a missing file starts from
 /// the Release's example. Only configs the Release declares are accepted,
 /// and the name may be left out when it declares exactly one. The editor
-/// itself is the front end's.
-pub async fn edit(link: &mut Link, copy: &LocalCopy, name: Option<ConfigName>) -> Result<Editing> {
+/// itself is the front end's. No copy is started here when the server has files
+/// of the Installation: a pull starts it from those, not from the examples.
+pub async fn edit(
+    link: &mut Link,
+    copy: &LocalCopy,
+    installation: &BoundInstallation,
+    name: Option<ConfigName>,
+) -> Result<Editing> {
+    if installation.newest_number.is_some() {
+        copy.state()?;
+    }
     let initial = state_for(link, copy, None).await?;
     let mut release = initial.release;
     for _ in 0..SETTLE_ROUNDS {

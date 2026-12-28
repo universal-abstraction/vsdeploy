@@ -10,7 +10,7 @@ use crate::{
 };
 use clap::Subcommand;
 use serde::Serialize;
-use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 use vsdeploy_workspace::{
     Access, StoreId, StoreName,
     home::Home,
@@ -169,11 +169,6 @@ pub(crate) fn run(command: RemoteCommand, format: Format) -> Result<()> {
             };
             output::result(&view, format)
         }
-        RemoteCommand::Example => {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(EXAMPLE.as_bytes())?;
-            stdout.flush()?;
-            Ok(())
-        }
+        RemoteCommand::Example => output::write(EXAMPLE.as_bytes()),
     }
 }

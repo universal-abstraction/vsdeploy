@@ -28,6 +28,7 @@ pub(crate) fn human(error: &CliError) -> String {
         | CliError::Unresolved { .. }
         | CliError::Usage(_)
         | CliError::Io(_)
+        | CliError::ClosedOutput
         | CliError::Problems { .. }
         | CliError::Partial { .. }
         | CliError::Reported(_) => String::new(),

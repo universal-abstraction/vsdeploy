@@ -3,6 +3,15 @@
 //! This binary only parses its arguments, resolves the runtime account and
 //! wires concrete adapters into the server core. It contains no domain rules,
 //! persistence or backend logic; see `docs/server.md` for the crate layout.
+/// `eprintln!` of this crate: a line that cannot be written is dropped, as
+/// when the connection is gone. The standard library's panics then.
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod account;
 mod commands;
 
@@ -121,11 +130,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = match (cli.version, cli.command) {
         (true, None) => {
-            println!(
-                "{}",
-                vsdeploy_protocol::ServerBuild::current(env!("CARGO_PKG_VERSION")).line()
-            );
-            return ExitCode::SUCCESS;
+            let build = vsdeploy_protocol::ServerBuild::current(env!("CARGO_PKG_VERSION"));
+            return match commands::line(&build.line()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
         }
         (false, Some(command)) => command,
         (true, Some(_)) | (false, None) => {

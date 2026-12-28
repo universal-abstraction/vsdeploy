@@ -92,7 +92,7 @@ fn present(copy: &CopyAnswer, style: &Style<'_>) -> Rows {
     if copy.outdated == Some(true) {
         rows.push((
             "outdated",
-            "the server has a Revision with newer files, so `vsd config push` is refused; see `vsd revision list`"
+            "the server has a newer Revision with other files or another Release, so `vsd config push` is refused; see `vsd revision list`"
                 .to_owned(),
         ));
     }
