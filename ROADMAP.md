@@ -63,8 +63,9 @@ The `main` branch is now on the way to 0.10.
 - **Work without the Project directory:** `vsd status` as a tree of every server
   with its Stores (`--depth`), and
   one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for everything the server holds, from
-  `logs` to `rollback` and a deploy of a published Release: done on the main
-  branch. Then names completed with Tab.
+  `logs` to `rollback` and a deploy of a published Release, and TAB for the names of
+  Projects and Installations: done on the main
+  branch. Then TAB for Releases, Revisions and operations.
 - **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
   operation whose output lands in the operation log.
 - **Single-service control:** restart or stop one service of an

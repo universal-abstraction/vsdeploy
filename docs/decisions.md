@@ -1774,9 +1774,16 @@ places that say where a command acts.
   their own facts. `--depth` says where the tree ends, `-o wide` how much a line says.
   The last level sums up what is hidden, so a short tree never looks healthier than a
   long one. A level goes by its name, or by its number for a person who types.
+- **TAB completes from names this machine has seen**, never from a server: a key press that
+  waits for SSH, or asks for a passphrase, is worse than a missing name. Commands that
+  learn names keep them in one file of the state directory. Only completion
+  reads it, so an old name in it can mislead nobody but the person who sees it on the line.
+  The scripts ask a hidden `vsd __complete` first and complete commands, options and files
+  themselves.
 
 Rejected: a Project chosen for the machine (`vsd use`), a hidden state that makes the
-same line act in two places on two days; a register of Installations kept on the machine, which
-is wrong as soon as somebody else deploys; two parts read as `STORE/PROJECT` when no
+same line act in two places on two days; a register of Installations kept on the machine that
+commands resolve names with, which is wrong as soon as somebody else deploys; the
+dynamic engine of `clap_complete`, still unstable; two parts read as `STORE/PROJECT` when no
 Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
 line, a shape that changes with the second Store.

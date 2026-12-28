@@ -1,0 +1,290 @@
+//! What a shell may complete an address with (D61). The completion scripts
+//! (`crate::commands::completions`) ask `vsd __complete WORD…` for the word
+//! being typed. The answer comes from the Remote profiles and the names this
+//! machine has seen ([`Names`](vsdeploy_workspace::names::Names)); no server
+//! is asked, however often TAB is pressed. For any other word there is no
+//! answer, and the script completes it by itself.
+use crate::{
+    address::{Address, ProjectAddress},
+    commands::context::Where,
+    options::Written,
+    run,
+};
+use clap::{Arg, Command};
+use std::{any::TypeId, collections::BTreeSet, path::PathBuf};
+use vsdeploy_domain::ProjectId;
+use vsdeploy_workspace::{
+    fleet::Fleet,
+    home::Home,
+    names::{KnownProject, KnownStore},
+    remote::RemoteName,
+    target::{Target, project_part},
+};
+
+/// The first argument of the call; no person types it, so no help lists it.
+pub(crate) const ASK: &str = "__complete";
+
+/// What a value names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Remote,
+    Target,
+    Project,
+    Installation,
+}
+impl Kind {
+    /// By the type of the value, as the command line declares it.
+    fn of(arg: &Arg) -> Option<Self> {
+        let value = arg.get_value_parser().type_id();
+        let is = |types: &[TypeId]| types.iter().any(|it| value == *it);
+        if is(&[TypeId::of::<RemoteName>()]) {
+            Some(Self::Remote)
+        } else if is(&[TypeId::of::<Written<Target>>(), TypeId::of::<Where>()]) {
+            Some(Self::Target)
+        } else if is(&[TypeId::of::<ProjectAddress>()]) {
+            Some(Self::Project)
+        } else if is(&[TypeId::of::<Written<Address>>(), TypeId::of::<Address>()]) {
+            Some(Self::Installation)
+        } else {
+            None
+        }
+    }
+}
+
+/// The word being typed and what the line says before it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Asked {
+    kind: Option<Kind>,
+    typed: String,
+    /// What the same word says before it: `--target=`.
+    before: String,
+    /// The command takes the Installations of its directory's Project alone.
+    own_only: bool,
+    target: Option<String>,
+    directory: Option<PathBuf>,
+}
+
+/// Read a line as clap would, up to the last word, which is not complete.
+fn asked(root: &Command, words: &[String]) -> Asked {
+    let mut asked = Asked::default();
+    let Some((typed, before)) = words.split_last() else {
+        return asked;
+    };
+    asked.typed.clone_from(typed);
+    let mut command = root;
+    let mut positionals = 0;
+    // The option whose value is the next word.
+    let mut open: Option<&Arg> = None;
+    // bash takes `--target=box` apart.
+    let whole = |word: &&String| word.as_str() != "=";
+    if typed == "=" {
+        asked.typed.clear();
+    }
+    let typed = asked.typed.clone();
+    for word in before.iter().filter(whole) {
+        if let Some(arg) = open.take() {
+            asked.option(arg, word);
+        } else if let Some((arg, value)) = option(root, command, word) {
+            match value {
+                Some(value) => asked.option(arg, value),
+                None if arg.get_action().takes_values() => open = Some(arg),
+                None => {}
+            }
+        } else if let Some(inner) = command.find_subcommand(word) {
+            asked.own_only |= matches!(inner.get_name(), "config" | "context");
+            command = inner;
+        } else if !word.starts_with('-') {
+            positionals += 1;
+        }
+    }
+    let here = if open.is_some() {
+        open
+    } else if let Some((arg, value)) = option(root, command, &typed) {
+        // `--target=bo`: the shell replaces the whole word.
+        value.map(|value| {
+            typed[..typed.len() - value.len()].clone_into(&mut asked.before);
+            value.clone_into(&mut asked.typed);
+            arg
+        })
+    } else if typed.starts_with('-') {
+        None
+    } else {
+        command.get_positionals().nth(positionals)
+    };
+    asked.kind = here.and_then(Kind::of);
+    asked
+}
+
+impl Asked {
+    fn option(&mut self, arg: &Arg, value: &str) {
+        match arg.get_id().as_str() {
+            "target" => self.target = Some(value.to_owned()),
+            "directory" => self.directory = Some(value.into()),
+            _ => {}
+        }
+    }
+}
+
+/// The option `word` names, with the value written in the same word.
+fn option<'a, 'w>(
+    root: &'a Command,
+    command: &'a Command,
+    word: &'w str,
+) -> Option<(&'a Arg, Option<&'w str>)> {
+    let args = || command.get_arguments().chain(root.get_arguments());
+    if let Some(long) = word.strip_prefix("--") {
+        let (name, value) = match long.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (long, None),
+        };
+        let arg = args().find(|arg| arg.get_long() == Some(name))?;
+        return Some((arg, value));
+    }
+    let short = word.strip_prefix('-')?;
+    let name = short.chars().next()?;
+    let arg = args().find(|arg| arg.get_short() == Some(name))?;
+    let value = &short[name.len_utf8()..];
+    Some((arg, Some(value).filter(|value| !value.is_empty())))
+}
+
+/// What this machine knows.
+struct Known {
+    remotes: Vec<String>,
+    /// Every Store of the profiles, with the names seen there.
+    stores: Vec<KnownStore>,
+    /// The Project of the directory.
+    own: Option<ProjectId>,
+}
+
+impl Known {
+    fn read(asked: &Asked) -> Option<Self> {
+        if let Some(directory) = &asked.directory {
+            // The shell has not replaced a `~` yet.
+            let directory = match directory.strip_prefix("~") {
+                Ok(rest) => std::env::home_dir()?.join(rest),
+                Err(_) => directory.clone(),
+            };
+            std::env::set_current_dir(directory).ok()?;
+        }
+        let home = Home::from_environment().ok()?;
+        let fleet = Fleet::of(&home.remotes()).ok()?;
+        let mut seen = home.names().read();
+        let stores = fleet.stores().map(|endpoint| {
+            let (target, store) = (endpoint.target(), endpoint.store());
+            let at = seen
+                .iter()
+                .position(|known| known.target == *target && known.store == store);
+            at.map_or_else(
+                || KnownStore {
+                    target: target.clone(),
+                    store,
+                    projects: Vec::new(),
+                },
+                |at| seen.swap_remove(at),
+            )
+        });
+        Some(Self {
+            stores: stores.collect(),
+            remotes: fleet.servers.iter().map(|it| it.name.to_string()).collect(),
+            own: run::here().ok().map(|(copy, _)| copy.project()),
+        })
+    }
+
+    /// Everything the word can become, in order.
+    fn candidates(&self, asked: &Asked) -> BTreeSet<String> {
+        let all: Vec<String> = match asked.kind {
+            None => Vec::new(),
+            Some(Kind::Remote) => self.remotes.clone(),
+            Some(Kind::Target) => self.stores.iter().map(|it| it.target.to_string()).collect(),
+            Some(Kind::Project) => self.addresses(asked),
+            Some(Kind::Installation) => self.installations(asked),
+        };
+        let fits = all.into_iter().filter(|it| it.starts_with(&asked.typed));
+        fits.collect()
+    }
+
+    /// The Stores the command may act on.
+    fn stores<'a>(&'a self, asked: &'a Asked) -> impl Iterator<Item = &'a KnownStore> {
+        let named = |it: &&KnownStore| {
+            let target = asked.target.as_ref();
+            target.is_none_or(|target| *target == it.target.to_string())
+        };
+        self.stores.iter().filter(named)
+    }
+
+    /// In a Project directory a word is one of its Installations, and the
+    /// ones of other Projects come once something is typed.
+    fn installations(&self, asked: &Asked) -> Vec<String> {
+        let projects = self.stores(asked).flat_map(|store| &store.projects);
+        let own = projects.filter(|project| Some(project.id) == self.own);
+        let own = own.flat_map(|project| &project.installations);
+        let mut names: Vec<String> = own.map(ToString::to_string).collect();
+        if !asked.own_only && (self.own.is_none() || !asked.typed.is_empty()) {
+            names.extend(self.addresses(asked));
+        }
+        names
+    }
+
+    /// The addresses of the Projects, or of what is in them. The short ones,
+    /// and the whole ones where the short ones leave the Store open or a
+    /// person began to write one; with nothing typed yet only those that name
+    /// everything the command needs.
+    fn addresses(&self, asked: &Asked) -> Vec<String> {
+        let several = self.stores(asked).count() > 1;
+        let mut addresses = Vec::new();
+        for KnownStore {
+            target, projects, ..
+        } in self.stores(asked)
+        {
+            let began = asked.typed.starts_with(&format!("{}/", target.remote()));
+            for project in projects {
+                let name = part(project, projects);
+                let ends = if asked.kind == Some(Kind::Project) {
+                    vec![name]
+                } else {
+                    let installations = project.installations.iter();
+                    installations.map(|it| format!("{name}/{it}")).collect()
+                };
+                for end in ends {
+                    if several || began {
+                        addresses.push(format!("{target}/{end}"));
+                    }
+                    if !several || !asked.typed.is_empty() {
+                        addresses.push(end);
+                    }
+                }
+            }
+        }
+        addresses
+    }
+}
+
+/// A Project as an address names it: by its ID where another one of the
+/// Store has its name.
+fn part(project: &KnownProject, projects: &[KnownProject]) -> String {
+    let named = projects.iter().filter(|it| it.name == project.name);
+    if named.count() > 1 {
+        return project.id.to_string();
+    }
+    project_part(&project.name, project.id)
+}
+
+/// Answer the script: one candidate per line. `false` leaves the word to it.
+pub(crate) fn answer(words: &[String]) -> bool {
+    let asked = asked(&crate::help::command(), words);
+    if asked.kind.is_none() {
+        return false;
+    }
+    let Some(known) = Known::read(&asked) else {
+        return false;
+    };
+    let candidates = known.candidates(&asked);
+    for candidate in &candidates {
+        println!("{}{candidate}", asked.before);
+    }
+    !candidates.is_empty()
+}
+
+#[cfg(test)]
+#[path = "candidates_tests.rs"]
+mod tests;

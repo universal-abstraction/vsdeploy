@@ -1,0 +1,126 @@
+use super::*;
+use vsdeploy_domain::StoreId;
+
+fn line(words: &str) -> Asked {
+    let words: Vec<String> = words.split(' ').map(str::to_owned).collect();
+    asked(&crate::help::command(), &words)
+}
+
+#[test]
+fn the_word_being_typed_is_known_by_the_type_of_its_value() {
+    for (words, kind, typed) in [
+        ("restart ", Some(Kind::Installation), ""),
+        ("restart za", Some(Kind::Installation), "za"),
+        ("restart --no-wait -y za", Some(Kind::Installation), "za"),
+        ("restart -", None, "-"),
+        ("restart app/web ", None, ""),
+        ("restart -t ", Some(Kind::Target), ""),
+        ("-C shop restart -t bo", Some(Kind::Target), "bo"),
+        ("deploy --revision 4 -i bo", Some(Kind::Installation), "bo"),
+        ("rollback 4", None, "4"),
+        ("rollback 4 -i ", Some(Kind::Installation), ""),
+        ("release ls -p a", Some(Kind::Project), "a"),
+        ("release show 4 --project a", Some(Kind::Project), "a"),
+        ("installation rm a", Some(Kind::Installation), "a"),
+        ("installation create a", None, "a"),
+        ("installation set app --port a", None, "a"),
+        ("remote show b", Some(Kind::Remote), "b"),
+        ("server upgrade b", Some(Kind::Remote), "b"),
+        ("context use b", Some(Kind::Target), "b"),
+        ("project scaffold d", None, "d"),
+        ("rel", None, "rel"),
+        ("nonsense a", None, "a"),
+    ] {
+        let asked = line(words);
+        assert_eq!((asked.kind, asked.typed.as_str()), (kind, typed), "{words}");
+    }
+}
+
+#[test]
+fn a_value_in_the_word_of_its_option_keeps_the_option() {
+    let asked = line("restart --target=bo");
+    assert_eq!(
+        (asked.typed.as_str(), asked.before.as_str()),
+        ("bo", "--target=")
+    );
+    let asked = line("restart -tbo");
+    assert_eq!((asked.typed.as_str(), asked.before.as_str()), ("bo", "-t"));
+    // bash takes the word apart, and replaces the last part.
+    for (words, typed) in [("restart --target = bo", "bo"), ("restart --target =", "")] {
+        let asked = line(words);
+        assert_eq!(asked.kind, Some(Kind::Target), "{words}");
+        assert_eq!((asked.typed.as_str(), asked.before.as_str()), (typed, ""));
+    }
+}
+
+fn project(name: &str, installations: &[&str]) -> KnownProject {
+    KnownProject {
+        id: ProjectId::generate(),
+        name: name.parse().unwrap(),
+        installations: installations.iter().map(|it| it.parse().unwrap()).collect(),
+    }
+}
+
+fn known(stores: Vec<(&str, Vec<KnownProject>)>) -> Known {
+    Known {
+        remotes: vec!["box".into(), "lab".into()],
+        stores: stores
+            .into_iter()
+            .map(|(target, projects)| KnownStore {
+                target: target.parse().unwrap(),
+                store: StoreId::generate(),
+                projects,
+            })
+            .collect(),
+        own: None,
+    }
+}
+
+fn offered(known: &Known, words: &str) -> Vec<String> {
+    known.candidates(&line(words)).into_iter().collect()
+}
+
+#[test]
+fn an_address_is_whole_where_the_short_one_leaves_the_store_open() {
+    let one = known(vec![("box/main", vec![project("app", &["test", "web"])])]);
+    assert_eq!(offered(&one, "stop "), ["app/test", "app/web"]);
+    assert_eq!(offered(&one, "stop app/w"), ["app/web"]);
+    assert_eq!(offered(&one, "stop box/main/app/w"), ["box/main/app/web"]);
+    assert_eq!(offered(&one, "release list -p "), ["app"]);
+    let two = known(vec![
+        ("box/main", vec![project("app", &["web"])]),
+        (
+            "lab/main",
+            vec![project("app", &["web"]), project("blog", &[])],
+        ),
+    ]);
+    let whole = ["box/main/app/web", "lab/main/app/web"];
+    assert_eq!(offered(&two, "stop "), whole);
+    assert_eq!(offered(&two, "stop a"), ["app/web"]);
+    assert_eq!(offered(&two, "stop lab/"), ["lab/main/app/web"]);
+    assert_eq!(offered(&two, "stop -t lab/main "), ["app/web"]);
+    assert_eq!(offered(&two, "stop -t "), ["box/main", "lab/main"]);
+    assert_eq!(offered(&two, "release list -p b"), ["blog", "box/main/app"]);
+    assert_eq!(offered(&two, "remote show l"), ["lab"]);
+}
+
+#[test]
+fn a_word_in_a_project_directory_is_one_of_its_installations() {
+    let own = project("app", &["test", "web"]);
+    let id = own.id;
+    let mut known = known(vec![("box/main", vec![own, project("wiki", &["prod"])])]);
+    known.own = Some(id);
+    assert_eq!(offered(&known, "stop "), ["test", "web"]);
+    assert_eq!(offered(&known, "stop w"), ["web", "wiki/prod"]);
+    // These act in the Project of their directory alone.
+    assert_eq!(offered(&known, "config push -i w"), ["web"]);
+}
+
+#[test]
+fn a_project_no_name_finds_alone_goes_by_its_id() {
+    let twins = vec![project("app", &["a"]), project("app", &["b"])];
+    let ids: BTreeSet<String> = twins.iter().map(|it| it.id.to_string()).collect();
+    let known = known(vec![("box/main", twins)]);
+    let offered: BTreeSet<String> = offered(&known, "release list -p ").into_iter().collect();
+    assert_eq!(offered, ids);
+}

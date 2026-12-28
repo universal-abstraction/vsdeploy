@@ -167,3 +167,69 @@ fn completions_print_a_script_and_touch_nothing() {
         assert_eq!(entries(directory.path()), Vec::<std::path::PathBuf>::new());
     }
 }
+
+/// The bash script asks the binary for a name, quotes it for the line, and
+/// completes everything else by itself; no server is reached.
+#[test]
+fn tab_completes_an_address_from_what_this_machine_knows() {
+    use vsdeploy_domain::{ProjectId, StoreId};
+    use vsdeploy_workspace::names::{KnownProject, Names};
+
+    const DRIVER: &str = r#"
+source <(vsd completions bash)
+complete_line() {
+    COMP_WORDS=("$@") COMP_CWORD=$(($# - 1)) COMPREPLY=()
+    _vsd vsd "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}" 2>/dev/null
+    printf '%s\n' "${COMPREPLY[@]}" --
+}
+complete_line vsd restart ''
+complete_line vsd restart 'My\ s'
+complete_line vsd restart '"My s'
+complete_line vsd restart --target = b
+complete_line vsd rest
+"#;
+    let directory = tempfile::tempdir().unwrap();
+    let store = StoreId::generate();
+    let remotes = directory.path().join("vsdeploy/remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    let profile = format!(
+        "schema = 2\n[connection]\nhost = \"box.invalid\"\n[access]\nmode = \"direct\"\n\
+         [server]\nbinary = \"/usr/bin/vsd-server\"\n[stores.main]\nid = \"{store}\"\n"
+    );
+    std::fs::write(remotes.join("box.toml"), profile).unwrap();
+    let project = |name: &str| KnownProject {
+        id: ProjectId::generate(),
+        name: name.parse().unwrap(),
+        installations: vec!["web".parse().unwrap()],
+    };
+    let projects = [project("app"), project("My site")];
+    Names::new(directory.path()).whole(&"box/main".parse().unwrap(), store, &projects);
+    let vsd = std::path::Path::new(env!("CARGO_BIN_EXE_vsd"));
+    let path = std::env::var("PATH").unwrap();
+    let output = Command::new("bash")
+        .args(["--norc", "--noprofile", "-c", DRIVER])
+        .current_dir(directory.path())
+        .env(
+            "PATH",
+            format!("{}:{path}", vsd.parent().unwrap().display()),
+        )
+        .env("XDG_CONFIG_HOME", directory.path())
+        .env("XDG_STATE_HOME", directory.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let offered: Vec<Vec<&str>> = stdout
+        .split("--\n")
+        .map(|names| names.lines().collect())
+        .collect();
+    assert_eq!(
+        offered[..5],
+        [
+            vec!["My\\ site/web", "app/web"],
+            vec!["My\\ site/web"],
+            vec!["My site/web"],
+            vec!["box/main"],
+            vec!["restart"],
+        ]
+    );
+}

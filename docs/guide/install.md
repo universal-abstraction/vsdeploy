@@ -89,9 +89,13 @@ vsd completions fish > ~/.config/fish/completions/vsd.fish
 Open a new shell afterwards. TAB then completes commands and their short
 forms (`ls`, `rm`), options, the values an option lists (`-o json`,
 `--template web-postgres`) and file names where a value is a path (`-C`,
-`--file`). It does not complete the names of your Targets, Installations,
-Releases or Revisions: the script is made from vsd's commands alone, without
-reading your profiles or asking a server.
+`--file`).
+
+It also completes the names of your Remotes, Targets, Projects and Installations: `vsd logs
+my<TAB>` becomes `vsd logs my-app/web`. These are names that this machine has seen, so TAB
+answers at once and never asks a server. Run `vsd status` outside a Project directory, or `vsd status
+--all`, to learn everything your servers have. A name that TAB does not know works all the
+same. Releases and Revisions are [planned](../../ROADMAP.md#010).
 
 ## 2. The server
 
@@ -300,7 +304,7 @@ A `vsd-server` of another build than the client (one left from an earlier
 `install.sh`) is refused once it is uploaded and asked for its build, before
 anything is installed. If you use [shell
 completion](#shell-completion), write its script again: it lists the
-commands of the vsd that printed it. `vsd version` shows both builds, and
+commands of the vsd that printed it, and a script from 0.9 does not complete names. `vsd version` shows both builds, and
 which side to upgrade, also when they differ.
 
 ## Next

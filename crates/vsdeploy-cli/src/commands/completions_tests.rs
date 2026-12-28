@@ -83,6 +83,8 @@ const FILE: &str = "cover.tar";
 
 const DRIVER: &str = r#"
 source "$1"
+# The script alone: an installed vsd is not asked for names.
+_vsd_names() { return 1; }
 while IFS= read -r line; do
     IFS=$'\t' read -r -a COMP_WORDS <<< "$line"
     [[ $line == *$'\t' ]] && COMP_WORDS+=("")
@@ -292,7 +294,7 @@ fn value_endings(arg: &Arg) -> (String, String) {
         );
     }
     let (zsh, fish) = match completes(arg) {
-        Completes::Nothing => ("", " -r -f"),
+        Completes::Nothing => ("", " -r -f -a \"(__fish_vsd_names)\""),
         Completes::Files => ("_files", " -r -F"),
         Completes::Directories => ("_files -/", " -r -f -a \"(__fish_complete_directories)\""),
     };

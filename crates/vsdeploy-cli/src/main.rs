@@ -1,5 +1,6 @@
 mod address;
 mod again;
+mod candidates;
 mod cli;
 mod commands;
 mod confirm;
@@ -59,6 +60,15 @@ fn unknown_command(error: clap::Error) -> clap::Error {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    let mut words = std::env::args_os().skip(1);
+    if words.next().is_some_and(|word| word == candidates::ASK) {
+        let words: Vec<String> = words.map(|it| it.to_string_lossy().into_owned()).collect();
+        return if candidates::answer(&words) {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     let mut command = help::command();
     let matches = command
         .try_get_matches_from_mut(std::env::args_os())

@@ -1,10 +1,9 @@
 //! `vsd completions`: a completion script for a shell, generated from the
 //! command tree this binary parses its own command line with
 //! (`crate::help::command`), so the script never names a command, an option
-//! or a value that this `vsd` does not take. Nothing else is read: no
-//! Project, no Remote profile, no journal, no server. The names of objects
-//! (a Target, an Installation, a Revision) are therefore not completed
-//! (docs/extensions.md).
+//! or a value that this `vsd` does not take. For a value that names a server
+//! or something on it the script asks `vsd` when TAB is pressed
+//! (`crate::candidates`), which answers from this machine alone.
 #![allow(
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
@@ -44,7 +43,77 @@ pub(crate) fn script(shell: Shell) -> Vec<u8> {
     let name = command.get_name().to_owned();
     let mut script = Vec::new();
     clap_complete::generate(shell.generator(), &mut command, name, &mut script);
-    script
+    let script = String::from_utf8_lossy(&script);
+    match shell {
+        Shell::Bash => asking_first(&script, BASH),
+        Shell::Zsh => asking_first(&script, ZSH),
+        Shell::Fish => format!("{}{FISH}", fish_values(&script)),
+    }
+    .into_bytes()
+}
+
+/// How the generated scripts of bash and zsh begin their function.
+const BEGIN: &str = "\n_vsd() {\n";
+
+/// Ask `vsd` before the generated function looks at the word.
+fn asking_first(script: &str, names: &str) -> String {
+    let begin = format!("\n{names}{BEGIN}    _vsd_names && return 0\n");
+    // bash's script begins with the function itself.
+    format!("\n{script}")
+        .replacen(BEGIN, &begin, 1)
+        .trim_start()
+        .to_owned()
+}
+
+/// `COMP_WORDS` has the words as they were typed, so the quotes are taken off
+/// for `vsd` and put on again for the line.
+const BASH: &str = r#"_vsd_names() {
+    local name names word words=()
+    for word in "${COMP_WORDS[@]:1:COMP_CWORD}"; do
+        word=${word#[\"\']}
+        words+=("${word//\\/}")
+    done
+    names=$(command vsd __complete "${words[@]}" 2>/dev/null) || return 1
+    COMPREPLY=()
+    while IFS= read -r name; do
+        case ${COMP_WORDS[COMP_CWORD]} in
+            [\"\']*) COMPREPLY+=("$name") ;;
+            *) COMPREPLY+=("$(printf '%q' "$name")") ;;
+        esac
+    done <<< "$names"
+}
+"#;
+
+const ZSH: &str = r#"_vsd_names() {
+    local answer
+    answer=$(command vsd __complete "${(@Q)words[2,CURRENT-1]}" "${(Q)PREFIX}" 2>/dev/null) || return 1
+    compadd -- "${(@f)answer}"
+}
+"#;
+
+/// The value of an option has a line of its own in fish, the word that is a
+/// command's argument has none.
+const FISH: &str = r#"
+function __fish_vsd_names
+    set -l words (commandline -opc) (commandline -ct)
+    command vsd __complete $words[2..] 2>/dev/null
+end
+
+complete -c vsd -n "__fish_vsd_names >/dev/null" -f -a "(__fish_vsd_names)"
+"#;
+
+/// Every option whose value is neither listed nor a file asks `vsd`, which
+/// answers for those that name something.
+fn fish_values(script: &str) -> String {
+    let value = |line: &str| {
+        let asks = if line.ends_with(" -r -f") {
+            " -a \"(__fish_vsd_names)\""
+        } else {
+            ""
+        };
+        format!("{line}{asks}\n")
+    };
+    script.lines().map(value).collect()
 }
 
 /// Print the script; where it is installed is the person's choice.

@@ -2072,7 +2072,12 @@ lab  ssh lab.invalid · vsd-server {version}
         );
         assert_eq!(steady(&stdout), tree);
         // The same from the directory with --all; one Store with -t.
+        // Names only `status` can have learned.
+        std::fs::remove_file(bench.root().join("state/vsdeploy/names.json")).unwrap();
+        assert_eq!(completed(&bench, &["logs", ""]), "");
         assert_eq!(steady(&bench.ok(&["status", "--all"]).0), tree);
+        let named = completed(&bench, &["logs", ""]);
+        assert!(named.contains("lab/main/example-service/web\n"), "{named}");
         let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
         assert!(
             stdout.ends_with("      └─ web  unknown  1 (1.0.0)\n"),
@@ -2362,20 +2367,28 @@ lab  ssh lab.invalid · vsd-server {version}
         outside_edit(&bench, web);
         what_a_project_command_refuses(&bench);
         done(&["revision", "prune", "--keep", "0", "-i", web, "--yes"]);
-        let args = ["installation", "remove", web, "--yes"];
-        done(&args);
-        let (stdout, _) = done(&[
-            "release",
-            "prune",
-            "--keep",
-            "0",
-            "-p",
-            "box/main/example-service",
-            "--yes",
-        ]);
-        assert!(stdout.contains("1.0.0"), "{stdout}");
+        a_project_is_forgotten(&bench, web);
         // The Project's own directory was neither read nor changed.
         assert!(bench.ok(&["context"]).0.contains("web"));
+    }
+
+    /// What the commands saw is offered to TAB, until the Installation is gone.
+    fn a_project_is_forgotten(bench: &Bench, web: &str) {
+        assert_eq!(completed(bench, &["stop", ""]), format!("{web}\n"));
+        assert_eq!(completed(bench, &["-C", "app", "stop", ""]), "web\n");
+        let project = web.rsplit_once('/').unwrap().0;
+        let (code, _, stderr) = outside(bench, &["installation", "remove", web, "--yes"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let args = ["release", "prune", "--keep", "0", "-p", project, "--yes"];
+        let (code, stdout, stderr) = outside(bench, &args);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("1.0.0"), "{stdout}");
+        assert_eq!(completed(bench, &["stop", ""]), "");
+    }
+
+    /// What TAB offers for the last word.
+    fn completed(bench: &Bench, words: &[&str]) -> String {
+        texts(&bench.run(&[&["__complete"], words].concat(), &[])).0
     }
 
     fn a_project_is_read(bench: &Bench, web: &str) {

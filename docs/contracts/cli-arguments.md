@@ -249,7 +249,25 @@ What a value is completed with follows from its declaration, by one rule in
 whose type is a path is completed as a file name (`--file`,
 `--server-binary`) or a directory (`-C`, `project scaffold DIRECTORY`); any
 other value is marked as no file name, so a shell does not offer the
-current directory's files for a Target, a name or a number. The names of
-objects are not completed ([extensions](../extensions.md#completion-of-object-names)).
+current directory's files for a Target, a name or a number.
+
+The names of Remotes, Targets, Projects and Installations are completed by `vsd` itself. The
+script first runs the hidden `vsd __complete WORD…` with the words up to the cursor.
+With exit status 0 each line of the output is a name that fits. With 1 (no name belongs there,
+or none is known), or without `vsd`, the script completes the word itself. The call reads the Remote profiles, the
+identity of the Project directory and `names.json`
+([client-side models](../domain.md#client-side-models)). It asks no server and writes nothing.
+
+- The commands that learn names keep them: `vsd status` over all servers replaces what is
+  known of each Store that answered, a command that finds or creates an Installation adds it, and
+  `vsd installation remove` takes it away.
+- A name is offered only while a Remote profile lists its Store with the same Store ID. It
+  may be out of date all the same: the server resolves every name again, and a name that is
+  not offered works.
+- An address is offered short, `app/web`, with one Store or with `-t`; with several, whole. In a
+  Project directory its own Installations come first, by their names alone.
+
+Releases, Revisions and operations are not completed yet; that is
+[planned](../../ROADMAP.md#010) ([extensions](../extensions.md#completion-of-object-names)).
 The tests compare what bash offers with the command tree, for every command
 and option, and read the zsh and fish scripts for the same.
