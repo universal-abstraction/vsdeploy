@@ -1,8 +1,8 @@
 //! `vsd release`: the Releases of the Project on a Target.
-use super::{PruneArgs, PruneQuestion, at, typed};
+use super::{PruneArgs, PruneQuestion, at};
 use crate::{
     confirm::Weight,
-    elsewhere::Seeking,
+    elsewhere::Effect,
     error::Result,
     options::{Agreed, OnProject, OnTarget, Waiting, Written},
     progress::Ui,
@@ -120,8 +120,7 @@ pub(crate) async fn run(command: ReleaseCommand, ui: &Ui) -> Result<()> {
         ReleaseCommand::List { on, limit, after } => {
             let target = on_target(&on.on);
             let scope = Scope::project(&target, on.project.as_ref());
-            let seeking = Seeking::reads("release list").by("-p");
-            let mut stage = Stage::reach(ui, scope, seeking).await?;
+            let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
             let limit = PageLimit::new(limit)?;
             let before = after.map(ReleaseSequence::new);
             let page = releases::list(&mut stage.link, limit, before).await?;
@@ -239,8 +238,7 @@ async fn found(
 async fn show(release: Option<&Written<ReleaseRef>>, on: &OnProject, ui: &Ui) -> Result<()> {
     let target = on_target(&on.on);
     let scope = Scope::project(&target, on.project.as_ref()).object(at(release), Field::Release);
-    let seeking = Seeking::reads("release show").with(typed(release)).by("-p");
-    let mut stage = Stage::reach(ui, scope, seeking).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let chosen = stage.place.release(release, Unwritten::Context);
     let chosen = stage.place.required(chosen, "Release")?;
     let release = found(&mut stage, chosen).await?;
@@ -258,8 +256,7 @@ async fn remove(
     let scope = Scope::project(&target, on.project.as_ref())
         .object(at(Some(release)), Field::Release)
         .unattended(yes);
-    let seeking = Seeking::removes("release remove").with(typed(Some(release)));
-    let mut stage = Stage::reach(ui, scope, seeking.by("-p")).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Removes).await?;
     let chosen = stage.place.release(Some(release), Unwritten::Default);
     let chosen = stage.place.required(chosen, "Release")?;
     let origin = chosen.origin;
@@ -284,8 +281,7 @@ async fn remove(
 async fn prune(keep: usize, decision: PruneArgs, on: &OnProject, ui: &Ui) -> Result<()> {
     let target = on_target(&on.on);
     let scope = Scope::project(&target, on.project.as_ref()).unattended(decision.agreed.yes);
-    let seeking = Seeking::removes(format!("release prune --keep {keep} -p"));
-    let mut stage = Stage::reach(ui, scope, seeking).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Removes).await?;
     let action = Action {
         command: "release prune",
         weight: Weight::Removes,

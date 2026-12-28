@@ -27,7 +27,6 @@ use crate::{
     render,
 };
 use std::io::Write;
-use vsdeploy_domain::{ReleaseRef, RevisionRef};
 use vsdeploy_workspace::{WorkspaceError, pruning};
 
 pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
@@ -62,34 +61,6 @@ pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
 /// The `@` form of an argument, if it was written as one.
 pub(crate) fn at<T>(written: Option<&Written<T>>) -> Option<At> {
     written.and_then(Written::at)
-}
-
-/// An object as a person typed it, for the command an error prints; an `@`
-/// form has none, since no other Project's object comes from the context.
-pub(crate) trait Typed {
-    fn typed(&self) -> String;
-}
-impl Typed for ReleaseRef {
-    fn typed(&self) -> String {
-        match self {
-            Self::Id(id) => id.to_string(),
-            Self::Number(number) => number.get().to_string(),
-        }
-    }
-}
-impl Typed for RevisionRef {
-    fn typed(&self) -> String {
-        match self {
-            Self::Id(id) => id.to_string(),
-            Self::Number(number) => number.get().to_string(),
-        }
-    }
-}
-pub(crate) fn typed<T: Typed>(written: Option<&Written<T>>) -> Option<String> {
-    match written {
-        Some(Written::Value(value)) => Some(value.typed()),
-        Some(Written::At(_)) | None => None,
-    }
 }
 
 /// How a prune goes ahead: shown only (`--dry-run`), with a person's

@@ -495,8 +495,9 @@ impl Variables {
 /// An address as one word of a shell command.
 pub(crate) fn shell(address: impl fmt::Display) -> String {
     let text = address.to_string();
-    let plain = |c: char| c.is_alphanumeric() || "/._-+:@,".contains(c);
-    if text.chars().all(plain) {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:@,=".contains(c);
+    // zsh expands a word that starts with `=`.
+    if text.chars().all(plain) && !text.starts_with('=') {
         text
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))

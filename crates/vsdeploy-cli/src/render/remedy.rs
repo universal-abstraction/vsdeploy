@@ -85,7 +85,9 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
         ),
         Remedy::ChooseSettings => two(
-            format!("vsd installation export{argument}, which writes the server's into the file"),
+            format!(
+                "vsd installation export{argument} --file FILE, which writes the server's into the file"
+            ),
             OVERWRITE,
         ),
         Remedy::SendNewestFile => two("deploy the newest commit", OVERWRITE),
@@ -192,7 +194,7 @@ mod tests {
         );
         assert_eq!(
             lines(&Remedy::ChooseSettings, &web)[0].1,
-            "vsd installation export web -t box/main, which writes the server's into the file"
+            "vsd installation export web -t box/main --file FILE, which writes the server's into the file"
         );
         assert_eq!(
             lines(&Remedy::CreateNetwork("edge".parse().unwrap()), &web),

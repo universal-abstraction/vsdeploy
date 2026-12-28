@@ -7,7 +7,7 @@ use super::at;
 use crate::{
     address::Address,
     confirm::{Asking, Policy, Weight},
-    elsewhere::Seeking,
+    elsewhere::Effect,
     error::{CliError, Result},
     options::{Agreed, OnInstallation, OnProject, OnTarget, Written},
     output::{self, Format},
@@ -171,13 +171,7 @@ async fn list(
     ui: &Ui,
 ) -> Result<()> {
     let limit = PageLimit::new(limit)?;
-    let by = if scope.on.installation.is_some() {
-        "-i"
-    } else {
-        "-p"
-    };
-    let seeking = Seeking::reads("operation list").by(by);
-    let mut stage = Stage::reach(ui, scope, seeking).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let filter = stage.place.installation.clone().map(|chosen| chosen.value);
     // The filter and the row a page continues after are found together.
     let row = |operation: IdPrefix| Lookup::Operation {

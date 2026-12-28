@@ -1,0 +1,190 @@
+//! The command line as a person wrote it, to be printed again with another
+//! address (D61). It is taken from the parsed line itself, so an option is
+//! never forgotten: a command that is copied means what the first one meant.
+use crate::address::shell;
+use clap::{Arg, ArgAction, ArgMatches, Command, parser::ValueSource};
+use std::fmt;
+
+/// The arguments that say where a command acts; the address replaces them.
+const WHERE: [&str; 4] = ["target", "project", "installation", "address"];
+/// What a person agreed to before it was known where the command acts, so the
+/// command asks again.
+const AGREED: &str = "yes";
+/// `-C DIR`, which is written before the command.
+const DIRECTORY: &str = "directory";
+
+/// A command line without where it acts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Again {
+    /// "vsd rollback", with `-C DIR` if it was given.
+    command: String,
+    /// " 4 --restart db"
+    rest: String,
+    /// The command takes the address of an Installation as its argument.
+    argument: bool,
+}
+impl Again {
+    /// What `matches` were parsed from by `command`.
+    pub(crate) fn of(mut command: &Command, mut matches: &ArgMatches) -> Self {
+        let mut path = command.get_name().to_owned();
+        if let Some(directory) = matches.get_raw(DIRECTORY) {
+            for directory in directory {
+                path = format!("{path} -C {}", shell(directory.to_string_lossy()));
+            }
+        }
+        while let Some((name, inner)) = matches.subcommand() {
+            let Some(child) = command.find_subcommand(name) else {
+                break;
+            };
+            path = format!("{path} {name}");
+            (command, matches) = (child, inner);
+        }
+        let written = |arg: &&Arg| {
+            let id = arg.get_id().as_str();
+            matches.value_source(id) == Some(ValueSource::CommandLine)
+                && !WHERE.contains(&id)
+                && ![AGREED, DIRECTORY].contains(&id)
+        };
+        let positionals = command.get_positionals().filter(written);
+        let options = command.get_opts().filter(written);
+        let flags = command
+            .get_arguments()
+            .filter(|arg| !arg.is_positional() && !arg.get_action().takes_values());
+        let words = positionals
+            .chain(options)
+            .chain(flags.filter(written))
+            .flat_map(|arg| words(arg, matches));
+        Self {
+            command: path,
+            rest: words.fold(String::new(), |line, word| format!("{line} {word}")),
+            argument: command
+                .get_positionals()
+                .any(|arg| WHERE.contains(&arg.get_id().as_str())),
+        }
+    }
+
+    /// The command for this address, of an Installation or of a Project.
+    pub(crate) fn on(&self, address: impl fmt::Display, installation: bool) -> String {
+        let Self {
+            command,
+            rest,
+            argument,
+        } = self;
+        let address = shell(address);
+        match (installation, argument) {
+            (true, true) => format!("{command} {address}{rest}"),
+            (true, false) => format!("{command}{rest} -i {address}"),
+            (false, _) => format!("{command}{rest} -p {address}"),
+        }
+    }
+}
+
+/// An argument as often as it was written, each time with its value.
+fn words(arg: &Arg, matches: &ArgMatches) -> Vec<String> {
+    let id = arg.get_id().as_str();
+    let name = match (arg.get_long(), arg.get_short()) {
+        (Some(long), _) => format!("--{long}"),
+        (None, Some(short)) => format!("-{short}"),
+        (None, None) => String::new(),
+    };
+    if !arg.get_action().takes_values() {
+        let times = if matches!(arg.get_action(), ArgAction::Count) {
+            usize::from(matches.get_count(id))
+        } else {
+            1
+        };
+        return vec![name; times];
+    }
+    let between = arg.get_value_delimiter().unwrap_or(' ').to_string();
+    let occurrences = matches.get_raw_occurrences(id).into_iter().flatten();
+    occurrences
+        .map(|values| {
+            let values: Vec<_> = values.map(|value| value.to_string_lossy()).collect();
+            let value = shell(values.join(&between));
+            if name.is_empty() {
+                value
+            } else if value.starts_with('-') {
+                format!("{name}={value}")
+            } else {
+                format!("{name} {value}")
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+impl Again {
+    /// The line a person typed.
+    pub(crate) fn typed(line: &[&str]) -> Self {
+        let mut command = crate::help::command();
+        let matches = command.try_get_matches_from_mut(line).unwrap();
+        Self::of(&command, &matches)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_keeps_every_option_but_where_it_acts_and_the_consent() {
+        let web = "box/main/app/web";
+        for (line, again) in [
+            ("vsd stop app", "vsd stop box/main/app/web"),
+            (
+                "vsd restart -i app/web --no-wait",
+                "vsd restart box/main/app/web --no-wait",
+            ),
+            (
+                "vsd deploy --revision 4 --restart db --restart app -i app/web -y",
+                "vsd deploy --revision 4 --restart db --restart app -i box/main/app/web",
+            ),
+            (
+                "vsd deploy -i app/web --release 2 --settings web.toml --overwrite --allow-downgrade",
+                "vsd deploy --release 2 --settings web.toml --overwrite --allow-downgrade \
+                 -i box/main/app/web",
+            ),
+            (
+                "vsd rollback 4 --restart db -v",
+                "vsd rollback 4 --restart db --verbose -i box/main/app/web",
+            ),
+            (
+                "vsd installation set app/web --port app.http=[::]:80 --alias app.edge=false, --no-deploy",
+                "vsd installation set box/main/app/web --port 'app.http=[::]:80' \
+                 --alias app.edge=false, --no-deploy",
+            ),
+            (
+                "vsd revision prune --keep 0 --dry-run",
+                "vsd revision prune --keep 0 --dry-run -i box/main/app/web",
+            ),
+            (
+                "vsd revision list --after 3 --limit 1 -o json",
+                "vsd revision list --limit 1 --after 3 --output json -i box/main/app/web",
+            ),
+            (
+                "vsd -C shop logs app -vv --service db",
+                "vsd -C shop logs box/main/app/web --service db --verbose --verbose",
+            ),
+        ] {
+            let line: Vec<&str> = line.split(' ').collect();
+            assert_eq!(Again::typed(&line).on(web, true), again);
+        }
+    }
+
+    #[test]
+    fn a_command_of_a_whole_project_takes_it_with_its_option() {
+        let line = "vsd operation list -p app --all --after abcd --limit 1 --columns id,state";
+        let line: Vec<&str> = line.split(' ').collect();
+        let again = Again::typed(&line);
+        let rest = "vsd operation list --limit 1 --after abcd --columns id,state --all";
+        assert_eq!(
+            again.on("box/main/app", false),
+            format!("{rest} -p box/main/app")
+        );
+        // The same command also filters by one Installation.
+        assert_eq!(
+            again.on("box/main/app/web", true),
+            format!("{rest} -i box/main/app/web")
+        );
+    }
+}

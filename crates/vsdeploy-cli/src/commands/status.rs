@@ -6,7 +6,7 @@
 use crate::{
     address::Settled,
     commands::tree::{self, Depth},
-    elsewhere::{self, Seeking},
+    elsewhere::{self, Effect, Seeking},
     error::{CliError, Problem, Result},
     options::{OnAddress, Written},
     output,
@@ -86,7 +86,10 @@ pub(crate) async fn run(args: &StatusArgs, ui: &Ui) -> Result<()> {
     let stage = match settled? {
         Settled::Here { .. } => here(ground.site()?, &scope, ui).await?,
         Settled::Elsewhere(wanted) => {
-            let seeking = Seeking::reads("status");
+            let seeking = Seeking {
+                effect: Effect::Reads,
+                typed: &ui.typed,
+            };
             let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
             Stage::found(ui, ground, sought)?
         }

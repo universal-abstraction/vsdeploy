@@ -8,6 +8,7 @@
     reason = "the doc comments of clap types are help text, printed as written"
 )]
 use crate::{
+    again::Again,
     commands::{
         completions::CompletionsArgs,
         config::ConfigCommand,
@@ -38,15 +39,23 @@ pub(crate) struct Cli {
     /// The shared options of the command, read by [`Cli::from_matches`].
     #[arg(skip)]
     pub(crate) shared: Shared,
+    /// The line it was read from.
+    #[arg(skip)]
+    pub(crate) typed: Again,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
 
 impl Cli {
-    /// The command and its shared options (`crate::options`).
-    pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+    /// The command and its shared options (`crate::options`), as `command`
+    /// parsed them.
+    pub(crate) fn from_matches(
+        command: &clap::Command,
+        matches: &ArgMatches,
+    ) -> Result<Self, clap::Error> {
         let mut cli = Self::from_arg_matches(matches)?;
         cli.shared = Shared::of(matches);
+        cli.typed = Again::of(command, matches);
         Ok(cli)
     }
 

@@ -128,7 +128,7 @@ fn only_the_directory_is_global_and_output_options_follow_their_command() {
         ["vsd", "project", "-C", "app", "files", "--json"],
     ] {
         let matches = help::command().try_get_matches_from(args).unwrap();
-        let cli = Cli::from_matches(&matches).unwrap();
+        let cli = Cli::from_matches(&crate::help::command(), &matches).unwrap();
         assert_eq!(cli.format(), crate::output::Format::Json);
         assert_eq!(
             cli.shared.directory.as_deref(),
@@ -300,7 +300,7 @@ fn the_format_flag_and_its_aliases_choose_one_format() {
     use crate::output::Format;
     let parse = |args: &[&str]| {
         let matches = help::command().try_get_matches_from(args)?;
-        Ok::<_, clap::Error>(Cli::from_matches(&matches)?.format())
+        Ok::<_, clap::Error>(Cli::from_matches(&crate::help::command(), &matches)?.format())
     };
     for (args, format) in [
         (vec!["vsd", "release", "ls"], Format::Text),
@@ -336,7 +336,7 @@ fn an_id_is_refused_by_a_command_without_one() {
         assert!(parse(args).is_err(), "{args:?}");
     }
     let check = |args: &[&str]| {
-        Cli::from_matches(&parse(args).unwrap())
+        Cli::from_matches(&crate::help::command(), &parse(args).unwrap())
             .unwrap()
             .check_format()
     };
@@ -493,7 +493,12 @@ fn the_help_shows_quiet_exactly_where_the_command_accepts_it() {
         // Where help offers -q, the command takes it at run time too.
         let accepted = help::command()
             .try_get_matches_from(&argv)
-            .is_ok_and(|matches| Cli::from_matches(&matches).unwrap().check_format().is_ok());
+            .is_ok_and(|matches| {
+                Cli::from_matches(&crate::help::command(), &matches)
+                    .unwrap()
+                    .check_format()
+                    .is_ok()
+            });
         assert_eq!(accepted, crate::options::prints_ids(&path), "{path}");
     }
 }

@@ -3,12 +3,13 @@
 //! by. What the command goes on with is always one Project or Installation;
 //! where several fit, it stops and prints the command for each of them.
 use crate::{
-    address::{Elsewhere, Part, shell},
+    address::{Elsewhere, Part},
+    again::Again,
     error::Result,
     scope::{Chosen, Origin, Place},
 };
 use std::fmt;
-use vsdeploy_domain::{InstallationId, InstallationName, ProjectId, ProjectName};
+use vsdeploy_domain::{InstallationId, ProjectId, ProjectName};
 use vsdeploy_protocol::{
     FOUND_MAX, Find, FoundInstallation, FoundProjects, InstallationSelector, ProjectLabel,
 };
@@ -21,7 +22,7 @@ use vsdeploy_workspace::{
 
 /// What a command does to what it looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Effect {
+pub(crate) enum Effect {
     Reads,
     /// A Store is never chosen for it.
     Changes,
@@ -30,50 +31,10 @@ enum Effect {
 }
 
 /// The command that looks for a Project or an Installation.
-#[derive(Clone, Debug)]
-pub(crate) struct Seeking {
-    /// As a person types it, up to the address: "restart", "rollback 4 -i".
-    typed: String,
-    effect: Effect,
-}
-impl Seeking {
-    /// `command` takes the address as its argument.
-    pub(crate) fn reads(command: impl Into<String>) -> Self {
-        Self {
-            typed: command.into(),
-            effect: Effect::Reads,
-        }
-    }
-    pub(crate) fn changes(command: impl Into<String>) -> Self {
-        Self {
-            effect: Effect::Changes,
-            ..Self::reads(command)
-        }
-    }
-    pub(crate) fn removes(command: impl Into<String>) -> Self {
-        Self {
-            effect: Effect::Removes,
-            ..Self::reads(command)
-        }
-    }
-    /// The command needs `argument` to mean the same again.
-    #[must_use]
-    pub(crate) fn with(mut self, argument: Option<impl fmt::Display>) -> Self {
-        if let Some(argument) = argument {
-            self.typed = format!("{} {argument}", self.typed);
-        }
-        self
-    }
-    /// The command takes the address by this option: `-i` or `-p`.
-    #[must_use]
-    pub(crate) fn by(self, option: &str) -> Self {
-        self.with(Some(option))
-    }
-
-    fn again(&self, fits: &[Address]) -> Vec<String> {
-        let one = |on: &Address| format!("vsd {} {}", self.typed, shell(on));
-        fits.iter().map(one).collect()
-    }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seeking<'a> {
+    pub(crate) effect: Effect,
+    pub(crate) typed: &'a Again,
 }
 
 /// The whole address of what fits.
@@ -82,8 +43,8 @@ pub(crate) struct Address {
     target: Target,
     /// As an address names it ([`project_part`]).
     project: String,
-    /// `None` for a Project.
-    installation: Option<InstallationName>,
+    /// Its name, or the ID it was asked for by; `None` for a Project.
+    installation: Option<InstallationSelector>,
 }
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -266,7 +227,7 @@ struct Fit {
 
 /// Find what the command names: on the Store the command names, on the only one
 /// there is, or on every one.
-pub(crate) async fn seek(home: &Home, wanted: Elsewhere, seeking: Seeking) -> Result<Sought> {
+pub(crate) async fn seek(home: &Home, wanted: Elsewhere, seeking: Seeking<'_>) -> Result<Sought> {
     let query = Find {
         project: wanted.project.clone(),
         installation: match &wanted.part {
@@ -281,14 +242,14 @@ pub(crate) async fn seek(home: &Home, wanted: Elsewhere, seeking: Seeking) -> Re
         let fleet = Fleet::of(&home.remotes())?;
         match fleet.only() {
             Some(only) => (only.clone(), Origin::Only),
-            None => return search(home, fleet, &wanted, &seeking, query).await,
+            None => return search(home, fleet, &wanted, seeking, query).await,
         }
     };
     let target = endpoint.target().clone();
     let mut link = Link::open(endpoint, None, home.tickets()).await?;
     let found = fleet::find(&mut link, query).await?;
     let answers = vec![(target, found)];
-    let fit = one(&answers, Vec::new(), &wanted, &seeking)?;
+    let fit = one(&answers, Vec::new(), &wanted, seeking)?;
     Ok(sought(link, &fit, &wanted, origin))
 }
 
@@ -297,7 +258,7 @@ async fn search(
     home: &Home,
     fleet: Fleet,
     wanted: &Elsewhere,
-    seeking: &Seeking,
+    seeking: Seeking<'_>,
     query: Find,
 ) -> Result<Sought> {
     if fleet.stores().next().is_none() && fleet.broken.is_empty() {
@@ -381,7 +342,7 @@ fn one(
     answers: &[(Target, FoundProjects)],
     silent: Vec<Silent>,
     wanted: &Elsewhere,
-    seeking: &Seeking,
+    seeking: Seeking<'_>,
 ) -> std::result::Result<Fit, SeekError> {
     let named = wanted.named();
     crowded(answers, wanted)?;
@@ -403,7 +364,8 @@ fn one(
     let more = wanted.part != Part::Project && answers.iter().any(|(_, found)| full(found));
     let only = fits.len() == 1;
     let fits: Vec<Address> = fits.into_iter().map(|fit| fit.on).collect();
-    let again = seeking.again(&fits);
+    let again = |on: &Address| seeking.typed.on(on, on.installation.is_some());
+    let again: Vec<String> = fits.iter().map(again).collect();
     Err(if without_store {
         SeekError::NoStoreNamed {
             named,
@@ -476,9 +438,18 @@ fn crowded(
 
 /// Every Project or Installation the servers found, each by an address that
 /// finds it alone. A Project that was asked for by its ID keeps it: nothing was
-/// said about others with its name.
+/// said about others with its name. So does an Installation, whose name another
+/// one may have by now.
 fn fits(answers: &[(Target, FoundProjects)], wanted: &Elsewhere) -> Vec<Fit> {
     let asked: &ProjectName = &wanted.project;
+    let by = |found: &FoundInstallation| match &wanted.part {
+        Part::Installation(InstallationSelector::Id(_) | InstallationSelector::Prefix(_)) => {
+            InstallationSelector::Id(found.id)
+        }
+        Part::Installation(InstallationSelector::Name(_)) | Part::Project | Part::Only => {
+            InstallationSelector::Name(found.name.clone())
+        }
+    };
     let mut fits = Vec::new();
     for (server, (target, found)) in answers.iter().enumerate() {
         let twins = |label: &ProjectLabel| {
@@ -502,7 +473,7 @@ fn fits(answers: &[(Target, FoundProjects)], wanted: &Elsewhere) -> Vec<Fit> {
                 on: Address {
                     target: target.clone(),
                     project: project.clone(),
-                    installation: installation.map(|it| it.name.clone()),
+                    installation: installation.map(by),
                 },
             };
             if wanted.part == Part::Project {
@@ -519,6 +490,10 @@ fn fits(answers: &[(Target, FoundProjects)], wanted: &Elsewhere) -> Vec<Fit> {
 mod tests {
     use super::*;
     use vsdeploy_protocol::FoundProject;
+
+    fn to(effect: Effect, typed: &Again) -> Seeking<'_> {
+        Seeking { effect, typed }
+    }
 
     fn asked(project: &str) -> Elsewhere {
         Elsewhere {
@@ -551,8 +526,9 @@ mod tests {
 
     #[test]
     fn one_fit_among_projects_that_were_not_all_named_is_not_the_only_one() {
-        let stop = Seeking::changes("stop");
-        let one = |more| super::one(&books(&["web"], more), Vec::new(), &asked("books"), &stop);
+        let stop = Again::typed(&["vsd", "stop", "books"]);
+        let stop = to(Effect::Changes, &stop);
+        let one = |more| super::one(&books(&["web"], more), Vec::new(), &asked("books"), stop);
         assert!(one(false).is_ok());
         let Err(error) = one(true) else {
             panic!("an incomplete answer never chooses");
@@ -568,13 +544,9 @@ mod tests {
     fn a_project_named_by_its_id_keeps_it_in_the_commands_to_choose_from() {
         let addresses = |project: &str| {
             let answers = books(&["prod", "web"], false);
-            let error = one(
-                &answers,
-                Vec::new(),
-                &asked(project),
-                &Seeking::changes("stop"),
-            )
-            .err();
+            let stop = Again::typed(&["vsd", "stop", project]);
+            let stop = to(Effect::Changes, &stop);
+            let error = one(&answers, Vec::new(), &asked(project), stop).err();
             error.map_or_else(Vec::new, |error| error.addresses())
         };
         assert_eq!(
@@ -588,15 +560,41 @@ mod tests {
         );
     }
 
+    /// Another Installation may have the name of one that is asked for by its
+    /// ID.
+    #[test]
+    fn an_installation_named_by_its_id_keeps_it_in_the_command() {
+        let mut answers = books(&["web"], false);
+        answers.extend(books(&["web"], false));
+        let id = answers[0].1.projects[0].installations[0].id;
+        answers[1].1.projects.clear();
+        let wanted = |installation: &str| Elsewhere {
+            target: None,
+            part: Part::Installation(installation.parse().unwrap()),
+            ..asked("books")
+        };
+        let remove = Again::typed(&["vsd", "installation", "rm", "books/web"]);
+        let addresses = |installation: &str| {
+            let remove = to(Effect::Removes, &remove);
+            let error = one(&answers, Vec::new(), &wanted(installation), remove).err();
+            error.map_or_else(Vec::new, |error| error.addresses())
+        };
+        let by_id = [format!("box/main/books/{id}")];
+        assert_eq!(addresses(&id.to_string()), by_id);
+        assert_eq!(addresses(&id.to_string()[..8]), by_id);
+        assert_eq!(addresses("web"), ["box/main/books/web"]);
+    }
+
     #[test]
     fn a_removal_never_takes_an_installation_nobody_named() {
         let answers = books(&["web"], false);
-        let remove = Seeking::removes("revision rm").with(Some(3)).by("-i");
-        let Err(error) = one(&answers, Vec::new(), &asked("books"), &remove) else {
+        let remove = Again::typed(&["vsd", "revision", "rm", "3", "-i", "books"]);
+        let remove = to(Effect::Removes, &remove);
+        let Err(error) = one(&answers, Vec::new(), &asked("books"), remove) else {
             panic!("the only Installation is not a name");
         };
         assert_eq!(error.code(), "installation_not_selected");
-        let command = "vsd revision rm 3 -i box/main/books/web";
+        let command = "vsd revision remove 3 -i box/main/books/web";
         assert_eq!(error.advice(), [("try", command.to_owned())]);
     }
 
@@ -607,13 +605,8 @@ mod tests {
             ..asked("books")
         };
         let answers = books(&[], false);
-        let fit = one(
-            &answers,
-            Vec::new(),
-            &wanted,
-            &Seeking::removes("release rm"),
-        )
-        .ok();
+        let remove = Again::typed(&["vsd", "release", "rm", "1", "-p", "books"]);
+        let fit = one(&answers, Vec::new(), &wanted, to(Effect::Removes, &remove)).ok();
         let fit = fit.expect("the Project is there");
         assert_eq!(fit.on.to_string(), "box/main/books");
         assert_eq!(fit.installation, None);

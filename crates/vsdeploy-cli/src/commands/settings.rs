@@ -327,11 +327,12 @@ pub(super) async fn changed(
     installation: &BoundInstallation,
     view: &DeployView,
 ) {
+    let on = crate::address::shell(stage.on(installation));
     for setting in view.configured().iter().flat_map(|done| &done.kept) {
         eprintln!(
             "vsd: {} stays as the server has it: a command or a rollback changed it there since \
              the file brought {}. --overwrite sends the file's value again, `vsd installation \
-             export` writes the server's into the file",
+             export {on} --file FILE` writes the server's into the file",
             setting.key(),
             setting.value()
         );

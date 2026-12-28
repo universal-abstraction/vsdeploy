@@ -1,6 +1,6 @@
 //! Local presentation while the client's existing status poll is running:
 //! it follows the observations of the mutation path (D33).
-use crate::{cli::Cli, commands, error::Result, interrupt::Interrupts};
+use crate::{again::Again, cli::Cli, commands, error::Result, interrupt::Interrupts};
 use std::{
     io::{self, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -29,6 +29,8 @@ const UP: &str = "\x1b[1A";
 
 pub(crate) struct Ui {
     pub(crate) format: crate::output::Format,
+    /// The command line, for an error that prints it again.
+    pub(crate) typed: Again,
     pub(crate) progress: Arc<Progress>,
     /// Raised by Ctrl-C once the command has sent or follows an operation.
     pub(crate) interrupt: Interrupt,
@@ -128,6 +130,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
     let format = cli.format();
     let ui = Ui {
         format,
+        typed: cli.typed.clone(),
         progress: Arc::new(Progress::new(
             Screen::new(canvas.color, chain, format == crate::output::Format::Json)
                 .verbose(verbose)

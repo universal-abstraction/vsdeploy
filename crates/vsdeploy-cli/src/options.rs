@@ -177,51 +177,6 @@ impl Values {
     }
 }
 
-impl std::fmt::Display for Values {
-    /// The options again, as a person would type them.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let all = [&self.ports, &self.networks, &self.aliases];
-        for (at, setting) in all.into_iter().flatten().enumerate() {
-            let space = if at == 0 { "" } else { " " };
-            write!(f, "{space}{}", option(setting))?;
-        }
-        Ok(())
-    }
-}
-
-fn option(setting: &Setting) -> String {
-    let closed = || "false".to_owned();
-    match setting {
-        Setting::Port {
-            service,
-            port,
-            host,
-        } => {
-            let host = host.map_or_else(closed, |host| host.to_string());
-            format!("--port {service}.{port}={host}")
-        }
-        Setting::Network {
-            network,
-            connection,
-        } => match connection {
-            Connection::Out => format!("--network {network}=false"),
-            Connection::Network(name) => format!("--network {network}={name}"),
-        },
-        Setting::Aliases {
-            service,
-            network,
-            names,
-        } => {
-            let joined = |names: &std::collections::BTreeSet<LogicalName>| {
-                let names: Vec<&str> = names.iter().map(LogicalName::as_str).collect();
-                names.join(",")
-            };
-            let names = names.as_ref().map_or_else(closed, joined);
-            format!("--alias {service}.{network}={names}")
-        }
-    }
-}
-
 /// `KEY=VALUE`; `None` is `KEY=false`.
 fn assignment<'a>(text: &'a str, example: &str) -> Result<(&'a str, Option<&'a str>), String> {
     let split = text.split_once('=');

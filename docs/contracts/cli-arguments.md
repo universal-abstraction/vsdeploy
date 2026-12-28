@@ -69,8 +69,9 @@ With several:
   error.
 - A command that changes something never chooses. It ends with
   `target_not_selected` and prints itself again with the whole address of each
-  Installation or Project that fits, with what the command needs to mean the same
-  (`vsd rollback 4 -i box/main/app/web`).
+  Installation or Project that fits and every option that was written
+  (`vsd rollback 4 --restart db -i box/main/app/web`), except `--yes`: that was agreed
+  to before it was known where the command acts. One that was named by its ID keeps it.
 - A command that removes never takes the only Installation of a Project for the
   one meant: it has to be named (`installation_not_selected`).
 - Several that fit a command that reads, or one that was given its Store, are

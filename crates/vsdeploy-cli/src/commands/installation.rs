@@ -7,9 +7,9 @@
 )]
 use super::settings::{self, Changing};
 use crate::{
-    address::{Address, shell},
+    address::Address,
     confirm::{self, Weight},
-    elsewhere::Seeking,
+    elsewhere::Effect,
     error::{CliError, Result},
     options::{Agreed, OnInstallation, OnProject, OnTarget, Values, Waiting, Written},
     progress::Ui,
@@ -252,24 +252,21 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
 async fn list(on: &OnProject, limit: u16, after: Option<InstallationName>, ui: &Ui) -> Result<()> {
     let target = on_target(&on.on);
     let scope = Scope::project(&target, on.project.as_ref());
-    let seeking = Seeking::reads("installation list").by("-p");
-    let mut stage = Stage::reach(ui, scope, seeking).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let limit = PageLimit::new(limit)?;
     let page = installations::list(&mut stage.link, limit, after).await?;
     stage.finish(page).await
 }
 
 async fn show(on: &OnInstallation, ui: &Ui) -> Result<()> {
-    let seeking = Seeking::reads("installation show");
-    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(on), Effect::Reads).await?;
     let installation = stage.installation().await?;
     let detail = installations::show(&mut stage.link, installation.id).await?;
     stage.finish(detail).await
 }
 
 async fn edit(on: &OnInstallation, how: &Changing, ui: &Ui) -> Result<()> {
-    let seeking = Seeking::changes("installation edit");
-    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(on), Effect::Changes).await?;
     let installation = stage.installation().await?;
     if let Some(view) = settings::edit(&mut stage, &installation, how).await? {
         return stage.finish(view).await;
@@ -287,8 +284,7 @@ async fn set(on: &OnInstallation, values: &Values, how: &Changing, ui: &Ui) -> R
                 .into(),
         ));
     }
-    let seeking = Seeking::changes("installation set").with(Some(values));
-    let mut stage = Stage::reach(ui, Scope::installation(on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(on), Effect::Changes).await?;
     let installation = stage.installation().await?;
     let detail = values_of(&mut stage.link, installation.id).await?;
     let view = settings::change(&mut stage, &installation, &detail, change.into(), how).await?;
@@ -298,10 +294,9 @@ async fn set(on: &OnInstallation, values: &Values, how: &Changing, ui: &Ui) -> R
 /// `installation export`.
 async fn write_file(on: &OnInstallation, file: Option<PathBuf>, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(on);
-    let mut stage = if let Some(path) = &file {
+    let mut stage = if file.is_some() {
         // Its place needs no Project directory.
-        let path = format!("installation export --file {}", shell(path.display()));
-        Stage::reach(ui, scope, Seeking::reads(path)).await?
+        Stage::reach(ui, scope, Effect::Reads).await?
     } else {
         Stage::open(ui, scope).await?
     };
@@ -373,8 +368,7 @@ async fn create(
 
 async fn remove(on: &OnInstallation, (wait, yes): (bool, bool), ui: &Ui) -> Result<()> {
     let scope = Scope::installation(on).unattended(yes);
-    let seeking = Seeking::removes("installation remove");
-    let mut stage = Stage::reach(ui, scope, seeking).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Removes).await?;
     let installation = stage.installation().await?;
     let action = Action {
         command: "installation remove",

@@ -6,11 +6,10 @@
     clippy::doc_markdown,
     reason = "the doc comments of clap types are help text, printed as written"
 )]
-use super::{at, settings, typed};
+use super::{at, settings};
 use crate::{
-    address::shell,
     confirm::{Asking, Question, UNCHANGED, Weight},
-    elsewhere::Seeking,
+    elsewhere::Effect,
     error::{CliError, Result},
     options::{Agreed, OnAddress, OnInstallation, Values, Waiting, Written},
     output::{self, Format},
@@ -143,20 +142,6 @@ pub(crate) struct DeployArgs {
     agreed: Agreed,
 }
 impl DeployArgs {
-    /// The command with what it deploys.
-    fn seeking(&self) -> Seeking {
-        let release = typed(self.release.as_ref()).map(|it| format!("--release {it}"));
-        let file = self.settings.as_ref();
-        let file = file.map(|path| format!("--settings {}", shell(path.display())));
-        let values = Some(self.values.to_string()).filter(|values| !values.is_empty());
-        Seeking::changes("deploy")
-            .with(revision_option(self.revision.as_ref()))
-            .with(release)
-            .with(file)
-            .with(values)
-            .by("-i")
-    }
-
     fn promote_options(self) -> PromoteOptions {
         PromoteOptions {
             allow_downgrade: self.allow_downgrade,
@@ -413,13 +398,6 @@ fn unseen_copy_hint(stage: &Stage<'_>, allow_unpushed: bool) {
     }
 }
 
-fn revision_option(revision: Option<&Written<RevisionRef>>) -> Option<String> {
-    typed(revision).map(|revision| format!("--revision {revision}"))
-}
-fn plan_option(plan: Option<&IdPrefix>) -> Option<String> {
-    plan.map(|plan| format!("--plan {plan}"))
-}
-
 pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let change = args.values.change()?;
     if args.revision.is_some() && !change.is_empty() {
@@ -431,11 +409,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
     let makes = args.release.is_some() || args.settings.is_some() || !change.is_empty();
     if makes {
         let scope = Scope::installation(&args.on).object(at(args.release.as_ref()), Field::Release);
-        let stage = Stage::reach(ui, scope, args.seeking()).await?;
+        let stage = Stage::reach(ui, scope, Effect::Changes).await?;
         return deploy_next(stage, args, change).await;
     }
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let mut stage = Stage::reach(ui, scope, args.seeking()).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     if args.revision.is_none() {
         let installation = stage.installation().await?.id;
         if config::needs_a_revision(&mut stage.link, installation).await? {
@@ -539,8 +517,7 @@ async fn deploy_next(
 
 pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let seeking = Seeking::changes("rollback").with(typed(args.revision.as_ref()));
-    let mut stage = Stage::reach(ui, scope, seeking.by("-i")).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     let chosen = stage
         .place
         .revision(args.revision.as_ref(), Unwritten::Default)
@@ -648,8 +625,7 @@ pub(crate) async fn revision_to_copy(
 
 pub(crate) async fn prepare(args: PrepareArgs, ui: &Ui) -> Result<()> {
     let scope = Scope::installation(&args.on).object(at(args.revision.as_ref()), Field::Revision);
-    let seeking = Seeking::changes("prepare").with(revision_option(args.revision.as_ref()));
-    let mut stage = Stage::reach(ui, scope, seeking.by("-i")).await?;
+    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
     let (installation, deployable, origin) =
         to_deploy(&mut stage, args.revision.as_ref(), args.allow_unpushed).await?;
     if args.revision.is_none() {
@@ -721,8 +697,7 @@ fn on_plan<'a>(
 }
 
 pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
-    let seeking = Seeking::changes("check").with(plan_option(args.plan.as_ref()));
-    let mut stage = Stage::reach(ui, Scope::installation(&args.on), seeking.by("-i")).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&args.on), Effect::Changes).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("check", Weight::Changes, args.agreed.yes);
     let action = on_plan(command, &installation, (&plan, origin));
@@ -735,8 +710,7 @@ pub(crate) async fn check(args: PlanArgs, ui: &Ui) -> Result<()> {
 }
 
 pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
-    let seeking = Seeking::changes("promote").with(plan_option(args.plan.as_ref()));
-    let mut stage = Stage::reach(ui, Scope::installation(&args.on), seeking.by("-i")).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&args.on), Effect::Changes).await?;
     let (installation, plan, origin) = planned(&mut stage, args.plan.as_ref()).await?;
     let command = ("promote", Weight::Runs, args.agreed.yes);
     let action = on_plan(command, &installation, (&plan, origin));
@@ -790,9 +764,8 @@ pub(crate) async fn control(control: Control, args: ControlArgs, ui: &Ui) -> Res
         Control::Stop => "stop",
         Control::Restart => "restart",
     };
-    let seeking = Seeking::changes(command);
     let on = args.on.scope();
-    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&on), Effect::Changes).await?;
     let installation = stage.installation().await?;
     let action = Action {
         command,
@@ -819,9 +792,8 @@ pub(crate) async fn logs(args: LogsArgs, ui: &Ui) -> Result<()> {
         filter: args.filter()?,
         services: named(args.services),
     };
-    let seeking = Seeking::reads("logs");
     let on = args.on.scope();
-    let mut stage = Stage::reach(ui, Scope::installation(&on), seeking).await?;
+    let mut stage = Stage::reach(ui, Scope::installation(&on), Effect::Reads).await?;
     let installation = stage.installation().await?;
     let link = &mut stage.link;
     let view = deploy::logs(link, installation.id, &selection, None).await?;

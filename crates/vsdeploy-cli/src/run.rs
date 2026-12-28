@@ -6,7 +6,7 @@
 use crate::{
     address::{Own, Settled, settle},
     confirm::{Asking, Policy, Weight},
-    elsewhere::{self, Seeking, Sought},
+    elsewhere::{self, Effect, Seeking, Sought},
     error::{CliError, Result},
     options::{OnInstallation, OnTarget},
     output::{self, Format},
@@ -339,7 +339,7 @@ impl<'a> Stage<'a> {
     /// [`Stage::open`] for a command that needs no Project directory: it
     /// acts in the directory's Project, or looks for the one it names on the
     /// servers (D61). There the context neither gives nor takes anything.
-    pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, seeking: Seeking) -> Result<Stage<'a>> {
+    pub(crate) async fn reach(ui: &'a Ui, scope: Scope<'_>, effect: Effect) -> Result<Stage<'a>> {
         let ground = Ground::anywhere()?;
         match ground.settle(&scope)? {
             Settled::Here { .. } => {
@@ -348,6 +348,8 @@ impl<'a> Stage<'a> {
                 Self::at(ui, site, place).await
             }
             Settled::Elsewhere(wanted) => {
+                let typed = &ui.typed;
+                let seeking = Seeking { effect, typed };
                 let sought = elsewhere::seek(&ground.home, wanted, seeking).await?;
                 Self::found(ui, ground, sought)
             }

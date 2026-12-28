@@ -2347,8 +2347,18 @@ lab  ssh lab.invalid · vsd-server {version}
             done(&[step, "-i", web, "--yes"]);
         }
         let file = bench.root().join("web.toml").display().to_string();
+        let port = ["--port", "app.http=4001", "--yes"];
+        done(&[&["installation", "set", web][..], &port].concat());
         done(&["installation", "export", web, "--file", &file]);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("http"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("4001"), "{text}");
+        // A file does not undo what was decided on the server, and the way out works here.
+        std::fs::write(&file, text.replace("4001", "4002")).unwrap();
+        let args = ["deploy", "-i", web, "--settings", &file, "--yes"];
+        let (code, _, stderr) = outside(&bench, &args);
+        assert_eq!(code, Some(1), "{stderr}");
+        let export = format!("vsd installation export {web} --file FILE");
+        assert!(stderr.contains(&export), "{stderr}");
         outside_edit(&bench, web);
         what_a_project_command_refuses(&bench);
         done(&["revision", "prune", "--keep", "0", "-i", web, "--yes"]);
@@ -2441,9 +2451,10 @@ lab  ssh lab.invalid · vsd-server {version}
                     "example-service",
                     "--port",
                     "app.http=false",
+                    "--no-deploy",
                 ],
                 "target_not_selected",
-                "  try        vsd installation set --port app.http=false box/main/example-service/web\n",
+                "  try        vsd installation set box/main/example-service/web --port app.http=false --no-deploy\n",
             ),
             // Nobody named what would be gone.
             (
