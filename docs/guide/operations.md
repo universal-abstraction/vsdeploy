@@ -141,6 +141,10 @@ vsd logs -v                                   # also every start, stop and resta
 vsd logs -vv                                  # every journal line, as it is
 ```
 
+On a terminal vsd takes the control sequences out of what the application printed, so a
+line of a log cannot recolor or redraw your screen. Into a file or a pipe the text goes as
+it is.
+
 These are the application's logs; what vsd itself did is in [operation
 logs](#operations-and-their-logs). Lines are `TIME SERVICE MESSAGE` (UTC), from
 the runtime account's journal, at most 1 MiB (older lines are dropped and vsd
@@ -199,10 +203,10 @@ variable is named. When all of it came from one place, that is said once. Then:
 | Command | Asks |
 | --- | --- |
 | `deploy`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment |
-| `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it |
+| `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
 | `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check` | never |
-| any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks for its name |
+| any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
 what happens to each service and nothing runs differently yet. If you answer no:
@@ -373,7 +377,7 @@ sudo rule already allows it:
 
 ```sh
 ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vsd/store-main.tar
-ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main-copy /srv/vsd/store-main.tar
+ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main /srv/vsd/store-main.tar
 ```
 
 A backup may run at any time, also during a deploy. The command reads the
@@ -384,9 +388,9 @@ images (a new publish rebuilds them) or volumes. Restore refuses an existing
 name and keeps the Store's ID, so Remote profiles stay valid.
 
 A restore is for another host, or for the same host after the original Store
-is gone. **A restore next to the original, under the same runtime account, is
-not an independent copy.** Both Stores keep the same IDs and see and control
-the same running services, so a `stop` through one stops the services of the
+is gone. Restore refuses to put a copy next to the original under the same runtime
+account, also under another name: both would keep the same IDs and control the
+same running services, so a `stop` through one would stop the services of the
 other. To rehearse a restore, use a separate host or VM.
 
 ### Put a database dump back

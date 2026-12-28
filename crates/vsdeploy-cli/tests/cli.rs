@@ -167,3 +167,61 @@ fn completions_print_a_script_and_touch_nothing() {
         assert_eq!(entries(directory.path()), Vec::<std::path::PathBuf>::new());
     }
 }
+
+/// Run `vsd` with standard output or standard error whose reader is gone.
+fn without_reader(args: &[&str], closed: Closed) -> std::io::Result<std::process::Output> {
+    let directory = tempfile::tempdir()?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vsd"));
+    command
+        .args(args)
+        .current_dir(directory.path())
+        .env("XDG_CONFIG_HOME", directory.path())
+        .env("XDG_STATE_HOME", directory.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    match closed {
+        Closed::Stdout => command.stdout(writer),
+        Closed::Stderr => command.stderr(writer),
+    };
+    command
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
+}
+
+#[derive(Clone, Copy)]
+enum Closed {
+    Stdout,
+    Stderr,
+}
+
+/// `vsd … | head -1`: the reader has what it wanted, so nothing is said, and
+/// the exit code is the one of any program in such a pipe.
+#[test]
+fn a_reader_that_is_gone_ends_the_command_quietly() {
+    for args in [
+        ["remote", "list"].as_slice(),
+        &["remote", "list", "-o", "json"],
+        &["remote", "example"],
+        &["completions", "bash"],
+    ] {
+        let output = without_reader(args, Closed::Stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(141), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+    // A command that failed for another reason keeps its own exit code.
+    let failed = ["operation", "show", "0123abcd", "--json"];
+    let output = without_reader(&failed, Closed::Stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+}
+
+/// Notes and progress go to standard error; nobody reading them is no
+/// reason to stop in the middle of a change.
+#[test]
+fn a_closed_standard_error_changes_nothing() {
+    let output = without_reader(&["operation", "show", "0123abcd"], Closed::Stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+}

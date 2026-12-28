@@ -8,7 +8,7 @@
 use super::settings::{self, Changing};
 use crate::{
     address::Address,
-    confirm::{self, Weight},
+    confirm::{self, Question, Weight},
     elsewhere::Effect,
     error::{CliError, Result},
     options::{Agreed, OnInstallation, OnProject, OnTarget, Values, Waiting, Written},
@@ -333,6 +333,8 @@ async fn create(
         && !yes
         && confirm::terminal()
     {
+        // Before the questions, not after the last answer.
+        installations::name_free(&mut stage.link, &name).await?;
         let mut given: SettingsChange = change.clone();
         given.extend(file.iter().flat_map(|(_, values)| values.iter().cloned()));
         let answers = settings::ask(&mut stage, &view, &given).await?;
@@ -388,7 +390,8 @@ async fn remove(on: &OnInstallation, (wait, yes): (bool, bool), ui: &Ui) -> Resu
 }
 
 /// Removing an Installation deletes its volumes for good: when it has any,
-/// its name is asked for whatever the person's setting; otherwise the
+/// its name is asked for whatever the person's setting, on a protected
+/// Target its whole address; otherwise the
 /// command asks as every removal does.
 async fn confirm_removal(
     stage: &mut Stage<'_>,
@@ -403,6 +406,7 @@ async fn confirm_removal(
     if volumes.is_empty() {
         return Ok(stage.asking(action).ask().await?);
     }
+    let asking = stage.asking(action);
     let name = &installation.name;
     // A Store backup holds the configuration, never the data: say so here,
     // where the data goes.
@@ -414,6 +418,10 @@ async fn confirm_removal(
         let refusal = format!("removing {loss}; pass --yes to confirm");
         return Err(WorkspaceError::NotConfirmed(refusal).into());
     }
-    confirm::type_name(&format!("Removing {loss}."), name, "nothing was removed").await?;
+    let answer = match (asking.question, &asking.address) {
+        (Question::Address, Some(address)) => address,
+        (Question::Address | Question::Agree | Question::None, _) => name.as_str(),
+    };
+    confirm::type_out(&format!("Removing {loss}."), answer, "nothing was removed").await?;
     Ok(())
 }

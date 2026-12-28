@@ -8,6 +8,7 @@ pub mod copy;
 pub mod following;
 pub mod git;
 mod old_settings;
+mod replacement;
 
 use crate::{
     private_files::{self, Staging, create_dir},

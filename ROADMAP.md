@@ -110,7 +110,6 @@ The `main` branch is now on the way to 0.10.
 
 - **Builds outside the server:** on the client or in CI.
 - **Registry images by tag** with authentication, pinned at publish.
-- **Every image of a build pinned,** also one named in `RUN --mount=…,from=`.
 - **Moving a built Release between Stores,** so staging and production run
   the same image ([#23](https://github.com/universal-abstraction/vsdeploy/issues/23)).
 
@@ -210,19 +209,12 @@ GitHub issues; open one to propose or discuss an item.
 
 What is wrong or unfinished in the code that exists, apart from the features
 above. The ones a user can run into, and what to do until they are fixed, are in
-[limitations](docs/guide/limitations.md#known-problems). "Any" means that no
-release is chosen: the fix can land in any minor release.
+[limitations](docs/guide/limitations.md#known-problems).
 
 | Debt | Issue | Planned |
 | --- | --- | --- |
 | Rules of the backend port that only the Podman backend knows | [#35](https://github.com/universal-abstraction/vsdeploy/issues/35) | [0.12](#012) |
-| An image in `RUN --mount=…,from=` is not pinned | [#39](https://github.com/universal-abstraction/vsdeploy/issues/39) | [0.13](#013) |
 | No test notices a changed field of CLI JSON or of a stored plan | [#34](https://github.com/universal-abstraction/vsdeploy/issues/34) | [1.0](#10) |
-| The archive depends on the C compiler of the machine that builds it; gaps in `install.sh` and CI | [#43](https://github.com/universal-abstraction/vsdeploy/issues/43) | [1.0](#10), parts any |
-| An interrupted `vsd config pull` can leave files of two Revisions; `copy.rs` and `scope.rs` are too large | [#41](https://github.com/universal-abstraction/vsdeploy/issues/41), [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | any |
-| vsd panics when its output pipe is closed | [#36](https://github.com/universal-abstraction/vsdeploy/issues/36) | any |
-| `vsd logs` passes control sequences to the terminal | [#38](https://github.com/universal-abstraction/vsdeploy/issues/38) | any |
-| A protected Target asks only for the Installation's name | [#16](https://github.com/universal-abstraction/vsdeploy/issues/16) | any |
-| A Store restored next to the original controls the same services | [#21](https://github.com/universal-abstraction/vsdeploy/issues/21) | any |
-| Queries that slow down as the history grows | [#42](https://github.com/universal-abstraction/vsdeploy/issues/42) | any |
-| Commands differ in details; wording | [#18](https://github.com/universal-abstraction/vsdeploy/issues/18), [#19](https://github.com/universal-abstraction/vsdeploy/issues/19), [#37](https://github.com/universal-abstraction/vsdeploy/issues/37) | any |
+| The archive depends on the C compiler of the machine that builds it; gaps in `install.sh` and CI | [#43](https://github.com/universal-abstraction/vsdeploy/issues/43) | [1.0](#10) |
+| Commands differ in details; wording | [#18](https://github.com/universal-abstraction/vsdeploy/issues/18), [#19](https://github.com/universal-abstraction/vsdeploy/issues/19), [#37](https://github.com/universal-abstraction/vsdeploy/issues/37) | [0.10](#010) |
+| `scope.rs` of the CLI, which works out where a command acts, is too large | [#9](https://github.com/universal-abstraction/vsdeploy/issues/9) | [0.12](#012) |

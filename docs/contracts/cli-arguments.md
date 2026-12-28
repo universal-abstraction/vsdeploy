@@ -204,7 +204,8 @@ ask first, as [decision 31](../decisions.md#d31-the-local-context-of-a-working-c
 `$XDG_CONFIG_HOME/vsdeploy/config.toml` (`context_used` by default, `all`,
 `never`; the file has `schema = 1`), always for a removal whose scope was
 not written, always on a protected Target (there every mutating command
-asks, and a command of one Installation asks for its name). `deploy` and
+asks, and a command of one Installation asks to type its whole address, such as
+`prod/main/app/web`). `deploy` and
 `rollback` ask between Check and Promote, showing what the Promote does to
 each service; one that would ask and has no terminal fails before its first
 step, and a declined Promote says what the steps before it left (a prepared
@@ -212,7 +213,7 @@ and checked Plan, after a rollback the copy as the newest Revision). Every
 command that can ask takes `-y, --yes`, which answers in advance; without a
 terminal a command that would ask fails with `not_confirmed`. A removing command with `--yes` takes nothing from the
 journal, not even an `@` form. `installation remove` asks for the name
-whenever volumes go with it, and a prune shows what it removes and keeps
+whenever volumes go with it (on a protected Target for the address), and a prune shows what it removes and keeps
 before it asks; `--dry-run` only shows.
 
 ## Commands

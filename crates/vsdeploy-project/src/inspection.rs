@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{ProjectError, ProjectId, Result};
 use serde::Serialize;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use vsdeploy_domain::{
     RelativePath,
     manifest::{Artifact, ArtifactSource, MANIFEST_PATH, PrepareStep},
@@ -148,7 +151,47 @@ fn advice(capture: &Capture) -> Vec<String> {
     advice.extend(capture.linked_directories.iter().map(|path| {
         format!("{path} is a symbolic link to a directory: nothing in it is published")
     }));
+    let prepare = sections.prepare();
+    let forgotten: Vec<&str> = capture
+        .passed_over
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !prepare.is_some_and(|step| step.promises(path)))
+        .filter(|path| has_a_sibling(&capture.files, path))
+        .collect();
+    advice.extend(not_published(&forgotten));
     advice
+}
+
+/// Whether a published file in the directory of `path` has its extension: a
+/// new `helpers.py` next to `app.py` is easily forgotten.
+fn has_a_sibling(files: &Files, path: &str) -> bool {
+    let place = |path: &str| {
+        let path = Path::new(path);
+        let extension = path.extension()?.to_owned();
+        Some((path.parent()?.to_owned(), extension))
+    };
+    let own = place(path);
+    own.is_some() && files.keys().any(|file| place(file.as_str()) == own)
+}
+
+/// How many forgotten files are named.
+const NAMED: usize = 5;
+
+fn not_published(forgotten: &[&str]) -> Option<String> {
+    let (named, rest) = forgotten.split_at(forgotten.len().min(NAMED));
+    let more = match rest.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!named.is_empty()).then(|| {
+        format!(
+            "not published, though files like them next to them are: {}{more}; add them to \
+             include in [sources] of {MANIFEST_PATH}, or to exclude if the application does not \
+             need them",
+            named.join(", ")
+        )
+    })
 }
 
 /// Whether the last stage of a Containerfile sets a health check.

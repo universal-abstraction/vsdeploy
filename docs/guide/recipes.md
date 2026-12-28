@@ -296,7 +296,7 @@ Where to put them:
 Mark the Store of production `protected = true` in its
 [Remote profile](install.md#5-create-a-store): every command that changes
 something there then asks, and a command of one Installation asks you to
-type its name ([confirmation](operations.md#confirmation)). With a separate
+type its whole address ([confirmation](operations.md#confirmation)). With a separate
 Target for production, `-t prod/main` alone never reaches the Installation
 the context holds for staging.
 

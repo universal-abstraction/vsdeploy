@@ -23,7 +23,10 @@ pub(crate) enum Error {
     #[error(transparent)]
     Session(#[from] SessionError),
     #[error("cannot print the answer: {0}")]
-    Output(#[from] serde_json::Error),
+    Encode(#[from] serde_json::Error),
+    /// Whoever asked is gone; what the command did stays done.
+    #[error("cannot print the answer: {0}")]
+    Output(#[from] std::io::Error),
 }
 
 fn version() -> Result<Version, Error> {
@@ -122,8 +125,17 @@ pub(crate) fn store_show(host: &RuntimeHost, name: &StoreName) -> Result<(), Err
     })
 }
 
+/// Write a line to standard output; `println!` panics when the reader is
+/// gone.
+pub(crate) fn line(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{text}")?;
+    stdout.flush()
+}
+
 fn print(value: &impl serde::Serialize) -> Result<(), Error> {
-    println!("{}", serde_json::to_string(value)?);
+    line(&serde_json::to_string(value)?)?;
     Ok(())
 }
 

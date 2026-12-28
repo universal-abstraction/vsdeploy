@@ -1021,6 +1021,32 @@ fn show_observes_the_active_plan_and_logs_come_as_a_private_download() {
     logs_need_the_backend(&deploying, id, &mut probe);
 }
 
+/// Logs whose read empties the WAL of the database at this path, which
+/// fails while a snapshot is open.
+struct Checkpointing(std::path::PathBuf);
+impl vsdeploy_backend::Logs for Checkpointing {
+    fn read(
+        &self,
+        _: &vsdeploy_domain::plan::Plan,
+        _: &vsdeploy_backend::LogRequest<'_>,
+        _: &mut dyn vsdeploy_backend::Work,
+    ) -> Result<vsdeploy_backend::LogText, BackendError> {
+        let db = rusqlite::Connection::open(&self.0).unwrap();
+        db.execute_batch("CREATE TABLE written_meanwhile (x); DROP TABLE written_meanwhile")
+            .unwrap();
+        let busy: i64 = db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(busy, 0, "a snapshot is open");
+        Ok(vsdeploy_backend::LogText {
+            text: Vec::new(),
+            truncated: false,
+            cursor: None,
+            lost: false,
+        })
+    }
+}
+
 fn logs_need_the_backend(
     deploying: &Deploying,
     id: InstallationId,
@@ -1065,6 +1091,21 @@ fn logs_need_the_backend(
         answered.download,
         b"2026-11-16T12:00:01.000Z app after c1\n"
     );
+    // The backend may read for long: no snapshot is open meanwhile, which
+    // would keep the WAL from being emptied.
+    let reader = Checkpointing(deploying.fixture.store.root().path().join("store.sqlite3"));
+    let mut reading = crate::queries::Probe {
+        observation: probe.observation,
+        logs: &reader,
+        work: probe.work,
+    };
+    answer(
+        &deploying.fixture.store,
+        Some(PROJECT),
+        &logs.clone().into(),
+        Some(&mut reading),
+    )
+    .unwrap();
     let without = answer(&deploying.fixture.store, Some(PROJECT), &logs.into(), None);
     assert!(without.is_err(), "logs need the backend");
 }

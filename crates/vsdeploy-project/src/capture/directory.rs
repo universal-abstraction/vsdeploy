@@ -40,7 +40,7 @@ pub(super) fn capture(
     }
     let patterns = project.manifest().sections().sources();
     let mut first = FirstPass::default();
-    let linked_directories = walk(&directory, patterns, &mut first)?;
+    let passed = walk(&directory, patterns, &mut first)?;
     between_passes();
     let mut second = SecondPass {
         first: &first.files,
@@ -61,7 +61,8 @@ pub(super) fn capture(
         project_id,
         files,
         source: SourceProvenance::Directory,
-        linked_directories,
+        linked_directories: passed.linked_directories,
+        passed_over: passed.files,
     })
 }
 
@@ -120,22 +121,25 @@ impl Visit for SecondPass<'_> {
     }
 }
 
-/// Visit every selected file. Answers the links to directories it passed
-/// because no pattern selects them: nothing below them is captured.
-fn walk(
-    directory: &Directory,
-    patterns: &SourcePatterns,
-    visit: &mut dyn Visit,
-) -> Result<Vec<String>> {
+/// What a walk passed because no pattern selects it.
+#[derive(Default)]
+struct Passed {
+    /// Links to directories: nothing below them is captured.
+    linked_directories: Vec<String>,
+    files: Vec<String>,
+}
+
+/// Visit every selected file.
+fn walk(directory: &Directory, patterns: &SourcePatterns, visit: &mut dyn Visit) -> Result<Passed> {
     let mut walk = Walk {
         patterns,
         visit,
         refused: Vec::new(),
-        linked_directories: Vec::new(),
+        passed: Passed::default(),
     };
     walk.directory(directory, "")?;
     if walk.refused.is_empty() {
-        Ok(walk.linked_directories)
+        Ok(walk.passed)
     } else {
         Err(ProjectError::Source(Problems::new(walk.refused)))
     }
@@ -145,7 +149,7 @@ struct Walk<'a> {
     patterns: &'a SourcePatterns,
     visit: &'a mut dyn Visit,
     refused: Vec<String>,
-    linked_directories: Vec<String>,
+    passed: Passed,
 }
 impl Walk<'_> {
     fn directory(&mut self, directory: &Directory, prefix: &str) -> Result<()> {
@@ -158,6 +162,11 @@ impl Walk<'_> {
             };
             if self.patterns.selects(&path) || self.patterns.descends_into(&path) {
                 self.entry(directory, &name, &path)?;
+            } else if self.patterns.passes_over(&path)
+                && let Some(entry) = directory.entry(&name)?
+                && entry.kind == FileType::RegularFile
+            {
+                self.passed.files.push(path);
             }
         }
         Ok(())
@@ -182,7 +191,10 @@ impl Walk<'_> {
                 && !self.patterns.excludes(path)
                 && directory.leads_to_directory(name)
             {
-                self.linked_directories.push(path.to_owned());
+                self.passed.linked_directories.push(path.to_owned());
+            }
+            if kind == FileType::RegularFile && self.patterns.passes_over(path) {
+                self.passed.files.push(path.to_owned());
             }
             return Ok(());
         }

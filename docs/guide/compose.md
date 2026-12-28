@@ -186,7 +186,8 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
   service = "web"
   command = ["python", "-c", "import app"]
   ```
-- **The site runs with the password `CHANGEME`.** vsd sends the config as it is.
+- **The site runs with the password `CHANGEME`.** vsd sends the config as it is
+  and only says which line has it.
   Edit every file `vsd config init` wrote before the first push, and let the
   program refuse such a value at start.
 - **`did not start or become healthy`, though the log shows answers with 200.**

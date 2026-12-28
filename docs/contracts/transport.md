@@ -101,7 +101,7 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   confirm. There is no Store root and no expected backend: the server resolves the
   root from the name, and the backend is fixed when the Store is created.
   `protected = true` (default `false`) makes the client ask before every
-  mutation on that Target, and for the Installation's name in a command of one
+  mutation on that Target, and for the whole address in a command of one Installation
   ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)); it guards a person against a mistake and authorizes nothing ([decision 13](../decisions.md#d13-configurable-session-authorization)). A
   profile without `[stores]` allows only the bootstrap commands. **Stores of one Remote are
   not isolated from each other**; separate trust domains are separate Remotes with

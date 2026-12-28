@@ -5,10 +5,22 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 14;
+pub(crate) const SCHEMA: i64 = 15;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
+
+macro_rules! ran {
+    () => {
+        "coalesce(json_extract(state, '$.Succeeded.result.Promoted.selection.revision'), \
+         json_extract(state, '$.Succeeded.result.Selection.revision'))"
+    };
+}
+macro_rules! started {
+    () => {
+        "finished_at IS NOT NULL AND kind IN ('Promote', 'Start', 'Restart')"
+    };
+}
 
 /// How long a writer waits for another process's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -247,8 +259,37 @@ ALTER TABLE installations ADD COLUMN settings TEXT NOT NULL
 ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 ";
 
+/// Indexes for a long history: the operations of one Installation or Project
+/// in the order they were stored, and the Revision each start made run, which
+/// only the outcome names ([`RAN`], [`STARTED`]). Schema 15.
+const HISTORY: &str = concat!(
+    "
+DROP INDEX operations_installation;
+CREATE INDEX operations_installation ON operations(installation_id);
+CREATE INDEX operations_project ON operations(project_id);
+CREATE INDEX operations_ran ON operations(installation_id, ",
+    ran!(),
+    ") WHERE ",
+    started!(),
+    ";
+"
+);
+
+/// The Revision a finished start made run, as an expression on a row of
+/// `operations`; NULL when it did not succeed. A query uses the index
+/// `operations_ran` only with the same text.
+pub(super) const RAN: &str = ran!();
+/// The operations that make a Revision run, once they finished
+/// (`OperationKind::run_change`).
+pub(super) const STARTED: &str = started!();
+
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
-const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS), (12, NETWORKS), (13, SETTINGS)];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (11, CHECK_RUNS),
+    (12, NETWORKS),
+    (13, SETTINGS),
+    (14, HISTORY),
+];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.
 pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {

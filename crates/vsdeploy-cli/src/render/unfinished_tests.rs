@@ -6,8 +6,9 @@ use vsdeploy_domain::{
     operation::{AccessClass, OperationResult, Scope},
 };
 
-const PROMOTE: &str = "vsd promote -t box/main -i web --restart db";
-const PROMOTE_BACK: &str = "vsd promote -t box/main -i web --allow-downgrade --restart db";
+const PROMOTE: &str =
+    "vsd promote -t box/main -i web --plan a000003c-4c71-4d2e-8a10-55c3e0f1b2a7 --restart db";
+const PROMOTE_BACK: &str = "vsd promote -t box/main -i web --plan a000003c-4c71-4d2e-8a10-55c3e0f1b2a7 --allow-downgrade --restart db";
 
 fn target() -> Target {
     "box/main".parse().unwrap()

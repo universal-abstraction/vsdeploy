@@ -255,15 +255,49 @@ pub(crate) fn base_images(text: &str, pull: PullPolicy) -> Result<Vec<String>, C
         } else if command.eq_ignore_ascii_case("COPY") {
             for origin in words.iter().filter_map(|w| w.strip_prefix("--from=")) {
                 require(
-                    stages.contains(&origin.to_ascii_lowercase())
-                        || origin.parse::<usize>().is_ok_and(|index| index < count),
+                    earlier(&stages, count, origin),
                     "COPY --from must name an earlier FROM stage",
                 )?;
+            }
+        } else if command.eq_ignore_ascii_case("RUN") {
+            for origin in mounted(&instruction.text) {
+                if !earlier(&stages, count, &origin) {
+                    return Err(ContainerfileError(format!(
+                        "line {}: RUN --mount from={origin} names no earlier FROM stage; to mount \
+                         from an image, add FROM IMAGE AS STAGE above and write from=STAGE",
+                        instruction.start + 1
+                    )));
+                }
             }
         }
     }
     require(count > 0, "the Containerfile must contain FROM")?;
     Ok(images)
+}
+
+/// Whether `origin` names one of the stages so far, by name or by number.
+fn earlier(stages: &BTreeSet<String>, count: usize, origin: &str) -> bool {
+    stages.contains(&origin.to_ascii_lowercase())
+        || origin.parse::<usize>().is_ok_and(|index| index < count)
+}
+
+/// What the mounts of a `RUN` name in `from`. Only options before the
+/// command are mounts; a line with a shell syntax error is the builder's.
+fn mounted(run: &str) -> Vec<String> {
+    shell_words(run)
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .take_while(|word| word.starts_with("--"))
+        .map(|word| word.replace(['"', '\''], ""))
+        .filter_map(|word| word.strip_prefix("--mount=").map(str::to_owned))
+        .flat_map(|mount| {
+            let origins = mount
+                .split(',')
+                .filter_map(|part| part.strip_prefix("from="));
+            origins.map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Whether an `ADD` fetches a remote source (a URL or a Git repository):
@@ -398,6 +432,37 @@ mod tests {
         }
         let refresh = base_images("FROM docker.io/library/debian:13\n", PullPolicy::Refresh);
         assert_eq!(refresh.unwrap(), ["docker.io/library/debian:13"]);
+    }
+
+    /// An image named in a mount would be neither resolved nor part of the
+    /// build key, so a changed tag would go unnoticed.
+    #[test]
+    fn a_mount_comes_from_an_earlier_stage() {
+        let of = |run: &str| {
+            let text = format!("FROM a/tools AS tools\nFROM a/b\n{run}\n");
+            base_images(&text, PullPolicy::Refresh)
+        };
+        for run in [
+            "RUN --mount=type=bind,from=tools,target=/t /t/x",
+            "RUN --mount=type=bind,from=0,target=/t \\\n  --mount=type=cache,target=/c make",
+            "RUN --network=none --mount='type=bind,from=Tools,target=/t' make",
+            "RUN make --mount=type=bind,from=elsewhere",
+            "RUN --mount=type=secret,id=from=x make",
+        ] {
+            assert_eq!(of(run).unwrap(), ["a/tools", "a/b"], "{run}");
+        }
+        for run in [
+            "RUN --mount=type=bind,from=docker.io/library/node:22,target=/t make",
+            "run --network=none --mount=\"type=cache,from=later\" make",
+            "RUN --mount=type=bind,from=2,target=/t make",
+        ] {
+            let refused = of(run).unwrap_err().to_string();
+            assert!(
+                refused.starts_with("line 3: RUN --mount from="),
+                "{refused}"
+            );
+            assert!(refused.contains("add FROM IMAGE AS STAGE"), "{refused}");
+        }
     }
 
     #[test]

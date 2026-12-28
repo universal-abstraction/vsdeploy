@@ -2,6 +2,7 @@
 //! records the tests write into it.
 use super::{Store, StoreInfo, StoresDir};
 use std::collections::BTreeMap;
+use std::path::Path;
 use vsdeploy_domain::{
     Digest, InstallationId, LogicalName, OperationId, ProjectId, ReleaseId, ReleaseSequence,
     StoreName, Timestamp, Version,
@@ -109,6 +110,11 @@ impl Fixture {
 /// The Store 0.8.0 wrote (schema 11, the compatibility fixture), as `main`
 /// under a new home.
 pub(crate) fn store_of_080() -> (tempfile::TempDir, StoresDir) {
+    store_of("0.8.0")
+}
+
+/// The Store of the compatibility fixture of a released version.
+pub(crate) fn store_of(version: &str) -> (tempfile::TempDir, StoresDir) {
     let home = tempfile::tempdir().unwrap();
     let stores = StoresDir::of_home(home.path());
     let root = stores.root(&name());
@@ -117,10 +123,9 @@ pub(crate) fn store_of_080() -> (tempfile::TempDir, StoresDir) {
     for dir in root.private_dirs() {
         super::files::create_private_dir(&dir).unwrap();
     }
-    let archive = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/compatibility/0.8.0/guest/compatibility-store.tar"
-    );
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../fixtures/compatibility/{version}/guest/compatibility-store.tar"
+    ));
     let mut archive = tar::Archive::new(std::fs::File::open(archive).unwrap());
     for entry in archive.entries().unwrap() {
         let mut entry = entry.unwrap();

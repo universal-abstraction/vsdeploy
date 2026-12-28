@@ -43,6 +43,12 @@ pub enum StoreError {
     NotFound(StoreName),
     #[error("Store {0} already exists")]
     Exists(StoreName),
+    /// A restored Store keeps its ID, and with it the running services.
+    #[error(
+        "Store {name} of this account has the same ID; two would control the same services. \
+         Restore on another host, or first move the directory of {name} out of {}", stores.display()
+    )]
+    SameStore { name: StoreName, stores: PathBuf },
     #[error("{}: {reason}", path.display())]
     Unsafe { path: PathBuf, reason: &'static str },
     #[error("Store schema {found}, this server needs {needed}{}", newer(*.found, *.needed))]

@@ -153,7 +153,7 @@ fn left_behind(
         return Ok(BTreeSet::new());
     };
     let mut left = BTreeSet::from([from.package()]);
-    for id in operations::revisions_that_ran(db, current.id())? {
+    for id in operations::runs(db, current.id())? {
         left.extend(
             release_of(id)?
                 .filter(later)

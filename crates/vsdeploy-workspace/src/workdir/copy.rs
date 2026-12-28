@@ -7,7 +7,7 @@
 //! the Revision the copy is based on (its number is the base a push names,
 //! D29) and the digest of each file of that Revision. It stands in for the
 //! server Draft, so it is never guessed from another place.
-use super::{PrivateError, old_settings, staging};
+use super::{PrivateError, old_settings, replacement::Replacement, staging};
 use crate::{
     private_files::{self, Staging, bounded_read},
     target::{InstallationOn, Target},
@@ -56,6 +56,9 @@ pub enum CopyError {
     Unpushed {
         copy: Box<InstallationOn>,
         changed: LocalChanges,
+        /// Whether the copy ever stood on a Revision; one that did not has
+        /// only what its examples and an editor put there.
+        based: bool,
     },
     /// A pull or another choice of a person came between opening an editor
     /// and the push of what it saved: the saved text may be the old one
@@ -218,6 +221,8 @@ pub struct LocalCopy {
     files: PathBuf,
     state: PathBuf,
     old_settings: PathBuf,
+    /// What a pull is about to do ([`super::replacement`]).
+    replacement: PathBuf,
 }
 impl LocalCopy {
     /// The copy of an Installation on `target` in the working copy at
@@ -237,6 +242,7 @@ impl LocalCopy {
             files: parent.join(name.as_str()),
             state: parent.join(format!("{name}.toml")),
             old_settings: parent.join(format!("{name}.settings.toml")),
+            replacement: parent.join(format!("{name}.pull")),
         }
     }
 
@@ -280,6 +286,7 @@ impl LocalCopy {
         paths.push((&self.files, true));
         paths.push((&self.state, false));
         paths.push((&self.old_settings, false));
+        paths.push((&self.replacement, false));
         for (path, directory) in paths {
             let info = match fs::symlink_metadata(path) {
                 Ok(info) => info,
@@ -323,11 +330,20 @@ impl LocalCopy {
             name: self.name.clone(),
         }
     }
-    pub(crate) fn never_pushed(&self, changed: LocalChanges) -> CopyError {
-        CopyError::Unpushed {
+    /// Refuse a pull over changes, if there are any.
+    pub(crate) fn no_changes(
+        &self,
+        state: &CopyState,
+        changed: LocalChanges,
+    ) -> Result<(), CopyError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        Err(CopyError::Unpushed {
             copy: Box::new(self.of_installation()),
             changed,
-        }
+            based: state.base.is_some(),
+        })
     }
 
     pub(crate) fn changed_while_edited(&self) -> CopyError {
@@ -352,8 +368,25 @@ impl LocalCopy {
         }
     }
 
-    /// The copy's state; `None` when there is no copy yet.
+    /// The copy's state; `None` when there is no copy yet. A pull that was
+    /// interrupted is finished first.
     pub fn load(&self) -> Result<Option<CopyState>, CopyError> {
+        if self.left_unfinished()? {
+            drop(self.lock()?);
+        }
+        self.recorded()
+    }
+
+    /// Whether a pull has begun to replace the copy and not ended: it still
+    /// works, or was interrupted.
+    fn left_unfinished(&self) -> Result<bool, CopyError> {
+        self.replacement
+            .try_exists()
+            .map_err(|source| io("read", &self.replacement, source))
+    }
+
+    /// The copy's state as its file has it.
+    fn recorded(&self) -> Result<Option<CopyState>, CopyError> {
         self.ensure_own()?;
         let data = match bounded_read(&self.state, STATE_MAX_BYTES) {
             Ok(data) => data,
@@ -457,7 +490,8 @@ impl LocalCopy {
     /// under it, by reading the file again first: an outcome learned by
     /// another command (D33) and a pull or an init in this one never
     /// overwrite each other's change. The lock is a file of its own,
-    /// because the state file is replaced, not rewritten.
+    /// because the state file is replaced, not rewritten. What an
+    /// interrupted pull left is finished before anything else is done.
     fn lock(&self) -> Result<Locked<'_>, CopyError> {
         self.ensure_own()?;
         let staging = self.staging()?;
@@ -465,11 +499,13 @@ impl LocalCopy {
             .map_err(|source| io("create", &self.files, source))?;
         let path = self.state.with_extension("lock");
         let lock = private_files::lock(&path).map_err(|source| io("lock", &path, source))?;
-        Ok(Locked {
+        let copy = Locked {
             copy: self,
             staging,
             _lock: lock,
-        })
+        };
+        copy.recover()?;
+        Ok(copy)
     }
 
     /// Where files are written before they are put in place, and what an
@@ -494,11 +530,12 @@ impl LocalCopy {
             .state
             .try_exists()
             .map_err(|source| io("read", &self.state, source))?
+            && !self.left_unfinished()?
         {
             return Ok(None);
         }
         let copy = self.lock()?;
-        let Some(mut state) = self.load()? else {
+        let Some(mut state) = self.recorded()? else {
             return Ok(None);
         };
         let (answer, changed) = change(&mut state);
@@ -525,7 +562,7 @@ impl LocalCopy {
         examples: impl IntoIterator<Item = (&'f ConfigName, &'f [u8])>,
     ) -> Result<Started, CopyError> {
         let copy = self.lock()?;
-        let current = self.load()?;
+        let current = self.recorded()?;
         let settled = chosen
             .or_else(|| current.as_ref().map(|state| state.release))
             .unwrap_or(initial.release);
@@ -578,7 +615,7 @@ impl LocalCopy {
             return Ok(None);
         }
         let _copy = self.lock()?;
-        let Some(state) = self.load()? else {
+        let Some(state) = self.recorded()? else {
             return Ok(None);
         };
         self.retire_old_settings(&state)?;
@@ -646,13 +683,10 @@ impl LocalCopy {
         discard_local: bool,
     ) -> Result<(), CopyError> {
         let copy = self.lock()?;
-        let current = self.load()?;
+        let current = self.recorded()?;
         if !discard_local && let Some(state) = &current {
             self.retire_old_settings(state)?;
-            let changed = self.changes(state)?;
-            if !changed.is_empty() {
-                return Err(self.never_pushed(changed));
-            }
+            self.no_changes(state, self.changes(state)?)?;
         }
         // A pull chooses what the copy holds, its Release with it.
         let choices = current.map_or(0, |state| state.choices) + 1;
@@ -667,26 +701,47 @@ impl LocalCopy {
             pushed: digests(files),
             old_settings: None,
         };
-        let replaced = copy.write_all(files, &state);
-        if let Err(error) = replaced {
+        let replacement =
+            Replacement::new(&before, state_before.as_deref(), files, self.text(&state)?)
+                .map_err(|reason| self.invalid(reason))?;
+        copy.replace_all(&replacement).map_err(|error| {
             // Put back the files and the state as they were, the state too: its write can fail after its new file replaced
             // the old one (when the directory is synced), and a new state
             // over old files would show the old pushed files as changes. A
-            // restore that fails too is told after the cause.
-            let restored = copy.restore(&before, state_before.as_deref());
-            return Err(match restored {
+            // restore that fails too is told after the cause; what is left
+            // of the pull is then finished by the next command.
+            match copy.restore(&before, state_before.as_deref()) {
                 Ok(()) => error,
                 Err(restore) => CopyError::Invalid {
                     path: self.files.clone(),
                     reason: format!(
                         "a pull failed ({error}) and the copy could not be put back \
-                         ({restore}); pull again with --discard-local"
+                         ({restore}); the next command that uses the copy finishes the pull"
                     ),
                 },
-            });
-        }
-        // Only what `discard_local` gives up is still there.
-        copy.put_back(&self.old_settings, None)
+            }
+        })
+    }
+
+    /// The state file of a copy in `state`.
+    fn text(&self, state: &CopyState) -> Result<String, CopyError> {
+        let document = StateDocument {
+            schema: STATE_SCHEMA,
+            installation: state.installation,
+            release: state.release,
+            followed: state.followed,
+            choices: state.choices,
+            base: state.base.map(|base| base.number),
+            base_release: state.base.map(|base| base.release),
+            settings: state.old_settings,
+            pushed: state
+                .pushed
+                .iter()
+                .map(|(name, digest)| (name.as_str().to_owned(), *digest))
+                .collect(),
+        };
+        toml::to_string_pretty(&document)
+            .map_err(|error| self.invalid(format!("cannot encode the copy state: {error}")))
     }
 
     /// The bytes of the state file, if there is one.
@@ -788,26 +843,43 @@ struct Locked<'a> {
 }
 impl Locked<'_> {
     fn store(&self, state: &CopyState) -> Result<(), CopyError> {
-        let document = StateDocument {
-            schema: STATE_SCHEMA,
-            installation: state.installation,
-            release: state.release,
-            followed: state.followed,
-            choices: state.choices,
-            base: state.base.map(|base| base.number),
-            base_release: state.base.map(|base| base.release),
-            settings: state.old_settings,
-            pushed: state
-                .pushed
-                .iter()
-                .map(|(name, digest)| (name.as_str().to_owned(), *digest))
-                .collect(),
+        self.replace_file(&self.copy.state, self.copy.text(state)?.as_bytes())
+    }
+
+    /// Finish what an interrupted pull left.
+    fn recover(&self) -> Result<(), CopyError> {
+        let copy = self.copy;
+        let Some(left) = Replacement::left(&copy.replacement)? else {
+            return Ok(());
         };
-        let text = toml::to_string_pretty(&document).map_err(|error| {
-            self.copy
-                .invalid(format!("cannot encode the copy state: {error}"))
-        })?;
-        self.replace_file(&self.copy.state, text.as_bytes())
+        if left.is_of(copy.state_bytes()?.as_deref()) {
+            self.finish(&left)
+        } else {
+            self.put_back(&copy.replacement, None)
+        }
+    }
+
+    /// Record a replacement, then do it: from the record on it happens as a
+    /// whole, by this command or by the next one.
+    fn replace_all(&self, replacement: &Replacement) -> Result<(), CopyError> {
+        let bytes = replacement
+            .encode()
+            .map_err(|reason| self.copy.invalid(reason))?;
+        self.replace_file(&self.copy.replacement, &bytes)?;
+        self.finish(replacement)
+    }
+
+    /// Do what is left of a replacement: the files, the state, and last its
+    /// record. The settings file of vsd 0.8 goes too: only what
+    /// `--discard-local` gives up can still be in it.
+    fn finish(&self, replacement: &Replacement) -> Result<(), CopyError> {
+        let copy = self.copy;
+        for (name, bytes) in replacement.steps(&copy.read()?) {
+            self.put_back(&copy.path(name), bytes)?;
+        }
+        self.replace_file(&copy.state, replacement.state())?;
+        self.put_back(&copy.old_settings, None)?;
+        self.put_back(&copy.replacement, None)
     }
 
     fn replace_file(&self, path: &Path, bytes: &[u8]) -> Result<(), CopyError> {
@@ -830,48 +902,34 @@ impl Locked<'_> {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     Err(io("remove", path, error))
                 }
-                Ok(()) | Err(_) => Ok(()),
+                Ok(()) => {
+                    let parent = path.parent().unwrap_or(&self.copy.root);
+                    private_files::sync_directory(parent)
+                        .map_err(|source| io("sync", parent, source))
+                }
+                Err(_) => Ok(()),
             },
         }
     }
 
-    /// The files, then the state of a pull.
-    fn write_all(
-        &self,
-        files: &BTreeMap<ConfigName, Vec<u8>>,
-        state: &CopyState,
-    ) -> Result<(), CopyError> {
-        self.write_files(files)?;
-        self.store(state)
-    }
-
     /// Put back the files and the state file a pull
-    /// found; a file that was not there is removed.
+    /// found; a file that was not there is removed, and the pull's record.
     fn restore(
         &self,
         files: &BTreeMap<ConfigName, Vec<u8>>,
         state: Option<&[u8]>,
     ) -> Result<(), CopyError> {
         self.write_files(files)?;
-        self.put_back(&self.copy.state, state)
+        self.put_back(&self.copy.state, state)?;
+        self.put_back(&self.copy.replacement, None)
     }
 
     /// Make `files` the copy's only files. The removals are durable before
     /// a state written later says they happened.
     fn write_files(&self, files: &BTreeMap<ConfigName, Vec<u8>>) -> Result<(), CopyError> {
-        let directory = &self.copy.files;
         let present = self.copy.read()?;
-        let extra: Vec<_> = present
-            .keys()
-            .filter(|name| !files.contains_key(*name))
-            .collect();
-        for name in &extra {
-            let path = self.copy.path(name);
-            fs::remove_file(&path).map_err(|source| io("remove", &path, source))?;
-        }
-        if !extra.is_empty() {
-            private_files::sync_directory(directory)
-                .map_err(|source| io("sync", directory, source))?;
+        for name in present.keys().filter(|name| !files.contains_key(*name)) {
+            self.put_back(&self.copy.path(name), None)?;
         }
         for (name, bytes) in files {
             self.replace_file(&self.copy.path(name), bytes)?;
@@ -889,7 +947,7 @@ pub struct Snapshot {
 
 /// The bytes of a file, if there is one; one larger than `limit` is
 /// refused before it is read into memory.
-fn read_if_there(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CopyError> {
+pub(super) fn read_if_there(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CopyError> {
     match bounded_read(path, limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

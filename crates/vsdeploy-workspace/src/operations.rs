@@ -23,7 +23,8 @@ use std::{
 };
 use vsdeploy_client::SubmitError;
 use vsdeploy_domain::{
-    IdPrefix, InstallationId, OperationId, ReleaseSequence, RevisionNumber, Timestamp, Version,
+    ConfigName, IdPrefix, InstallationId, OperationId, ReleaseSequence, RevisionNumber, Timestamp,
+    Version,
     operation::{
         OperationKind, OperationRequest, OperationResult, OperationState, Phase, command::Cancel,
     },
@@ -75,6 +76,12 @@ pub enum LocalNote {
     OverOwnCopy {
         copy: InstallationOn,
         number: RevisionNumber,
+    },
+    /// The files sent still have an example's `CHANGEME`, each at its first
+    /// line that does: vsd sends a config as it is.
+    Placeholders {
+        copy: InstallationOn,
+        left: Vec<(ConfigName, usize)>,
     },
     /// The copy moved on since the operation was sent (pulled, pushed
     /// again, put on another Release): the outcome changed nothing in it.
@@ -221,7 +228,7 @@ impl Link {
         } else {
             // Another command may have learned about the ticket since.
             *ticket = self.tickets.transact(ticket.operation, |stored| {
-                stored.attempts += 1;
+                stored.sent_again();
                 true
             })?;
         }

@@ -246,6 +246,16 @@ fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
     match error {
         CopyError::Missing(copy) => start(copy),
         CopyError::Foreign { wanted, .. } => start(wanted),
+        // Never on the server's files: a push would be refused as stale.
+        CopyError::Unpushed {
+            copy, based: false, ..
+        } => vec![(
+            "try",
+            format!(
+                "vsd config pull {} --discard-local, which replaces them with the server's files",
+                scope(copy)
+            ),
+        )],
         CopyError::Unpushed { copy, .. } => vec![
             ("try", format!("vsd config push {}", scope(copy))),
             ("or", "--discard-local, which replaces them".to_owned()),

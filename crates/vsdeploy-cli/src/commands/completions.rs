@@ -11,7 +11,6 @@
 )]
 use crate::error::Result;
 use clap::ValueEnum;
-use std::io::Write;
 
 /// A shell `vsd` prints a completion script for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -50,10 +49,7 @@ pub(crate) fn script(shell: Shell) -> Vec<u8> {
 /// Print the script; where it is installed is the person's choice.
 pub(crate) fn run(args: &CompletionsArgs) -> Result<()> {
     let script = script(args.shell);
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(&script)?;
-    stdout.flush()?;
-    Ok(())
+    crate::output::write(&script)
 }
 
 #[cfg(test)]

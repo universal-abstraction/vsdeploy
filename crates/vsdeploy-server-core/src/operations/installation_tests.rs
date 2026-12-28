@@ -534,7 +534,8 @@ fn a_backup_keeps_the_configuration_of_every_revision() {
     });
     let target = family.fixture.home.path().join("main.backup");
     family.store().backup(&target).unwrap();
-    let stores = family.fixture.stores();
+    let host = tempfile::tempdir().unwrap();
+    let stores = crate::store::StoresDir::of_home(host.path());
     let copy = vsdeploy_domain::StoreName::new("copy").unwrap();
     Store::restore(&stores, &copy, &target).unwrap();
     let restored = Store::open(&stores, &copy).unwrap();

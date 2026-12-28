@@ -629,6 +629,95 @@ fn a_pull_that_fails_after_its_state_was_replaced_puts_the_state_back() {
     assert!(fresh.read().unwrap().is_empty());
 }
 
+/// A pull stopped at any point (a killed process, a lost power supply) is
+/// finished by the next command, whichever it is, and never shows as a
+/// change nobody made. What a person edited meanwhile stays.
+#[test]
+fn a_pull_stopped_at_any_point_is_finished_by_the_next_command() {
+    let release = ReleaseId::generate();
+    let newer: BTreeMap<_, _> = [
+        (name("app.env"), b"A=2\n".to_vec()),
+        (name("new.env"), b"N=1\n".to_vec()),
+    ]
+    .into();
+    // How many of the steps were done: two files, a removal, the state.
+    for done in 0..=4 {
+        let root = tempfile::tempdir().unwrap();
+        let copy = copy(root.path());
+        let older: BTreeMap<_, _> = [
+            (name("app.env"), b"A=1\n".to_vec()),
+            (name("old.env"), b"O=1\n".to_vec()),
+        ]
+        .into();
+        copy.replace(&older, base(2, release), false).unwrap();
+        let state = CopyState {
+            base: Some(base(4, release)),
+            pushed: digests(&newer),
+            ..copy.state().unwrap()
+        };
+        let locked = copy.lock().unwrap();
+        let text = copy.text(&state).unwrap();
+        let before = copy.state_bytes().unwrap();
+        let replacement = Replacement::new(&older, before.as_deref(), &newer, text).unwrap();
+        locked
+            .replace_file(&copy.replacement, &replacement.encode().unwrap())
+            .unwrap();
+        let steps = replacement.steps(&older);
+        assert_eq!(steps.len(), 3);
+        for (file, bytes) in steps.into_iter().take(done) {
+            locked.put_back(&copy.path(file), bytes).unwrap();
+        }
+        if done == 4 {
+            locked.store(&state).unwrap();
+        }
+        drop(locked);
+
+        if done % 2 == 0 {
+            assert_eq!(copy.state().unwrap(), state, "{done}");
+        }
+        assert!(copy.unpushed().unwrap().is_empty(), "{done}");
+        assert_eq!(copy.read().unwrap(), newer);
+        assert!(!copy.replacement.exists());
+    }
+}
+
+#[test]
+fn an_edit_made_after_a_pull_was_stopped_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let release = ReleaseId::generate();
+    let copy = pulled(root.path(), release);
+    let newer: BTreeMap<_, _> = [(name("app.env"), b"A=2\n".to_vec())].into();
+    let stop = |copy: &LocalCopy| {
+        let state = CopyState {
+            base: Some(base(4, release)),
+            pushed: digests(&newer),
+            ..copy.state().unwrap()
+        };
+        let (older, before) = (copy.read().unwrap(), copy.state_bytes().unwrap());
+        let text = copy.text(&state).unwrap();
+        let left = Replacement::new(&older, before.as_deref(), &newer, text).unwrap();
+        write(copy, &copy.replacement, &left.encode().unwrap());
+    };
+    stop(&copy);
+    edit(&copy, "app.env", b"A=edited\n");
+    assert_eq!(copy.unpushed().unwrap().files, [name("app.env")]);
+    assert_eq!(copy.state().unwrap().base, Some(base(4, release)));
+    assert_eq!(copy.read().unwrap()[&name("app.env")], b"A=edited\n");
+
+    // The copy was moved away since: the pull is of no copy any more.
+    stop(&copy);
+    fs::remove_file(&copy.state).unwrap();
+    fs::remove_dir_all(&copy.files).unwrap();
+    assert_eq!(copy.load().unwrap(), None);
+    assert!(copy.read().unwrap().is_empty());
+    assert!(!copy.replacement.exists());
+
+    // Damaged, it says what to do and changes nothing.
+    write(&copy, &copy.replacement, b"{}\n");
+    let refused = copy.load().unwrap_err().to_string();
+    assert!(refused.contains("delete this file"), "{refused}");
+}
+
 /// A copy without a state yet, the state `config init` starts it with for
 /// Release A, and the examples of A and of B.
 struct Init {

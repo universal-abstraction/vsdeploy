@@ -208,7 +208,8 @@ pub async fn copy(
     let mut side = local(copy);
     if let CopySide::Present(answer) = &mut side {
         answer.awaits = running.operations().collect();
-        let (named, _) = config::base_to_name(link, installation, answer.base).await?;
+        let base = copy.load()?.and_then(|state| state.base);
+        let (named, _) = config::base_to_name(link, installation, base).await?;
         answer.outdated = Some(named < installation.newest_number);
         answer.release_label = release_label(link, answer.release).await?;
     }

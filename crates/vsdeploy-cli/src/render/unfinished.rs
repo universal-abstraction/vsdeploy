@@ -261,12 +261,13 @@ fn follow(operation: impl std::fmt::Display) -> String {
 }
 
 /// The command that runs a prepared and checked Plan as the chain would
-/// have: with the services it may restart and, after a rollback, back to an
+/// have: this one, whatever somebody else prepared since, with the services it may restart and, after a rollback, back to an
 /// older Release.
 fn promote(plan: &PlanView, on: &InstallationOn, made: Option<Made>) -> String {
     format!(
-        "vsd promote {}{}{}",
+        "vsd promote {} --plan {}{}{}",
         scope(on),
+        plan.plan,
         downgrade(made),
         restarts(plan)
     )

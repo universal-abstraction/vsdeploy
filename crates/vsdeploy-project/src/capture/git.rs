@@ -39,7 +39,7 @@ pub(super) fn capture(root: &Path, requested: &str, checks: Checks) -> Result<Ca
         &["ls-tree", "-rz", "--full-tree", commit.as_str()],
         ARCHIVE_MAX_BYTES,
     )?;
-    let files = selected(patterns, &tree, prefix, &mut Objects::open(root)?)?;
+    let (files, passed_over) = selected(patterns, &tree, prefix, &mut Objects::open(root)?)?;
     head.verify(&files)?;
     Ok(Capture {
         project,
@@ -47,20 +47,23 @@ pub(super) fn capture(root: &Path, requested: &str, checks: Checks) -> Result<Ca
         files,
         source: SourceProvenance::Git { commit },
         linked_directories: Vec::new(),
+        passed_over,
     })
 }
 
-/// The files of `tree` below `prefix` that `patterns` select.
+/// The files of `tree` below `prefix` that `patterns` select, and the paths
+/// they pass over.
 fn selected(
     patterns: &SourcePatterns,
     tree: &[u8],
     prefix: &[u8],
     objects: &mut Objects,
-) -> Result<Files> {
+) -> Result<(Files, Vec<String>)> {
     let named: Vec<&str> = patterns.files_named().collect();
     let mut files = Files::new();
     let mut budget = Budget::default();
     let mut refused = BTreeSet::new();
+    let mut passed_over = Vec::new();
     for record in tree.split(|c| *c == 0).filter(|record| !record.is_empty()) {
         let entry = TreeEntry::parse(record)?;
         let Some(name) = entry.path.strip_prefix(prefix) else {
@@ -79,6 +82,9 @@ fn selected(
             refused.insert(super::directory_named_as_file(directory));
         }
         if !patterns.selects(&path) {
+            if patterns.passes_over(&path) {
+                passed_over.push(path.into_owned());
+            }
             continue;
         }
         let member = std::str::from_utf8(name).ok();
@@ -96,7 +102,7 @@ fn selected(
         }
     }
     if refused.is_empty() {
-        Ok(files)
+        Ok((files, passed_over))
     } else {
         let refused = refused.into_iter().collect();
         Err(ProjectError::Source(Problems::new(refused)))
