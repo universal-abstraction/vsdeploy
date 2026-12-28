@@ -3,11 +3,13 @@
 //! decides; the server derives everything else at acceptance.
 use super::{
     Access, AccessClass, CheckOutcome, CheckPhase, Command, ControlPhase, NoPhase, PreparePhase,
-    PromotePhase, PublishPhase, RemovalPhase, Subject,
+    PromotePhase, PublishPhase, RemovalPhase, RunPhase, Subject,
 };
 use crate::{
+    exec::CommandLine,
     id::{InstallationId, NetworkId, OperationId, PlanId, ReleaseId, RevisionId},
     installation::Selection,
+    once::{Ran, TimeLimit},
     payload::{Content, Payload},
     plan::Strategy,
     reference::Reference,
@@ -315,6 +317,23 @@ impl Command for Restart {
     }
 }
 
+/// Run a command once in a new container of a service of the active Plan. The
+/// journal keeps the command, so its words are no place for a secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub installation: InstallationId,
+    pub service: LogicalName,
+    pub command: CommandLine,
+    pub limit: TimeLimit,
+}
+impl Command for Run {
+    type Phase = RunPhase;
+    type Output = Ran;
+    fn subject(&self) -> Subject {
+        Subject::Installation(self.installation)
+    }
+}
+
 /// Cancel a running operation; it takes that operation's scope and access class.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cancel {
@@ -441,6 +460,13 @@ mod tests {
             OperationKind::Start => Start { installation }.into(),
             OperationKind::Stop => Stop { installation }.into(),
             OperationKind::Restart => Restart { installation }.into(),
+            OperationKind::Run => Run {
+                installation,
+                service: "app".parse().unwrap(),
+                command: CommandLine::new(vec!["migrate".to_owned()]).unwrap(),
+                limit: TimeLimit::from_seconds(60).unwrap(),
+            }
+            .into(),
             OperationKind::Cancel => Cancel { operation }.into(),
             OperationKind::NetworkCreate => NetworkCreate {
                 name: "edge".parse().unwrap(),
@@ -479,6 +505,7 @@ mod tests {
             OperationKind::Start,
             OperationKind::Stop,
             OperationKind::Restart,
+            OperationKind::Run,
             OperationKind::Cancel,
             OperationKind::NetworkCreate,
             OperationKind::NetworkRemove,

@@ -111,7 +111,7 @@ fn a_store_of_080_migrates_forward_and_keeps_its_checks() {
     let version = |db: &Connection| schema::version(db).unwrap();
     assert_eq!(version(&Connection::open(database).unwrap()), 11);
     let store = Store::open(&stores, &name()).unwrap();
-    assert_eq!(version(&store.db), 14);
+    assert_eq!(version(&store.db), 15);
     let results: Vec<CheckResult> = column::<String>(&store.db, "SELECT result FROM checks")
         .iter()
         .map(|result| serde_json::from_str(result).unwrap())
@@ -166,7 +166,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 14"),
+        detail.ends_with("schema 11; the next session updates it to 15"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);
@@ -178,7 +178,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let info = Store::restore(&stores, &copy, &backup).unwrap();
     assert_eq!(info, found.info());
     let copy = FoundStore::open(&stores, &copy).unwrap();
-    assert_eq!(copy.schema().unwrap(), 14);
+    assert_eq!(copy.schema().unwrap(), 15);
 }
 
 #[test]

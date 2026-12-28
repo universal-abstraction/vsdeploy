@@ -12,7 +12,7 @@ mod record;
 
 pub use phase::{
     CheckPhase, ControlPhase, NoPhase, Phase, PhaseFamily, PreparePhase, PromotePhase,
-    PublishPhase, RemovalPhase, StepKind,
+    PublishPhase, RemovalPhase, RunPhase, StepKind,
 };
 pub use record::{NewOperation, Operation, OperationRecord, Running};
 
@@ -31,7 +31,7 @@ use crate::{
 use command::{
     Cancel, Check, InstallationConfigure, InstallationCreate, InstallationRemove, NetworkCreate,
     NetworkRemove, Prepare, Promote, ReleasePublish, ReleaseRemove, Restart, RevisionCopy,
-    RevisionCreate, RevisionRemove, Start, Stop,
+    RevisionCreate, RevisionRemove, Run, Start, Stop,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
@@ -287,6 +287,7 @@ commands!(
     Start,
     Stop,
     Restart,
+    Run,
     Cancel,
     NetworkCreate,
     NetworkRemove,
@@ -312,6 +313,7 @@ impl OperationKind {
             | Self::RevisionRemove
             | Self::Prepare
             | Self::Check
+            | Self::Run
             | Self::Promote
             | Self::NetworkCreate
             | Self::NetworkRemove
@@ -335,6 +337,7 @@ impl OperationKind {
             | Self::RevisionRemove
             | Self::Prepare
             | Self::Check
+            | Self::Run
             | Self::NetworkCreate
             | Self::NetworkRemove
             | Self::Cancel => false,
@@ -357,6 +360,7 @@ impl OperationKind {
             | Self::RevisionRemove
             | Self::Prepare
             | Self::Check
+            | Self::Run
             | Self::NetworkCreate
             | Self::NetworkRemove
             | Self::Cancel => None,
@@ -481,6 +485,7 @@ results!(
     Configured(Configured),
     Prepared(Prepared),
     Check(CheckOutcome),
+    Ran(crate::once::Ran),
     Selection(Selection),
     Promoted(Promoted),
     ReleaseRemoved(RemovedRelease),

@@ -1,12 +1,13 @@
-//! Human output and the versioned JSON presentation contract (schema 16).
+//! Human output and the versioned JSON presentation contract (schema 17).
+use crate::commands::once;
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, plan::Canvas};
 use serde::Serialize;
 use std::io::IsTerminal as _;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
-use vsdeploy_workspace::{WorkspaceError, error::Sent};
+use vsdeploy_workspace::{WorkspaceError, error::Sent, operations::failed_command};
 
-const SCHEMA: u32 = 16;
+const SCHEMA: u32 = 17;
 
 /// What a command prints on standard output (`-o`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -139,6 +140,10 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 }
 
 pub(crate) fn error(error: &CliError, json: bool) {
+    // The command inside the service printed what it had to say.
+    if let CliError::Exited(_) = error {
+        return;
+    }
     // What the command printed is the one document; the exit status says
     // that it found problems or lacks a part.
     if json
@@ -201,8 +206,34 @@ fn failure(error: &CliError) -> Failure<'_> {
     }
 }
 
+/// The exit code of a `vsd` that stands for a command it runs elsewhere: the
+/// command's own, or one that programs rarely use when `vsd` failed.
+pub(crate) fn exit_code_of_command(error: &CliError) -> std::process::ExitCode {
+    const FAILED: u8 = 125;
+    let code = match (error, error.cause()) {
+        (CliError::Exited(code), _) => *code,
+        (_, Some((WorkspaceError::OperationFailed { operation, .. }, _))) => {
+            failed_command(&operation.state).map_or(FAILED, |ran| once::exit_code(ran.end))
+        }
+        (
+            _,
+            Some((
+                WorkspaceError::Detached { .. }
+                | WorkspaceError::SubmissionInterrupted(_)
+                | WorkspaceError::Interrupted { .. },
+                _,
+            )),
+        ) => crate::progress::INTERRUPTED,
+        _ => FAILED,
+    };
+    std::process::ExitCode::from(code)
+}
+
 pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
-    use vsdeploy_workspace::operations::negative_check;
+    use vsdeploy_workspace::operations::negative;
+    if let CliError::Exited(code) = error {
+        return std::process::ExitCode::from(*code);
+    }
     let code = match error.cause() {
         Some((
             WorkspaceError::Detached { .. }
@@ -212,7 +243,7 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
             _,
         )) => crate::progress::INTERRUPTED,
         Some((WorkspaceError::OperationFailed { operation, .. }, _))
-            if negative_check(&operation.state) =>
+            if negative(&operation.state) =>
         {
             3
         }

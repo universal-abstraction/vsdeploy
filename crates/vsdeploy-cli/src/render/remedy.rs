@@ -66,10 +66,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
     } = place;
     match remedy {
         Remedy::CreateNetwork(network) => create_network(network, store),
-        Remedy::DisconnectMembers => two(
-            format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
-            format!("vsd installation rm NAME{store}"),
-        ),
+        Remedy::DisconnectMembers => disconnect(store),
         Remedy::AnswerNetworks(networks) => answer(networks),
         Remedy::DeclareNetwork(network) => one(format!(
             "a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
@@ -107,6 +104,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         Remedy::AllowDowngrade => one("--allow-downgrade, to go back to its code"),
         Remedy::AllowRestart(service) => one(format!("--restart {service}, to allow it")),
         Remedy::Restart => restart(on),
+        Remedy::StartOrRunOnce(service) => start_or_run(service, place),
         Remedy::AddConfig(config) => add_config(config, on),
         Remedy::PullFirst => two(
             format!("vsd config pull{on}"),
@@ -118,6 +116,21 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         Remedy::PushConfig => one(format!("vsd config push{on}")),
         Remedy::Prepare => one(format!("vsd prepare{on}")),
     }
+}
+
+fn disconnect(store: &str) -> Lines {
+    two(
+        format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
+        format!("vsd installation rm NAME{store}"),
+    )
+}
+
+fn start_or_run(service: &LogicalName, place: &Place) -> Lines {
+    let (on, argument) = (&place.installation, &place.argument);
+    two(
+        format!("vsd start{argument}"),
+        format!("vsd run{on} {service} COMMAND, which gives it a container of its own"),
+    )
 }
 
 fn create_network(network: &NetworkName, store: &str) -> Lines {

@@ -87,6 +87,10 @@ everywhere, `--version` on `vsd` itself.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
   code.
+- `vsd exec` and `vsd run` pass the output of the command on: its standard output on standard output, its
+  standard error on standard error, nothing added to the first. The line that says where they act is
+  printed only when standard error is a terminal, because a program that reads it wants the
+  command's. With `-o json`, `run` prints the outcome alone; the output stays in the log.
 - Color and redrawn lines only when the stream is a terminal and `NO_COLOR` is
   unset. Without a terminal every line is final when printed.
 
@@ -134,6 +138,20 @@ everywhere, `--version` on `vsd` itself.
 | 2 | the command line is invalid (clap's usage errors) |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
 | 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted but the removal of a Revision the command made, as after a "no". A second Ctrl-C ends vsd at once |
+
+`vsd exec` and `vsd run` exit with the code of the command they ran. What they say themselves stays out of the
+way of the codes a program commonly uses:
+
+| Code | Meaning |
+| --- | --- |
+| 124 | `run`: the command was ended at its time limit |
+| 125 | vsd did not do it: any error of the table above that is 1 there, a lost connection, a command that ended with its container |
+| 2 | the command line is invalid; nothing ran |
+| 130 | `run`: Ctrl-C ended the wait; the command goes on |
+| 141 | `exec`: standard output was closed by its reader |
+
+`operation show --wait` of a `run` whose command failed exits 3 (`command_failed`), as for a
+negative Check: the operation did its work, the command did not.
 
 `json` documents carry the same outcome; the exit code never contradicts them.
 
@@ -199,6 +217,17 @@ stopped:`; its finished steps were printed above.
 
 A reference that does not resolve ends the command before any ticket is
 written or anything is submitted.
+
+### The end of a command
+
+```text
+vsd: the command in app exited with 7; its log: vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
+```
+
+`run` ends with this line on standard error when the exit code is not 0; `exec` adds nothing, since the command said
+what there is to say. In JSON a `run` whose command failed is an `error` with the code
+`command_failed` and the `operation`, whose `state.Succeeded.result.Ran` has `service` and `end`:
+`{"Exited": 7}` or `"TimedOut"`. A `run` that succeeded is `.result.operation`.
 
 ### Lost connections
 

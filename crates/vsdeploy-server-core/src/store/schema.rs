@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 14;
+pub(crate) const SCHEMA: i64 = 15;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -247,8 +247,30 @@ ALTER TABLE installations ADD COLUMN settings TEXT NOT NULL
 ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 ";
 
+/// Who ran a command inside a service, when, and how it ended. A server of
+/// schema 14 knows neither them nor operations of the kind `Run`. Schema 15.
+const EXECS: &str = "
+CREATE TABLE execs (
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  service TEXT NOT NULL,
+  caller TEXT NOT NULL,
+  terminal INTEGER NOT NULL CHECK (terminal IN (0, 1)),
+  started_at INTEGER NOT NULL,
+  ended TEXT
+) STRICT;
+CREATE INDEX execs_installation ON execs(installation_id, position);
+CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
+";
+
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
-const MIGRATIONS: &[(i64, &str)] = &[(11, CHECK_RUNS), (12, NETWORKS), (13, SETTINGS)];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (11, CHECK_RUNS),
+    (12, NETWORKS),
+    (13, SETTINGS),
+    (14, EXECS),
+];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.
 pub(super) fn configure(db: &Connection) -> Result<(), StoreError> {

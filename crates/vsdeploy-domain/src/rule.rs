@@ -231,6 +231,13 @@ pub enum RuleError {
         names(.0)
     )]
     DefinitionChanged(Vec<LogicalName>),
+    #[error("the application has no service {service}; it has {}", names(.has))]
+    ServiceUnknown {
+        service: LogicalName,
+        has: Vec<LogicalName>,
+    },
+    #[error("service {0} does not run, so there is nothing to run a command in")]
+    ServiceNotRunning(LogicalName),
 }
 
 impl RuleError {
@@ -271,6 +278,7 @@ impl RuleError {
             Self::NothingPrepared | Self::NotPrepared(_) => Remedy::LookAtWhatRuns,
             Self::Downgrade { .. } => Remedy::AllowDowngrade,
             Self::DefinitionChanged(_) => Remedy::Restart,
+            Self::ServiceNotRunning(service) => Remedy::StartOrRunOnce(service.clone()),
             Self::ConfirmationNeeded { service, .. } => Remedy::AllowRestart(service.clone()),
             _ => return None,
         })

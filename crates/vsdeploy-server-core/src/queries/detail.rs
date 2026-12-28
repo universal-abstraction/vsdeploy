@@ -157,6 +157,7 @@ fn detail(
         OperationResult::ReleaseRemoved(_)
         | OperationResult::RevisionRemoved(_)
         | OperationResult::InstallationRemoved(_)
+        | OperationResult::Ran(_)
         | OperationResult::NetworkRemoved(_) => Ok(None),
     }
 }

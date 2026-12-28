@@ -1780,3 +1780,58 @@ same line act in two places on two days; a register of Installations kept on the
 is wrong as soon as somebody else deploys; two parts read as `STORE/PROJECT` when no
 Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
 line, a shape that changes with the second Store.
+
+## D62. A command inside a service is a session of its own
+
+**Accepted**.
+
+A person wants a shell in the running application, a `psql`, a dump into a file. Other tools hand
+this to the engine's own command over `ssh -t`, and each pays for it: the words of the command land
+in the sudo log, a lost connection leaves the program running and holding its locks, a cut
+output ends with exit 0, a key sequence of the engine is swallowed.
+
+- **`vsd exec` is a request of the ordinary session** and takes the whole session. So it has the same login, the
+  same sudo rule, the same check of the version, and needs no second way into the server.
+- **It is no operation.** It would block deploys while somebody reads a table, and there is nothing to
+  resume or to wait for.
+- **The command never outlives its client.** Podman does not end a command when its own client goes
+  (checked with 5.4). So vsd marks what it starts with an environment variable and ends by this
+  mark, at every way out, also after a server process was killed.
+- **The exit code comes after the last byte, and its absence is an error.** A dump that ended with 0 is whole.
+- **Input is sent on credit,** so a command that reads nothing cannot hold up the pings of its session.
+- **The record says who, where and when, never what.** An administrator can see that somebody was in
+  production. The words may hold a password, so they are in no record and no log.
+- **No `-i` and no `-t`.** They name the Installation and the Target everywhere else. What they ask for in
+  Docker is found out: input always passes, a terminal is given when there is one.
+- **vsd's own failure is 125,** as Docker and Podman have it, since 1 belongs to the commands.
+
+Rejected: `ssh -t … podman exec`, for the reasons above; a record of the command with its secrets masked,
+because no rule finds every secret; ending the command only when its input ends, which `sleep` never notices.
+
+## D63. A one-off command is an operation in a container of its own
+
+**Accepted**.
+
+A migration or an import must not depend on a laptop that stays awake, and must be able to run while the application is
+stopped. `exec` can do neither.
+
+- **`vsd run` is an ordinary operation** of the Installation. It gets the journal, the log, the cancel and
+  the lock for nothing: no deploy replaces the image under a migration.
+- **The container is the one a check gets, with the volumes and networks of the service.** No published
+  port and no name on a network, so it takes nothing from the service that may run beside it. The entry point
+  of the image is not used, as for a check: one rule for every command a person writes.
+- **It takes the active version,** which is what runs or ran last. A task of the version that is about to be deployed is a
+  step of the deploy, which is planned separately.
+- **The operation succeeds when the command ran,** as a Check does (D11). The exit code is its result, and the
+  exit code of vsd.
+- **Its lines are marked in the log** with their stream, so a client that polls the log prints both as they were
+  and tells them from the lines of vsd.
+- **It has a time limit,** an hour by default: an Installation must not stay busy for ever because of a command
+  that hangs.
+- **No input.** Whoever answers its questions has to stay, and then `exec` is the command.
+
+The command is in the journal, unlike that of `exec`: an operation holds what it was asked to do. The help
+says that it is no place for a password.
+
+Rejected: `exec` for both with an option to detach, two lifetimes behind one word; a log of raw bytes, which no
+other reader of an operation log could print.

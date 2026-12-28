@@ -3,8 +3,8 @@
 //! fails to compile until it is wired, and nothing else changes for it.
 use std::path::PathBuf;
 use vsdeploy_backend::{
-    Artifacts, BackendError, Definitions, Host, Launcher, Lifecycle, Logs, Observation, Plans,
-    Quiescence, Resources, RuntimeAccount, SnapshotFiles,
+    Artifacts, BackendError, Definitions, Execution, Host, Launcher, Lifecycle, Logs, Observation,
+    Plans, Quiescence, Resources, RuntimeAccount, SnapshotFiles,
 };
 use vsdeploy_backend_podman_quadlet::{
     PodmanHost, PodmanQuadlet, PodmanRuntime, UserManagerLauncher,
@@ -20,10 +20,13 @@ pub const DEFAULT: BackendKind = BackendKind::PodmanQuadlet;
 
 /// Everything a server needs of one Store's backend.
 pub trait Runtime:
-    Artifacts + Plans + Resources + Lifecycle + Observation + Logs + Quiescence
+    Artifacts + Plans + Resources + Lifecycle + Observation + Logs + Execution + Quiescence
 {
 }
-impl<T: Artifacts + Plans + Resources + Lifecycle + Observation + Logs + Quiescence> Runtime for T {}
+impl<T: Artifacts + Plans + Resources + Lifecycle + Observation + Logs + Execution + Quiescence>
+    Runtime for T
+{
+}
 
 /// The checks of a definition; they need no host.
 pub fn definitions(kind: BackendKind) -> &'static (dyn Definitions + Sync) {

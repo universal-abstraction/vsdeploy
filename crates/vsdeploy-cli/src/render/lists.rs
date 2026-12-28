@@ -7,17 +7,19 @@ use super::{
 };
 use crate::error::Result;
 use vsdeploy_domain::{
+    exec::{Exec, ExecEnd},
     installation::{Lifecycle, RunIntent},
     operation::{AccessClass, OperationState},
     release::SourceProvenance,
 };
 use vsdeploy_protocol::{
-    InstallationEntry, InstallationPage, InstallationSummary, NetworkPage, NetworkSummary,
-    ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage, RuntimeView,
+    ExecPage, InstallationEntry, InstallationPage, InstallationSummary, NetworkPage,
+    NetworkSummary, ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage,
+    RuntimeView,
 };
 use vsdeploy_workspace::{
     history::{HistoryEntry, OperationHistory},
-    operations::negative_check,
+    operations::{failed_command, negative_check},
     ticket::{Ticket, TicketState},
 };
 
@@ -152,6 +154,41 @@ pub(super) fn networks(page: &NetworkPage, style: &Style<'_>) -> Result<String> 
     table(&page.networks, NETWORKS, style)
 }
 
+const EXECS: &[Column<Exec>] = &[
+    text("STARTED", |row, style| time(row.started_at, style)),
+    text("SERVICE", |row, _| row.service.to_string()),
+    text("LOGIN", |row, _| row.caller.login().to_owned()),
+    text("FROM", |row, _| {
+        row.caller.client().unwrap_or(NONE).to_owned()
+    }),
+    text("ENDED", |row, _| {
+        row.ended.map_or_else(
+            || "runs".to_owned(),
+            |ended| match ended.how {
+                ExecEnd::Exited(code) => format!("exit {code}"),
+                ExecEnd::ServiceStopped => "with the service".to_owned(),
+                ExecEnd::ClientGone => "connection lost".to_owned(),
+                ExecEnd::ServerGone => "server ended".to_owned(),
+                ExecEnd::Failed => "failed".to_owned(),
+            },
+        )
+    }),
+    text("TOOK", |row, _| {
+        took(row.started_at, row.ended.map(|ended| ended.at))
+    }),
+    wide("TERMINAL", |row, _| {
+        if row.terminal { "yes" } else { "no" }.to_owned()
+    }),
+    wide("ID", |row, style| style.id(row.id)),
+];
+
+pub(super) fn execs(page: &ExecPage, style: &Style<'_>) -> Result<String> {
+    if page.execs.is_empty() {
+        return Ok("no command was run in a service of this Installation".to_owned());
+    }
+    table(&page.execs, EXECS, style)
+}
+
 /// Whether an object exists, in one word.
 pub(super) fn lifecycle(lifecycle: &Lifecycle) -> &'static str {
     match lifecycle {
@@ -252,6 +289,9 @@ pub(super) fn state(state: &OperationState) -> String {
         OperationState::Accepted => "accepted".to_owned(),
         OperationState::Running { phase } => phase.to_string(),
         OperationState::Succeeded { .. } if negative_check(state) => "check failed".to_owned(),
+        OperationState::Succeeded { .. } if failed_command(state).is_some() => {
+            "command failed".to_owned()
+        }
         OperationState::Succeeded { .. } => "succeeded".to_owned(),
         OperationState::Failed { .. } => "failed".to_owned(),
         OperationState::Interrupted { .. } => "interrupted".to_owned(),

@@ -4,6 +4,7 @@
 mod bootstrap;
 mod detail;
 mod error;
+mod exec;
 mod frame;
 mod handshake;
 mod message;
@@ -23,6 +24,7 @@ pub use detail::{
     Reasons, ReplacedPlan,
 };
 pub use error::{ErrorCode, ErrorReply};
+pub use exec::{EXEC_WINDOW, ExecControl, ExecEvent, ExecList, ExecPage, ExecStart};
 pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};
 pub use handshake::{Hello, HelloReply};
 pub use message::{
@@ -51,7 +53,7 @@ pub use view::{ChangeCursor, ChangePage, ChangeRecord, OperationView, PageLimit}
 
 /// The protocol number both sides must share. Raise it with every change of a
 /// message after the handshake; the schema test enforces it.
-pub const PROTOCOL: u32 = 36;
+pub const PROTOCOL: u32 = 37;
 
 #[cfg(test)]
 mod tests;

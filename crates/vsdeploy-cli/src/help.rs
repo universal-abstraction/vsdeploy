@@ -24,7 +24,10 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
             "rollback",
         ],
     ),
-    ("Run", &["status", "start", "stop", "restart", "logs"]),
+    (
+        "Run",
+        &["status", "start", "stop", "restart", "logs", "exec", "run"],
+    ),
     ("History", &["revision", "operation"]),
     ("Deploy step by step", &["prepare", "check", "promote"]),
     ("Diagnose", &["doctor", "version", "completions"]),
@@ -191,6 +194,10 @@ const UNKNOWN_COMMANDS: &[(&[&str], &str)] = &[
     (
         &["remotes", "connect", "login", "ssh"],
         "a Remote is a profile file: vsd remote list, vsd remote example",
+    ),
+    (
+        &["shell", "sh", "bash", "attach", "enter"],
+        "a shell or a command inside a running service: vsd exec SERVICE",
     ),
     (
         &["setup", "install", "init"],

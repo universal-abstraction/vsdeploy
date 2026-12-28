@@ -59,5 +59,5 @@ The first deploy without a real password fails at Check and starts nothing.
   it creates the database, so a new file alone breaks the login. Change it in
   the database first, then push the file and deploy with `--restart db`:
   [recipes](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/recipes.md#postgres).
-- **psql.** [operations](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/operations.md#a-shell-or-a-one-off-command).
-- **Back up.** `pg_dump` through the same route; vsd does not back up volumes.
+- **psql.** `vsd exec db psql -U app app` ([operations](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/operations.md#a-shell-or-a-one-off-command)).
+- **Back up.** `vsd exec db pg_dump -U app app > dump.sql`; vsd does not back up volumes.

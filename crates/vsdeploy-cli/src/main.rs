@@ -13,6 +13,7 @@ mod progress;
 mod render;
 mod run;
 mod scope;
+mod terminal;
 
 #[cfg(test)]
 mod interface_tests;
@@ -57,11 +58,39 @@ fn unknown_command(error: clap::Error) -> clap::Error {
     }
 }
 
+/// `-it` and its like in front of the service of a command to run: other
+/// tools ask for a terminal with it, and here `-i` and `-t` say where.
+fn habit(line: &[std::ffi::OsString]) -> Option<String> {
+    const HABITS: [&str; 5] = ["-it", "-ti", "--interactive", "--tty", "-itd"];
+    let words: Vec<_> = line.iter().map(|word| word.to_string_lossy()).collect();
+    let command = words
+        .iter()
+        .position(|word| word == "exec" || word == "run")?;
+    let options = words.get(command + 1..)?;
+    let habit = options
+        .iter()
+        .take_while(|word| word.starts_with('-') && *word != "--")
+        .position(|word| HABITS.contains(&word.as_ref()))?;
+    let (option, rest) = (options.get(habit)?, options.get(habit + 1..)?);
+    Some(format!(
+        "vsd takes no {option}: a command gets a terminal and its input by itself, and -i and -t \
+         say where it runs\n\n  tip: vsd {} {}",
+        words.get(command)?,
+        rest.join(" ")
+    ))
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let mut command = help::command();
+    let line: Vec<_> = std::env::args_os().collect();
+    if let Some(message) = habit(&line) {
+        command
+            .error(clap::error::ErrorKind::UnknownArgument, message)
+            .exit();
+    }
     let matches = command
-        .try_get_matches_from_mut(std::env::args_os())
+        .try_get_matches_from_mut(line)
         .unwrap_or_else(|error| unknown_command(error).exit());
     let cli = Cli::from_matches(&command, &matches).unwrap_or_else(|error| error.exit());
     if let Err(message) = cli.check_format() {
@@ -69,6 +98,10 @@ async fn main() -> std::process::ExitCode {
             .error(clap::error::ErrorKind::ArgumentConflict, message)
             .exit();
     }
+    // The exit status of a command inside a service is its own, so a failure
+    // of `vsd` has one that programs rarely use.
+    let carries = matches!(&cli.command, cli::Command::Run(_))
+        || matches!(&cli.command, cli::Command::Exec(args) if !args.history);
     let json = cli.format() == output::Format::Json;
     output::present(output::Presentation {
         columns: cli.shared.columns.clone(),
@@ -82,7 +115,11 @@ async fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             output::error(&error, json);
-            output::exit_code(&error)
+            if carries {
+                output::exit_code_of_command(&error)
+            } else {
+                output::exit_code(&error)
+            }
         }
     }
 }

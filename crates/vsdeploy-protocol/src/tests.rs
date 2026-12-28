@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "caf25d121f77b9613ba0578be7fed2ad08de3554bce826b3142a7c4a6d242c75";
+const MESSAGES_SCHEMA: &str = "f50874ff40d1c212c1db4e9ec3e37d3d54344d730b717326b2f106389bc84db8";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -42,6 +42,7 @@ fn tracer() -> (Tracer, Samples) {
         RevisionId::generate(),
         PlanId::generate(),
         OperationId::generate(),
+        vsdeploy_domain::ExecId::generate(),
         NetworkId::generate(),
         NetworkName::new("edge").unwrap(),
         Digest::of(b""),
@@ -51,6 +52,7 @@ fn tracer() -> (Tracer, Samples) {
         Reason::new("reason").unwrap(),
         ConfigName::new("settings.json").unwrap(),
         LogicalName::new("app").unwrap(),
+        command_line(),
         vsdeploy_domain::check::CheckName::new("files").unwrap(),
         vsdeploy_domain::logs::LogPattern::new("error").unwrap(),
         vsdeploy_domain::logs::LogCursor::new("s=1;i=2").unwrap(),
@@ -134,7 +136,11 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::payload::Content,
         vsdeploy_domain::logs::LogSources,
         vsdeploy_domain::logs::LogStream,
-        vsdeploy_domain::logs::LogTime
+        vsdeploy_domain::logs::LogTime,
+        crate::ExecControl,
+        crate::ExecEvent,
+        vsdeploy_domain::exec::ExecEnd,
+        vsdeploy_domain::once::OnceEnd
     );
 }
 
@@ -142,7 +148,7 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
 fn message_layout_matches_the_protocol_number() {
     use vsdeploy_domain::operation::{
         AccessClass, CheckPhase, ControlPhase, OperationKind, OperationResult, OperationState,
-        Phase, PreparePhase, PromotePhase, PublishPhase, RemovalPhase,
+        Phase, PreparePhase, PromotePhase, PublishPhase, RemovalPhase, RunPhase,
     };
     let digest = schema_digest(|tracer, samples| {
         trace!(
@@ -166,7 +172,7 @@ fn message_layout_matches_the_protocol_number() {
         );
         trace!(
             tracer,
-            samples, PreparePhase, CheckPhase, PromotePhase, ControlPhase, RemovalPhase
+            samples, PreparePhase, CheckPhase, PromotePhase, ControlPhase, RemovalPhase, RunPhase
         );
         trace_queries(tracer, samples);
     });
@@ -342,7 +348,18 @@ fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
         Start { installation }.into(),
         Stop { installation }.into(),
         Restart { installation }.into(),
+        Run {
+            installation,
+            service: LogicalName::new("app").unwrap(),
+            command: command_line(),
+            limit: "10m".parse().unwrap(),
+        }
+        .into(),
     ]
+}
+
+fn command_line() -> vsdeploy_domain::exec::CommandLine {
+    vsdeploy_domain::exec::CommandLine::new(vec!["migrate".to_owned(), String::new()]).unwrap()
 }
 
 fn round_trip<M>(message: &M) -> M
@@ -376,7 +393,7 @@ fn every_request_survives_encoding_and_names_its_kind() {
         assert_eq!(round_trip(&message), message);
     }
     kinds.dedup();
-    assert_eq!(kinds.len(), 17, "one sample per operation kind");
+    assert_eq!(kinds.len(), 18, "one sample per operation kind");
 }
 
 #[test]

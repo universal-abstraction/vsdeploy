@@ -3,6 +3,7 @@
 //! D20) and its implementation of the backend port (docs/server.md).
 mod containerfile;
 mod document;
+mod exec;
 mod images;
 mod inspect;
 mod intake;
@@ -22,17 +23,18 @@ use document::PodmanQuadletDeployment;
 
 use vsdeploy_backend::{
     Artifacts, BackendError, BuildRequest, Built, CheckProgress, CheckRequest, ConfigFile,
-    Definitions, InstanceStatus, Lifecycle, LogRequest, LogText, Logs, Observation, PlanInput,
-    Plans, Quiescence, Rendered, Resources, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef,
-    Work,
+    Definitions, EnterRequest, Execution, Inside, InstanceStatus, Lifecycle, LogRequest, LogText,
+    Logs, NativeCommand, Observation, PlanInput, Plans, Quiescence, Rendered, Resources,
+    RunRequest, RuntimeAccount, SnapshotFiles, StoredImage, VolumeRef, Work,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId, StoreId,
-    ValueError, Version,
+    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId,
+    StoreId, ValueError, Version,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
+    once::OnceEnd,
     plan::Plan,
     resource::NativeIdentity,
     settings::HostBinding,
@@ -126,6 +128,13 @@ impl Plans for PodmanRuntime {
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError> {
         probe::check(&self.native, request, work, progress)
+    }
+    fn run_once(
+        &self,
+        request: &RunRequest<'_>,
+        work: &mut dyn Work,
+    ) -> Result<OnceEnd, BackendError> {
+        probe::run_once(&self.native, request, work)
     }
 }
 impl Resources for PodmanRuntime {
@@ -264,6 +273,26 @@ impl Artifacts for PodmanRuntime {
     }
     fn remove(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError> {
         images::remove(&self.podman, images, work)
+    }
+}
+
+impl Execution for PodmanRuntime {
+    fn inside(
+        &self,
+        plan: &Plan,
+        service: &LogicalName,
+        work: &mut dyn Work,
+    ) -> Result<Option<Inside>, BackendError> {
+        exec::inside(&self.native, plan, service, work)
+    }
+    fn still_runs(&self, inside: &Inside, work: &mut dyn Work) -> Result<bool, BackendError> {
+        exec::still_runs(&self.native, inside, work)
+    }
+    fn enter(&self, request: &EnterRequest<'_>) -> NativeCommand {
+        exec::enter(&self.native, request)
+    }
+    fn end(&self, exec: ExecId, work: &mut dyn Work) -> Result<(), BackendError> {
+        exec::end(&self.native, exec, work)
     }
 }
 

@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use vsdeploy_domain::OperationId;
+use vsdeploy_domain::{OperationId, once::LOG_FULL};
 
 /// Largest operation log.
 pub(crate) const LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -100,7 +100,7 @@ impl OperationLog {
             self.write(format!("{}\n", &line[..cut]).as_bytes());
         }
         let marker = format!(
-            "{} log truncated at {} bytes\n",
+            "{} {LOG_FULL}{} bytes\n",
             rfc3339(SystemTime::now()),
             self.limit
         );

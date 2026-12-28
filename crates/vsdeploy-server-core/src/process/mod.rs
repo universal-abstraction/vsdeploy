@@ -6,6 +6,7 @@
 //! output is bounded. When the command ends, whatever is left of its process
 //! group is killed, so nothing it started keeps changing state.
 mod child;
+pub(crate) mod interactive;
 
 use crate::store::{StoreError, StoreRoot, logs::OperationLog};
 use child::{Running, Stop};
@@ -121,18 +122,25 @@ impl<'a> ProcessWork<'a> {
         self
     }
 
-    fn spawn(&mut self, command: &NativeCommand) -> Result<Running, RunError> {
+    /// `command` as a process that is not started yet, without its streams.
+    fn command(&self, command: &NativeCommand) -> Command {
         let mut process = Command::new(command.program());
         process
             .args(command.arguments())
             .env_clear()
             .envs(self.environment.iter().map(|(k, v)| (k, v)))
             .envs(command.environment().iter().map(|(k, v)| (k, v)))
-            .current_dir(&self.directory)
+            .current_dir(&self.directory);
+        std::os::unix::process::CommandExt::process_group(&mut process, 0);
+        process
+    }
+
+    fn spawn(&mut self, command: &NativeCommand) -> Result<Running, RunError> {
+        let mut process = self.command(command);
+        process
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        std::os::unix::process::CommandExt::process_group(&mut process, 0);
         let child = process.spawn().map_err(|error| {
             self.log
                 .line(&format!("cannot start {}: {error}", command.program()));

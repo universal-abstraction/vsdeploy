@@ -16,8 +16,10 @@ use crate::{
         deploy::{
             ControlArgs, DeployArgs, LogsArgs, PlanArgs, PrepareArgs, PromoteArgs, RollbackArgs,
         },
+        exec::ExecArgs,
         installation::InstallationCommand,
         network::NetworkCommand,
+        once::RunArgs,
         operation::OperationCommand,
         project::ProjectCommand,
         release::ReleaseCommand,
@@ -291,6 +293,53 @@ Then, once per server and Store:
                             vsd logs -v --since 2026-11-24T18:45:00Z")]
     Logs(LogsArgs),
 
+    /// Run a command inside a running service
+    ///
+    /// The command joins the container that serves right now: it sees its
+    /// files, volumes, environment and network, shares its limits, and ends
+    /// with it when the service stops or a deploy replaces it. What it
+    /// changes outside volumes is gone with the container.
+    ///
+    /// On a terminal the command gets one, and without COMMAND it is `sh`.
+    /// Elsewhere input, output and errors pass through unchanged. The exit
+    /// status is the command's own; 125 says that vsd failed, and why is on
+    /// standard error. When vsd is interrupted or the connection is lost, the
+    /// server ends the command.
+    ///
+    /// The server records who ran a command, in which service and when, but
+    /// not the command itself: --history shows it.
+    #[command(after_help = "Examples:\n  vsd exec app\n  \
+                            vsd exec db psql -U app\n  \
+                            vsd exec -i shop/staging app python manage.py shell\n  \
+                            vsd exec db pg_dump -U app app > dump.sql\n  \
+                            vsd exec db psql -U app < fix.sql\n  \
+                            vsd exec app sh -c 'ls /data | wc -l'\n  \
+                            vsd exec --history")]
+    Exec(ExecArgs),
+
+    /// Run a command once in a new container of a service
+    ///
+    /// For a migration or another task that needs the application's image and
+    /// data, also while the application is stopped. The container has what the
+    /// service of the active version has (image, user, environment, configs,
+    /// volumes, networks, limits), but publishes no port, and is removed when
+    /// the command ends. The service itself is not touched: if it runs, both
+    /// use the volumes at once.
+    ///
+    /// It is an operation: other changes of the Installation wait until it
+    /// ends, its log keeps the output (up to 16 MiB of text), and it goes on
+    /// when the connection is lost. Ctrl-C ends the wait, not the command:
+    /// `vsd operation cancel` does that. The command has no input; `vsd exec`
+    /// gives one.
+    ///
+    /// The exit status is the command's own; 124 says that it was ended at
+    /// --timeout, 125 that vsd failed, 130 that the wait was interrupted.
+    #[command(after_help = "Examples:\n  vsd run app ./manage.py migrate\n  \
+                            vsd run -i shop/staging app rake db:seed\n  \
+                            vsd run --timeout 6h --no-wait app ./reindex\n  \
+                            vsd run db sh -c 'du -sh /var/lib/postgresql/data'")]
+    Run(RunArgs),
+
     /// List, show, copy, remove and prune Revisions
     #[command(
         after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
@@ -361,6 +410,8 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Exec(_)
+            | Self::Run(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -400,6 +451,8 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Exec(_)
+            | Self::Run(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -429,6 +482,7 @@ impl Command {
             | Self::Start(_)
             | Self::Stop(_)
             | Self::Restart(_)
+            | Self::Run(_)
             | Self::Release { .. }
             | Self::Installation { .. }
             | Self::Revision { .. }
@@ -437,6 +491,7 @@ impl Command {
             Self::Config { command } => command.prints_id(),
             Self::Operation { command } => command.prints_id(),
             Self::Logs(_)
+            | Self::Exec(_)
             | Self::Status(_)
             | Self::Network { .. }
             | Self::Context { .. }

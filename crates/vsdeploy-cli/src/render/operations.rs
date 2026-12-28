@@ -230,7 +230,7 @@ pub(crate) fn line(view: &OperationView, style: &Style<'_>) -> String {
     }
     match view.detail.as_deref() {
         Some(detail) => detailed(view, detail, style),
-        None => removed(view, result, style),
+        None => told(view, result, style),
     }
 }
 
@@ -536,8 +536,9 @@ fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String 
     parts.join(" · ")
 }
 
-/// A removal answers with what it removed: the object is gone.
-fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) -> String {
+/// What the result says by itself: what a removal removed, because the object
+/// is gone, and how a command ended.
+fn told(view: &OperationView, result: &OperationResult, style: &Style<'_>) -> String {
     match result {
         OperationResult::ReleaseRemoved(release) => format!(
             "{} removed · {} freed",
@@ -559,6 +560,12 @@ fn removed(view: &OperationView, result: &OperationResult, style: &Style<'_>) ->
         OperationResult::NetworkRemoved(removed) => {
             format!("Network {} removed{}", removed.name, style.on_target())
         }
+        OperationResult::Ran(ran) => format!(
+            "The command in {} of {} {}",
+            ran.service,
+            installation(view),
+            ran.end
+        ),
         OperationResult::Release(_)
         | OperationResult::Network(_)
         | OperationResult::Installation(_)

@@ -20,6 +20,9 @@ pub(crate) struct Again {
     command: String,
     /// " 4 --restart db"
     rest: String,
+    /// " db psql -U app": the words of a command to run, which take
+    /// everything behind them, with the arguments before them.
+    tail: String,
     /// The command takes the address of an Installation as its argument.
     argument: bool,
 }
@@ -50,13 +53,20 @@ impl Again {
         let flags = command
             .get_arguments()
             .filter(|arg| !arg.is_positional() && !arg.get_action().takes_values());
-        let words = positionals
-            .chain(options)
-            .chain(flags.filter(written))
-            .flat_map(|arg| words(arg, matches));
+        let line = |args: Vec<&Arg>| {
+            let words = args.into_iter().flat_map(|arg| words(arg, matches));
+            words.fold(String::new(), |line, word| format!("{line} {word}"))
+        };
+        let options = options.chain(flags.filter(written));
+        let (rest, tail) = if command.get_positionals().any(Arg::is_trailing_var_arg_set) {
+            (options.collect(), positionals.collect())
+        } else {
+            (positionals.chain(options).collect(), Vec::new())
+        };
         Self {
             command: path,
-            rest: words.fold(String::new(), |line, word| format!("{line} {word}")),
+            rest: line(rest),
+            tail: line(tail),
             argument: command
                 .get_positionals()
                 .any(|arg| WHERE.contains(&arg.get_id().as_str())),
@@ -68,13 +78,14 @@ impl Again {
         let Self {
             command,
             rest,
+            tail,
             argument,
         } = self;
         let address = shell(address);
         match (installation, argument) {
             (true, true) => format!("{command} {address}{rest}"),
-            (true, false) => format!("{command}{rest} -i {address}"),
-            (false, _) => format!("{command}{rest} -p {address}"),
+            (true, false) => format!("{command}{rest} -i {address}{tail}"),
+            (false, _) => format!("{command}{rest} -p {address}{tail}"),
         }
     }
 }
@@ -94,6 +105,10 @@ fn words(arg: &Arg, matches: &ArgMatches) -> Vec<String> {
             1
         };
         return vec![name; times];
+    }
+    if arg.is_trailing_var_arg_set() {
+        let values = matches.get_raw(id).into_iter().flatten();
+        return values.map(|word| shell(word.to_string_lossy())).collect();
     }
     let between = arg.get_value_delimiter().unwrap_or(' ').to_string();
     let occurrences = matches.get_raw_occurrences(id).into_iter().flatten();
@@ -169,6 +184,17 @@ mod tests {
             let line: Vec<&str> = line.split(' ').collect();
             assert_eq!(Again::typed(&line).on(web, true), again);
         }
+    }
+
+    #[test]
+    fn a_command_to_run_keeps_its_words_behind_the_address() {
+        let line = [
+            "vsd", "exec", "-i", "app/web", "-T", "db", "psql", "-U", "a b", "-i",
+        ];
+        assert_eq!(
+            Again::typed(&line).on("box/main/app/web", true),
+            "vsd exec --no-tty -i box/main/app/web db psql -U 'a b' -i"
+        );
     }
 
     #[test]

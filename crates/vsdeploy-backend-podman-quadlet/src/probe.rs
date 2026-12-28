@@ -4,7 +4,7 @@ use crate::{
     journal, leftovers,
     native::{Native, STORE_LABEL},
     networks,
-    render::{NativeCheck, NativePlan, NativeService},
+    render::{NativeCheck, NativePlan, NativeService, command_arguments},
     runtime::{self, run, write_configs},
 };
 use serde::Deserialize;
@@ -14,12 +14,13 @@ use std::{
 };
 use vsdeploy_backend::{
     BackendError, CAPTURE_MAX_BYTES, Capture, CheckProgress, CheckRequest, Completed,
-    InstanceStatus, LogRequest, LogText, NativeCommand, Observed, RunError, Work,
+    InstanceStatus, LogRequest, LogText, NativeCommand, Observed, RunError, RunRequest, Work,
 };
 use vsdeploy_domain::{
     Digest, LogicalName, OperationId, PlanId, Timestamp,
     check::{CHECK_OUTPUT_MAX, CheckResult, CheckRun, CheckRunOutcome},
     logs::{LogCursor, LogFilter, LogSources},
+    once::OnceEnd,
     plan::Plan,
     status::{Health, HealthCheck, LastExit, RunState, ServiceFacts},
 };
@@ -116,6 +117,44 @@ fn check_command(native: &Native, operation: OperationId, check: &NativeCheck) -
         .timeout(Duration::from_secs(check.timeout))
         .keep_log_tail(CHECK_OUTPUT_MAX)
         .complete_on_timeout()
+}
+
+/// Run a command once in a container of its own: like a check, but with the
+/// volumes and networks of its service. The label by which a check's
+/// container is found and ended is on this one too.
+pub(crate) fn run_once(
+    native: &Native,
+    request: &RunRequest<'_>,
+    work: &mut dyn Work,
+) -> Result<OnceEnd, BackendError> {
+    let RunRequest {
+        operation, plan, ..
+    } = *request;
+    let asked = (request.service, request.command);
+    let arguments = command_arguments(native, request.input, asked, work)?;
+    let units = NativePlan::of(plan)?;
+    networks::ensure(native, plan, &networks::of_plan(native, plan, &units), work)?;
+    write_configs(native, plan.installation_id(), request.configs, work)?;
+    let command = native
+        .podman()
+        .arg("run")
+        .arg(format!("--label={}", leftovers::check_label(operation)))
+        .args(arguments)
+        .timeout(request.limit.as_duration())
+        .keep_log_tail(runtime::MESSAGE_BYTES)
+        .mark_output()
+        .complete_on_timeout();
+    let action = "podman run of the command";
+    let completed = run(work, &command, action)?;
+    if completed.timed_out {
+        leftovers::end_checks(native, operation, work)?;
+        return Ok(OnceEnd::TimedOut);
+    }
+    match completed.code.map(u8::try_from) {
+        // Podman's own words: the command did not run.
+        Some(Ok(code)) if i32::from(code) != PODMAN_ERROR => Ok(OnceEnd::Exited(code)),
+        Some(_) | None => Err(runtime::unsuccessful(action, &completed)),
+    }
 }
 
 fn state_of(load: &str, active: &str) -> RunState {

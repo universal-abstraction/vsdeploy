@@ -65,8 +65,9 @@ The `main` branch is now on the way to 0.10.
   one address, `REMOTE/STORE/PROJECT/INSTALLATION`, for everything the server holds, from
   `logs` to `rollback` and a deploy of a published Release: done on the main
   branch. Then names completed with Tab.
-- **One-off commands:** `vsd exec` with a terminal, or `vsd run` as an
-  operation whose output lands in the operation log.
+- **One-off commands:** `vsd exec` inside a running service, with a terminal, and `vsd run` in a
+  container of its own, as an operation whose output lands in the operation log: done on the main
+  branch.
 - **Single-service control:** restart or stop one service of an
   Installation.
 - **One-off tasks of a deploy,** such as a migration run once before the
