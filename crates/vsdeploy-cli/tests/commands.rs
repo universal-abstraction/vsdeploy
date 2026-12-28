@@ -2390,6 +2390,36 @@ lab  ssh lab.invalid · vsd-server {version}
         assert_eq!(completed(bench, &["stop", ""]), "");
     }
 
+    /// TAB offers an Installation from its creation to its removal, whichever
+    /// command learned of either.
+    #[test]
+    fn the_names_for_completion_follow_what_commands_learn() {
+        let bench = scaffolded();
+        let offered = || completed(&bench, &["-C", "app", "stop", ""]);
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["installation", "create", "web"]);
+        assert_eq!(offered(), "web\n");
+        let (id, _) = bench.ok(&["installation", "show", "web", "-o", "id"]);
+        std::fs::remove_file(bench.root().join("state/vsdeploy/names.json")).unwrap();
+        bench.ok(&["operation", "list", "-i", "web"]);
+        assert_eq!(offered(), "web\n");
+        let remove = [
+            "installation",
+            "remove",
+            "web",
+            "--yes",
+            "--no-wait",
+            "-t",
+            "box/main",
+        ];
+        let (operation, _) = bench.ok(&remove);
+        bench.ok(&["operation", "show", operation.trim(), "--wait"]);
+        assert_eq!(offered(), "");
+        // Its ID still finds the removed Installation, its name does not.
+        bench.ok(&["installation", "show", id.trim()]);
+        assert_eq!(offered(), "");
+    }
+
     /// What TAB offers for the last word.
     fn completed(bench: &Bench, words: &[&str]) -> String {
         texts(&bench.run(&[&["__complete"], words].concat(), &[])).0

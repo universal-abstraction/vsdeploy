@@ -4,7 +4,7 @@
 //! nobody. The file is a convenience and never an authority: a server
 //! resolves every name again, a file that cannot be read is empty, and one
 //! that cannot be written fails no command.
-use crate::{link::Endpoint, private_files, target::Target};
+use crate::{link::Endpoint, private_files, target::Target, ticket::Tickets};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{InstallationName, ProjectId, ProjectName, StoreId};
@@ -46,6 +46,13 @@ impl Names {
     pub fn new(state_home: &Path) -> Self {
         Self {
             path: state_home.join("vsdeploy/names.json"),
+        }
+    }
+
+    /// The names of the state directory that holds these tickets.
+    pub(crate) fn beside(tickets: &Tickets) -> Self {
+        Self {
+            path: tickets.directory().with_file_name("names.json"),
         }
     }
 
@@ -119,7 +126,7 @@ impl Names {
         let written = || {
             let directory = self.path.parent().unwrap_or(Path::new(""));
             private_files::create_dir(directory)?;
-            let _lock = private_files::lock(&self.path.with_extension("lock"))?;
+            let _lock = private_files::lock_soon(&self.path.with_extension("lock"))?;
             // Another command may have written meanwhile.
             let Some(stores) = changed() else {
                 return Ok(());

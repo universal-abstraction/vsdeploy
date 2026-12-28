@@ -1,5 +1,6 @@
 mod address;
 mod again;
+mod bash_line;
 mod candidates;
 mod cli;
 mod commands;

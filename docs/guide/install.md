@@ -66,9 +66,9 @@ not newer than the server's, or use the archive. You also need OpenSSH
 `install.sh` also installs TAB completion for bash, zsh and fish into `~/.local/share` (`PREFIX/share`),
 and writes it again with every upgrade. Open a new terminal afterwards.
 
-- **fish** needs nothing more.
-- **bash** needs nothing more with the `bash-completion` package.
-- **zsh**, and bash without that package, need one line in `~/.zshrc` or `~/.bashrc`. When
+- **fish** needs nothing more with the default prefix.
+- **bash** needs nothing more with the default prefix and the `bash-completion` package.
+- **zsh**, and the other two in other cases, need one line in the shell's configuration. When
   your shell (`$SHELL`) does not complete `vsd` yet, `install.sh` shows the line and asks whether to add it.
   To find that out it starts your shell once, as a new terminal does. Without a terminal it only
   prints the line and changes nothing.
@@ -76,6 +76,9 @@ and writes it again with every upgrade. Open a new terminal afterwards.
 The lines, for any shell you set up yourself:
 
 ```sh
+# ~/.config/fish/config.fish, for another PREFIX
+set -ga fish_complete_path PREFIX/share/fish/vendor_completions.d
+
 # ~/.bashrc
 source ~/.local/share/bash-completion/completions/vsd
 

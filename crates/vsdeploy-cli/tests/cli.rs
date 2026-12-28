@@ -179,15 +179,16 @@ fn tab_completes_an_address_from_what_this_machine_knows() {
     const DRIVER: &str = r#"
 source <(vsd __completions bash)
 complete_line() {
-    COMP_WORDS=("$@") COMP_CWORD=$(($# - 1)) COMPREPLY=()
-    _vsd vsd "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}" 2>/dev/null
+    COMP_LINE=$1 COMP_POINT=${#1} COMPREPLY=()
+    _vsd vsd "$2" "" 2>/dev/null
     printf '%s\n' "${COMPREPLY[@]}" --
 }
-complete_line vsd restart ''
-complete_line vsd restart 'My\ s'
-complete_line vsd restart '"My s'
-complete_line vsd restart --target = b
-complete_line vsd rest
+complete_line 'vsd restart ' ''
+complete_line 'vsd restart My\ s' 'My\ s'
+complete_line 'vsd restart "My s' 'My s'
+complete_line 'vsd restart --target=b' b
+COMP_WORDS=(vsd rest) COMP_CWORD=1
+complete_line 'vsd rest' rest
 "#;
     let directory = tempfile::tempdir().unwrap();
     let store = StoreId::generate();

@@ -272,7 +272,11 @@ identity and the journal of the Project directory, the operation tickets and `na
 - A name is offered only while a Remote profile lists its Store with the same Store ID. It
   may be out of date all the same: the server resolves every name again, and a name that is
   not offered works.
-- An address is offered short, `app/web`, with one Store or with `-t`; with several, whole. In a
+- For bash the call is `vsd __complete --bash LINE WORD`, with the line up to the cursor and the end of
+  it that bash replaces, and the answer is text for that place with its quoting. A name is made by whoever
+  uses the Store, so it never becomes shell syntax. zsh and fish quote what they insert.
+- An address is offered short, `app/web`, with one Store or with `-t`; with several, whole, also for
+  a word that begins the short one, since a change refuses it. In a
   Project directory its own Installations come first, by their names alone.
 
 - Releases and Revisions are offered by number, in their Project's directory: those in the

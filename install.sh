@@ -8,9 +8,10 @@
 # source first.
 #
 # The completion scripts of bash, zsh and fish go where a package puts them,
-# under PREFIX/share. fish finds its script there, and bash with the
-# bash-completion package. Where the person's own shell does not, install.sh
-# shows the one line that is missing and asks whether to add it.
+# under PREFIX/share. With the default PREFIX fish finds its script there, and
+# bash with the bash-completion package. Where the person's own shell does
+# not, install.sh shows the one line that is missing and asks whether to add
+# it.
 set -euo pipefail
 
 usage() {
@@ -36,6 +37,8 @@ command -v sha256sum >/dev/null 2>&1 || fail 'sha256sum is needed to check vsd-s
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 prefix="${1:-$HOME/.local}"
+# The line for a shell's configuration names a file of it.
+[[ "$prefix" == /* ]] || prefix="$PWD/$prefix"
 bin_dir="$prefix/bin"
 server_dir="$prefix/libexec/vsdeploy"
 # The shells look for a person's own scripts in XDG_DATA_HOME, which is
@@ -118,11 +121,19 @@ for old in "$HOME/.bashrc" "${ZDOTDIR:-$HOME}/.zshrc" "${XDG_CONFIG_HOME:-$HOME/
     fi
 done
 
-# Whether a new terminal completes vsd: only the person's own configuration
-# decides that, so it is read as a new terminal reads it, but away from this
-# one (setsid) and not for longer than a few seconds.
+found="$(command -v vsd || true)"
+if [[ -z "$found" ]]; then
+    printf 'note: %s is not on PATH; add it, or call %s/vsd\n' "$bin_dir" "$bin_dir"
+elif [[ ! "$found" -ef "$bin_dir/vsd" ]]; then
+    printf 'note: %s comes first on PATH and is not the vsd just installed\n' "$found"
+fi
+
+# Whether a new terminal completes vsd with this script: only the person's own
+# configuration decides that, so it is read as a new terminal reads it, but
+# away from this one (setsid) and not for longer than a few seconds: a
+# configuration that does not end by itself is killed.
 completes() {
-    timeout 5 setsid -w "$1" -ic "$2" < /dev/null > /dev/null 2>&1
+    setsid -w timeout -k 1 5 "$1" -ic "$2" < /dev/null > /dev/null 2>&1
 }
 shell="$(basename -- "${SHELL:-}")"
 case "$shell" in
@@ -130,22 +141,26 @@ bash)
     rc="$HOME/.bashrc"
     # bash-completion loads a script at the first TAB. Since 2.12 its functions
     # have other names, and argcomplete, which may take its hook, no longer
-    # hands on to it.
+    # hands on to it. A script of an earlier version has no _vsd_names.
     # shellcheck disable=SC2016 # the shell that is started expands it
     check='complete -p vsd || {
         { declare -F _completion_loader || [[ $(complete -p -D) == *" _comp_complete_load "* ]]; } &&
-            { _comp_load vsd || __load_completion vsd; } && complete -p vsd
-    }'
+            { _comp_load vsd || __load_completion vsd; }
+    }
+    complete -p vsd && declare -F _vsd_names'
     line="source $(printf '%q' "$bash_script")"
     ;;
 zsh)
     rc="${ZDOTDIR:-$HOME}/.zshrc"
-    check='(( $+_comps[vsd] ))'
+    # shellcheck disable=SC2016
+    check='(( $+_comps[vsd] )) && autoload -Uz +X _vsd && [[ $functions[_vsd] == *__complete* ]]'
     line="(( \$+functions[compdef] )) || { autoload -Uz compinit && compinit }; autoload -Uz $(printf '%q' "$zsh_script") && compdef _vsd vsd"
     ;;
 fish)
-    printf 'TAB completes vsd in a new terminal\n'
-    exit 0
+    rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+    directory="$(printf '%q' "${fish_script%/*}")"
+    check="contains -- $directory \$fish_complete_path"
+    line="set -ga fish_complete_path $directory"
     ;;
 *)
     exit 0
@@ -159,10 +174,14 @@ elif grep -qsF -- "$line" "$rc"; then
     printf 'TAB does not complete vsd although %s has the line for it: something before that line ends the file early\n' "$rc"
 else
     printf '\n%s needs one line to complete vsd with TAB, at the end of %s:\n  %s\n' "$shell" "$rc" "$line"
-    answer=n
-    read -r -p 'Add it now? [Y/n] ' answer || printf '\n'
+    # An input that ends without an answer is not a yes.
+    if ! read -r -p 'Add it now? [Y/n] ' answer; then
+        answer=n
+        printf '\n'
+    fi
     case "$answer" in
     '' | [Yy] | [Yy][Ee][Ss])
+        mkdir -p -- "${rc%/*}"
         printf '\n# TAB completion of vsd\n%s\n' "$line" >> "$rc"
         printf 'Added. TAB completes vsd in a new terminal\n'
         ;;

@@ -51,12 +51,6 @@ fn a_value_in_the_word_of_its_option_keeps_the_option() {
     );
     let asked = line("restart -tbo");
     assert_eq!((asked.typed.as_str(), asked.before.as_str()), ("bo", "-t"));
-    // bash takes the word apart, and replaces the last part.
-    for (words, typed) in [("restart --target = bo", "bo"), ("restart --target =", "")] {
-        let asked = line(words);
-        assert_eq!(asked.kind, Some(Kind::Target), "{words}");
-        assert_eq!((asked.typed.as_str(), asked.before.as_str()), (typed, ""));
-    }
 }
 
 fn project(name: &str, installations: &[&str]) -> KnownProject {
@@ -112,11 +106,15 @@ fn an_address_is_whole_where_the_short_one_leaves_the_store_open() {
     ]);
     let whole = ["box/main/app/web", "lab/main/app/web"];
     assert_eq!(offered(&two, "stop "), whole);
-    assert_eq!(offered(&two, "stop a"), ["app/web"]);
+    // A change refuses the short one.
+    assert_eq!(offered(&two, "stop a"), whole);
     assert_eq!(offered(&two, "stop lab/"), ["lab/main/app/web"]);
     assert_eq!(offered(&two, "stop -t lab/main "), ["app/web"]);
     assert_eq!(offered(&two, "stop -t "), ["box/main", "lab/main"]);
-    assert_eq!(offered(&two, "release list -p b"), ["blog", "box/main/app"]);
+    assert_eq!(
+        offered(&two, "release list -p b"),
+        ["box/main/app", "lab/main/blog"]
+    );
     assert_eq!(offered(&two, "remote show l"), ["lab"]);
 }
 
@@ -183,6 +181,14 @@ fn a_number_is_one_the_journal_has_for_the_place_the_command_acts_on() {
     assert_eq!(offered(&known, "rollback "), ["8", "9"]);
     assert_eq!(offered(&known, "rollback -i test "), ["3"]);
     assert_eq!(offered(&known, "rollback -i app/test "), ["3"]);
+    let test = installations[1].id.to_string();
+    assert_eq!(offered(&known, &format!("rollback -i {test} ")), ["3"]);
+    assert_eq!(
+        offered(&known, &format!("rollback -i {} ", &test[..8])),
+        ["3"]
+    );
+    assert_eq!(offered(&known, "release show -p lab/main/app "), ["2"]);
+    assert_eq!(offered(&known, "release show -p shop "), [""; 0]);
     assert_eq!(offered(&known, "rollback -i lab/main/app/web "), ["1"]);
     assert_eq!(offered(&known, "rollback -t lab/main "), ["1"]);
     assert_eq!(offered(&known, "rollback -i shop/web "), [""; 0]);
@@ -192,4 +198,15 @@ fn a_number_is_one_the_journal_has_for_the_place_the_command_acts_on() {
     assert_eq!(offered(&known, "release show "), ["2"]);
     known.own = None;
     assert_eq!(offered(&known, "release show "), [""; 0]);
+}
+
+#[test]
+fn an_address_is_never_read_as_an_entry_of_the_journal() {
+    let known = known(vec![("box/main", vec![project("@shop", &["web"])])]);
+    for typed in ["", "@", "@sh"] {
+        assert_eq!(
+            offered(&known, &format!("stop {typed}")),
+            ["box/main/@shop/web"]
+        );
+    }
 }

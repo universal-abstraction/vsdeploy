@@ -40,7 +40,7 @@ esac
 # whether the shell has loaded it.
 VSD = """#!/bin/sh
 case "$1 $2" in
-"__completions bash") echo 'complete -W installed vsd' ;;
+"__completions bash") echo '_vsd_names() { :; }; complete -W installed vsd' ;;
 "__completions zsh") echo '#compdef vsd' ;;
 "__completions fish") echo 'complete -c vsd' ;;
 *) echo vsd VERSION ;;
@@ -91,12 +91,12 @@ class Install(unittest.TestCase):
         vsd = self.source / "bin/vsd"
         return subprocess.check_output([vsd, "__completions", shell], text=True)
 
-    def install_at_a_terminal(self, answer: str) -> str:
+    def install_at_a_terminal(self, answer: str, *args: str) -> str:
         """Run install.sh for bash with a terminal, and answer its question."""
         environment = {"PATH": os.defpath, "HOME": str(self.home), "SHELL": "/bin/bash"}
         master, terminal = os.openpty()
         with subprocess.Popen(
-            [str(self.source / "install.sh")],
+            [str(self.source / "install.sh"), *args],
             cwd=self.home,
             env=environment,
             stdin=terminal,
@@ -184,6 +184,23 @@ class Install(unittest.TestCase):
         self.assertIn("TAB completes vsd in a new terminal", shown)
         self.assertNotIn("Add it now?", shown)
         self.assertEqual(rc.read_text(), text)
+
+    def test_an_input_that_ends_is_not_a_yes(self):
+        self.archive("1.0.0")
+        self.assertIn("Nothing was changed", self.install_at_a_terminal("\x04"))
+        self.assertFalse((self.home / ".bashrc").exists())
+
+    def test_a_relative_prefix_is_written_whole(self):
+        self.archive("1.0.0")
+        self.install_at_a_terminal("\n", "tools")
+        line = f"source {self.home}/tools/{SCRIPTS['bash']}\n"
+        self.assertIn(line, (self.home / ".bashrc").read_text())
+
+    def test_a_configuration_that_does_not_end_is_not_waited_for(self):
+        self.archive("1.0.0")
+        text = "trap '' TERM\nwhile :; do sleep 1; done\n"
+        (self.home / ".bashrc").write_text(text)
+        self.assertIn("Nothing was changed", self.install_at_a_terminal("n\n"))
 
     def test_the_default_scripts_go_where_the_shells_look_for_them(self):
         self.archive("1.0.0")

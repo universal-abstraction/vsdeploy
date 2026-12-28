@@ -15,7 +15,7 @@ use crate::{
     scope::{Chosen, Origin, Place, Scope, ScopeError, Sources, Variables, Wanted},
 };
 use std::path::Path;
-use vsdeploy_domain::{ReleaseId, RevisionId, operation::OperationKind};
+use vsdeploy_domain::{ReleaseId, RevisionId};
 use vsdeploy_project::{self as project, DiscoveryError, ProjectError};
 use vsdeploy_protocol::{
     InstallationSelector, OperationView,
@@ -461,22 +461,11 @@ impl<'a> Stage<'a> {
         }
     }
 
-    /// Remember the name for completion.
-    fn seen(&self, installation: &BoundInstallation) {
-        if let Some(project) = self.link.project() {
-            let project = (project, &installation.project);
-            let names = self.site.home.names();
-            names.installation(self.link.endpoint(), project, &installation.name);
-        }
-    }
-
     /// The command's Installation alone.
     pub(crate) async fn installation(&mut self) -> Result<BoundInstallation> {
         let lookup = Lookup::Installation(self.selector()?);
         let [found] = self.resolve([lookup], Origin::Written).await?;
-        let installation = references::installation(found)?;
-        self.seen(&installation);
-        Ok(installation)
+        Ok(references::installation(found)?)
     }
 
     /// The command's Installation and a Revision of it, found together.
@@ -493,9 +482,10 @@ impl<'a> Stage<'a> {
             },
         ];
         let [installation, revision] = self.resolve(lookups, chosen.origin).await?;
-        let installation = references::installation(installation)?;
-        self.seen(&installation);
-        Ok((installation, references::revision(revision)?))
+        Ok((
+            references::installation(installation)?,
+            references::revision(revision)?,
+        ))
     }
 
     /// The command's Installation and, if the command names one, a Release,
@@ -516,9 +506,7 @@ impl<'a> Stage<'a> {
             value: references::release(release)?,
             origin: chosen.origin,
         };
-        let installation = references::installation(installation)?;
-        self.seen(&installation);
-        Ok((installation, Some(release)))
+        Ok((references::installation(installation)?, Some(release)))
     }
 
     /// [`Stage::copy`] of a command that needs none: outside the directory of
@@ -663,8 +651,7 @@ impl<'a> Stage<'a> {
         let format = self.format();
         let answer = self.link.answer(value);
         if waited {
-            let done = operations::into_outcome(&answer.target, OperationAnswer { operation })?;
-            learn(&self.site.home, self.link.endpoint(), &done.operation);
+            operations::into_outcome(&answer.target, OperationAnswer { operation })?;
             output::result(&answer, format)?;
         } else if let Format::Text | Format::Wide = format {
             let id = operation.operation;
@@ -694,23 +681,6 @@ impl<'a> Stage<'a> {
             number: detail.summary.sequence,
             version: detail.summary.version,
         })
-    }
-}
-
-/// Remember for completion that an Installation is there or is gone.
-fn learn(home: &Home, endpoint: &Endpoint, done: &OperationView) {
-    let (Some(id), Some(project), Some(installation)) = (
-        done.scope.project_id(),
-        &done.project_name,
-        &done.installation_name,
-    ) else {
-        return;
-    };
-    let names = home.names();
-    if done.kind == OperationKind::InstallationCreate {
-        names.installation(endpoint, (id, project), installation);
-    } else if done.kind == OperationKind::InstallationRemove {
-        names.forget(endpoint, id, installation);
     }
 }
 

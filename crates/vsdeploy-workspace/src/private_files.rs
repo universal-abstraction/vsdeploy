@@ -83,6 +83,25 @@ pub(crate) fn lock(path: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
+/// [`lock`] for state that may be left as it is: an error when another
+/// process, perhaps a stopped one, does not let go of it soon.
+pub(crate) fn lock_soon(path: &Path) -> Result<fs::File> {
+    const TRIES: u32 = 20;
+    let lock = lock_file(path)?;
+    for _ in 1..TRIES {
+        match rustix::fs::flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            taken => {
+                taken?;
+                return Ok(lock);
+            }
+        }
+    }
+    Err(std::io::ErrorKind::WouldBlock.into())
+}
+
 fn lock_file(path: &Path) -> Result<fs::File> {
     fs::OpenOptions::new()
         .create(true)

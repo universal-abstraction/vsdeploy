@@ -6,6 +6,7 @@
 use crate::{
     error::{Result, WorkspaceError},
     interrupt::Interrupt,
+    names::Names,
     operations::OperationObserver,
     recording::Recording,
     remote::{Remote, Remotes, StoreEntry},
@@ -21,8 +22,8 @@ use vsdeploy_client::{
 };
 use vsdeploy_domain::{ProjectId, StoreId, Version};
 use vsdeploy_protocol::{
-    Query,
-    selector::{Found, Lookup},
+    InstallationSelector, Query,
+    selector::{Found, Label, Lookup},
 };
 
 /// An answer and the Target it came from.
@@ -237,7 +238,20 @@ impl Link {
     /// each lookup's full reference with the label a person knows it by, so
     /// what is shown and confirmed is what the command then runs with.
     pub async fn resolve<const N: usize>(&mut self, lookups: [Lookup; N]) -> Result<[Found; N]> {
-        Ok(self.session.resolve(self.project, lookups).await?)
+        let by_name = lookups
+            .each_ref()
+            .map(|lookup| matches!(lookup, Lookup::Installation(InstallationSelector::Name(_))));
+        let found = self.session.resolve(self.project, lookups).await?;
+        // An ID also finds a removed Installation, whose name leads nowhere.
+        for (found, by_name) in found.iter().zip(by_name) {
+            if let (true, Some(id), Label::Installation { name, project, .. }) =
+                (by_name, self.project, &found.label)
+            {
+                let names = Names::beside(&self.tickets);
+                names.installation(&self.endpoint, (id, project), name);
+            }
+        }
+        Ok(found)
     }
 
     /// Ask a query; the answer is its declared type, with a download's

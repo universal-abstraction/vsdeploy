@@ -136,6 +136,16 @@ impl FromStr for ProjectAddress {
         Ok(Self { target, project })
     }
 }
+impl ProjectAddress {
+    pub(crate) fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+
+    /// Whether it names the Project of the directory.
+    pub(crate) fn names(&self, own: &Own<'_>) -> bool {
+        own.is(&self.project)
+    }
+}
 impl fmt::Display for ProjectAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.target {

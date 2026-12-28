@@ -58,7 +58,7 @@ const BEGIN: &str = "\n_vsd() {\n";
 
 /// Ask `vsd` before the generated function looks at the word.
 fn asking_first(script: &str, names: &str) -> String {
-    let begin = format!("\n{names}{BEGIN}    _vsd_names && return 0\n");
+    let begin = format!("\n{names}{BEGIN}    _vsd_names \"$2\" && return 0\n");
     // bash's script begins with the function itself.
     format!("\n{script}")
         .replacen(BEGIN, &begin, 1)
@@ -66,29 +66,21 @@ fn asking_first(script: &str, names: &str) -> String {
         .to_owned()
 }
 
-/// `COMP_WORDS` has the words as they were typed, so the quotes are taken off
-/// for `vsd` and put on again for the line.
+/// bash gets text for its line, quotes and all (`crate::bash_line`); `$2` is
+/// what it replaces.
 const BASH: &str = r#"_vsd_names() {
-    local name names word words=()
-    for word in "${COMP_WORDS[@]:1:COMP_CWORD}"; do
-        word=${word#[\"\']}
-        words+=("${word//\\/}")
-    done
-    names=$(command vsd __complete "${words[@]}" 2>/dev/null) || return 1
-    COMPREPLY=()
-    while IFS= read -r name; do
-        case ${COMP_WORDS[COMP_CWORD]} in
-            [\"\']*) COMPREPLY+=("$name") ;;
-            *) COMPREPLY+=("$(printf '%q' "$name")") ;;
-        esac
-    done <<< "$names"
+    local names
+    names=$(command vsd __complete --bash "${COMP_LINE:0:COMP_POINT}" "$1" 2>/dev/null) || return 1
+    mapfile -t COMPREPLY <<< "$names"
 }
 "#;
 
+/// zsh quotes what it inserts. `-U`: `vsd` has chosen what fits, also where
+/// the address begins with a Store that was not typed.
 const ZSH: &str = r#"_vsd_names() {
     local answer
     answer=$(command vsd __complete "${(@Q)words[2,CURRENT-1]}" "${(Q)PREFIX}" 2>/dev/null) || return 1
-    compadd -- "${(@f)answer}"
+    compadd -U -- "${(@f)answer}"
 }
 "#;
 
@@ -96,7 +88,9 @@ const ZSH: &str = r#"_vsd_names() {
 /// command's argument has none.
 const FISH: &str = r#"
 function __fish_vsd_names
-    set -l words (commandline -opc) (commandline -ct)
+    # fish takes the quotes off, but for one that is still open.
+    set -l typed (commandline -ct | string replace -r '^["\']' '' | string unescape)
+    set -l words (commandline -opc) "$typed"
     command vsd __complete $words[2..] 2>/dev/null
 end
 
