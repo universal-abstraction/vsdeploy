@@ -17,7 +17,7 @@ mod tests {
         path::{Path, PathBuf},
         process::{Command, Output, Stdio},
     };
-    use vsdeploy_protocol::OperationKind;
+    use vsdeploy_domain::operation::OperationKind;
     use vsdeploy_workspace::ticket::{Ticket, TicketState};
 
     /// The stand-in for `ssh` runs this: one server session on standard
