@@ -5,8 +5,8 @@
 use crate::{
     pipeline::{Missing, PipelineError, check_project, named},
     store::{
-        Store, StoreError, StoreRoot, changes, execs, installations, logs, networks, operations,
-        payloads, plans, releases, revisions, scoped,
+        Store, StoreError, StoreRoot, changes, checks, execs, installations, logs, networks,
+        operations, payloads, plans, releases, revisions, scoped,
     },
 };
 use rusqlite::Connection;
@@ -346,6 +346,17 @@ fn installation_show(
         .transpose()?
         .flatten()
         .map(|revision| views::revision_summary(&revision));
+    let failed_check = match installation.prepared() {
+        Some(prepared) => checks::of_plan(db, prepared.plan())?
+            .last()
+            .filter(|check| !check.passed())
+            .map(views::check_view),
+        None => None,
+    };
+    let fallback = match installation.attention() {
+        Some(_) => resolve::previous(db, &installation)?.map(|revision| revision.number()),
+        None => None,
+    };
     Ok(InstallationDetail {
         summary: views::installation_summary(db, &installation)?,
         resources: installation
@@ -363,6 +374,8 @@ fn installation_show(
         latest_revision,
         settings: views::settings(db, &installation)?,
         runtime,
+        failed_check,
+        fallback,
         created_by: installation.created_by(),
         updated_by: installation.updated_by(),
     })

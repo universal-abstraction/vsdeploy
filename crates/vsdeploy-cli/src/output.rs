@@ -1,6 +1,7 @@
 //! Human output and the versioned JSON presentation contract (schema 17).
+use crate::again::Again;
 use crate::error::{CliError, Result};
-use crate::render::{Render, Style, plan::Canvas};
+use crate::render::{Render, Style, paint, plan::Canvas};
 use serde::Serialize;
 use std::{borrow::Cow, io::IsTerminal as _};
 use vsdeploy_domain::check::clean_output;
@@ -123,11 +124,14 @@ fn print<T: Serialize>(value: &T) -> Result<()> {
 pub(crate) struct Presentation {
     pub(crate) columns: Option<Vec<String>>,
     pub(crate) whole: bool,
+    /// The command line, for advice that prints it again with an option.
+    pub(crate) typed: Again,
 }
 impl Presentation {
     pub(crate) fn style(&self, wide: bool) -> Style<'_> {
         let mut style = Style::new(wide);
         style.whole = self.whole;
+        style.color = std::io::stdout().is_terminal() && colors();
         match &self.columns {
             Some(columns) => style.with_columns(columns),
             None => style,
@@ -151,7 +155,24 @@ pub(crate) fn canvas() -> Canvas {
     let stderr = std::io::stderr();
     Canvas {
         columns: terminal_size::terminal_size_of(&stderr).map(|(width, _)| usize::from(width.0)),
-        color: stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        color: stderr.is_terminal() && colors(),
+    }
+}
+
+/// Whether a terminal gets color.
+fn colors() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+}
+
+/// An error on standard error, for a person.
+pub(crate) fn tell(error: &CliError) {
+    let text = crate::render::errors::human(error);
+    let color = canvas().color;
+    match text.split_once("]: ") {
+        Some((head, rest)) if color => {
+            eprint!("{}: {rest}", paint::failure(&format!("{head}]"), color));
+        }
+        Some(_) | None => eprint!("{text}"),
     }
 }
 
@@ -202,7 +223,7 @@ pub(crate) fn error(error: &CliError, json: bool) {
         return;
     }
     if !json {
-        eprint!("{}", crate::render::errors::human(error));
+        tell(error);
         return;
     }
     if let Err(fallback) = print(&failure(error)) {
@@ -323,6 +344,7 @@ mod tests {
                 phase: None,
                 error: Reason::new("cancelled by operation x").unwrap(),
                 remedy: None,
+                symptoms: Vec::new(),
             },
             cancel: None,
             server_version: Version::new("0.8.0").unwrap(),

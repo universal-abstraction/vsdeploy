@@ -156,7 +156,12 @@ fn an_operation_round_trips_through_its_record() {
     assert_eq!(loaded.as_ref(), Some(&operation));
 
     operation
-        .fail(Reason::new("build failed").unwrap(), None, at(30))
+        .fail(
+            Reason::new("build failed").unwrap(),
+            None,
+            Vec::new(),
+            at(30),
+        )
         .unwrap();
     let mut tx = fixture.store.write().unwrap();
     operations::save_state(&mut tx, &operation).unwrap();
@@ -397,7 +402,7 @@ fn a_transaction_appends_object_changes_before_its_operation_once() {
     commit_new(&mut fixture.store, &operation);
     let release = release(1, &operation);
     operation
-        .fail(Reason::new("x").unwrap(), None, at(30))
+        .fail(Reason::new("x").unwrap(), None, Vec::new(), at(30))
         .unwrap();
 
     let mut tx = fixture.store.write().unwrap();
@@ -872,6 +877,7 @@ fn the_revisions_that_ran_come_newest_first_from_every_kind_of_start() {
     let db = &fixture.store.db;
     let ids: Vec<_> = (0..5).map(|_| RevisionId::generate()).collect();
     let failed = OperationState::Failed {
+        symptoms: Vec::new(),
         phase: None,
         error: Reason::new("no").unwrap(),
         remedy: None,

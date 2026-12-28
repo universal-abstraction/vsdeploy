@@ -18,7 +18,7 @@ use crate::{
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
-        FoundStore, Store, StoreError, StoresDir, content, content::IncomingWriter,
+        FoundStore, Store, StoreError, StoresDir, content, content::IncomingWriter, installations,
         operations as journal, scoped,
     },
 };
@@ -31,7 +31,8 @@ use std::{
 };
 use vsdeploy_backend::{Launcher, Quiescence};
 use vsdeploy_domain::{
-    InstallationId, OperationId, ProjectId, Reference, StoreName, Version, payload::Content,
+    InstallationId, InstallationName, OperationId, ProjectId, Reference, Remedy, StoreName,
+    Timestamp, Version, payload::Content,
 };
 use vsdeploy_protocol::{
     ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, ExecStart, Frame, Hello,
@@ -320,13 +321,36 @@ impl<W: Write> Server<'_, W> {
     fn refusal(&self, error: &PipelineError) -> Reply {
         let mut reply = error.reply();
         if let PipelineError::Store(StoreError::Busy(installation)) = error
+            && let Some((name, since, operation)) = self.occupied(*installation)
+        {
+            let now = self.session.clock.now().unix_millis();
+            reply.message = format!(
+                "{name} is busy with another operation, started {}s ago",
+                now.saturating_sub(since.unix_millis()) / 1000
+            );
+            reply.remedy = Some(Box::new(Remedy::WaitFor(operation)));
+        }
+        if let PipelineError::Store(StoreError::Busy(installation)) = error
             && let Some((operation, reason)) = self.stuck(*installation)
         {
+            reply.remedy = None;
             reply.message = format!(
                 "Installation {installation} waits for operation {operation}, whose worker is gone and which could not be ended: {reason}"
             );
         }
         Reply::NotAccepted(reply)
+    }
+
+    /// The name of a busy Installation, and since when which operation runs.
+    fn occupied(
+        &self,
+        installation: InstallationId,
+    ) -> Option<(InstallationName, Timestamp, OperationId)> {
+        let db = self.session.store.read().ok()?;
+        let id = journal::unfinished_of(&db, installation).ok()??;
+        let operation = journal::get(&db, self.session.store.info().id, id).ok()??;
+        let name = installations::get(&db, installation).ok()??.name().clone();
+        Some((name, operation.accepted_at(), id))
     }
 
     /// The operation of `installation` that the last recovery left, and why.

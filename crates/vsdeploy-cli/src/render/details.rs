@@ -5,6 +5,7 @@ use super::{
     lists::lifecycle,
     operations::{count, release_name, revision_name},
     remedy::Place,
+    state::State,
     table::{Column, NONE, table, text, time, wide},
 };
 use crate::commands::config::ConfigEditView;
@@ -13,6 +14,7 @@ use vsdeploy_domain::{
     installation::Attention,
     manifest::{OnChange, Storage},
     network::NetworkMember,
+    operation::OperationState,
     resource::ResourceState,
     settings::{Connection, InstallationSettings, Setting, SettingKey},
     status::{Health, LastExit, RunState},
@@ -237,8 +239,11 @@ fn storage(storage: &Storage) -> &'static str {
 
 pub(super) fn installation(detail: &InstallationDetail, style: &Style<'_>) -> Result<String> {
     let plain = style.without_columns();
+    let symptoms = detail.summary.attention.as_ref();
+    let symptoms = symptoms.map_or(&[][..], Attention::symptoms);
     Ok(sections(vec![
         installation_head(detail, style),
+        super::symptoms::quoted(symptoms, "").join("\n"),
         detail
             .runtime
             .as_ref()
@@ -248,10 +253,7 @@ pub(super) fn installation(detail: &InstallationDetail, style: &Style<'_>) -> Re
 }
 
 /// "Revision #3 · Release 5 (1.0.1)", or `-` when nothing is active.
-pub(super) fn running(
-    summary: &vsdeploy_protocol::InstallationSummary,
-    style: &Style<'_>,
-) -> String {
+fn running(summary: &vsdeploy_protocol::InstallationSummary, style: &Style<'_>) -> String {
     or_none(summary.active.as_ref(), |active| {
         format!(
             "{} · {}",
@@ -262,7 +264,7 @@ pub(super) fn running(
 }
 
 /// Why the last Promote did not finish, in which phase and operation.
-pub(super) fn attention(attention: &Attention, style: &Style<'_>) -> String {
+fn attention(attention: &Attention, style: &Style<'_>) -> String {
     format!(
         "{} (while {}, {})",
         attention.reason(),
@@ -294,10 +296,10 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
         ("active", installed(summary, style)),
         (
             "state",
-            detail
-                .runtime
-                .as_ref()
-                .map_or_else(|| "not observed".to_owned(), state_line),
+            detail.runtime.as_ref().map_or_else(
+                || "not observed".to_owned(),
+                |runtime| State::of(summary, runtime).line(style.color),
+            ),
         ),
         (
             "wanted",
@@ -364,28 +366,6 @@ fn instance_rows(runtime: &RuntimeView) -> Vec<(&'static str, String)> {
         .chain(open)
         .chain(unread)
         .collect()
-}
-
-/// The observed state, with the services that do not run, or why it could
-/// not be observed.
-pub(super) fn state_line(runtime: &RuntimeView) -> String {
-    let state = super::lists::observed(runtime);
-    match runtime {
-        RuntimeView::Unavailable { reason } => format!("{state}: {reason}"),
-        RuntimeView::Observed { services, .. } => {
-            let down: Vec<String> = services
-                .iter()
-                .filter(|(_, service)| service.state != RunState::Running)
-                .map(|(name, service)| format!("{name} {}", run_state(service.state)))
-                .collect();
-            if down.is_empty() || down.len() == services.len() {
-                state
-            } else {
-                format!("{state}: {}", down.join(", "))
-            }
-        }
-        RuntimeView::NothingActive => state,
-    }
 }
 
 /// The services of `installation show`, for a test of their forms.
@@ -462,6 +442,16 @@ pub(super) fn runtime_table(runtime: &RuntimeView, style: &Style<'_>) -> Result<
     })
 }
 
+/// How a run ended, after the name of its service.
+pub(super) fn exit_sentence(exit: LastExit) -> String {
+    match exit {
+        LastExit::Exited { code } => format!("exited with {code}"),
+        LastExit::OutOfMemory => "was killed for its memory limit".to_owned(),
+        LastExit::Killed => "was killed by a signal".to_owned(),
+        LastExit::TimedOut => "timed out".to_owned(),
+    }
+}
+
 /// How a run ended, in a few words.
 fn exit_words(exit: LastExit) -> String {
     match exit {
@@ -497,15 +487,7 @@ fn service_notes(
             ));
         }
         if let Some(exit) = facts.last_exit {
-            notes.push(format!(
-                "{name}: its last run {}",
-                match exit {
-                    LastExit::Exited { code } => format!("exited with {code}"),
-                    LastExit::OutOfMemory => "was killed for its memory limit".to_owned(),
-                    LastExit::Killed => "was killed by a signal".to_owned(),
-                    LastExit::TimedOut => "timed out".to_owned(),
-                }
-            ));
+            notes.push(format!("{name}: its last run {}", exit_sentence(exit)));
         }
     }
     notes
@@ -848,7 +830,6 @@ fn state_rows(
     view: &vsdeploy_protocol::OperationView,
     style: &Style<'_>,
 ) -> Vec<(&'static str, String)> {
-    use vsdeploy_domain::operation::OperationState;
     let phase = |phase: &Option<vsdeploy_domain::operation::Phase>| {
         phase.map_or(String::new(), |phase| format!(" while {phase}"))
     };
@@ -864,6 +845,7 @@ fn state_rows(
             phase: at,
             error,
             remedy,
+            ..
         } => {
             rows.push(("state", format!("failed{}", phase(at))));
             rows.push(("reason", error.to_string()));
@@ -942,7 +924,12 @@ pub(super) fn operation(
     } else {
         format!("Checks\n{}", checks.join("\n"))
     };
-    sections(vec![fields(header, &rows), checks])
+    let symptoms = if let OperationState::Failed { symptoms, .. } = &view.state {
+        super::symptoms::quoted(symptoms, "").join("\n")
+    } else {
+        String::new()
+    };
+    sections(vec![fields(header, &rows), symptoms, checks])
 }
 
 /// "4 (1.0.0)" of a Release, "#3" of a Revision: the number a person knows.

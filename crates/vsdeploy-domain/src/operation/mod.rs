@@ -25,7 +25,8 @@ use crate::{
     payload::Content,
     settings::Setting,
     value::{
-        InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, Timestamp, Version,
+        InstallationName, LogicalName, NetworkName, Reason, ReleaseSequence, RevisionNumber,
+        Timestamp, Version,
     },
 };
 use command::{
@@ -421,6 +422,9 @@ pub struct RemovedRelease {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovedRevision {
     pub revision: RevisionId,
+    /// Its number. Results of schema 14 and older have none.
+    #[serde(default)]
+    pub number: Option<RevisionNumber>,
     pub release: ReleaseId,
     pub release_sequence: ReleaseSequence,
     pub release_version: Version,
@@ -523,6 +527,10 @@ pub enum OperationState {
         /// none.
         #[serde(default)]
         remedy: Option<crate::Remedy>,
+        /// What was seen of the services or the artifact it failed on. States
+        /// of schema 14 and older have none.
+        #[serde(default)]
+        symptoms: Vec<crate::Symptom>,
     },
     /// The server stopped while the operation ran; reported, never resolved
     /// automatically.

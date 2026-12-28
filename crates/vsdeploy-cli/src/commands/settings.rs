@@ -409,7 +409,7 @@ async fn again(error: CliError) -> Result<()> {
     if !confirm::terminal() {
         return Err(error);
     }
-    eprint!("{}", crate::render::errors::human(&error));
+    crate::output::tell(&error);
     match confirm::line("Edit again? [Y/n]").await?.as_str() {
         "n" | "N" | "no" => Err(error),
         _ => Ok(()),

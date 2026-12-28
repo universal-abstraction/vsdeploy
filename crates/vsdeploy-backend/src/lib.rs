@@ -23,6 +23,7 @@ use vsdeploy_domain::{
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     release::ArtifactIdentity,
     source::SourceInventory,
+    symptom::{Symptom, told},
 };
 
 /// Files of a received source snapshot by Project-relative path.
@@ -42,7 +43,17 @@ pub enum BackendError {
     /// The application did not start or become ready: the native steps ran,
     /// and the reason, with the services it names, is the application's.
     #[error("{reason}")]
-    NotReady { reason: String },
+    NotReady {
+        reason: String,
+        symptoms: Vec<Symptom>,
+    },
+    /// The image of an artifact was not built, for a reason in its recipe or
+    /// its sources.
+    #[error("{reason}")]
+    NotBuilt {
+        reason: String,
+        symptoms: Vec<Symptom>,
+    },
     /// The operation was cancelled while a native command ran.
     #[error("cancelled")]
     Cancelled,
@@ -77,9 +88,23 @@ impl BackendError {
             | RunError::OutputIncomplete => Self::failed_with(action, error),
         }
     }
-    pub fn not_ready(reason: impl Into<String>) -> Self {
-        Self::NotReady {
-            reason: reason.into(),
+    /// The services of `symptoms` did not start or become ready; without any,
+    /// nobody knows which.
+    pub fn not_ready(mut symptoms: Vec<Symptom>) -> Self {
+        let reason = if symptoms.is_empty() {
+            "the application did not start or become healthy".to_owned()
+        } else {
+            told(&symptoms, "")
+        };
+        symptoms.truncate(Symptom::COUNT_MAX);
+        Self::NotReady { reason, symptoms }
+    }
+    /// The build of the artifact of `symptom` failed for the reason `detail`.
+    pub fn not_built(symptom: Symptom, detail: impl std::fmt::Display) -> Self {
+        let symptoms = vec![symptom];
+        Self::NotBuilt {
+            reason: format!("{}: {detail}", told(&symptoms, "")),
+            symptoms,
         }
     }
 }

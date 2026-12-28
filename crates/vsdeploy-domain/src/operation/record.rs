@@ -187,6 +187,7 @@ impl Operation {
         &mut self,
         error: Reason,
         remedy: Option<crate::Remedy>,
+        symptoms: Vec<crate::Symptom>,
         at: Timestamp,
     ) -> Result<(), RuleError> {
         let phase = self.current_phase()?;
@@ -194,6 +195,7 @@ impl Operation {
             phase,
             error,
             remedy,
+            symptoms,
         };
         self.finish(failed, at)
     }

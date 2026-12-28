@@ -4,7 +4,10 @@
 //! selector. Every answer carries the label a person knows the object by.
 use crate::{
     pipeline::{Missing, PipelineError, check_project, named},
-    store::{installations, operations, plans, prefixes, projects, releases, revisions, scoped},
+    store::{
+        StoreError, installations, operations, plans, prefixes, projects, releases, revisions,
+        scoped,
+    },
 };
 use rusqlite::Connection;
 use vsdeploy_domain::{
@@ -204,18 +207,25 @@ fn revision(
                 .latest_revision()
                 .ok_or_else(|| PipelineError::NotFound(Missing::NewestRevision(name())))?,
         ),
-        RevisionLookup::Previous => {
-            let active = installation.active().map(|selection| selection.revision());
-            for ran in operations::runs(db, id)? {
-                if Some(ran) != active
-                    && let Some(revision) = scoped::revision(db, id, ran)?
-                {
-                    return Ok(revision);
-                }
-            }
-            Err(PipelineError::NotFound(Missing::PreviousRevision(name())))
+        RevisionLookup::Previous => previous(db, installation)?
+            .ok_or_else(|| PipelineError::NotFound(Missing::PreviousRevision(name()))),
+    }
+}
+
+/// The Revision that ran last before the active one and still exists.
+pub(super) fn previous(
+    db: &Connection,
+    installation: &Installation,
+) -> Result<Option<Revision>, StoreError> {
+    let active = installation.active().map(|selection| selection.revision());
+    for ran in operations::runs(db, installation.id())? {
+        if Some(ran) != active
+            && let Some(revision) = scoped::revision(db, installation.id(), ran)?
+        {
+            return Ok(Some(revision));
         }
     }
+    Ok(None)
 }
 
 /// A Plan of the Installation: by ID or prefix, or the prepared one.

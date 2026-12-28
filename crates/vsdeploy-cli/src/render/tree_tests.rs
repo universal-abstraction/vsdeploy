@@ -135,7 +135,7 @@ box   ssh admin@box.example · vsd-server 0.10.0
 ├─ main  podman-quadlet 5.4.2 · 41 GiB free · protected
 │  ├─ zapis
 │  │  ├─ production  running       5 (1.0.1)  127.0.0.1:8080
-│  │  └─ staging     degraded 1/2  5 (1.0.1)  127.0.0.1:8080
+│  │  └─ staging     degraded 1/2  5 (1.0.1)  127.0.0.1:8080  api is stopped but should run
 │  ├─ blog (a0000002)  no Installation
 │  └─ blog (a0000003)  no Installation
 └─ try   no answer in 15 s
@@ -146,7 +146,7 @@ typo  missing field `host`"
     );
     let services = drawn(Depth::Service);
     let staging = "\
-│  │  └─ staging     degraded 1/2  5 (1.0.1)
+│  │  └─ staging     degraded 1/2  5 (1.0.1)                        api is stopped but should run
 │  │     ├─ api      stopped       healthy
 │  │     └─ proxy    running       healthy    127.0.0.1:8080->http
 ";

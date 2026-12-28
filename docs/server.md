@@ -363,11 +363,11 @@ the operation's log.
     257). `systemctl start` gets the sum of the services' start limits, because
     `depends_on` starts them one after another, plus the 90 s Quadlet's units
     wait for the network and a margin of 60 s.
-  - Why a start or readiness failed: the error names the services that are down
-    and ends with up to six lines, 780 characters in all, of what each said since it was
-    last stopped: the application, Podman's messages and the health check, each
-    line once, without stack frames. The service manager's lines are used only
-    when nobody else said anything ([decision 51](decisions.md#d51-an-answer-that-failed-is-not-an-empty-answer)).
+  - Why a start or readiness failed: the error names the services that are down, and
+    each has a `Symptom`: what went wrong, the last failed health check, and up to 12 lines
+    of what the application printed since it was last stopped. Podman's messages are used only when
+    the application said nothing, the service manager's when nobody else did. A failed
+    build has a `Symptom` too, with the end of its output ([decision 51](decisions.md#d51-an-answer-that-failed-is-not-an-empty-answer)).
   - Every call is safe to repeat.
   - Autostart after a host reboot: the user manager
     starts an instance again only if it passed readiness last and was not

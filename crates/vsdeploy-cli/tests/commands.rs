@@ -325,9 +325,7 @@ mod tests {
             "{stderr}"
         );
         assert!(
-            stderr.contains(
-                "Error [operation_failed]: deploy stopped: prepare of box/main/example-service/web"
-            ),
+            stderr.contains("Error [operation_failed]: nothing changed on web: "),
             "{stderr}"
         );
         // A pull chooses what the copy holds, and the context follows it.
@@ -460,7 +458,10 @@ mod tests {
         std::fs::write(&manifest, format!("{before}\n# changed\n")).unwrap();
         let stderr = bench.refused(&deploy);
         assert!(stderr.contains(warning), "{stderr}");
-        assert!(stderr.contains("deploy stopped: prepare"), "{stderr}");
+        assert!(
+            stderr.contains("Error [operation_failed]: nothing changed on web: "),
+            "{stderr}"
+        );
         let stderr = bench.refused(&[&deploy[..2], &["--revision", "1"]].concat());
         assert!(!stderr.contains(warning), "{stderr}");
         std::fs::write(&manifest, before).unwrap();
@@ -482,10 +483,13 @@ mod tests {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Error [operation_failed]: rollback stopped: prepare of box/main/example-service/web"),
+            stderr.contains("Error [operation_failed]: nothing changed on web: "),
             "{stderr}"
         );
-        assert!(stderr.contains("is removed again"), "{stderr}");
+        assert!(
+            stderr.contains("✓ revision remove  Revision #3 "),
+            "{stderr}"
+        );
         let (stdout, _) = bench.ok(&["context"]);
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
     }
@@ -920,9 +924,9 @@ mod tests {
         );
         assert!(
             stderr.contains(
-                "Error [check_failed]: deploy stopped: check \"app-2\" of box/main/example-service/web failed (exited with 1)\n\
+                "Error [check_failed]: web runs as before: check \"app-2\" failed (exited with 1)\n\
                  \x20 the example token is refused\n\
-                 \x20 operation  "
+                 \x20 log        "
             ),
             "the output of the failed check follows the error: {stderr}"
         );
@@ -1462,7 +1466,7 @@ mod tests {
         let stderr = bench.refused(&set("app.http=6666"));
         assert!(stderr.contains("6666 is in use"), "{stderr}");
         assert!(
-            stderr.contains("the Revision this command made is removed again"),
+            stderr.contains("✓ revision remove   Revision #2 "),
             "{stderr}"
         );
         assert!(!stderr.contains("Change of web"), "{stderr}");
@@ -1474,10 +1478,15 @@ mod tests {
         bench.ok(&to("2"));
         bench.ok(&["context", "use", "-i", "staging"]);
         let stderr = bench.refused(&to("1"));
-        assert!(stderr.contains("--allow-downgrade"), "{stderr}");
+        for line in [
+            "Error [refused]: web runs as before: Release 1 is older than Release 2",
+            "vsd -C app deploy --release 1 --yes --allow-downgrade -i box/main/example-service/web",
+            "✓ revision remove   Revision #4 ",
+        ] {
+            assert!(stderr.contains(line), "{stderr}");
+        }
         assert!(!stderr.contains("Deploy of web"), "{stderr}");
         assert_eq!(installation_of_context(&bench), "staging");
-        assert!(stderr.contains("is removed again"), "{stderr}");
         // A number is not given twice: the refused change was #2.
         assert_eq!(newest_of_web(), "#3");
         // Said so, it says what it does, and becomes the context.
@@ -1795,7 +1804,7 @@ mod tests {
             "  ✗ check    files failed · 2 of 3 ran ",
             "             ├ ✗ files  exited with 2 ",
             "             └ ○ token  not run\n",
-            "Error [check_failed]: deploy stopped: check \"files\" of box/main/example-service/web failed (exited with 2)\n\
+            "Error [check_failed]: web runs as before: check \"files\" failed (exited with 2)\n\
              \x20 credential-master: the file is missing or empty.\n",
         ] {
             assert!(stderr.contains(line), "{line:?} in {stderr}");
@@ -1870,19 +1879,14 @@ mod tests {
         first_revision(&bench);
         let (stdout, _) = bench.ok(&["status"]);
         assert!(
-            stdout.starts_with("Status of box/main/example-service/web\n  server "),
+            stdout.starts_with("box/main/example-service/web  not deployed\n  not deployed  "),
             "{stdout}"
         );
         has_rows(
             &stdout,
             &[
-                "  active           -",
-                "  state            not deployed",
-                "  prepared         -",
-                "  newest revision  Revision #1 · Release 1 (1.0.0), not deployed",
-                "  newest release   Release 1 (1.0.0), not deployed",
-                "  local copy       based on Revision #1, for Release 1 (1.0.0)",
-                "  not pushed       nothing",
+                "  not deployed  Release 1 (1.0.0) · Revision #1",
+                "  local files   nothing to push",
             ],
         );
         support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
@@ -1894,11 +1898,9 @@ mod tests {
         has_rows(
             &stdout,
             &[
-                "  active           Revision #1 · Release 1 (1.0.0)",
-                "  newest revision  Revision #1 · Release 1 (1.0.0)",
-                "  newest release   Release 2 (1.0.0), not deployed",
-                "  local copy       based on Revision #1, for Release 2 (1.0.0)",
-                "  not pushed       settings.json, the Release",
+                "  not deployed  Release 2 (1.0.0)",
+                "  local files   settings.json, the Release not pushed",
+                "  push them     vsd config push -i box/main/example-service/web",
             ],
         );
         // A push that was not waited for is learned, not shown as unpushed.
@@ -1909,11 +1911,8 @@ mod tests {
         has_rows(
             &stdout,
             &[
-                "  active           Revision #1 · Release 1 (1.0.0)",
-                "  prepared         Revision #2 · Release 2 (1.0.0)",
-                "  newest revision  Revision #2 · Release 2 (1.0.0), not deployed",
-                "  local copy       based on Revision #2, for Release 2 (1.0.0)",
-                "  not pushed       nothing",
+                "  not deployed  Release 2 (1.0.0) · Revision #2",
+                "  local files   nothing to push",
             ],
         );
         a_copy_behind_the_server_is_outdated(&bench);
@@ -1932,7 +1931,7 @@ mod tests {
         let (stdout, _) = bench.ok(&["status"]);
         has_rows(
             &stdout,
-            &["  newest revision  Revision #2 · Release 1 (1.0.0), not deployed"],
+            &["  not deployed  Release 1 (1.0.0) · Revision #2"],
         );
         assert!(!stdout.contains("  outdated "), "{stdout}");
         bench.ok(&["config", "push"]);
@@ -1945,7 +1944,10 @@ mod tests {
         let (stdout, _) = bench.ok(&["status"]);
         has_rows(
             &stdout,
-            &["  newest revision  Revision #3 · Release 1 (1.0.0), not deployed"],
+            &[
+                "  not deployed  Release 1 (1.0.0) · Revision #3",
+                "                Release 2 (1.0.0)",
+            ],
         );
         assert!(!stdout.contains("  outdated "), "{stdout}");
         // The same Revision as another machine sees it: without its ticket.
@@ -1965,7 +1967,7 @@ mod tests {
         let (stdout, stderr) = texts(&output);
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            stdout.starts_with("Status of web on box/main\n  server      cannot be asked (transport)\n  local copy  based on Revision #2, for Release "),
+            stdout.starts_with("web on box/main  unknown: the server did not answer (transport)\n  local files  nothing to push · based on Revision #2, for Release "),
             "{stdout}"
         );
         assert!(stderr.starts_with("Error [transport]:"), "{stderr}");
@@ -1982,10 +1984,10 @@ mod tests {
         let output = bench.run(&["-C", "app", "status", "-i", "other"], &[]);
         let (stdout, _) = texts(&output);
         assert!(
-            stdout.starts_with("Status of other on box/main\n"),
+            stdout.starts_with("other on box/main  unknown: "),
             "{stdout}"
         );
-        assert!(stdout.contains("  local copy  not looked for"), "{stdout}");
+        assert!(stdout.contains("  local files  not looked for"), "{stdout}");
     }
 
     /// The client's version is an answer of its own: it is printed when the
@@ -2077,12 +2079,12 @@ mod tests {
 box  ssh example.invalid · vsd-server {version}
 └─ main  podman-quadlet · FREE
    └─ example-service
-      └─ web   unknown       1 (1.0.0)
+      └─ web   unknown       1 (1.0.0)    this server does not observe its backend
 lab  ssh lab.invalid · vsd-server {version}
 └─ main  podman-quadlet · FREE
    └─ example-service
       ├─ next  not deployed  -
-      └─ web   unknown       1 (1.0.0)
+      └─ web   unknown       1 (1.0.0)    this server does not observe its backend
 "
         );
         assert_eq!(steady(&stdout), tree);
@@ -2095,7 +2097,9 @@ lab  ssh lab.invalid · vsd-server {version}
         assert!(named.contains("lab/main/example-service/web\n"), "{named}");
         let (_, stdout, _) = outside(&bench, &["status", "-t", "box/main"]);
         assert!(
-            stdout.ends_with("      └─ web  unknown  1 (1.0.0)\n"),
+            stdout.ends_with(
+                "      └─ web  unknown  1 (1.0.0)    this server does not observe its backend\n"
+            ),
             "{stdout}"
         );
         assert!(!stdout.contains("lab"), "{stdout}");
@@ -2187,10 +2191,10 @@ lab  ssh lab.invalid · vsd-server {version}
         let (code, stdout, stderr) = outside(bench, &["status", "example-service"]);
         assert_eq!(code, Some(0), "{stderr}");
         assert!(
-            stdout.starts_with("Status of box/main/example-service/web\n"),
+            stdout.starts_with("box/main/example-service/web  "),
             "{stdout}"
         );
-        assert!(!stdout.contains("local copy"), "{stdout}");
+        assert!(!stdout.contains("local files"), "{stdout}");
         assert!(
             stderr.contains("vsd: lab/main did not say whether it has it"),
             "{stderr}"

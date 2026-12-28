@@ -165,8 +165,10 @@ Prepare and Promote report 0 on success and 1 on refusal or execution failure.
 
 ## Errors
 
-Human diagnostics on stderr are plain on purpose: the first line says what
-failed and where, the lines below give every detail, with whole IDs. In
+Human diagnostics on stderr are plain on purpose. For an operation that failed the first line
+says how the Installation is now and why, the output that explains it follows as a quoted
+block, and the lines below are what to do, with commands that can be pasted. An
+operation's ID is there once, in its `log` line. `Error [code]` is red on a terminal. In
 JSON mode stdout carries one versioned document, also on error; its
 `message` is the first line with the reason. A negative Check includes its
 typed result and failed check ([below](#a-check-in-json)). A prune's `applied` says whether its removals
@@ -174,9 +176,21 @@ ran: `false` for `--dry-run` even when nothing would be removed, `true` for a
 prune that ran, also with nothing to remove.
 
 ```text
-Error [operation_failed]: prepare of box/main/app/staging failed while rendering the plan
-  reason     service db would be replaced (image) and its on_change is confirm; deploy with --restart db to allow it
-  operation  3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7 (accepted 2026-11-24T10:02:11.000Z, took 2s)
+Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did not start
+
+  api says:
+    listening on 8080
+    Traceback (most recent call last):
+      File "/app/app.py", line 4, in <module>
+        import nosuch
+    ModuleNotFoundError: No module named 'nosuch'
+
+  go back    vsd rollback -i box/main/app/production
+  or         fix the code, publish it and deploy again
+  now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/app/production`
+  log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
+Error [operation_failed]: web runs as before: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
+  allow it   vsd deploy --restart db -i box/main/app/web
   log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
 Error [project_configuration]: the Project's manifest is incomplete
   missing    project.version
@@ -184,8 +198,9 @@ Error [project_configuration]: the Project's manifest is incomplete
 Error [project_source]: the Project cannot be published as it is
   problem    config/.env cannot be published: an .env file is private unless it ends with .example; list it in [sources] allow if it is meant to be published; exclude it in [sources] of deploy/project.toml
   problem    web is a directory; to publish its files, write "web/**" in [sources].include
-Error [busy]: another operation runs on staging
-  try        vsd operation list, then wait or cancel it
+Error [busy]: staging is busy with another operation, started 12s ago
+  wait       vsd operation show 0a83a184-e57a-4f7c-9380-0a2a7179f550 --wait
+  or         vsd operation cancel 0a83a184-e57a-4f7c-9380-0a2a7179f550
 Error [unpushed_changes]: the local copy of web on box/main has changes that were not pushed (app.env); the newest Revision does not have them
   try        vsd config push -t box/main -i web
   or         --allow-unpushed, which takes the newest Revision without them
@@ -198,10 +213,28 @@ Problems of the manifest or of the sources that are found together get a
 shows a complete manifest names its advice `warning`. In JSON they are
 `problems` and `advice`; one of the two is always empty.
 
-An operation is named by its command, Installation and Target, and by the
-phase it failed in when one had started (a refusal before any phase, such as
-a taken host port, has none); an
-interrupted one or one with an unknown outcome says what that means. `try`
+| The first line | When |
+| --- | --- |
+| `X is not ready: api of Release 4 (1.3.0) did not start` | the new version is installed and does not run as it should |
+| `X runs as before: …` | the deploy ended before it stopped anything |
+| `X was not deployed: …`, `X stays stopped: …` | the same, when no version was installed or it was stopped |
+| `nothing changed on X: …` | a refused change of the installation config |
+| `DESCRIPTION failed while PHASE: …` | any other operation, named by its command, Installation and Target; a refusal before any phase, such as a taken host port, has none |
+
+An interrupted operation or one with an unknown outcome says what that means. A quoted block is
+`api says:`, `the health check of api exited with 7:` or `the build of app says:` with at most
+12 lines of 200 characters, for at most 4 services; it is the server's typed `symptoms`
+([protocol](protocol.md#queries-of-the-deploy-family)), not text the CLI looks through. The rows:
+
+| Row | Meaning |
+| --- | --- |
+| `go back`, `or`, `try` | the way back, and the way forward |
+| `allow it` | the command as it was typed, with the option that allows what was refused and the Installation's whole address |
+| `now` | which services are down and which run, and that a reboot starts nothing |
+| `why` | the reason, when the first line does not have it |
+| `log` | the command for the whole log |
+
+`try`
 says what to run next and `or` another way; both come from one place in the
 CLI (`render/advice.rs`), by what the error is and not by its text. A rule
 that refuses names the way on itself, as a typed `Remedy` of the domain
@@ -215,8 +248,8 @@ the server did not find what the command names (`not_found`,
 decided before the server is asked; its errors are `target_not_selected`,
 `project_not_selected`, `installation_not_selected`, `object_not_selected` and `context` (an `@`
 form that names no entry, a journal recorded for another Store), and a
-question that could not be asked is `not_confirmed`. A stopped `deploy` starts with `deploy
-stopped:`; its finished steps were printed above.
+question that could not be asked is `not_confirmed`. The finished steps of a stopped `deploy` were printed above; the step that failed says
+in short why (`api did not start`, `db needs a confirmation`).
 
 A reference that does not resolve ends the command before any ticket is
 written or anything is submitted.
@@ -446,12 +479,11 @@ then; one ended by a signal says `ended by a signal (a memory limit?)`:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
-Error [check_failed]: deploy stopped: check "files" of box/main/app/web failed (exited with 2)
+Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   It encrypts the groups' model keys. Create it with:
     openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master
   then run: vsd config push && vsd deploy
-  operation  dc42f6d6-4101-454d-babc-950bede3ec99 (accepted 2026-12-20T20:29:04.221Z, took 1s)
   log        vsd operation log dc42f6d6-4101-454d-babc-950bede3ec99
 ```
 
@@ -471,7 +503,7 @@ follows when the check ends, and the step line comes last:
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
   ✗ check    files failed · 2 of 3 ran        1.5s
-Error [check_failed]: deploy stopped: check "files" of box/main/app/web failed (exited with 2)
+Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   …
 ```
@@ -583,7 +615,7 @@ TUI will use the same ordered rows.
 | List | `text` columns | `wide` adds |
 | --- | --- | --- |
 | `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
-| `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (`yes, see show`, or `not ready, see show` when the new version runs but did not become ready) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with its reason |
+| `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, starting, not ready, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (what is wrong: `api keeps failing`, `web is stopped but should run`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with the reason of the failed operation |
 | `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
@@ -603,7 +635,7 @@ frame, so a page of large rows is shorter and says so the same way.
 **Details** (`release show`, `installation show`, `revision show`,
 `operation show` with where it was sent from, `store show`): a header line with name, ID and Target, then
 "key value" lines, then small tables (services, artifacts, configs,
-resources). Under the services of `installation show`, one line per
+resources). A deploy that failed is quoted above the services as its error did. Under the services of `installation show`, one line per
 service whose health check fails (exit code, streak, what it printed) or
 whose last run ended badly; `wide` adds MEMORY, TASKS and LAST EXIT. A service on a network of the
 Store adds the column NETWORKS (`edge as shop`). `installation show` has every port and
@@ -613,33 +645,55 @@ answered. `network show` lists the
 members: SERVICE, PROJECT, INSTALLATION (`main (prepared)` before the Promote
 that joins it) and NAMES.
 
-**Status** (`status`): one header, then "key value" lines for both sides.
+**Status** (`status`): the address and how it is, then only the lines there is something to
+say in.
 
 ```text
 $ vsd status
-Status of box/main/app/web
-  server           vsd-server 0.9.0
-  active           Revision #3 · Release 5 (1.0.1)
-  state            running
-  prepared         -
-  newest revision  Revision #4 · Release 6 (1.1.0), not deployed
-  newest release   Release 7 (1.2.0), not deployed
-  local copy       based on Revision #4, for Release 7 (1.2.0)
-  not pushed       app.env, the Release
+box/main/app/web  running
+  version       Release 5 (1.0.1) · Revision #3, started 2 days ago
+  address       127.0.0.1:8080
+  not deployed  Release 6 (1.1.0) · Revision #4
+                Release 7 (1.2.0)
+  local files   app.env, the Release not pushed
+  push them     vsd config push -i box/main/app/web
 ```
+
+```text
+$ vsd status
+box/main/app/web  not ready: api keeps failing
+  version      Release 6 (1.1.0) · Revision #4
+  api          exited with 1, restarted 2 times
+               ModuleNotFoundError: No module named 'nosuch'
+  address      127.0.0.1:8080
+  go back      vsd rollback -i box/main/app/web
+  reboot       nothing starts after a reboot until `vsd start -i box/main/app/web`
+  local files  nothing to push
+```
+
+The first line has the state: `running`, `running, 1 unhealthy`, `starting`, `not ready` (the last
+deploy did not get ready, or a service starts again and again), `degraded 1/2`, `stopped`, `failed`,
+`not deployed` or `unknown`. After a colon comes what is wrong. On a terminal a state that needs
+somebody is red, one to watch yellow.
 
 | Line | JSON | Shown |
 | --- | --- | --- |
-| `server` | `server.version`, or `server_error` | always |
-| `active`, `state`, `attention` | `server.installation`, as `installation show` has it | `attention` when there is one |
-| `prepared` | `server.prepared` | the Revision of the prepared Plan |
-| `newest revision`, `newest release` | `server.newest_revision`, `server.newest_release` | `not deployed` when it is not what is active |
-| `local copy`, `not pushed` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": …}` with `base`, `release` and `unpushed` | always |
+| `version` | `server.installation.summary` (`active`, `since`) | when a version is installed; the time is left out for one that is not ready |
+| a service's name | `server.installation.runtime` and `summary.attention.symptoms` | for a service that fails: how it ended, its restarts, its health check, the last 3 lines it printed when its deploy failed |
+| `address` | `server.installation.runtime` | the addresses its ports are open on |
+| `not deployed` | `server.newest_revision`, `server.newest_release` | what is newer than the active version |
+| `check` | `server.installation.failed_check` | the Check that keeps the prepared Revision from being deployed |
+| `go back` | `server.installation.fallback` | a version that is not ready, when an earlier one ran |
+| `start it` | | what should run, does not, and nothing tries |
+| `reboot` | `server.installation.runtime` (`autostart`) | what should run and would not start after a reboot |
+| `server` | `server.version`, or `server_error` | when it is not this vsd's version; always in `wide` |
+| `local files` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": …}` with `base`, `release` and `unpushed` | in the Project's directory; `wide` adds what they are based on |
+| `push them` | | when they have changes |
 | `outdated` | `copy.Present.outdated` | when a push would be refused, because the server has a newer Revision with other files or another Release than the copy knows |
 | `still running` | `copy.Present.awaits` | for each operation this machine sent that still runs and will change the copy |
 
 It changes nothing on the server. An outcome this machine had not learned yet is
-applied to the copy first, as by `operation list`. When the server cannot be asked, `server` says so with the error's code
+applied to the copy first, as by `operation list`. When the server cannot be asked, the first line says `unknown` with the error's code
 (`server_error` in JSON, and `server` is `null`), the local copy is still shown,
 the error follows on standard error in text, and the exit code is 1; JSON stays one
 document. Then `outdated` is `null`, and `copy` is `null` when only the server knows
@@ -676,9 +730,9 @@ lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server u
   space of its file system, and `protected` when the profile says so. `wide` adds
   its ID.
 - **An Installation** has the state as the server observes it, the Release that is
-  active and the addresses its ports are published at. `needs attention` at the end is
-  explained by `vsd status` with the address of the row, such as
-  `box/main/zapis/staging`.
+  active and the addresses its ports are published at. What is wrong comes at the end
+  (`api keeps failing`); `vsd status` with the address of the row, such as
+  `box/main/zapis/staging`, has the reason and what to do.
 - Projects of one Store with the same name, and all of them in `wide`, show their IDs.
 
 `-d`/`--depth` says which level is the last one with lines of its own:

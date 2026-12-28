@@ -82,7 +82,7 @@ ends:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
-Error [check_failed]: deploy stopped: check "files" of box/main/my-app/web failed (exited with 2)
+Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   …
 ```
@@ -130,24 +130,39 @@ your slowest `stop_grace_period` and start time. Zero-downtime strategies are
 
 ### When Promote fails
 
-If a service does not become ready, Promote fails. For example:
+If a service does not become ready, Promote fails, and the error says which one,
+what it printed and how to go on:
 
 ```text
-service app (failed) did not start or become healthy; see vsd logs
-service worker is not ready (activating); see vsd logs
+Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did not start
+
+  api says:
+    listening on 8080
+    Traceback (most recent call last):
+      File "/app/app.py", line 4, in <module>
+        import nosuch
+    ModuleNotFoundError: No module named 'nosuch'
+
+  go back    vsd rollback -i box/main/my-app/production
+  or         fix the code, publish it and deploy again
+  now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/my-app/production`
+  log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
 ```
 
-The first means the service crashed or its health check never passed. The
-second means a service without a health check restarted in its first 10 s.
-Both end with the last lines that say why, when the journal has them
-(`; last log lines: … | …`): what the application printed since this start,
-what Podman said when it could not start the container (a port that is taken,
-a program the image does not have) and a failing health check.
+| The first line says | It means |
+| --- | --- |
+| `api … did not start` | the program ended, or Podman could not start the container |
+| `api … did not become healthy` | it runs, but its health check did not pass; the error has the check's exit code and the last line it printed. Podman keeps the first 500 characters of that output, so let a check print its error briefly |
+| `worker … did not keep running` | a service without a health check restarted in its first 10 s |
+
+Under `api says:` are at most the last 12 lines that say why, when the journal
+has them: what the application printed since this start, or else what Podman
+said (a port that is taken, a program the image does not have).
 
 The new version stays active, because it may already have migrated data.
-Attention stays set, and `vsd installation show` names the phase it stopped
-in. Nothing switches back by itself; the error says so and names both ways
-on. You choose:
+Attention stays set: `vsd status` says `not ready` and what is wrong until it is
+solved, and `vsd installation show` names the phase it stopped in. Nothing
+switches back by itself. You choose:
 
 - fix forward: a corrected Revision or Release, then `vsd deploy`;
 - go back: [roll back](update-and-rollback.md#roll-back) to the earlier
@@ -195,16 +210,15 @@ stopped by surprise. If the deploy would replace, restart or stop it, Prepare
 refuses:
 
 ```text
-service db would be replaced (image) and its on_change is confirm; deploy with --restart db to allow it
+Error [operation_failed]: web runs as before: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
+  allow it   vsd deploy --restart db -i box/main/my-app/web
+  log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
 ```
 
-The message says what would happen (`replaced`, `restarted`, `stopped`) and,
-in parentheses, why: `image`, `configuration`, `definition`, `a service it
-depends on changes`, or `the new Release drops it`. To go ahead on purpose:
-
-```sh
-vsd deploy --restart db
-```
+The message says what would happen (`replace`, `restart`, `stop`) and why: `its image
+changed` (or its configuration or definition), `a service it depends on changes`, or
+`the new Release does not have it`. Nothing was stopped. To go ahead on purpose, run
+the command of the `allow it` line: it is the one you typed, with `--restart db`.
 
 `--restart` is repeatable and is accepted by `prepare`, `promote` and `deploy`.
 The names are part of the Plan, so a Plan prepared with them must be promoted
@@ -223,8 +237,8 @@ or the one it was last taken down to on purpose. Promote refuses a Release
 older (published earlier) than the baseline:
 
 ```text
-  reason     Release 2 is older than Release 3, the Installation's baseline
-  try        --allow-downgrade, to go back to its code
+Error [refused]: web runs as before: Release 2 is older than Release 3, the Installation's baseline
+  allow it   vsd deploy --release 2 --allow-downgrade -i box/main/my-app/web
 ```
 
 `vsd rollback` and `--allow-downgrade` are the two deliberate ways down, and

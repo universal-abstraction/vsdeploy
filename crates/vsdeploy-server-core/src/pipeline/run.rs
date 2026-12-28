@@ -10,7 +10,8 @@ use crate::{
 use vsdeploy_backend::{Artifacts, Definitions, Lifecycle, Plans, Quiescence, Resources, Work};
 use vsdeploy_domain::{
     OperationId, Reason, RuleError, Timestamp,
-    operation::{Operation, OperationState},
+    installation::Attention,
+    operation::{Operation, OperationState, Phase},
 };
 
 /// The backend capabilities and the `Work` of one run.
@@ -99,9 +100,10 @@ impl Pipeline<'_> {
         // recovery try again.
         let settled = match error {
             StepError::Refused(_) | StepError::Rule(_) => Ok(()),
-            StepError::Cancelled | StepError::Failed(_) | StepError::Store(_) => {
-                ports.quiescence.settle(id, ports.work)
-            }
+            StepError::Cancelled
+            | StepError::Failed(_)
+            | StepError::Shown(..)
+            | StepError::Store(_) => ports.quiescence.settle(id, ports.work),
         };
         self.settle(id, &error, ports.work)?;
         settled.map_err(PipelineError::Unsettled)
@@ -122,6 +124,7 @@ impl Pipeline<'_> {
             | StepError::Refused(_)
             | StepError::Rule(_)
             | StepError::Failed(_)
+            | StepError::Shown(..)
             | StepError::Store(_) => {
                 let reason = match (error, operation.cancel_request()) {
                     (StepError::Cancelled, Some(cancel)) => {
@@ -129,7 +132,12 @@ impl Pipeline<'_> {
                     }
                     _ => error.to_string(),
                 };
-                operation.fail(Reason::lossy(&reason), error.remedy(), now)
+                operation.fail(
+                    Reason::lossy(&reason),
+                    error.remedy(),
+                    error.symptoms(),
+                    now,
+                )
             }
         })
     }
@@ -139,7 +147,7 @@ impl Pipeline<'_> {
     /// one cannot be opened is a reason too.
     pub fn fail_unlaunched(&mut self, id: OperationId, reason: &str) -> Result<(), PipelineError> {
         self.end(id, |operation, now| {
-            operation.fail(Reason::lossy(reason), None, now)
+            operation.fail(Reason::lossy(reason), None, Vec::new(), now)
         })?;
         payloads::remove_workspace(self.store.root(), id)?;
         Ok(())
@@ -177,18 +185,19 @@ impl Pipeline<'_> {
 /// Say in the attention a Promote set when it began in which phase it ended
 /// and why.
 fn explain(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), StoreError> {
-    let (phase, reason) = match operation.state() {
+    let because =
+        |phase: &Phase, reason: &str| Attention::new(operation.id(), *phase, Reason::lossy(reason));
+    let attention = match operation.state() {
         OperationState::Failed {
             phase: Some(phase),
             error,
+            symptoms,
             ..
-        } => (*phase, error.clone()),
+        } => Attention::new(operation.id(), *phase, error.clone()).with_symptoms(symptoms.clone()),
         OperationState::Interrupted { phase: Some(phase) } => {
-            (*phase, Reason::lossy("the server stopped while it ran"))
+            because(phase, "the server stopped while it ran")
         }
-        OperationState::Unknown { phase: Some(phase) } => {
-            (*phase, Reason::lossy("its outcome is unknown"))
-        }
+        OperationState::Unknown { phase: Some(phase) } => because(phase, "its outcome is unknown"),
         OperationState::Accepted
         | OperationState::Running { .. }
         | OperationState::Succeeded { .. }
@@ -206,7 +215,7 @@ fn explain(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), StoreError> {
         found => found?,
     };
     if let Some(mut installation) = found
-        && installation.explain_attention(operation.id(), phase, reason)
+        && installation.explain_attention(attention)
     {
         installations::update(tx, &installation)?;
     }

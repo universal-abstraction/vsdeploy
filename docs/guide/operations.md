@@ -12,23 +12,35 @@ vsd status
 ```
 
 ```text
-Status of box/main/my-app/web
-  server           vsd-server 0.9.0
-  active           Revision #3 · Release 5 (1.0.1)
-  state            running
-  prepared         -
-  newest revision  Revision #4 · Release 6 (1.1.0), not deployed
-  newest release   Release 7 (1.2.0), not deployed
-  local copy       based on Revision #4, for Release 7 (1.2.0)
-  not pushed       app.env, the Release
+box/main/my-app/web  running
+  version       Release 5 (1.0.1) · Revision #3, started 2 days ago
+  address       127.0.0.1:8080
+  not deployed  Release 6 (1.1.0) · Revision #4
+                Release 7 (1.2.0)
+  local files   app.env, the Release not pushed
+  push them     vsd config push -i box/main/my-app/web
 ```
 
-Read it from the bottom: what `config push` would send, what `deploy` would
-take, and what runs. Here `app.env` was edited and Release 7 published, so
-`vsd config push` and `vsd deploy` bring both to the server. A line
-`outdated` means that somebody else pushed newer files or another Release, so your
+The first line is the answer: what runs, and what is wrong with it if something is. Then
+come the version, its address, and what waits for a deploy. Here `app.env` was edited and
+Release 7 published, so `vsd config push` and `vsd deploy` bring both to the server. When all
+is well there is nothing more. When it is not, the page has the reason and the command:
+
+```text
+box/main/my-app/web  not ready: api keeps failing
+  version      Release 6 (1.1.0) · Revision #4
+  api          exited with 1, restarted 2 times
+               ModuleNotFoundError: No module named 'nosuch'
+  address      127.0.0.1:8080
+  go back      vsd rollback -i box/main/my-app/web
+  reboot       nothing starts after a reboot until `vsd start -i box/main/my-app/web`
+  local files  nothing to push
+```
+
+A line `outdated` means that somebody else pushed newer files or another Release, so your
 push would be refused; a changed port does not count. Without a connection the command still
-shows the local copy, and exits 1.
+shows the local files, and exits 1. `-o wide` adds IDs, the server's version and what the local
+files are based on.
 
 ### Every server at once
 
@@ -110,7 +122,7 @@ data      volume   created (vsd-…-data)
 | Line | Meaning |
 | --- | --- |
 | active | the active Revision and its Release |
-| state | what runs, as the server observed it just now: `running`, `degraded 1/2` with the services that do not run, `stopped`, `failed`, `unknown` with why |
+| state | what runs, as the server observed it just now: `running`, `not ready` or `degraded 1/2` with what is wrong with which service, `stopped`, `failed`, `unknown` with why |
 | wanted | what the last start, stop or promote asked for, and when |
 | prepared | a Plan prepared and not yet promoted (only when there is one) |
 | latest | the newest Revision (what `deploy` would prepare) |
