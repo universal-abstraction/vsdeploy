@@ -191,10 +191,10 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
   and only says which line has it.
   Edit every file `vsd config init` wrote before the first push, and let the
   program refuse such a value at start.
-- **`did not start or become healthy`, though the log shows answers with 200.**
+- **`did not become healthy`, though the log shows answers with 200.**
   The health check itself fails. Most often its program is not in the image: the
-  slim and alpine images have no `curl`. `vsd installation show` prints what the
-  check said, while the service still tries. Use the language you have: `python -c` as above, or for Node
+  slim and alpine images have no `curl`. The error and `vsd status` print what the
+  check said. Use the language you have: `python -c` as above, or for Node
   `["node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]`.
 - **An image whose `USER` is a name** (`node`, `postgres`) needs `user` as numbers
   when it has a volume or a config. `podman run --rm IMAGE id` prints them.

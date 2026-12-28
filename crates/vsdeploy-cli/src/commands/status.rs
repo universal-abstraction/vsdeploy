@@ -17,7 +17,7 @@ use crate::{
 use serde::Serialize;
 use vsdeploy_workspace::{
     status::{self, CopySide, ServerSide},
-    target::Target,
+    target::{InstallationOn, Target},
     workdir::context::InstallationAt,
 };
 
@@ -52,6 +52,9 @@ pub(crate) struct Status {
     /// Where the command acts, for the text form: "box/main/app/web".
     #[serde(skip)]
     pub(crate) place: String,
+    /// The same for a command; `None` when the server did not answer.
+    #[serde(skip)]
+    pub(crate) on: Option<InstallationOn>,
     /// It is the directory's Project, which may have a local copy.
     #[serde(skip)]
     pub(crate) own: bool,
@@ -125,8 +128,10 @@ async fn one(mut stage: Stage<'_>, detailed: bool) -> Result<()> {
         Some(copy) => Some(status::copy(&mut stage.link, &copy, &installation).await?),
         None => None,
     };
+    let on = stage.on(&installation);
     let view = Status {
-        place: stage.on(&installation).to_string(),
+        place: on.to_string(),
+        on: Some(on),
         target: stage.link.target().clone(),
         installation: Some(InstallationAt {
             id: installation.id,
@@ -157,6 +162,7 @@ fn without_server(site: &Site, place: &Place) -> Result<Status> {
         .map(|at| format!("{} on {target}", at.name));
     Ok(Status {
         place: named.unwrap_or_else(|| place.describe()),
+        on: None,
         target,
         installation,
         server: None,

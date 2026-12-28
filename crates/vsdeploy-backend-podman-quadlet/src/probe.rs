@@ -397,6 +397,23 @@ fn containers_of(
     Ok(())
 }
 
+/// The newest run of the health check of `container`, if it exists and Podman
+/// answers.
+pub(crate) fn last_check(
+    native: &Native,
+    container: &str,
+    work: &mut dyn Work,
+) -> Option<HealthCheck> {
+    let inspect = native
+        .podman()
+        .args(["container", "inspect", CONTAINER_FORMAT, container])
+        .timeout(PODMAN_PATIENCE)
+        .capture_output();
+    let completed = work.run(&inspect).ok().filter(Completed::success)?;
+    let (_, container) = inspected(&completed.output).next()?;
+    container.last_check
+}
+
 /// The lines of [`CONTAINER_FORMAT`], by container name.
 fn inspected(output: &[u8]) -> impl Iterator<Item = (String, Container)> {
     output

@@ -164,7 +164,8 @@ mod tests {
     }
 
     /// Whether a process of the server's commands carries `word` in its
-    /// command line.
+    /// command line. The tests run at the same time, so each has a word of
+    /// its own.
     fn runs(word: &str) -> bool {
         let processes = std::fs::read_dir("/proc").unwrap().flatten();
         processes.into_iter().any(|process| {
@@ -298,7 +299,7 @@ mod tests {
     #[test]
     fn a_lost_connection_is_an_error_with_a_status_of_its_own() {
         let bench = Bench::new();
-        let script = "echo $PPID; exec sleep 30.25";
+        let script = "echo $PPID; exec sleep 30.07";
         let mut child = bench.piped(&["app", "sh", "-c", script]);
         let mut server = String::new();
         let mut output = BufReader::new(child.stdout.take().unwrap());
@@ -311,7 +312,7 @@ mod tests {
         assert!(stderr.contains("its exit code is unknown"), "{stderr}");
         // The next session ends what the dead one left.
         assert_eq!(how(&bench.history()[0]), Some(ExecEnd::ServerGone));
-        assert!(!runs("30.25"));
+        assert!(!runs("30.07"));
     }
 
     /// A service that stops takes the command with it: no exit code of the

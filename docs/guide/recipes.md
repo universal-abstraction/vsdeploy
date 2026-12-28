@@ -158,7 +158,7 @@ needs capabilities vsd drops. `nginxinc/nginx-unprivileged` runs as user 101
 and writes only to `/tmp`: use it
 ([static-site](../../examples/static-site/deploy/project.toml)). When a
 program fails at Promote with "read-only file system", add a tmpfs for the
-path it names: the Promote's error ends with the service's last log lines,
+path it names: the Promote's error shows the service's last log lines,
 and `vsd logs` has the rest.
 
 To find both before a deploy, on any machine with Podman or Docker:

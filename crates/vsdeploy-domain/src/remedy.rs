@@ -2,7 +2,7 @@
 //! refuses. How it is done (a command, an option, a button) belongs to the
 //! front end, so the core never says it.
 use crate::{
-    ReleaseSequence,
+    OperationId, ReleaseSequence,
     settings::HostBinding,
     value::{ConfigName, InstallationName, LogicalName, NetworkName, RevisionNumber},
 };
@@ -47,6 +47,8 @@ pub enum Remedy {
     AddConfig(ConfigName),
     /// Take the newest Revision's files first, or keep these over them.
     PullFirst,
+    /// Wait for the operation that keeps the Installation busy, or cancel it.
+    WaitFor(OperationId),
     /// Look at what runs now.
     LookAtWhatRuns,
     CreateInstallation(InstallationName),

@@ -6,8 +6,8 @@
 use super::{
     Render, Style,
     details::{health_word, run_state},
-    lists::observed,
     remote::access,
+    state::{Mood, NOT_READY, State},
     table::NONE,
 };
 use crate::{
@@ -25,7 +25,36 @@ enum Said {
     /// One sentence, after a label as wide as those next to it.
     Sentence { width: usize, text: String },
     /// Columns of the whole tree.
-    Cells(Vec<String>),
+    Cells(Vec<Cell>),
+}
+
+/// A column's text, and the state whose color it has.
+struct Cell {
+    text: String,
+    state: Option<State>,
+}
+impl From<String> for Cell {
+    fn from(text: String) -> Self {
+        Self { text, state: None }
+    }
+}
+impl Cell {
+    fn of(state: &State) -> Self {
+        Self {
+            text: state.word.clone(),
+            state: Some(state.clone()),
+        }
+    }
+
+    /// As wide as its column; color takes no room.
+    fn shown(&self, column: usize, color: bool) -> String {
+        let room = " ".repeat(column.saturating_sub(chars(&self.text)));
+        let text = match &self.state {
+            Some(state) => state.painted(color),
+            None => self.text.clone(),
+        };
+        format!("  {text}{room}")
+    }
 }
 
 /// The marks before an entry and before what lies under it.
@@ -227,23 +256,17 @@ fn summary<'a>(projects: impl IntoIterator<Item = &'a ProjectBranch>) -> String 
         count => format!("{count} Installations"),
     };
     let mut kinds: Vec<(usize, &str, usize)> = Vec::new();
-    for (rank, word) in entries.iter().filter_map(|it| trouble(&it.runtime)) {
+    for (rank, word) in entries.iter().filter_map(|it| trouble(it)) {
         match kinds.iter_mut().find(|kind| kind.1 == word) {
             Some(kind) => kind.2 += 1,
             None => kinds.push((rank, word, 1)),
         }
     }
     kinds.sort_unstable();
-    let mut parts: Vec<String> = kinds
+    let parts: Vec<String> = kinds
         .iter()
         .map(|(_, word, count)| format!("{count} {word}"))
         .collect();
-    let attention = entries.iter().filter(|it| it.summary.attention.is_some());
-    match attention.count() {
-        0 => {}
-        1 => parts.push("1 needs attention".to_owned()),
-        count => parts.push(format!("{count} need attention")),
-    }
     if parts.is_empty() {
         format!("{count}, running")
     } else {
@@ -252,16 +275,22 @@ fn summary<'a>(projects: impl IntoIterator<Item = &'a ProjectBranch>) -> String 
 }
 
 /// The word for a state that is not simply running, with its rank.
-fn trouble(runtime: &RuntimeView) -> Option<(usize, &'static str)> {
-    Some(match runtime.condition() {
-        Condition::Failed => (0, "failed"),
-        Condition::Degraded { .. } => (1, "degraded"),
-        Condition::Running { unhealthy: 1.., .. } => (2, "unhealthy"),
-        Condition::Unknown => (3, "unknown"),
-        Condition::Starting => (4, "starting"),
-        Condition::Stopped => (5, "stopped"),
-        Condition::Running { outdated: 1.., .. } => (6, "outdated"),
-        Condition::NotDeployed => (7, "not deployed"),
+fn trouble(entry: &InstallationEntry) -> Option<(usize, &'static str)> {
+    let state = State::of(&entry.summary, &entry.runtime);
+    if state.word == NOT_READY {
+        return Some((0, NOT_READY));
+    }
+    Some(match entry.runtime.condition() {
+        Condition::Failed => (1, "failed"),
+        Condition::Degraded { .. } => (2, "degraded"),
+        Condition::Running { unhealthy: 1.., .. } => (3, "unhealthy"),
+        Condition::Unknown => (4, "unknown"),
+        Condition::Starting => (5, "starting"),
+        Condition::Stopped => (6, "stopped"),
+        Condition::Running { outdated: 1.., .. } => (7, "outdated"),
+        Condition::NotDeployed => (9, "not deployed"),
+        // It runs, but its last deploy did not end well.
+        Condition::Running { .. } if state.mood != Mood::Fine => (8, "after a failed deploy"),
         Condition::Running { .. } => return None,
     })
 }
@@ -277,7 +306,7 @@ fn services(entry: &InstallationEntry) -> Vec<Named<'_>> {
 
 /// STATE, Release, ports; when it is `alone`, without lines for its
 /// services, which have the ports otherwise.
-fn installation(entry: &InstallationEntry, alone: bool, style: &Style<'_>) -> Vec<String> {
+fn installation(entry: &InstallationEntry, alone: bool, style: &Style<'_>) -> Vec<Cell> {
     let summary = &entry.summary;
     let release = summary.active.as_ref().map_or_else(
         || NONE.to_owned(),
@@ -294,31 +323,30 @@ fn installation(entry: &InstallationEntry, alone: bool, style: &Style<'_>) -> Ve
     } else {
         String::new()
     };
-    let mut cells = vec![observed(&entry.runtime), release, ports];
+    let state = State::of(summary, &entry.runtime);
+    let mut cells = vec![Cell::of(&state), release.into(), ports.into()];
     if style.wide {
-        cells.push(style.id(summary.id));
+        cells.push(style.id(summary.id).into());
     }
-    if summary.attention.is_some() {
-        cells.push("needs attention".to_owned());
-    }
+    cells.extend(state.detail.map(Cell::from));
     cells
 }
 
-fn service(view: &ServiceView) -> Vec<String> {
+fn service(view: &ServiceView) -> Vec<Cell> {
     let health = view.facts.health.map_or(NONE, health_word);
     let ports = view.ports.iter();
     let ports: Vec<String> = ports
         .map(|port| format!("{}->{}", port.binding, port.port))
         .collect();
     vec![
-        run_state(view.state).to_owned(),
-        health.to_owned(),
-        ports.join(", "),
+        run_state(view.state).to_owned().into(),
+        health.to_owned().into(),
+        ports.join(", ").into(),
     ]
 }
 
 /// The lines as text.
-fn aligned(lines: &[Line]) -> String {
+fn aligned(lines: &[Line], color: bool) -> String {
     let mut label = 0;
     let mut columns: Vec<usize> = Vec::new();
     for line in lines {
@@ -330,14 +358,14 @@ fn aligned(lines: &[Line]) -> String {
             if index == columns.len() {
                 columns.push(0);
             }
-            columns[index] = columns[index].max(chars(cell));
+            columns[index] = columns[index].max(chars(&cell.text));
         }
     }
     let text = lines.iter().map(|line| match &line.said {
         Said::Sentence { width, text } => format!("{:<width$}  {text}", line.label),
         Said::Cells(cells) => {
             let cells = cells.iter().zip(&columns);
-            let cells = cells.map(|(cell, column)| format!("  {cell:<column$}"));
+            let cells = cells.map(|(cell, column)| cell.shown(*column, color));
             format!("{:<label$}{}", line.label, cells.collect::<String>())
         }
     });
@@ -356,7 +384,7 @@ impl Render for Tree {
         for server in &self.servers {
             drawing.server(server, width);
         }
-        Ok(aligned(&drawing.lines))
+        Ok(aligned(&drawing.lines, style.color))
     }
 }
 

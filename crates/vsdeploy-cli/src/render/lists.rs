@@ -3,6 +3,7 @@
 use super::{
     Style,
     operations::{command_name, release_name},
+    state::State,
     table::{Column, NONE, table, text, time, took, wide},
 };
 use crate::error::Result;
@@ -15,7 +16,6 @@ use vsdeploy_domain::{
 use vsdeploy_protocol::{
     ExecPage, InstallationEntry, InstallationPage, InstallationSummary, NetworkPage,
     NetworkSummary, ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage,
-    RuntimeView,
 };
 use vsdeploy_workspace::{
     history::{HistoryEntry, OperationHistory},
@@ -66,12 +66,6 @@ pub(super) fn releases(page: &ReleasePage, style: &Style<'_>) -> Result<String> 
     table(&page.releases, RELEASES, style)
 }
 
-/// What runs, as the backend observed it when the server answered: never
-/// the last requested intent (D30).
-pub(super) fn observed(runtime: &RuntimeView) -> String {
-    runtime.condition().to_string()
-}
-
 /// What the last start, stop or Promote asked for.
 pub(super) fn wanted(summary: &InstallationSummary) -> &'static str {
     match (&summary.lifecycle, summary.run_intent) {
@@ -97,7 +91,7 @@ const INSTALLATIONS: &[Column<InstallationEntry>] = &[
             },
         )
     }),
-    text("STATE", |row, _| observed(&row.runtime)),
+    text("STATE", |row, _| State::of(&row.summary, &row.runtime).word),
     text("WANTED", |row, _| wanted(&row.summary).to_owned()),
     text("SINCE", |row, style| {
         row.summary
@@ -105,18 +99,11 @@ const INSTALLATIONS: &[Column<InstallationEntry>] = &[
             .map_or_else(|| NONE.to_owned(), |since| time(since, style))
     }),
     text("ATTENTION", |row, style| {
-        row.summary.attention.as_ref().map_or_else(
-            || NONE.to_owned(),
-            |attention| {
-                if style.wide {
-                    attention.reason().to_string()
-                } else if attention.not_ready() {
-                    "not ready, see show".to_owned()
-                } else {
-                    "yes, see show".to_owned()
-                }
-            },
-        )
+        let reason = row.summary.attention.as_ref().filter(|_| style.wide);
+        reason
+            .map(|attention| attention.reason().to_string())
+            .or_else(|| State::of(&row.summary, &row.runtime).detail)
+            .unwrap_or_else(|| NONE.to_owned())
     }),
     wide("ID", |row, style| style.id(row.summary.id)),
     wide("CREATED", |row, style| {

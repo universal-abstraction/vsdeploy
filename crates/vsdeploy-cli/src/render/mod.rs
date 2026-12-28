@@ -11,10 +11,13 @@ pub(crate) mod checks;
 pub(crate) mod errors;
 mod lists;
 pub(crate) mod operations;
+pub(crate) mod paint;
 pub(crate) mod plan;
 mod remedy;
 mod remote;
+mod state;
 mod status;
+mod symptoms;
 mod table;
 mod tree;
 pub(crate) mod unfinished;
@@ -62,6 +65,8 @@ pub(crate) struct Style<'a> {
     pub(crate) wide: bool,
     /// `--no-trunc`: whole IDs also in `text`.
     pub(crate) whole: bool,
+    /// Standard output is a terminal that takes color.
+    pub(crate) color: bool,
     /// `--columns`: a list's columns by name, in this order.
     pub(crate) columns: Option<&'a [String]>,
     /// What relative times count from.
@@ -74,6 +79,7 @@ impl<'a> Style<'a> {
         Self {
             wide,
             whole: false,
+            color: false,
             columns: None,
             now: now(),
             target: None,

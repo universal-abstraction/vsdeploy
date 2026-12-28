@@ -73,7 +73,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | Message | Cause and fix |
 | --- | --- |
 | `Project is registered as "a"; this request names it "b"` | the Store knows this Project under its first name; keep `[project] name` |
-| the operation failed while building images | the build failed; `vsd operation log OPERATION_ID` prints the build output |
+| the operation failed while building images | `app was not built`: the build failed. The error shows the end of its output; `vsd operation log OPERATION_ID` has all of it |
 | a base image cannot be pulled, and the server reaches the internet through a proxy | tell Podman about the proxy: [a server behind a proxy](install.md#a-server-behind-a-proxy) |
 | refused for lack of space | the Store's file system has less than 2 GiB free: [disk](operations.md#disk) |
 
@@ -118,18 +118,19 @@ about each problem ([install](install.md#5-create-a-store)).
 | `required config app.env is missing` | a new Installation has no config files yet: `vsd config init`, edit, `vsd config push` |
 | `the last settings file came from commit …, which this repository does not have` | the clone is shallow: `git fetch --unshallow`, or `fetch-depth: 0` of actions/checkout |
 | `network X is used by …` | `vsd network rm` counts stopped services too: take them off with `vsd installation set --network edge=false`, or remove their Installations |
-| `service db would be replaced (…) and its on_change is confirm; deploy with --restart db to allow it` (or `restarted`, `stopped`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
+| `this deploy would replace db, which project.toml protects (on_change = "confirm")` (or `restart`, `stop`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |
 | `--restart names X, which is not a service of this Installation` | a typo in `--restart` |
 | `Plan … was prepared with other --restart services` | prepare and promote with the same `--restart` names, or use `vsd deploy` |
 | `services.S: the image declares VOLUME /p; mount a resource there …` | add a volume, tmpfs or config at that path |
 | `services.S: the image runs as "name"; set user to its numeric UID:GID …` | add `user = "UID:GID"` (look it up with `podman image inspect`) |
-| `service S (…) did not start or become healthy; see vsd logs` or `service S is not ready (…); see vsd logs` | the new version did not start properly: [when Promote fails](deploying.md#when-promote-fails) |
+| `web is not ready: S of Release N did not start` (or `did not become healthy`, `did not keep running`) | the new version did not start properly: [when Promote fails](deploying.md#when-promote-fails) |
 | `the running version changed since the check, check again` | someone promoted or started in between; `vsd check`, then promote |
 | `the latest Check of Plan … did not pass, or there is none` | run `vsd check` first |
 | `Plan … is not the prepared Plan any more …` / `the Installation has no prepared Plan any more …` | another command replaced it while you looked at the question. Nothing of yours ran: `vsd status` says what runs, then repeat the command |
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
 | `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
+| `busy`: `web is busy with another operation, started 12s ago` | an Installation runs one operation at a time: the `wait` line waits for it, the `or` line cancels it |
 | `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: run the `try` line of the error first |
 | `submission_not_sent` | the connection was lost before the operation was sent. It did not start: run the command again, or the one in the `left` line |
 | `wait_lost` | the connection was lost while vsd waited. The operation goes on at the server: the `try` line waits for it. A `deploy` does not go on with its next step by itself; the `left` line says whether the Promote was started, and `then` what to run after it |

@@ -1,16 +1,29 @@
 //! Errors on standard error: the first line says what failed and where,
 //! the lines below give every detail to act on (docs/contracts/cli-output.md,
-//! "Errors"). Plain on purpose: whole IDs, every fact, no abbreviation.
-use super::{checks::Checks, operations::check_findings};
+//! "Errors"). An error about an Installation says first whether it runs as
+//! before or is not ready; each fact is there once, and an ID only where a
+//! command needs it.
+use super::{
+    advice::Before,
+    checks::Checks,
+    operations::{check_findings, release_name},
+};
 use crate::error::CliError;
-use vsdeploy_domain::operation::OperationState;
+use vsdeploy_domain::{
+    Remedy,
+    operation::OperationState,
+    symptom::{Symptom, told},
+};
 use vsdeploy_project::ProjectError;
-use vsdeploy_protocol::OperationView;
+use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
     WorkspaceError,
+    deploy::Chain,
     operations::{
-        description, failed_run, failed_text, failure, negative, negative_check, outcome_text,
+        OperationAnswer, description, failed_command, failed_run, failed_text, failure,
+        negative_check, outcome_text,
     },
+    target::{InstallationOn, Target},
 };
 
 /// The whole human form of an error, ending with a newline.
@@ -18,48 +31,37 @@ pub(crate) fn human(error: &CliError) -> String {
     if let CliError::Reported(source) = error {
         return human(source);
     }
-    let stopped = match error {
-        CliError::Workspace(WorkspaceError::ChainStopped { chain, .. }) => {
-            format!("{chain} stopped: ")
-        }
-        CliError::Workspace(_)
-        | CliError::Project(_)
-        | CliError::ServerBinary(_)
-        | CliError::Scope(_)
-        | CliError::Seek(_)
-        | CliError::Unresolved { .. }
-        | CliError::Usage(_)
-        | CliError::Io(_)
-        | CliError::ClosedOutput
-        | CliError::Exited(_)
-        | CliError::ExecCut(_)
-        | CliError::ExecEnded { .. }
-        | CliError::Problems { .. }
-        | CliError::Partial { .. }
-        | CliError::Reported(_) => String::new(),
-    };
+    let stopped = error
+        .chain()
+        .map_or_else(String::new, |chain| format!("{chain} stopped: "));
     let head = match (error, error.cause()) {
-        (_, Some((WorkspaceError::OperationFailed { target, operation }, _)))
-            if negative(&operation.state) =>
-        {
-            format!("{stopped}{}", failure(operation, target))
+        (_, Some((WorkspaceError::OperationFailed { target, operation }, steps))) => {
+            of_operation(operation, target, (error.chain(), steps), &stopped)
         }
-        (_, Some((WorkspaceError::OperationFailed { target, operation }, _))) => format!(
-            "{stopped}{} {}",
-            description(operation, target),
-            headline(&operation.state)
-        ),
         (CliError::Project(ProjectError::Configuration(report)), _) => {
             format!("the Project's manifest is {}", report.status)
         }
         (CliError::Project(project), _) if !project.problems().is_empty() => {
             "the Project cannot be published as it is".to_owned()
         }
-        (_, Some((cause, _))) => format!("{stopped}{cause}"),
+        (_, Some((cause, steps))) => match error.ruled_out() {
+            Some((target, last)) if let Some(on) = InstallationOn::of(last, target) => {
+                format!("{}: {cause}", untouched(last, steps, on.name))
+            }
+            Some(_) | None => format!("{stopped}{cause}"),
+        },
         (_, None) => error.to_string(),
     };
     let mut lines = vec![format!("Error [{}]: {head}", error.code())];
     lines.extend(failed_checks(error, !stopped.is_empty()));
+    if let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause()
+        && let quoted = super::symptoms::quoted(symptoms(&operation.state), "  ")
+        && !quoted.is_empty()
+    {
+        lines.push(String::new());
+        lines.extend(quoted);
+        lines.push(String::new());
+    }
     lines.extend(
         error
             .candidates()
@@ -99,25 +101,132 @@ fn failed_checks(error: &CliError, in_chain: bool) -> Vec<String> {
     lines
 }
 
-/// "failed while rendering the plan", without the reason, which gets a line
-/// of its own.
-fn headline(state: &OperationState) -> String {
-    match state {
-        OperationState::Failed { phase, .. } => failed_text(*phase),
+fn symptoms(state: &OperationState) -> &[Symptom] {
+    if let OperationState::Failed { symptoms, .. } = state {
+        symptoms
+    } else {
+        &[]
+    }
+}
+
+/// The first line about an operation that did not succeed. A chain that ended
+/// before it stopped anything says that all runs as before, and an
+/// application that did not come up that it is not ready; what else failed is
+/// named with what it acted on.
+fn of_operation(
+    view: &OperationView,
+    target: &Target,
+    (chain, steps): (Option<Chain>, &[OperationAnswer]),
+    stopped: &str,
+) -> String {
+    if let Some(on) = InstallationOn::of(view, target) {
+        let name = &on.name;
+        if let Some(chain) = chain
+            && chain != Chain::Prune
+            && view.state.left_what_runs(view.kind)
+        {
+            return format!("{}: {}", untouched(view, steps, name), refusal(view));
+        }
+        let symptoms = symptoms(&view.state);
+        if !symptoms.is_empty() {
+            let release =
+                release(steps).map_or_else(String::new, |release| format!(" of {release}"));
+            return format!("{name} is not ready: {}", told(symptoms, &release));
+        }
+    }
+    let what = description(view, target);
+    match &view.state {
+        OperationState::Failed {
+            phase,
+            error,
+            symptoms,
+            ..
+        } => {
+            let reason = if symptoms.is_empty() {
+                error.to_string()
+            } else {
+                told(symptoms, "")
+            };
+            format!("{stopped}{what} {}: {reason}", failed_text(*phase))
+        }
+        OperationState::Succeeded { .. }
+            if failed_run(view).is_some() || failed_command(&view.state).is_some() =>
+        {
+            failure(view, target)
+        }
         OperationState::Accepted
         | OperationState::Running { .. }
         | OperationState::Succeeded { .. }
         | OperationState::Interrupted { .. }
-        | OperationState::Unknown { .. } => outcome_text(state),
+        | OperationState::Unknown { .. } => {
+            format!("{stopped}{what} {}", outcome_text(&view.state))
+        }
     }
+}
+
+/// What a chain that stopped nothing leaves, as far as its steps tell.
+fn untouched(
+    view: &OperationView,
+    steps: &[OperationAnswer],
+    name: impl std::fmt::Display,
+) -> String {
+    let protects_what_runs = matches!(
+        view.state,
+        OperationState::Failed {
+            remedy: Some(Remedy::AllowRestart(_)),
+            ..
+        }
+    );
+    match Before::of(steps) {
+        Before::Nothing => format!("{name} was not deployed"),
+        Before::AVersion => format!("{name} runs as before"),
+        Before::Unknown if protects_what_runs => format!("{name} runs as before"),
+        Before::Stopped => format!("{name} stays stopped"),
+        Before::Unknown => format!("nothing changed on {name}"),
+    }
+}
+
+/// Why a step of a chain ended it.
+fn refusal(view: &OperationView) -> String {
+    match &view.state {
+        OperationState::Failed {
+            error, symptoms, ..
+        } if symptoms.is_empty() => error.to_string(),
+        OperationState::Failed { symptoms, .. } => told(symptoms, ""),
+        OperationState::Succeeded { .. } => failed_run(view).map_or_else(
+            || outcome_text(&view.state),
+            |run| format!("check \"{}\" failed ({})", run.name, run.ended()),
+        ),
+        OperationState::Accepted
+        | OperationState::Running { .. }
+        | OperationState::Interrupted { .. }
+        | OperationState::Unknown { .. } => {
+            let step = vsdeploy_workspace::operations::command_name(view.kind);
+            format!("the {step} {}", outcome_text(&view.state))
+        }
+    }
+}
+
+/// The Release a chain deploys, by its prepared Plan.
+fn release(steps: &[OperationAnswer]) -> Option<String> {
+    steps
+        .iter()
+        .find_map(|step| match step.operation.detail.as_deref() {
+            Some(OperationDetail::Prepared(plan)) => {
+                Some(release_name(plan.release_sequence, &plan.release_version))
+            }
+            Some(_) | None => None,
+        })
 }
 
 /// The facts below the first line, in the order a person acts on them.
 fn details(error: &CliError) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
-    if let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause() {
-        details.extend(operation_facts(operation));
-    }
+    let failed = match error.cause() {
+        Some((WorkspaceError::OperationFailed { operation, .. }, _)) => Some(operation),
+        Some(_) | None => None,
+    };
+    details.extend(failed.and_then(|operation| why(operation)));
     details.extend(error.cause().and_then(|(cause, _)| last_known(cause)));
     if let CliError::Project(ProjectError::Configuration(report)) = error {
         details.extend(
@@ -141,6 +250,8 @@ fn details(error: &CliError) -> Vec<(&'static str, String)> {
     // where, next to the server's own error (D31).
     details.extend(error.taken().iter().map(|taken| ("taken", taken.clone())));
     details.extend(super::advice::of(error));
+    // The one place with the whole ID.
+    details.extend(failed.map(|view| ("log", format!("vsd operation log {}", view.operation))));
     details
 }
 
@@ -169,40 +280,24 @@ fn last_known(cause: &WorkspaceError) -> Option<(&'static str, String)> {
     Some(("operation", known))
 }
 
-fn operation_facts(view: &OperationView) -> Vec<(&'static str, String)> {
+/// What the first line does not say about how an operation ended.
+fn why(view: &OperationView) -> Option<(&'static str, String)> {
     let reason = match &view.state {
-        OperationState::Failed { error, .. } => Some(error.to_string()),
-        // The first line names the check that failed and how.
         OperationState::Succeeded { .. } if negative_check(&view.state) => {
-            failed_run(view).is_none().then(|| check_findings(view)).flatten()
+            failed_run(view).is_none().then(|| check_findings(view)).flatten()?
         }
-        OperationState::Interrupted { .. } => Some(
+        OperationState::Interrupted { .. } => {
             "the server stopped while it ran; nothing was repeated, check what runs before you run it again"
-                .to_owned(),
-        ),
-        OperationState::Unknown { .. } => Some(
+                .to_owned()
+        }
+        OperationState::Unknown { .. } => {
             "an I/O error came after its result began to be written; check what runs before you run it again"
-                .to_owned(),
-        ),
+                .to_owned()
+        }
         OperationState::Accepted
         | OperationState::Running { .. }
-        | OperationState::Succeeded { .. } => None,
+        | OperationState::Failed { .. }
+        | OperationState::Succeeded { .. } => return None,
     };
-    let id = view.operation;
-    let took = view.finished_at.map_or(String::new(), |finished| {
-        let millis = finished
-            .unix_millis()
-            .saturating_sub(view.accepted_at.unix_millis());
-        format!(", took {}", super::table::span(millis / 1000))
-    });
-    let mut facts: Vec<(&'static str, String)> = reason
-        .into_iter()
-        .map(|reason| ("reason", reason))
-        .collect();
-    facts.push((
-        "operation",
-        format!("{id} (accepted {}{took})", view.accepted_at.rfc3339()),
-    ));
-    facts.push(("log", format!("vsd operation log {id}")));
-    facts
+    Some(("why", reason))
 }

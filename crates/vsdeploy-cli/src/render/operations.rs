@@ -547,7 +547,9 @@ fn told(view: &OperationView, result: &OperationResult, style: &Style<'_>) -> St
         ),
         OperationResult::RevisionRemoved(revision) => format!(
             "Revision {} of {} removed · {}",
-            style.id(revision.revision),
+            revision
+                .number
+                .map_or_else(|| style.id(revision.revision), |number| number.to_string()),
             installation(view),
             release_name(revision.release_sequence, &revision.release_version)
         ),

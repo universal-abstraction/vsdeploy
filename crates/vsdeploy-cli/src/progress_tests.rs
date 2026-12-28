@@ -133,6 +133,7 @@ fn an_interrupted_command_exits_with_130() {
     for end in ends {
         let chain = WorkspaceError::ChainStopped {
             chain: Chain::Deploy,
+            target: "box/main".parse().unwrap(),
             steps: Vec::new(),
             withdrawn: false,
             source: Box::new(end(id)),
@@ -166,6 +167,7 @@ fn a_negative_check_keeps_its_successful_server_state_and_returns_exit_three() {
     assert_eq!(error.operation(), Some(&check));
     let chain = CliError::from(WorkspaceError::ChainStopped {
         chain: Chain::Deploy,
+        target: "box/main".parse().unwrap(),
         steps: vec![OperationAnswer { operation: check }],
         withdrawn: false,
         source: Box::new(error),

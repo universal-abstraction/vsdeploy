@@ -456,13 +456,10 @@ def port_error(c):
     _, err = c.cli("installation", "create", "same-port", "--port", f"app.http={port}", expected=1)
     matches(
         err,
-        f"Error [operation_failed]: installation create on {TARGET} failed",
-        "reason",
-        "operation",
-        "log",
+        f"Error [operation_failed]: installation create on {TARGET} failed: "
         f"127.0.0.1:{port} is already published by Installation {NAME} of Project ",
     )
-    operation = re.search(rf"(?m)^\s+operation\s+({ID})\b", err)
+    operation = re.search(rf"(?m)^\s+log\s+vsd operation log ({ID})$", err)
     require(operation, f"expected full operation ID: {err}")
     require("Failed" in c.data("operation", "show", operation[1])["operation"]["state"], "the server has it")
     # The refusal came before any work: the headline names no phase.
@@ -584,17 +581,19 @@ def f14(c):
     c.installation("unhealthy", 18206, project=root)
     _, err = c.cli("deploy", "-i", "unhealthy", project=root, expected=1)
     require(
-        re.search(r"service app \(\w+\) did not start or become healthy", err)
-        and "failed; see the operation log" not in err,
+        re.search(
+            r"Error \[operation_failed\]: unhealthy is not ready: app of Release \d+ \(.+\) did not become healthy\n",
+            err,
+        ),
         f"the failed Promote should name the service: {err}",
     )
-    matches(err, "Error [operation_failed]")
+    matches(err, "\n  the health check of app exited with ")
     matches(c.cli("installation", "show", "unhealthy", project=root)[0], "wanted     started")
     require(
         c.data("installation", "show", "unhealthy", project=root)["summary"]["attention"] is not None,
         "a failed Promote should set the attention",
     )
-    matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "not ready, see show")
+    matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "not ready")
     manifest.write_text(original)
     healthy = whole(c.cli("release", "publish", "-q", project=root)[0])
     c.cli("config", "push", "-i", "unhealthy", "--release", healthy, project=root)
@@ -767,7 +766,7 @@ def f18(c):
         "├ ✗ files  exited with 2 ",
         "└ ○ token  not run\n",
         "  ✗ check    files failed · 2 of 3 ran ",
-        f'Error [check_failed]: deploy stopped: check "files" of {TARGET}/example-service/checked failed (exited with 2)',
+        'Error [check_failed]: checked was not deployed: check "files" failed (exited with 2)',
         "\n  credential-master: missing\n  create it\n",
     )
     require("\x1b" not in err, f"the check's output is cleaned: {err!r}")

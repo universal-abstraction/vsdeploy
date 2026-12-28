@@ -8,8 +8,10 @@ use vsdeploy_backend::{
     Quiescence, RunError, SnapshotFiles, StoredImage, Work,
 };
 use vsdeploy_domain::{
-    Digest, LogicalName, OperationId, Timestamp, manifest::ProjectDefinition,
+    Digest, LogicalName, OperationId, Timestamp,
+    manifest::ProjectDefinition,
     release::ArtifactIdentity,
+    symptom::{Symptom, Trouble},
 };
 
 pub(crate) struct FixedClock;
@@ -595,7 +597,10 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
     ) -> Result<(), BackendError> {
         self.call(format!("ready {}", plan.id()));
         if self.not_ready.get() {
-            return Err(BackendError::not_ready("service app is not ready"));
+            return Err(BackendError::not_ready(vec![Symptom::new(
+                LogicalName::new("app").unwrap(),
+                Trouble::DidNotStart,
+            )]));
         }
         Ok(())
     }

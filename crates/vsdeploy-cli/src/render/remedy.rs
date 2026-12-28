@@ -3,8 +3,8 @@
 use super::advice::scope;
 use crate::address::shell;
 use vsdeploy_domain::{
-    ConfigName, InstallationName, LogicalName, NetworkName, ReleaseSequence, Remedy,
-    settings::HostBinding,
+    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, ReleaseSequence, Remedy,
+    RevisionNumber, settings::HostBinding,
 };
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::target::{InstallationOn, Target};
@@ -16,6 +16,8 @@ pub(super) struct Place {
     installation: String,
     /// The same for a command that takes the Installation as its argument.
     argument: String,
+    /// The Installation by its whole address, for the command as it was typed.
+    address: Option<InstallationOn>,
 }
 impl Place {
     pub(super) fn new(target: Option<&Target>, installation: Option<&InstallationName>) -> Self {
@@ -26,7 +28,19 @@ impl Place {
             argument: format!("{argument}{store}"),
             installation: format!("{store}{on}"),
             store,
+            address: None,
         }
+    }
+
+    /// The command a person typed with `option`, which allows what was refused;
+    /// the option alone where the command or its place is not known.
+    fn allowing(&self, option: &str, why: &str) -> String {
+        let typed = &crate::output::presentation().typed;
+        self.address
+            .as_ref()
+            .filter(|on| on.project.is_some())
+            .and_then(|on| typed.allowing(option, on))
+            .unwrap_or_else(|| format!("{option}, {why}"))
     }
 
     /// Where `operation` acts.
@@ -39,6 +53,7 @@ impl Place {
                     Some(_) => format!(" {}", shell(&on)),
                     None => format!(" {}{}", on.name, place.store),
                 },
+                address: Some(on),
                 ..place
             },
             None => place,
@@ -57,12 +72,32 @@ fn two(remedy: impl Into<String>, other: impl Into<String>) -> Lines {
     vec![("try", remedy.into()), ("or", other.into())]
 }
 
+/// The refused command again, with the option that allows it.
+fn allow(place: &Place, option: &str, why: &str) -> Lines {
+    vec![("allow it", place.allowing(option, why))]
+}
+
+fn wait_for(operation: OperationId) -> Lines {
+    vec![
+        ("wait", format!("vsd operation show {operation} --wait")),
+        ("or", format!("vsd operation cancel {operation}")),
+    ]
+}
+
+fn settle(revision: RevisionNumber, on: &str) -> Lines {
+    two(
+        format!("vsd deploy{on}, which starts it"),
+        format!("vsd revision rm {}{on}, which drops it", revision.get()),
+    )
+}
+
 /// The `try` and `or` lines of `remedy`.
 pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
     let Place {
         store,
         installation: on,
         argument,
+        ..
     } = place;
     match remedy {
         Remedy::CreateNetwork(network) => create_network(network, store),
@@ -92,24 +127,24 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
             OVERWRITE,
         ),
-        Remedy::SettleRevision(revision) => two(
-            format!("vsd deploy{on}, which starts it"),
-            format!("vsd revision rm {}{on}, which drops it", revision.get()),
-        ),
+        Remedy::SettleRevision(revision) => settle(*revision, on),
         Remedy::AllowRolledBack => two(
             "a Release with the fix",
-            "--allow-rolled-back, which takes that code again",
+            place.allowing("--allow-rolled-back", "which takes that code again"),
         ),
         Remedy::PushForRelease(release) => push_for_release(*release),
-        Remedy::AllowDowngrade => one("--allow-downgrade, to go back to its code"),
-        Remedy::AllowRestart(service) => one(format!("--restart {service}, to allow it")),
+        Remedy::AllowDowngrade => allow(place, "--allow-downgrade", "to go back to its code"),
+        Remedy::AllowRestart(service) => {
+            allow(place, &format!("--restart {service}"), "which allows it")
+        }
         Remedy::Restart => restart(on),
         Remedy::StartOrRunOnce(service) => start_or_run(service, place),
         Remedy::AddConfig(config) => add_config(config, on),
         Remedy::PullFirst => two(
             format!("vsd config pull{on}"),
-            "--allow-stale, which keeps these files",
+            place.allowing("--allow-stale", "which keeps these files"),
         ),
+        Remedy::WaitFor(operation) => wait_for(*operation),
         Remedy::LookAtWhatRuns => one(format!("vsd status{on}, which says what runs")),
         Remedy::CreateInstallation(name) => one(format!("vsd installation create {name}{store}")),
         Remedy::PublishRelease => one(format!("vsd release publish{store}")),

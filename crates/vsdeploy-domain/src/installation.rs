@@ -12,6 +12,7 @@ use crate::{
     revision::{Base, Revision},
     rule::RuleError,
     settings::{DeclaredSettings, FileChange, InstallationSettings, NextSettings, SettingsOrigin},
+    symptom::Symptom,
     value::{
         Digest, InstallationName, LogicalName, Reason, ReleaseSequence, RevisionNumber, Timestamp,
     },
@@ -65,6 +66,10 @@ pub struct Attention {
     operation: OperationId,
     phase: Phase,
     reason: Reason,
+    /// The services the reason is about. An attention of schema 14 and older
+    /// has none.
+    #[serde(default)]
+    symptoms: Vec<Symptom>,
 }
 impl Attention {
     pub fn new(operation: OperationId, phase: Phase, reason: Reason) -> Self {
@@ -72,7 +77,13 @@ impl Attention {
             operation,
             phase,
             reason,
+            symptoms: Vec::new(),
         }
+    }
+    #[must_use]
+    pub fn with_symptoms(mut self, symptoms: Vec<Symptom>) -> Self {
+        self.symptoms = symptoms;
+        self
     }
     pub fn operation(&self) -> OperationId {
         self.operation
@@ -82,6 +93,9 @@ impl Attention {
     }
     pub fn reason(&self) -> &Reason {
         &self.reason
+    }
+    pub fn symptoms(&self) -> &[Symptom] {
+        &self.symptoms
     }
     /// Whether the Promote installed the new version, and it did not become
     /// ready: a service may fail while it is started or later.
@@ -537,6 +551,7 @@ impl Installation {
             operation,
             phase: Phase::Promote(PromotePhase::StoppingApplication),
             reason: Reason::lossy("promotion in progress"),
+            symptoms: Vec::new(),
         });
         self.touch(operation)
     }
@@ -593,19 +608,10 @@ impl Installation {
     /// `operation` ended without success in `phase`: when the attention is
     /// its own, that says so; any other attention stays as it is.
     /// Answers whether it changed.
-    pub fn explain_attention(
-        &mut self,
-        operation: OperationId,
-        phase: Phase,
-        reason: Reason,
-    ) -> bool {
-        let own = self.attention.as_ref().map(Attention::operation) == Some(operation);
+    pub fn explain_attention(&mut self, attention: Attention) -> bool {
+        let own = self.attention.as_ref().map(Attention::operation) == Some(attention.operation);
         if own {
-            self.attention = Some(Attention {
-                operation,
-                phase,
-                reason,
-            });
+            self.attention = Some(attention);
         }
         own
     }

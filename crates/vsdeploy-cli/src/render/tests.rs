@@ -13,6 +13,7 @@ use vsdeploy_domain::{
     },
     plan::PublishedPort,
     settings::{Connection, InstallationSettings, Setting, SettingDifference},
+    symptom::{Symptom, Trouble},
 };
 use vsdeploy_protocol::{
     CancelledOperation, InstallationDetail, NetworkDetail, OperationDetail, OperationView,
@@ -476,6 +477,8 @@ pub(super) fn staging() -> InstallationDetail {
             unread: None,
             services: [(LogicalName::new("api").unwrap(), api)].into(),
         }),
+        failed_check: None,
+        fallback: None,
         created_by: fixed_id::<OperationId>(17),
         updated_by: fixed_id::<OperationId>(18),
     }
@@ -502,25 +505,41 @@ fn an_installation_shows_what_runs_and_its_services() {
     );
 }
 
+/// The attention of a Promote whose api did not start, as the server keeps it.
+fn api_did_not_start() -> vsdeploy_domain::installation::Attention {
+    let api = LogicalName::new("api").unwrap();
+    let printed = [
+        "listening on 8080",
+        "Traceback (most recent call last):",
+        "  File \"/app/app.py\", line 5, in <module>",
+        "ModuleNotFoundError: No module named 'nosuch'",
+    ];
+    let symptom = Symptom::new(api, Trouble::DidNotStart).output(&printed.map(str::to_owned));
+    vsdeploy_domain::installation::Attention::new(
+        fixed_id::<OperationId>(19),
+        PromotePhase::StartingApplication.into(),
+        vsdeploy_domain::Reason::new("api did not start").unwrap(),
+    )
+    .with_symptoms(vec![symptom])
+}
+
 /// A Promote whose new version runs but never became ready, seen by a
 /// backend that could not read everything.
 #[test]
 fn an_installation_that_did_not_become_ready_says_so_first() {
     let mut detail = staging();
-    let reason = |text: &str| vsdeploy_domain::Reason::new(text).unwrap();
-    detail.summary.attention = Some(vsdeploy_domain::installation::Attention::new(
-        fixed_id::<OperationId>(19),
-        PromotePhase::StartingApplication.into(),
-        reason("service api (starting) did not start or become healthy"),
-    ));
+    detail.summary.attention = Some(api_did_not_start());
     if let Some(RuntimeView::Observed { unread, .. }) = &mut detail.runtime {
-        *unread = Some(reason("ps: timed out"));
+        *unread = Some(vsdeploy_domain::Reason::new("ps: timed out").unwrap());
     }
     let (text, _) = both(&detail);
     for line in [
         "Release 5 (1.0.1), which did not become ready\n",
-        "  attention  service api (starting) did not start or become healthy (while starting",
+        "  state      running: its last deploy failed\n",
+        "  attention  api did not start (while starting the application, a0000013)\n",
         "  unknown    some of this could not be read: ps: timed out\n",
+        "\napi says:\n  listening on 8080\n",
+        "\n    File \"/app/app.py\", line 5, in <module>\n",
     ] {
         assert!(text.contains(line), "{line}{text}");
     }
@@ -662,6 +681,7 @@ fn an_error_says_what_failed_where_and_then_every_detail() {
         )),
         error: vsdeploy_domain::Reason::new("service db would be replaced").unwrap(),
         remedy: None,
+        symptoms: Vec::new(),
     };
     let id = view.operation;
     let error = crate::error::CliError::from(vsdeploy_workspace::WorkspaceError::OperationFailed {
@@ -672,13 +692,10 @@ fn an_error_says_what_failed_where_and_then_every_detail() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "Error [operation_failed]: prepare of staging on box/main failed while rendering the plan"
+        "Error [operation_failed]: prepare of staging on box/main failed while rendering the plan: \
+         service db would be replaced"
     );
-    assert_eq!(lines[1], "  reason     service db would be replaced");
-    assert!(lines[2].starts_with(&format!(
-        "  operation  {id} (accepted 1970-01-01T00:00:00.000Z, took 0s"
-    )));
-    assert_eq!(lines[3], format!("  log        vsd operation log {id}"));
+    assert_eq!(lines[1..], [format!("  log        vsd operation log {id}")]);
     assert_eq!(
         error.to_string(),
         "prepare of staging on box/main failed while rendering the plan: service db would be replaced"
@@ -739,6 +756,7 @@ fn an_operation_shows_its_state_result_and_where_it_was_sent_from() {
         phase: None,
         error: vsdeploy_domain::Reason::new("the port is taken").unwrap(),
         remedy: None,
+        symptoms: Vec::new(),
     };
     let answer = answer(view);
     let shown = super::Operation::new(&answer, false);
@@ -783,63 +801,63 @@ fn a_cancel_prints_one_line() {
 
 #[test]
 fn the_observed_state_is_told_from_what_was_wanted() {
-    use vsdeploy_domain::status::{Health, RunState};
+    use vsdeploy_domain::status::{Health, RunState, ServiceFacts};
     use vsdeploy_protocol::{RuntimeView, ServiceView};
-    let service = |state, health| ServiceView {
-        on_change: vsdeploy_domain::manifest::OnChange::Restart,
-        state,
-        current: None,
-        facts: vsdeploy_domain::status::ServiceFacts {
+    use {Health::Healthy, Health::Unhealthy, RunState::*};
+    let service = |state, health, restarts| {
+        let facts = ServiceFacts {
             health,
-            ..Default::default()
-        },
-        ports: Vec::new(),
-        networks: Vec::new(),
+            restarts,
+            ..ServiceFacts::default()
+        };
+        ServiceView {
+            on_change: vsdeploy_domain::manifest::OnChange::Restart,
+            state,
+            current: None,
+            facts,
+            ports: Vec::new(),
+            networks: Vec::new(),
+        }
     };
-    let observed = |services: Vec<(&str, ServiceView)>| {
-        super::lists::observed(&RuntimeView::Observed {
+    let (web, db) = ("web", "db");
+    for (services, said) in [
+        (vec![(web, Running, Some(Healthy), None)], "running"),
+        (
+            vec![(web, Running, None, None), (db, Failed, None, None)],
+            "degraded 1/2: db failed",
+        ),
+        (vec![(db, Failed, None, None)], "failed: db failed"),
+        (vec![(db, Stopped, None, None)], "stopped: should run"),
+        (
+            vec![(web, Running, None, None), (db, Stopped, None, None)],
+            "degraded 1/2: db is stopped but should run",
+        ),
+        (vec![(web, Starting, None, None)], "starting"),
+        (
+            vec![(web, Starting, None, Some(2))],
+            "not ready: web keeps failing",
+        ),
+        (
+            vec![(web, Running, Some(Unhealthy), None)],
+            "running, 1 unhealthy: web fails its health check",
+        ),
+    ] {
+        let services = services
+            .into_iter()
+            .map(|(name, state, health, restarts)| {
+                let name = LogicalName::new(name).unwrap();
+                (name, service(state, health, restarts))
+            })
+            .collect();
+        let runtime = RuntimeView::Observed {
             autostart: true,
             isolated: Some(true),
             unread: None,
-            services: services
-                .into_iter()
-                .map(|(name, view)| (LogicalName::new(name).unwrap(), view))
-                .collect(),
-        })
-    };
-    assert_eq!(
-        observed(vec![(
-            "web",
-            service(RunState::Running, Some(Health::Healthy))
-        )]),
-        "running"
-    );
-    assert_eq!(
-        observed(vec![
-            ("web", service(RunState::Running, None)),
-            ("db", service(RunState::Failed, None)),
-        ]),
-        "degraded 1/2"
-    );
-    assert_eq!(
-        observed(vec![("db", service(RunState::Failed, None))]),
-        "failed"
-    );
-    assert_eq!(
-        observed(vec![("db", service(RunState::Stopped, None))]),
-        "stopped"
-    );
-    assert_eq!(
-        observed(vec![(
-            "web",
-            service(RunState::Running, Some(Health::Unhealthy))
-        )]),
-        "running, 1 unhealthy"
-    );
-    assert_eq!(
-        super::lists::observed(&RuntimeView::NothingActive),
-        "not deployed"
-    );
+            services,
+        };
+        let state = super::state::State::of(&staging().summary, &runtime);
+        assert_eq!(state.line(false), said);
+    }
 }
 
 /// After `deploy --revision` of an earlier Revision the newest is another
@@ -919,14 +937,16 @@ fn way_on(view: OperationView, steps: Vec<OperationAnswer>) -> Vec<String> {
     } else {
         WorkspaceError::ChainStopped {
             chain: vsdeploy_workspace::deploy::Chain::Deploy,
+            target: "box/main".parse().unwrap(),
             steps,
             withdrawn: false,
             source: Box::new(failed),
         }
     };
     let text = super::errors::human(&crate::error::CliError::from(error));
-    let after_log = text.lines().skip_while(|line| !line.starts_with("  log"));
-    after_log.skip(1).map(str::to_owned).collect()
+    let facts = text.lines().skip(1);
+    let ways = facts.filter(|line| !line.starts_with("  why") && !line.starts_with("  log"));
+    ways.map(str::to_owned).collect()
 }
 
 fn ended(kind: OperationKind, state: OperationState) -> OperationView {
@@ -941,7 +961,16 @@ fn prepared_step(against: Option<vsdeploy_domain::PlanId>) -> OperationAnswer {
     let mut operation = succeeded(OperationKind::Prepare, OperationResult::Done);
     operation.detail = Some(Box::new(OperationDetail::Prepared(Box::new(PlanView {
         prepared_against: against,
-        ..plan_view(Effects::new())
+        ..plan_view(
+            [(
+                LogicalName::new("db").unwrap(),
+                ServiceEffect {
+                    action: Action::Keep,
+                    cause: Cause::Difference(Difference::Unchanged),
+                },
+            )]
+            .into(),
+        )
     }))));
     OperationAnswer { operation }
 }
@@ -958,33 +987,130 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
                 phase,
                 error,
                 remedy: None,
+                symptoms: Vec::new(),
             },
         )
     };
-    let lines = way_on(promote(), Vec::new());
-    assert!(
-        lines[0].starts_with(
-            "  installed  the new version, which did not become ready; what it replaced is stopped, \
-             what it did not change still runs"
-        ),
-        "{lines:?}"
-    );
+    let reboot = "nothing starts after a reboot until `vsd start -t box/main -i staging`";
+    let fix = "fix the code, publish it and deploy again";
+    let back = "vsd rollback -t box/main -i staging";
     assert_eq!(
-        lines[1..],
+        way_on(promote(), Vec::new()),
         [
-            "  try        vsd logs -t box/main -i staging, then fix forward",
-            "  or         go back to what ran before, if anything did: vsd rollback -t box/main -i staging"
+            format!("  go back    {back}, if a version ran before"),
+            format!("  or         {fix}"),
+            format!("  now        {reboot}"),
         ]
     );
-    let lines = way_on(promote(), vec![prepared_step(Some(fixed_id(6)))]);
     assert_eq!(
-        lines[2],
-        "  or         go back to what ran before: vsd rollback -t box/main -i staging"
+        way_on(promote(), vec![prepared_step(Some(fixed_id(6)))]),
+        [
+            format!("  go back    {back}"),
+            format!("  or         {fix}"),
+            format!("  now        db runs; {reboot}"),
+        ]
     );
     // The first version of an Installation: nothing to go back to.
-    let lines = way_on(promote(), vec![prepared_step(None)]);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(!lines[0].contains("replaced"), "{lines:?}");
+    assert_eq!(
+        way_on(promote(), vec![prepared_step(None)])[0],
+        format!("  try        {fix}")
+    );
+}
+
+/// The error of a deploy whose service did not start: what is not ready, what
+/// it printed, how to go back, and the operation's ID once.
+#[test]
+fn a_service_that_did_not_start_is_told_with_what_it_printed() {
+    use vsdeploy_domain::operation::Phase;
+    use vsdeploy_domain::status::HealthCheck;
+    use vsdeploy_workspace::WorkspaceError;
+    let promote = |symptom: Symptom| {
+        ended(
+            OperationKind::Promote,
+            OperationState::Failed {
+                phase: Some(Phase::Promote(PromotePhase::StartingApplication)),
+                error: vsdeploy_domain::Reason::new("api did not start").unwrap(),
+                remedy: None,
+                symptoms: vec![symptom],
+            },
+        )
+    };
+    let told = |symptom: Symptom| {
+        let error = WorkspaceError::ChainStopped {
+            chain: vsdeploy_workspace::deploy::Chain::Deploy,
+            target: "box/main".parse().unwrap(),
+            steps: vec![prepared_step(Some(fixed_id(6)))],
+            withdrawn: false,
+            source: Box::new(WorkspaceError::OperationFailed {
+                target: "box/main".parse().unwrap(),
+                operation: Box::new(promote(symptom)),
+            }),
+        };
+        super::errors::human(&crate::error::CliError::from(error))
+    };
+    let start = api_did_not_start().symptoms()[0].clone();
+    let id = fixed_id::<OperationId>(1);
+    assert_eq!(
+        told(start),
+        format!(
+            "\
+Error [operation_failed]: staging is not ready: api of Release 5 (1.0.1) did not start
+
+  api says:
+    listening on 8080
+    Traceback (most recent call last):
+      File \"/app/app.py\", line 5, in <module>
+    ModuleNotFoundError: No module named 'nosuch'
+
+  go back    vsd rollback -t box/main -i staging
+  or         fix the code, publish it and deploy again
+  now        api is down, db runs; nothing starts after a reboot until `vsd start -t box/main -i staging`
+  log        vsd operation log {id}
+"
+        )
+    );
+    let api = LogicalName::new("api").unwrap();
+    let printed = "Traceback (most recent call last):\n  File \"x\"\nconnection refused\n";
+    let check = HealthCheck::new(Timestamp::from_unix_millis(5), 7, printed);
+    let unhealthy = told(Symptom::new(api, Trouble::DidNotBecomeHealthy).check(Some(check)));
+    assert!(
+        unhealthy.contains("api of Release 5 (1.0.1) did not become healthy\n\n")
+            && unhealthy
+                .contains("\n  the health check of api exited with 7:\n    connection refused\n\n"),
+        "{unhealthy}"
+    );
+}
+
+/// A failed build says what it printed; its first line names the artifact.
+#[test]
+fn a_failed_build_is_told_with_the_end_of_its_output() {
+    let app = LogicalName::new("app").unwrap();
+    let symptom = Symptom::new(app, Trouble::WasNotBuilt).output(&[
+        "error: expected `;`".to_owned(),
+        "Error: building at STEP \"RUN cargo build\"".to_owned(),
+    ]);
+    let mut view = ended(
+        OperationKind::ReleasePublish,
+        OperationState::Failed {
+            phase: None,
+            error: vsdeploy_domain::Reason::new("app was not built: exit status 1").unwrap(),
+            remedy: None,
+            symptoms: vec![symptom],
+        },
+    );
+    view.installation_name = None;
+    let error = vsdeploy_workspace::WorkspaceError::OperationFailed {
+        target: "box/main".parse().unwrap(),
+        operation: Box::new(view),
+    };
+    let text = super::errors::human(&crate::error::CliError::from(error));
+    assert!(
+        text.starts_with(
+            "Error [operation_failed]: release publish on box/main failed: app was not built\n\n  \
+             the build of app says:\n    error: expected `;`\n"
+        ),
+        "{text}"
+    );
 }
 
 /// What stopped the application without starting it, cancelled or cut off,
@@ -1011,11 +1137,12 @@ fn an_operation_that_ended_while_stopping_says_how_to_start_again() {
                 phase,
                 error,
                 remedy: None,
+                symptoms: Vec::new(),
             },
             OperationState::Interrupted { phase },
         ] {
             let lines = way_on(ended(kind, state), Vec::new());
-            assert!(lines.last().unwrap().ends_with(start), "{lines:?}");
+            assert!(lines.iter().any(|line| line.ends_with(start)), "{lines:?}");
             assert!(!lines.concat().contains("rollback"), "{lines:?}");
         }
     }
@@ -1027,7 +1154,7 @@ fn an_operation_that_ended_while_stopping_says_how_to_start_again() {
     );
     assert_eq!(
         way_on(first, vec![prepared_step(None)]),
-        ["  installed  nothing yet, no service was started"]
+        ["  now        nothing is installed yet, no service was started"]
     );
 }
 
@@ -1076,7 +1203,7 @@ fn a_failing_service_is_explained_under_the_table() {
         last_check: Some(HealthCheck::new(
             Timestamp::from_unix_millis(5),
             7,
-            "connection refused\nmore",
+            "trying\nconnection refused",
         )),
         restarts: Some(2),
         last_exit: Some(LastExit::OutOfMemory),
@@ -1184,6 +1311,7 @@ fn a_check_that_did_not_complete_has_no_verdict() {
             phase: None,
             error: vsdeploy_domain::Reason::new("cancelled").unwrap(),
             remedy: None,
+            symptoms: Vec::new(),
         },
         OperationState::Interrupted { phase: None },
         OperationState::Unknown { phase: None },
