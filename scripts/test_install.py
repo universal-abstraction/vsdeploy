@@ -4,6 +4,7 @@ They run the script as a release archive holds it and as a checkout does, with
 shell scripts in place of the two binaries and of cargo.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -35,6 +36,24 @@ esac
 """
 
 
+# Prints its version, or a script for a shell that is good enough to see
+# whether the shell has loaded it.
+VSD = """#!/bin/sh
+case "$1 $2" in
+"__completions bash") echo 'complete -W installed vsd' ;;
+"__completions zsh") echo '#compdef vsd' ;;
+"__completions fish") echo 'complete -c vsd' ;;
+*) echo vsd VERSION ;;
+esac
+"""
+
+SCRIPTS = {
+    "bash": "share/bash-completion/completions/vsd",
+    "fish": "share/fish/vendor_completions.d/vsd.fish",
+    "zsh": "share/zsh/site-functions/_vsd",
+}
+
+
 def script(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -56,8 +75,8 @@ class Install(unittest.TestCase):
 
     def archive(self, version: str) -> None:
         """The source is an unpacked release archive of `version`."""
-        for name in ("vsd", "vsd-server"):
-            script(self.source / "bin" / name, f"#!/bin/sh\necho {name} {version}\n")
+        script(self.source / "bin/vsd", VSD.replace("VERSION", version))
+        script(self.source / "bin/vsd-server", f"#!/bin/sh\necho vsd-server {version}\n")
         digest = hashlib.sha256((self.source / "bin/vsd-server").read_bytes()).hexdigest()
         (self.source / "bin/vsd-server.sha256").write_text(f"{digest}  vsd-server\n")
 
@@ -66,6 +85,35 @@ class Install(unittest.TestCase):
         (self.source / "scripts").mkdir()
         shutil.copy2(PROJECT / "scripts/build_release.sh", self.source / "scripts")
         script(self.bin / "cargo", CARGO)
+
+    def completion(self, shell: str) -> str:
+        """What the vsd of the archive prints for `shell`."""
+        vsd = self.source / "bin/vsd"
+        return subprocess.check_output([vsd, "__completions", shell], text=True)
+
+    def install_at_a_terminal(self, answer: str) -> str:
+        """Run install.sh for bash with a terminal, and answer its question."""
+        environment = {"PATH": os.defpath, "HOME": str(self.home), "SHELL": "/bin/bash"}
+        master, terminal = os.openpty()
+        with subprocess.Popen(
+            [str(self.source / "install.sh")],
+            cwd=self.home,
+            env=environment,
+            stdin=terminal,
+            stdout=terminal,
+            stderr=terminal,
+            start_new_session=True,
+        ) as running:
+            os.close(terminal)
+            os.write(master, answer.encode())
+            shown = b""
+            # Linux ends the output of a terminal nobody holds with an error.
+            with contextlib.suppress(OSError):
+                while part := os.read(master, 4096):
+                    shown += part
+            os.close(master)
+        self.assertEqual(running.returncode, 0, shown)
+        return shown.decode()
 
     def install(self, *args: str, **variables: str) -> subprocess.CompletedProcess:
         environment = {
@@ -103,8 +151,11 @@ class Install(unittest.TestCase):
                     "bin/vsd",
                     "libexec/vsdeploy/vsd-server",
                     "libexec/vsdeploy/vsd-server.sha256",
+                    *SCRIPTS.values(),
                 ],
             )
+            for shell, path in SCRIPTS.items():
+                self.assertEqual(files[path], self.completion(shell))
             server = files["libexec/vsdeploy/vsd-server"]
             self.assertIn(version, server)
             digest = hashlib.sha256(server.encode()).hexdigest()
@@ -114,6 +165,49 @@ class Install(unittest.TestCase):
         self.archive("1.0.0")
         self.assertEqual(self.install().returncode, 0)
         self.assertTrue((self.home / ".local/bin/vsd").exists())
+
+    def test_the_missing_line_is_added_only_when_the_person_agrees(self):
+        self.archive("1.0.0")
+        rc = self.home / ".bashrc"
+        rc.write_text("# mine\n")
+        line = f"source {self.home}/.local/{SCRIPTS['bash']}\n"
+        done = self.install(SHELL="/bin/bash")
+        self.assertIn(line, done.stdout)
+        self.assertIn("If TAB does not complete vsd", done.stdout)
+        self.assertIn("Nothing was changed", self.install_at_a_terminal("n\n"))
+        self.assertEqual(rc.read_text(), "# mine\n")
+        self.assertIn("Added.", self.install_at_a_terminal("\n"))
+        text = rc.read_text()
+        self.assertEqual(text, f"# mine\n\n# TAB completion of vsd\n{line}")
+        # Now a new terminal completes vsd, and nothing is asked again.
+        shown = self.install_at_a_terminal("")
+        self.assertIn("TAB completes vsd in a new terminal", shown)
+        self.assertNotIn("Add it now?", shown)
+        self.assertEqual(rc.read_text(), text)
+
+    def test_the_default_scripts_go_where_the_shells_look_for_them(self):
+        self.archive("1.0.0")
+        done = self.install(XDG_DATA_HOME=str(self.prefix / "share"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(self.files()), sorted(SCRIPTS.values()))
+
+    def test_scripts_of_an_earlier_version_are_named(self):
+        self.archive("1.0.0")
+        script(self.home / ".config/fish/completions/vsd.fish", "")
+        (self.home / ".bashrc").write_text("source <(vsd completions bash)\n")
+        done = self.install()
+        self.assertIn(".config/fish/completions/vsd.fish is a completion script", done.stdout)
+        self.assertIn('.bashrc runs "vsd completions"', done.stdout)
+
+    def test_a_vsd_that_does_not_run_replaces_nothing(self):
+        self.archive("1.0.0")
+        self.assertEqual(self.install(str(self.prefix)).returncode, 0)
+        before = self.files()
+        script(self.source / "bin/vsd", "#!/bin/sh\nexit 1\n")
+        done = self.install(str(self.prefix))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("does not run on this machine", done.stderr)
+        self.assertEqual(self.files(), before)
 
     def test_a_damaged_or_incomplete_archive_installs_nothing(self):
         self.archive("1.0.0")

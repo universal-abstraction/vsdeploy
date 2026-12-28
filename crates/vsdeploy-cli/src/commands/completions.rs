@@ -1,19 +1,18 @@
-//! `vsd completions`: a completion script for a shell, generated from the
-//! command tree this binary parses its own command line with
-//! (`crate::help::command`), so the script never names a command, an option
-//! or a value that this `vsd` does not take. For a value that names a server
-//! or something on it the script asks `vsd` when TAB is pressed
-//! (`crate::candidates`), which answers from this machine alone.
-#![allow(
-    clippy::doc_markdown,
-    reason = "the doc comments of clap types are help text, printed as written"
-)]
-use crate::error::Result;
-use clap::ValueEnum;
+//! The completion script of a shell, generated from the command tree this
+//! binary parses its own command line with (`crate::help::command`), so the
+//! script never names a command, an option or a value that this `vsd` does
+//! not take. For a value that names a server or something on it the script
+//! asks `vsd` when TAB is pressed (`crate::candidates`), which answers from
+//! this machine alone. `install.sh` puts the scripts where the shells look
+//! for them; no command a person types prints one.
 use std::io::Write;
 
-/// A shell `vsd` prints a completion script for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+/// The first argument of the call that prints a script, followed by the
+/// name of the shell. No help lists it: `install.sh` and packages call it.
+pub(crate) const PRINT: &str = "__completions";
+
+/// A shell `vsd` has a completion script for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shell {
     Bash,
     Zsh,
@@ -21,6 +20,15 @@ pub(crate) enum Shell {
 }
 
 impl Shell {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "bash" => Some(Self::Bash),
+            "zsh" => Some(Self::Zsh),
+            "fish" => Some(Self::Fish),
+            _ => None,
+        }
+    }
+
     fn generator(self) -> clap_complete::Shell {
         match self {
             Self::Bash => clap_complete::Shell::Bash,
@@ -28,13 +36,6 @@ impl Shell {
             Self::Fish => clap_complete::Shell::Fish,
         }
     }
-}
-
-#[derive(clap::Args)]
-pub(crate) struct CompletionsArgs {
-    /// The shell that reads the script
-    #[arg(value_name = "SHELL", value_enum)]
-    shell: Shell,
 }
 
 /// The completion script of `shell` for this `vsd`.
@@ -116,13 +117,18 @@ fn fish_values(script: &str) -> String {
     script.lines().map(value).collect()
 }
 
-/// Print the script; where it is installed is the person's choice.
-pub(crate) fn run(args: &CompletionsArgs) -> Result<()> {
-    let script = script(args.shell);
+/// Print the script of the shell the one word names. `false`: it names
+/// none, or the script was not written whole.
+pub(crate) fn print(words: &[String]) -> bool {
+    let [shell] = words else {
+        return false;
+    };
+    let Some(shell) = Shell::named(shell) else {
+        return false;
+    };
     let mut stdout = std::io::stdout().lock();
-    stdout.write_all(&script)?;
-    stdout.flush()?;
-    Ok(())
+    let written = stdout.write_all(&script(shell));
+    written.and_then(|()| stdout.flush()).is_ok()
 }
 
 #[cfg(test)]

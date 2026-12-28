@@ -27,7 +27,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
     ("Run", &["status", "start", "stop", "restart", "logs"]),
     ("History", &["revision", "operation"]),
     ("Deploy step by step", &["prepare", "check", "promote"]),
-    ("Diagnose", &["doctor", "version", "completions"]),
+    ("Diagnose", &["doctor", "version"]),
 ];
 
 const HELP_ROW: (&str, &str) = ("help", "Print the help of a command: vsd help COMMAND...");
@@ -127,7 +127,7 @@ fn describe(mut command: Command, path: &str) -> Command {
     })
 }
 
-/// What a shell may complete a value with (`vsd completions`): a value
+/// What a shell may complete a value with (`crate::commands::completions`): a value
 /// whose type is a path is a file name, as its declaration says or as clap
 /// concludes from the type; any other value is not, so a shell does not
 /// offer the files of the current directory for a Target or a number. The

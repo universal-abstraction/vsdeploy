@@ -2376,6 +2376,10 @@ lab  ssh lab.invalid · vsd-server {version}
     fn a_project_is_forgotten(bench: &Bench, web: &str) {
         assert_eq!(completed(bench, &["stop", ""]), format!("{web}\n"));
         assert_eq!(completed(bench, &["-C", "app", "stop", ""]), "web\n");
+        assert_eq!(completed(bench, &["-C", "app", "rollback", ""]), "1\n");
+        assert_eq!(completed(bench, &["-C", "app", "release", "rm", ""]), "1\n");
+        let sent = completed(bench, &["operation", "show", ""]);
+        assert_eq!(sent.lines().count(), 10, "{sent}");
         let project = web.rsplit_once('/').unwrap().0;
         let (code, _, stderr) = outside(bench, &["installation", "remove", web, "--yes"]);
         assert_eq!(code, Some(0), "{stderr}");

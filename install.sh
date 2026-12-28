@@ -6,10 +6,15 @@
 # bin/ are installed as they are, after checking them against the archive's
 # bin/vsd-server.sha256; in a checkout of the repository they are built from
 # source first.
+#
+# The completion scripts of bash, zsh and fish go where a package puts them,
+# under PREFIX/share. fish finds its script there, and bash with the
+# bash-completion package. Where the person's own shell does not, install.sh
+# shows the one line that is missing and asks whether to add it.
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s [PREFIX]\nInstall vsd into PREFIX/bin and vsd-server into PREFIX/libexec/vsdeploy (default PREFIX: ~/.local).\n' "$0"
+    printf 'Usage: %s [PREFIX]\nInstall vsd into PREFIX/bin, vsd-server into PREFIX/libexec/vsdeploy and TAB completion\nfor bash, zsh and fish into PREFIX/share (default PREFIX: ~/.local).\n' "$0"
 }
 if [[ $# -eq 1 && ( "$1" == --help || "$1" == -h ) ]]; then
     usage
@@ -33,6 +38,15 @@ project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 prefix="${1:-$HOME/.local}"
 bin_dir="$prefix/bin"
 server_dir="$prefix/libexec/vsdeploy"
+# The shells look for a person's own scripts in XDG_DATA_HOME, which is
+# ~/.local/share unless it is set.
+share_dir="$prefix/share"
+if [[ "$prefix" == "$HOME/.local" ]]; then
+    share_dir="${XDG_DATA_HOME:-$share_dir}"
+fi
+bash_script="$share_dir/bash-completion/completions/vsd"
+zsh_script="$share_dir/zsh/site-functions/_vsd"
+fish_script="$share_dir/fish/vendor_completions.d/vsd.fish"
 
 if [[ -x "$project_dir/bin/vsd" && -x "$project_dir/bin/vsd-server" ]]; then
     built="$project_dir/bin"
@@ -54,7 +68,15 @@ else
     expected="$(digest "$built/vsd-server")"
 fi
 
-mkdir -p -- "$bin_dir" "$server_dir"
+# The new vsd prints the scripts, so one that cannot run on this machine is
+# found before anything is replaced.
+scripts="$(mktemp -d)"
+trap 'rm -rf -- "$scripts"' EXIT
+for shell in bash zsh fish; do
+    "$built/vsd" __completions "$shell" > "$scripts/$shell" || fail "$built/vsd does not run on this machine; nothing was installed"
+done
+
+mkdir -p -- "$bin_dir" "$server_dir" "${bash_script%/*}" "${zsh_script%/*}" "${fish_script%/*}"
 # Each file is copied beside its place and moved in, so an interrupted
 # install leaves the earlier file or the new one, never half of one.
 put() {
@@ -72,10 +94,79 @@ printf '%s  vsd-server\n' "$expected" > "$server_dir/vsd-server.sha256.partial"
 chmod 644 -- "$server_dir/vsd-server.sha256.partial"
 mv -f -- "$server_dir/vsd-server.sha256.partial" "$server_dir/vsd-server.sha256"
 
+put 644 "$scripts/bash" "$bash_script"
+put 644 "$scripts/zsh" "$zsh_script"
+put 644 "$scripts/fish" "$fish_script"
+
 "$bin_dir/vsd" --version
 printf 'Installed vsd in %s, and vsd-server for the server (not on PATH) in %s\n' \
     "$bin_dir" "$server_dir"
 if [[ -e "$bin_dir/vsd-server" ]]; then
     printf 'note: %s is left from an earlier install.sh and vsd no longer uses it; remove it unless this host runs it as its own server\n' \
         "$bin_dir/vsd-server"
+fi
+
+# Scripts that earlier guides had people write by hand win over the new ones.
+for old in "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/vsd.fish" "$HOME/.zfunc/_vsd"; do
+    if [[ -e "$old" ]]; then
+        printf 'note: %s is a completion script from an earlier version and may hide the new one; remove it\n' "$old"
+    fi
+done
+for old in "$HOME/.bashrc" "${ZDOTDIR:-$HOME}/.zshrc" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+    if grep -qsF -- 'vsd completions ' "$old"; then
+        printf 'note: %s runs "vsd completions", which this version does not have; remove that line\n' "$old"
+    fi
+done
+
+# Whether a new terminal completes vsd: only the person's own configuration
+# decides that, so it is read as a new terminal reads it, but away from this
+# one (setsid) and not for longer than a few seconds.
+completes() {
+    timeout 5 setsid -w "$1" -ic "$2" < /dev/null > /dev/null 2>&1
+}
+shell="$(basename -- "${SHELL:-}")"
+case "$shell" in
+bash)
+    rc="$HOME/.bashrc"
+    # bash-completion loads a script at the first TAB. Since 2.12 its functions
+    # have other names, and argcomplete, which may take its hook, no longer
+    # hands on to it.
+    check='complete -p vsd || {
+        { declare -F _completion_loader || [[ $(complete -p -D) == *" _comp_complete_load "* ]]; } &&
+            { _comp_load vsd || __load_completion vsd; } && complete -p vsd
+    }'
+    line="source $(printf '%q' "$bash_script")"
+    ;;
+zsh)
+    rc="${ZDOTDIR:-$HOME}/.zshrc"
+    check='(( $+_comps[vsd] ))'
+    line="(( \$+functions[compdef] )) || { autoload -Uz compinit && compinit }; autoload -Uz $(printf '%q' "$zsh_script") && compdef _vsd vsd"
+    ;;
+fish)
+    printf 'TAB completes vsd in a new terminal\n'
+    exit 0
+    ;;
+*)
+    exit 0
+    ;;
+esac
+if [[ ! -t 0 || ! -t 1 ]]; then
+    printf 'If TAB does not complete vsd in a new terminal, add this line to %s:\n  %s\n' "$rc" "$line"
+elif completes "$shell" "$check"; then
+    printf 'TAB completes vsd in a new terminal\n'
+elif grep -qsF -- "$line" "$rc"; then
+    printf 'TAB does not complete vsd although %s has the line for it: something before that line ends the file early\n' "$rc"
+else
+    printf '\n%s needs one line to complete vsd with TAB, at the end of %s:\n  %s\n' "$shell" "$rc" "$line"
+    answer=n
+    read -r -p 'Add it now? [Y/n] ' answer || printf '\n'
+    case "$answer" in
+    '' | [Yy] | [Yy][Ee][Ss])
+        printf '\n# TAB completion of vsd\n%s\n' "$line" >> "$rc"
+        printf 'Added. TAB completes vsd in a new terminal\n'
+        ;;
+    *)
+        printf 'Nothing was changed; add the line yourself when you want it\n'
+        ;;
+    esac
 fi

@@ -58,12 +58,26 @@ fn unknown_command(error: clap::Error) -> clap::Error {
     }
 }
 
+/// The two calls of completion, which no person types and no help lists:
+/// one prints a shell's script, the other answers it. `None`: this is
+/// neither.
+fn for_a_shell() -> Option<bool> {
+    let mut words = std::env::args_os().skip(1);
+    let first = words.next()?;
+    let words = || -> Vec<String> { words.map(|it| it.to_string_lossy().into_owned()).collect() };
+    if first == candidates::ASK {
+        Some(candidates::answer(&words()))
+    } else if first == commands::completions::PRINT {
+        Some(commands::completions::print(&words()))
+    } else {
+        None
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    let mut words = std::env::args_os().skip(1);
-    if words.next().is_some_and(|word| word == candidates::ASK) {
-        let words: Vec<String> = words.map(|it| it.to_string_lossy().into_owned()).collect();
-        return if candidates::answer(&words) {
+    if let Some(done) = for_a_shell() {
+        return if done {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::FAILURE

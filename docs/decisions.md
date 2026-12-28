@@ -1778,8 +1778,13 @@ places that say where a command acts.
   waits for SSH, or asks for a passphrase, is worse than a missing name. Commands that
   learn names keep them in one file of the state directory. Only completion
   reads it, so an old name in it can mislead nobody but the person who sees it on the line.
+  Numbers of Releases and Revisions come from the journal, operations from the tickets.
   The scripts ask a hidden `vsd __complete` first and complete commands, options and files
   themselves.
+- **`install.sh` installs the scripts, as a package would**, and there is no command for it. A command
+  that prints thousands of lines is of no use to a person, and a script put in place by hand is old
+  after the next upgrade. All three shells get theirs, so nobody chooses one. A line in the
+  person's own configuration is added only after a yes.
 
 Rejected: a Project chosen for the machine (`vsd use`), a hidden state that makes the
 same line act in two places on two days; a register of Installations kept on the machine that

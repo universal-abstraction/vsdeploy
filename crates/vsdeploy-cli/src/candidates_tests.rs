@@ -1,5 +1,8 @@
 use super::*;
-use vsdeploy_domain::StoreId;
+use vsdeploy_domain::{
+    InstallationId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId,
+};
+use vsdeploy_workspace::workdir::context::{InstallationAt, ReleaseAt, RevisionAt};
 
 fn line(words: &str) -> Asked {
     let words: Vec<String> = words.split(' ').map(str::to_owned).collect();
@@ -17,7 +20,10 @@ fn the_word_being_typed_is_known_by_the_type_of_its_value() {
         ("restart -t ", Some(Kind::Target), ""),
         ("-C shop restart -t bo", Some(Kind::Target), "bo"),
         ("deploy --revision 4 -i bo", Some(Kind::Installation), "bo"),
-        ("rollback 4", None, "4"),
+        ("rollback 4", Some(Kind::Revision), "4"),
+        ("deploy --release ", Some(Kind::Release), ""),
+        ("operation cancel 3f", Some(Kind::Operation), "3f"),
+        ("promote --plan 3f", None, "3f"),
         ("rollback 4 -i ", Some(Kind::Installation), ""),
         ("release ls -p a", Some(Kind::Project), "a"),
         ("release show 4 --project a", Some(Kind::Project), "a"),
@@ -73,6 +79,16 @@ fn known(stores: Vec<(&str, Vec<KnownProject>)>) -> Known {
             })
             .collect(),
         own: None,
+        variables: (None, None),
+        tickets: Vec::new(),
+    }
+}
+
+fn working(id: ProjectId, entries: Vec<Entry>) -> Own {
+    Own {
+        id,
+        name: Some("app".into()),
+        entries,
     }
 }
 
@@ -109,7 +125,7 @@ fn a_word_in_a_project_directory_is_one_of_its_installations() {
     let own = project("app", &["test", "web"]);
     let id = own.id;
     let mut known = known(vec![("box/main", vec![own, project("wiki", &["prod"])])]);
-    known.own = Some(id);
+    known.own = Some(working(id, Vec::new()));
     assert_eq!(offered(&known, "stop "), ["test", "web"]);
     assert_eq!(offered(&known, "stop w"), ["web", "wiki/prod"]);
     // These act in the Project of their directory alone.
@@ -123,4 +139,57 @@ fn a_project_no_name_finds_alone_goes_by_its_id() {
     let known = known(vec![("box/main", twins)]);
     let offered: BTreeSet<String> = offered(&known, "release list -p ").into_iter().collect();
     assert_eq!(offered, ids);
+}
+
+#[test]
+fn a_number_is_one_the_journal_has_for_the_place_the_command_acts_on() {
+    let app = project("app", &["test", "web"]);
+    let id = app.id;
+    let mut known = known(vec![("box/main", vec![app]), ("lab/main", Vec::new())]);
+    let installations = ["web", "test"].map(|name| InstallationAt {
+        id: InstallationId::generate(),
+        name: name.parse().unwrap(),
+    });
+    let entry = |store: usize, installation: usize, release: u64, revision: u64| Entry {
+        serial: 1,
+        target: known.stores[store].target.clone(),
+        store: known.stores[store].store,
+        operation: None,
+        learned: true,
+        installation: Some(installations[installation].clone()),
+        release: Some(ReleaseAt {
+            id: ReleaseId::generate(),
+            number: ReleaseSequence::new(release),
+            version: "1.0.0".parse().unwrap(),
+        }),
+        revision: Some(RevisionAt {
+            id: RevisionId::generate(),
+            number: RevisionNumber::new(revision),
+        }),
+    };
+    // Another Store has this Target now.
+    let replaced = Entry {
+        store: StoreId::generate(),
+        ..entry(0, 0, 77, 77)
+    };
+    let entries = vec![
+        entry(0, 0, 5, 9),
+        entry(0, 1, 5, 3),
+        entry(0, 0, 4, 8),
+        entry(1, 0, 2, 1),
+        replaced,
+    ];
+    known.own = Some(working(id, entries));
+    assert_eq!(offered(&known, "rollback "), ["8", "9"]);
+    assert_eq!(offered(&known, "rollback -i test "), ["3"]);
+    assert_eq!(offered(&known, "rollback -i app/test "), ["3"]);
+    assert_eq!(offered(&known, "rollback -i lab/main/app/web "), ["1"]);
+    assert_eq!(offered(&known, "rollback -t lab/main "), ["1"]);
+    assert_eq!(offered(&known, "rollback -i shop/web "), [""; 0]);
+    assert_eq!(offered(&known, "deploy --release "), ["4", "5"]);
+    assert_eq!(offered(&known, "deploy --release=5"), ["5"]);
+    known.variables = (Some("lab/main".into()), None);
+    assert_eq!(offered(&known, "release show "), ["2"]);
+    known.own = None;
+    assert_eq!(offered(&known, "release show "), [""; 0]);
 }
