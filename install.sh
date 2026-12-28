@@ -131,6 +131,7 @@ bash)
     # bash-completion loads a script at the first TAB. Since 2.12 its functions
     # have other names, and argcomplete, which may take its hook, no longer
     # hands on to it.
+    # shellcheck disable=SC2016 # the shell that is started expands it
     check='complete -p vsd || {
         { declare -F _completion_loader || [[ $(complete -p -D) == *" _comp_complete_load "* ]]; } &&
             { _comp_load vsd || __load_completion vsd; } && complete -p vsd
