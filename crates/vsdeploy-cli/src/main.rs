@@ -73,6 +73,7 @@ async fn main() -> std::process::ExitCode {
     output::present(output::Presentation {
         columns: cli.shared.columns.clone(),
         whole: cli.shared.whole,
+        typed: cli.typed.clone(),
     });
     let result = match enter(cli.shared.directory.as_deref()) {
         Ok(()) => Box::pin(progress::run(cli)).await,

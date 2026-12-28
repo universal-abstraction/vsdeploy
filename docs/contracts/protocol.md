@@ -1,6 +1,6 @@
 # Session protocol
 
-The session protocol, version 36 (35 in 0.9.0) (`crates/vsdeploy-protocol`). Application
+The session protocol, version 37 (35 in 0.9.0) (`crates/vsdeploy-protocol`). Application
 logs support polling after a backend cursor ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)). Background: [decision 7](../decisions.md#d7-operations-are-tickets) (tickets), [decision 13](../decisions.md#d13-configurable-session-authorization)
 (session authorization), [decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf) (Rust types, `postcard`, equal versions), [decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form) (UUID
 text form), the session rules in [architecture](../architecture.md#sessions).
@@ -178,7 +178,7 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | `Overview { limit, after }` | Store | R | `OverviewPage { rows, next }`: every Project of the Store with its Installations that are not removed, by Project name, Project ID and Installation name. A row has the Project (`name`, `id`) and an `InstallationEntry` as in `InstallationList`, or none for a Project without Installations |
 | `StoreDescribe` | Store | R | `StoreDescription { backend, backend_version, free_bytes }`: the backend of the Store, the version of the software it drives (asked for at most 2 seconds) and what the runtime account can still write there. A fact that cannot be read is absent |
 | `Find { project, installation }` | Store | R | `FoundProjects`: the Projects with that name, and those whose ID starts with it, at most 20, each with its Installations, or with the one named, at most 20; `more` says that there are more such Projects. Nothing is observed |
-| `InstallationShow { installation, observe }` | Installation, or Project for a name or prefix | R | `InstallationDetail`: the summary, resources with storage and state, the newest Revision (Release, config **names**, bindings, provenance), its `settings` (`SettingsView`, below), the observed runtime when `observe` (else `None`: a command that only needs the records runs nothing on the host; per service its state, whether it runs the active definition, and `ServiceFacts` ([decision 26](../decisions.md#d26-what-the-server-reports-about-a-running-service)): health, failing streak, the newest health check, restarts, start time, last exit, memory, CPU time, tasks, each optional), creating and last updating operations |
+| `InstallationShow { installation, observe }` | Installation, or Project for a name or prefix | R | `InstallationDetail`: the summary, resources with storage and state, the newest Revision (Release, config **names**, bindings, provenance), its `settings` (`SettingsView`, below), the observed runtime when `observe` (else `None`: a command that only needs the records runs nothing on the host; per service its state, whether it runs the active definition, and `ServiceFacts` ([decision 26](../decisions.md#d26-what-the-server-reports-about-a-running-service)): health, failing streak, the newest health check, restarts, start time, last exit, memory, CPU time, tasks, each optional), creating and last updating operations, `failed_check` (the latest Check of the prepared Plan when it did not pass) and `fallback` (with attention: the number of the Revision a rollback would copy) |
 | `RevisionConfigGet { installation, revision }` | Installation | P | download: `ConfigDownload { revision, release, settings, base, payload }`, the Revision's files (default the newest) and the Installation's newest Revision number now, the base of a push from this copy ([decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
 | `RevisionList { installation, limit, before }` | Installation | R | `RevisionPage { revisions, next }`, newest first by number; each `RevisionEntry` is the `RevisionSummary` (with its `number`, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) with its Release's sequence and version and whether the Revision is `active`, `prepared` or `latest`, `has_run` (a Promote, start or restart of it succeeded, read from the journal) and its `changes` against the Revision that was newest when it was created (configs added, changed, removed, the Release changed, and `settings`: each value that differs with `before` and `after`; compared on the server, config digests never leave it); a copy's summary has `copied_from { revision, number }` ([decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)); `next`, the number of the page's last Revision, is the following page's `before`; it need not exist any more |
 | `RevisionShow { installation, revision }` | Installation | R | `RevisionEntry` of one Revision of the Installation |
@@ -200,6 +200,11 @@ contents or their digests (a digest of a short secret can be guessed); only
 private read too, because build and check output can print anything.
 
 ### Queries of the deploy family
+
+A failed operation (`OperationState::Failed`) and the attention it leaves have
+`symptoms`: per service or artifact the `subject`, the `trouble` (`DidNotStart`,
+`DidNotBecomeHealthy`, `DidNotKeepRunning`, `WasNotBuilt`), the last failed health `check` and
+the last lines of `output`. Records of earlier servers have none.
 
 `InstallationShow` also
 carries `runtime`: the observed state of the active Plan (each service's state,

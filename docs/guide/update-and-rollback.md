@@ -238,8 +238,8 @@ are your rollback window.
 | What you see | What happened | What to do |
 | --- | --- | --- |
 | `deploy` stops: `check_failed` | the new configuration or code failed its checks | nothing was replaced; the error names the check and shows what it printed (all of it: `vsd operation log ID`); fix, push, deploy |
-| `service api (…) did not start or become healthy` or `service api is not ready …; see vsd logs` | the new version did not start or did not become ready | `vsd logs --service api`; fix forward or roll back ([deploying](deploying.md#when-promote-fails)) |
-| `service db would be replaced (…) and its on_change is confirm …` (or `restarted`, `stopped`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); deploy with `--restart db` on purpose |
+| `web is not ready: api of Release … did not start` (or `did not become healthy`, `did not keep running`) | the new version did not start or did not become ready | the error shows what `api` printed (more: `vsd logs --service api`); fix forward or roll back ([deploying](deploying.md#when-promote-fails)) |
+| `this deploy would replace db, which project.toml protects …` (or `restart`, `stop`) | the new Revision changes the database service, or one it depends on | find out why (another image, a changed file it mounts); run the `allow it` line on purpose |
 | `… but Revision #N of the Installation was pushed since …` on push | someone pushed after you pulled or pushed | [team workflow](configuration.md#working-in-a-team) |
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
 | `these files are for Release …, whose code this Installation went back from` | your edits were made before the rollback, or for a Release that was left | `vsd config push --release N` with the Release the error names ([after a rollback](#roll-back)) |

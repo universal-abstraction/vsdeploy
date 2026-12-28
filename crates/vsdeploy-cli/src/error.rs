@@ -157,6 +157,19 @@ impl CliError {
         self.workspace().is_some_and(WorkspaceError::withdrawn)
     }
 
+    /// The step before the rule that ended a chain on this machine, and where
+    /// it ran: a change of an Installation that was not sent.
+    pub(crate) fn ruled_out(
+        &self,
+    ) -> Option<(&vsdeploy_workspace::target::Target, &OperationView)> {
+        let error = self.workspace()?;
+        let (cause, steps) = error.parts();
+        let last = steps
+            .last()
+            .filter(|_| matches!(cause, WorkspaceError::Rule(_)))?;
+        Some((error.target()?, &last.operation))
+    }
+
     /// The steps of a chain that stopped.
     pub(crate) fn steps(&self) -> &[OperationAnswer] {
         self.cause().map_or(&[], |(_, steps)| steps)

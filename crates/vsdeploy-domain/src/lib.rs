@@ -30,6 +30,7 @@ pub mod rule;
 pub mod settings;
 pub mod source;
 pub mod status;
+pub mod symptom;
 mod text_serde;
 pub mod value;
 
@@ -43,6 +44,7 @@ pub use id::{
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};
 pub use remedy::Remedy;
 pub use rule::RuleError;
+pub use symptom::Symptom;
 pub use value::{
     Argv, ConfigName, ContainerUser, Digest, DraftGeneration, EnvName, Hasher, ImageReference,
     InstallationName, InstanceIndex, LogicalName, MountPath, NetworkName, ProjectName, Reason,

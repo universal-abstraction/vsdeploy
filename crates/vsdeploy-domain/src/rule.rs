@@ -213,8 +213,10 @@ pub enum RuleError {
         project: ProjectName,
     },
     #[error(
-        "service {service} would be {effect} and its on_change is confirm, \
-         so the deploy must allow it"
+        "this deploy would {} {service}, which project.toml protects \
+         (on_change = \"confirm\"): {}",
+        effect.action.verb(),
+        effect.cause
     )]
     ConfirmationNeeded {
         service: LogicalName,

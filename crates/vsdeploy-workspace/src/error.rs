@@ -173,6 +173,8 @@ pub enum WorkspaceError {
     #[error("{chain} stopped: {source}")]
     ChainStopped {
         chain: Chain,
+        /// Where its steps ran.
+        target: Target,
         steps: Vec<OperationAnswer>,
         /// The Revision the chain made for itself is removed again.
         withdrawn: bool,
@@ -337,6 +339,8 @@ impl WorkspaceError {
         | Self::SubmissionInterrupted(sent) = cause
         {
             Some(&sent.target)
+        } else if let Self::ChainStopped { target, .. } = self {
+            Some(target)
         } else {
             None
         }

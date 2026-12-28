@@ -157,7 +157,7 @@ needs capabilities vsd drops. `nginxinc/nginx-unprivileged` runs as user 101
 and writes only to `/tmp`: use it
 ([static-site](../../examples/static-site/deploy/project.toml)). When a
 program fails at Promote with "read-only file system", add a tmpfs for the
-path it names: the Promote's error ends with the service's last log lines,
+path it names: the Promote's error shows the service's last log lines,
 and `vsd logs` has the rest.
 
 To find both before a deploy, on any machine with Podman or Docker:
@@ -308,8 +308,8 @@ the context holds for staging.
   operations of a deploy, the rows of a list, the objects a prune removes.
   A command without one (`logs`, `project files`, …) refuses `-o id` before
   it runs (exit 2).
-- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 16, "result": …}`
-  or `{"schema": 16, "error": {"code": …, "message": …}}`. Exit 0 means success,
+- `-o json` (or `--json`) writes one document to stdout, either `{"schema": 17, "result": …}`
+  or `{"schema": 17, "error": {"code": …, "message": …}}`. Exit 0 means success,
   1 an error and 2 a usage error. A completed Check that reports a failed test
   exits 3 (`check_failed`). A stopped deploy includes every accepted step in
   `.error.steps`, in submission order. Reading a ticket with `operation show`

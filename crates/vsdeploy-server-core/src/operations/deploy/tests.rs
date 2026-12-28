@@ -401,7 +401,7 @@ fn a_changed_confirm_service_must_be_named_and_takes_its_dependents_along() {
     *deploying.backend.dependency_image.borrow_mut() = b"postgres 18".to_vec();
     let refused = refusal(&deploying.prepare(id, revision, none()));
     assert!(
-        refused.contains("service db would be replaced (image) and its on_change is confirm"),
+        refused.contains("this deploy would replace db, which project.toml protects"),
         "{refused}"
     );
     let plan = prepared(&deploying.prepare(id, revision, db()));
@@ -430,7 +430,7 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
     let _: CheckOutcome = output(&deploying.check(id, plan));
     deploying.backend.not_ready.set(true);
     let failed = refusal(&deploying.promote(id, plan, none()));
-    assert!(failed.contains("not ready"), "{failed}");
+    assert!(failed.contains("app did not start"), "{failed}");
     let installation = deploying.get(id);
     assert_eq!(
         installation.active().unwrap().plan(),
@@ -443,7 +443,8 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
         attention.phase(),
         Phase::Promote(PromotePhase::WaitingForReadiness)
     );
-    assert!(attention.reason().as_str().contains("not ready"));
+    assert!(attention.reason().as_str().contains("app did not start"));
+    assert_eq!(attention.symptoms()[0].subject.as_str(), "app");
     assert!(!deploying.calls().contains(&"autostart true".to_owned()));
     // Fixed: a start brings the new version up and clears the attention.
     deploying.backend.not_ready.set(false);

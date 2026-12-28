@@ -75,8 +75,8 @@ impl Unfinished<'_> {
         };
         let number = plan.revision_number;
         let left = format!(
-            "nothing runs differently; Revision {number}, which this command made, is now the \
-             newest Revision: `vsd revision rm {} {}` drops it",
+            "Revision {number}, which this command made, is now the newest Revision: \
+             `vsd revision rm {} {}` drops it",
             number.get(),
             scope(&on)
         );

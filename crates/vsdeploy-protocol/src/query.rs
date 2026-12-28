@@ -549,6 +549,12 @@ pub struct InstallationDetail {
     /// What runs now, observed when the Installation was shown; `None` when
     /// it was not asked for.
     pub runtime: Option<RuntimeView>,
+    /// The newest Check of the prepared Plan, when it did not pass: a Promote
+    /// of that Plan is refused.
+    pub failed_check: Option<crate::CheckView>,
+    /// The Revision a rollback goes back to; only looked for while the
+    /// Installation needs attention.
+    pub fallback: Option<RevisionNumber>,
     pub created_by: OperationId,
     pub updated_by: OperationId,
 }

@@ -168,6 +168,7 @@ pub(super) fn remove_revision(
         revisions::delete(tx, project, id, revision.id(), by)?;
         removed = Some(RemovedRevision {
             revision: revision.id(),
+            number: Some(revision.number()),
             release: release.id(),
             release_sequence: release.sequence(),
             release_version: release.definition().version().clone(),

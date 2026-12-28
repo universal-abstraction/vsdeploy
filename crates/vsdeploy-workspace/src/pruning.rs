@@ -272,7 +272,7 @@ async fn prune<Id: Copy>(
             };
             match answer {
                 Ok(answer) => steps.push(answer),
-                Err(error) => return Err(Chain::Prune.stopped(steps, false, error)),
+                Err(error) => return Err(Chain::Prune.stopped(link.target(), steps, false, error)),
             }
         }
     }

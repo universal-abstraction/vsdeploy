@@ -1780,3 +1780,27 @@ same line act in two places on two days; a register of Installations kept on the
 is wrong as soon as somebody else deploys; two parts read as `STORE/PROJECT` when no
 Project fits; `--verbose`, which would mix more objects with more facts; a server and its only Store on one
 line, a shape that changes with the second Store.
+
+## D62. A failure is told by what is so now, with its evidence
+
+**Accepted**. Refines D51 and D59.
+
+The error of a failed deploy named a command, a phase and an operation, and held the
+service's last words in one line of text with `|` between them. What a person needs
+first, whether the application runs and why it does not, had to be put together from it.
+
+- **The first line says how the Installation is**: `production is not ready: api of Release 4
+  (1.3.0) did not start`, or `production runs as before: …`. The command and its
+  phase are in the steps above it.
+- **The evidence is data.** The server records a `Symptom` per service or artifact: what went
+  wrong, the last failed health check, the last lines it printed. The operation has it and so has the
+  Installation's attention, so `vsd status` shows the reason a day later. The program's lines
+  come before Podman's and the service manager's, which mostly say that it exited.
+- **Advice is a command to paste**, with the whole address. What a refusal can allow is the
+  command that was typed with one more option, because a hint such as `--restart db` leaves
+  the rest to be remembered. An option that says yes to a loss is never added by itself.
+- **`vsd status` leaves out what is well.** A row is there when it says something to
+  know or to do; `-o json` always has everything.
+
+Rejected: the CLI cutting the text of an error into lines, which breaks with every wording; the
+whole log in the error, which hides its end; going back by itself after a failure (D36).
