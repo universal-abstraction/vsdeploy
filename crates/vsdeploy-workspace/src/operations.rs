@@ -14,7 +14,7 @@ use crate::{
     names::Names,
     recording::Recording,
     target::{InstallationOn, Target},
-    ticket::{LocalEffect, Ticket, TicketState},
+    ticket::{LocalEffect, Ticket},
     workdir::{context::ContextError, copy::Took},
 };
 use serde::Serialize;
@@ -229,7 +229,7 @@ impl Link {
         } else {
             // Another command may have learned about the ticket since.
             *ticket = self.tickets.transact(ticket.operation, |stored| {
-                stored.sent_again();
+                stored.sent_again(now());
                 true
             })?;
         }
@@ -399,7 +399,11 @@ impl Link {
     /// and keep the command's copy in step. A ticket that cannot be written
     /// keeps its earlier state, which is safe: the command goes on and says
     /// so.
-    fn write_ticket(&self, ticket: &mut Ticket, change: impl FnOnce(&mut Ticket) -> bool) {
+    pub(crate) fn write_ticket(
+        &self,
+        ticket: &mut Ticket,
+        change: impl FnOnce(&mut Ticket) -> bool,
+    ) {
         match self.tickets.transact(ticket.operation, change) {
             Ok(stored) => *ticket = stored,
             Err(error) => {
@@ -493,12 +497,8 @@ impl Link {
 /// What a finished operation changes in its ticket: confirmed, and its
 /// effect applied (or found not to apply) and removed; whether it changed.
 fn settled(ticket: &mut Ticket, view: &OperationView, notes: &mut Vec<LocalNote>) -> bool {
-    let mut changed = false;
-    if matches!(ticket.state, TicketState::Pending) {
-        // The server has it: the ticket need not be asked about again.
-        ticket.state = TicketState::Accepted;
-        changed = true;
-    }
+    // The server has it: the ticket need not be asked about again.
+    let mut changed = ticket.accept();
     if let Some(effect) = &ticket.effect {
         let applied = if succeeded(view) {
             apply(effect, ticket, view)

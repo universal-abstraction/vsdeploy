@@ -62,6 +62,9 @@ pub struct Ticket {
     /// again. Sending it once more clears this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub absent: bool,
+    /// When the submission was sent the last time, if more than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_again_at: Option<Timestamp>,
 }
 
 /// How long a submission may be on its way. A server records an operation
@@ -144,19 +147,21 @@ impl Ticket {
             state: TicketState::Pending,
             effect: None,
             absent: false,
+            sent_again_at: None,
         })
     }
 
     /// Count one more sending of the submission.
-    pub(crate) fn sent_again(&mut self) {
+    pub(crate) fn sent_again(&mut self, now: Timestamp) {
         self.attempts += 1;
         self.absent = false;
+        self.sent_again_at = Some(now);
     }
 
     /// The server has no record of the operation at `now`: a pending
     /// ticket old enough is not asked about again.
-    fn unknown_at(&mut self, now: Timestamp) -> bool {
-        let sent = self.created_at.unix_millis();
+    pub(crate) fn unknown_at(&mut self, now: Timestamp) -> bool {
+        let sent = self.sent_again_at.unwrap_or(self.created_at).unix_millis();
         let age = Duration::from_millis(now.unix_millis().saturating_sub(sent));
         let lost =
             matches!(self.state, TicketState::Pending) && !self.absent && age >= ARRIVES_WITHIN;
@@ -343,11 +348,6 @@ impl Tickets {
     /// confirmed and need not be asked about again).
     pub fn confirm(&self, operation: OperationId) -> Result<Ticket> {
         self.transact(operation, Ticket::accept)
-    }
-
-    /// Record that the server has no record of the operation now.
-    pub(crate) fn unknown(&self, operation: OperationId, now: Timestamp) -> Result<Ticket> {
-        self.transact(operation, |ticket| ticket.unknown_at(now))
     }
 
     /// The one ticket of `project`, or of no Project, in `store` whose

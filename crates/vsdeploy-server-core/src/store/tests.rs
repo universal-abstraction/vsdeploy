@@ -605,6 +605,33 @@ fn a_backup_is_not_restored_next_to_its_original() {
     Store::restore(&stores, &copy, &target).unwrap();
 }
 
+/// Neither of two restores at once sees the other before it has its name.
+#[test]
+fn of_two_restores_at_once_one_makes_the_store() {
+    let (_fixture, _, target) = backed_up();
+    let (_home, stores) = another_host();
+    let restored: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..8)
+            .map(|n| {
+                let (stores, target) = (&stores, &target);
+                scope.spawn(move || {
+                    let copy = StoreName::new(format!("copy-{n}")).unwrap();
+                    Store::restore(stores, &copy, target)
+                })
+            })
+            .collect();
+        running.into_iter().map(|it| it.join().unwrap()).collect()
+    });
+    assert_eq!(restored.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        restored
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .all(|error| matches!(error, StoreError::SameStore { .. }))
+    );
+    assert_eq!(stores.names().unwrap().len(), 1);
+}
+
 #[test]
 fn backup_and_restore_never_replace_what_exists() {
     let (fixture, _, target) = backed_up();

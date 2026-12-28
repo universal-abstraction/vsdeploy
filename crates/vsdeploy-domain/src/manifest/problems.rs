@@ -148,7 +148,11 @@ fn located_at(text: &str, offset: usize, message: &str) -> String {
     match field_at(text, offset) {
         // How Compose writes it.
         Some(field)
-            if field.rsplit('.').next() == Some("ports") && message.contains("type: sequence") =>
+            if message.contains("type: sequence")
+                && field
+                    .strip_prefix("services.")
+                    .and_then(|rest| rest.strip_suffix(".ports"))
+                    .is_some_and(|service| !service.contains('.')) =>
         {
             format!(
                 "{MANIFEST_PATH}:{line}:{column}: {field}: name each port the service listens on: \

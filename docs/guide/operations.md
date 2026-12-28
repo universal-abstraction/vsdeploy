@@ -377,7 +377,12 @@ sudo rule already allows it:
 
 ```sh
 ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store backup main /srv/vsd/store-main.tar
-ssh admin@box sudo -n -u vsd /usr/local/bin/vsd-server store restore main /srv/vsd/store-main.tar
+```
+
+To put it back, copy the archive to the new host, give it to the runtime account there, and run:
+
+```sh
+ssh admin@new-box sudo -n -u vsd /usr/local/bin/vsd-server store restore main /srv/vsd/store-main.tar
 ```
 
 A backup may run at any time, also during a deploy. The command reads the

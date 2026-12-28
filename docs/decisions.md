@@ -566,7 +566,7 @@ written twice).
 - `NotAccepted` on the sole attempt marks the ticket `refused`; on a later
   attempt it stays `pending`, because an earlier attempt may still commit.
   `Accepted` marks it `accepted`. A lost reply leaves it `pending`.
-- A pending ticket the server does not know an hour after it was sent never
+- A pending ticket the server does not know an hour after it was last sent never
   arrived. It is marked `absent`: `operation list` still shows it and does not ask
   the server about it at every call.
 - Tickets are never deleted automatically: a wrong mark can be corrected, a

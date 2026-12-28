@@ -58,6 +58,10 @@ impl Replacement {
         let mut bytes = serde_json::to_vec(&self.head).map_err(|error| error.to_string())?;
         bytes.push(b'\n');
         bytes.extend(self.files.encode().map_err(|error| error.to_string())?);
+        // Whoever finishes the pull must be able to read it.
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("too many files for one pull; delete those that are no configs".into());
+        }
         Ok(bytes)
     }
 
@@ -100,6 +104,24 @@ impl Replacement {
     pub(super) fn is_of(&self, state: Option<&[u8]>) -> bool {
         let now = state.map(Digest::of);
         now == self.head.state_before || now == Some(Digest::of(self.head.state.as_bytes()))
+    }
+
+    /// Whether the state file is the new one: all files were replaced
+    /// before it.
+    pub(super) fn is_done(&self, state: Option<&[u8]>) -> bool {
+        state == Some(self.state())
+    }
+
+    /// Whether `present` has an edit of a file that the replacement changes:
+    /// the edit was not made on the new file.
+    pub(super) fn conflicts(&self, present: &BTreeMap<ConfigName, Vec<u8>>) -> bool {
+        let present = digests(present);
+        let new = digests(self.files.files());
+        let before = &self.head.before;
+        before.keys().chain(new.keys()).any(|name| {
+            let (was, now, becomes) = (before.get(name), present.get(name), new.get(name));
+            was != becomes && now != was && now != becomes
+        })
     }
 
     pub(super) fn state(&self) -> &[u8] {
@@ -149,6 +171,23 @@ mod tests {
         assert!(made.is_of(Some(b"s")));
         assert!(made.is_of(Some(b"schema = 6\n")));
         assert!(!made.is_of(None));
+    }
+
+    /// A record nobody could read would stop every later command.
+    #[test]
+    fn a_replacement_that_would_not_read_back_is_not_written() {
+        let before: BTreeMap<_, _> = (0..9000)
+            .map(|n| {
+                let name = format!("{n:0>250}");
+                (ConfigName::new(name).unwrap(), Vec::new())
+            })
+            .collect();
+        let made = Replacement::new(&before, None, &files(&[]), String::new()).unwrap();
+        let room = usize::try_from(CONFIG_SET_MAX_BYTES).unwrap();
+        assert!(made.encode().unwrap().len() > 2 * 1024 * 1024);
+        let large = [(ConfigName::new("large").unwrap(), vec![b'x'; room - 4096])].into();
+        let made = Replacement::new(&before, None, &large, String::new()).unwrap();
+        assert!(made.encode().unwrap_err().contains("too many files"));
     }
 
     /// Whatever part of it is done, the rest is; a file edited since stays.

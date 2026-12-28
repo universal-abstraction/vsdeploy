@@ -206,6 +206,7 @@ fn a_reader_that_is_gone_ends_the_command_quietly() {
         ["remote", "list"].as_slice(),
         &["remote", "list", "-o", "json"],
         &["remote", "example"],
+        &["__completions", "bash"],
     ] {
         let output = without_reader(args, Closed::Stdout).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);

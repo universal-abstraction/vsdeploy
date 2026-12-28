@@ -276,6 +276,8 @@ A pull replaces the copy as one step. It first writes what the copy becomes to
 files, then the new files), then replaces the files and the state, then deletes `NAME.pull`. A pull
 that was killed is finished by the next command that uses the copy. A file that a
 person edited in between is neither old nor new: it is kept, as a change that was not pushed.
+When the pull changes that same file, the copy keeps the base it had: the edit was made on the older file, so a push
+is refused as stale while the server has the newer one, and does not undo what it holds.
 
 vsd 0.8 kept the published ports in `NAME.settings.toml` next to the state file.
 A command that opens the copy removes that file when the server has its values,

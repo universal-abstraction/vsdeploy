@@ -8,6 +8,7 @@ use crate::{ProjectError, ProjectId, Result};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     path::{Path, PathBuf},
 };
 use vsdeploy_domain::{
@@ -152,27 +153,27 @@ fn advice(capture: &Capture) -> Vec<String> {
         format!("{path} is a symbolic link to a directory: nothing in it is published")
     }));
     let prepare = sections.prepare();
+    // A new `helpers.py` next to a published `app.py` is easily forgotten.
+    let published: BTreeSet<_> = capture
+        .files
+        .keys()
+        .filter_map(|file| place(file.as_str()))
+        .collect();
     let forgotten: Vec<&str> = capture
         .passed_over
         .iter()
         .map(String::as_str)
         .filter(|path| !prepare.is_some_and(|step| step.promises(path)))
-        .filter(|path| has_a_sibling(&capture.files, path))
+        .filter(|path| place(path).is_some_and(|place| published.contains(&place)))
         .collect();
     advice.extend(not_published(&forgotten));
     advice
 }
 
-/// Whether a published file in the directory of `path` has its extension: a
-/// new `helpers.py` next to `app.py` is easily forgotten.
-fn has_a_sibling(files: &Files, path: &str) -> bool {
-    let place = |path: &str| {
-        let path = Path::new(path);
-        let extension = path.extension()?.to_owned();
-        Some((path.parent()?.to_owned(), extension))
-    };
-    let own = place(path);
-    own.is_some() && files.keys().any(|file| place(file.as_str()) == own)
+/// The directory of a file and its extension, if it has one.
+fn place(path: &str) -> Option<(&Path, &OsStr)> {
+    let path = Path::new(path);
+    Some((path.parent()?, path.extension()?))
 }
 
 /// How many forgotten files are named.
@@ -180,6 +181,11 @@ const NAMED: usize = 5;
 
 fn not_published(forgotten: &[&str]) -> Option<String> {
     let (named, rest) = forgotten.split_at(forgotten.len().min(NAMED));
+    // Nothing has checked these names, and a terminal obeys what is in them.
+    let named: Vec<String> = named
+        .iter()
+        .map(|path| path.escape_debug().to_string())
+        .collect();
     let more = match rest.len() {
         0 => String::new(),
         more => format!(" and {more} more"),

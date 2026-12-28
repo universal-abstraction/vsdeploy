@@ -143,7 +143,8 @@ against its manifest before it gets its name. A backup that fails removes
 FILE is refused until it is deleted. FILE is an absolute path, because the
 server works in the home of its account. `store restore NAME FILE`
 refuses an existing name, and a backup of a Store the account still has, whatever its
-name: both would have one ID and control the same services. It unpacks into a hidden `stores/.restore-NAME-UUID`,
+name: both would have one ID and control the same services. A Store whose database cannot be
+read is not compared, because a restore may be there to replace it. It unpacks into a hidden `stores/.restore-NAME-UUID`,
 checks every member against the manifest, the format and schema, the database and
 every referenced payload, and only then renames the Store into place; the Store
 keeps its ID, so Remote profiles stay valid. Native objects (images,

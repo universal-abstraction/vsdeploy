@@ -393,6 +393,11 @@ impl LocalCopy {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(io("read", &self.state, source)),
         };
+        self.decoded(data).map(Some)
+    }
+
+    /// The state in the bytes of a state file.
+    fn decoded(&self, data: Vec<u8>) -> Result<CopyState, CopyError> {
         let text = String::from_utf8(data).map_err(|_| self.invalid("not UTF-8"))?;
         let decode = |error: toml::de::Error| self.invalid(error.message().to_owned());
         let probe: SchemaProbe = toml::from_str(&text).map_err(decode)?;
@@ -424,7 +429,7 @@ impl LocalCopy {
             .map(|(name, digest)| Ok((ConfigName::new(name)?, digest)))
             .collect::<Result<_, vsdeploy_domain::ValueError>>()
             .map_err(|error| self.invalid(error.to_string()))?;
-        Ok(Some(CopyState {
+        Ok(CopyState {
             installation: document.installation,
             release: document.release,
             followed: document.followed,
@@ -432,7 +437,7 @@ impl LocalCopy {
             base,
             pushed,
             old_settings: document.settings,
-        }))
+        })
     }
 
     /// The state of a copy that must exist.
@@ -874,12 +879,49 @@ impl Locked<'_> {
     /// `--discard-local` gives up can still be in it.
     fn finish(&self, replacement: &Replacement) -> Result<(), CopyError> {
         let copy = self.copy;
-        for (name, bytes) in replacement.steps(&copy.read()?) {
-            self.put_back(&copy.path(name), bytes)?;
+        if !replacement.is_done(copy.state_bytes()?.as_deref()) {
+            self.do_steps(replacement)?;
         }
-        self.replace_file(&copy.state, replacement.state())?;
         self.put_back(&copy.old_settings, None)?;
-        self.put_back(&copy.replacement, None)
+        match fs::remove_file(&copy.replacement) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(io("remove", &copy.replacement, error));
+            }
+            Ok(()) | Err(_) => {}
+        }
+        // The pull is done and has no record to go back by. Should the
+        // record come back after a power loss, the next command removes it.
+        let parent = copy.replacement.parent().unwrap_or(&copy.root);
+        drop(private_files::sync_directory(parent));
+        Ok(())
+    }
+
+    /// Replace the files, then the state. A file edited since stays. Where
+    /// the replacement changes such a file, the copy keeps its base: the edit
+    /// was made on the older file, so a push of it is refused as stale and
+    /// does not undo what the server has.
+    fn do_steps(&self, replacement: &Replacement) -> Result<(), CopyError> {
+        let copy = self.copy;
+        let present = copy.read()?;
+        let mut conflict = replacement.conflicts(&present);
+        for (name, bytes) in replacement.steps(&present) {
+            let path = copy.path(name);
+            // An editor does not take the lock: look again right before.
+            if read_if_there(&path, CONFIG_SET_MAX_BYTES)?.as_ref() == present.get(name) {
+                self.put_back(&path, bytes)?;
+            } else {
+                conflict = true;
+            }
+        }
+        // A pull that stopped may have renamed a file and not synced it.
+        private_files::sync_directory(&copy.files)
+            .map_err(|source| io("sync", &copy.files, source))?;
+        if !conflict {
+            return self.replace_file(&copy.state, replacement.state());
+        }
+        let base = copy.recorded()?.and_then(|state| state.base);
+        let new = copy.decoded(replacement.state().to_vec())?;
+        self.store(&CopyState { base, ..new })
     }
 
     fn replace_file(&self, path: &Path, bytes: &[u8]) -> Result<(), CopyError> {

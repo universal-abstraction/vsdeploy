@@ -701,8 +701,30 @@ fn an_edit_made_after_a_pull_was_stopped_is_kept() {
     stop(&copy);
     edit(&copy, "app.env", b"A=edited\n");
     assert_eq!(copy.unpushed().unwrap().files, [name("app.env")]);
-    assert_eq!(copy.state().unwrap().base, Some(base(4, release)));
+    // It was made on the older file: a push of it is refused as stale.
+    assert_eq!(copy.state().unwrap().base, Some(base(2, release)));
     assert_eq!(copy.read().unwrap()[&name("app.env")], b"A=edited\n");
+    assert!(!copy.replacement.exists());
+
+    // An edit of a file the pull does not change is made on the new base.
+    stop(&copy);
+    edit(&copy, "other.env", b"O=1\n");
+    assert_eq!(copy.unpushed().unwrap().files, [name("other.env")]);
+    assert_eq!(copy.state().unwrap().base, Some(base(4, release)));
+    fs::remove_file(copy.path(&name("other.env"))).unwrap();
+
+    // The files were replaced and the state too: what a person writes then
+    // is an edit of the new files, also when it is the old text again.
+    let older = copy.read().unwrap();
+    stop(&copy);
+    let done = fs::read(&copy.replacement).unwrap();
+    assert!(copy.unpushed().unwrap().is_empty());
+    write(&copy, &copy.replacement, &done);
+    for (file, bytes) in &older {
+        fs::write(copy.path(file), bytes).unwrap();
+    }
+    assert_eq!(copy.state().unwrap().base, Some(base(4, release)));
+    assert_eq!(copy.read().unwrap(), older);
 
     // The copy was moved away since: the pull is of no copy any more.
     stop(&copy);

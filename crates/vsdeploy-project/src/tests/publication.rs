@@ -265,6 +265,33 @@ async fn a_file_like_the_published_ones_next_to_them_is_warned_about() {
     assert_eq!(advice().await, "");
 }
 
+/// Adding a symbolic link to `include` would only be refused.
+#[tokio::test]
+async fn a_link_next_to_the_published_files_is_not_recommended() {
+    let app = App::new("\"app.py\"", "");
+    app.write("app.py", "");
+    symlink("app.py", app.at("helpers.py")).unwrap();
+    let app = app.committed();
+    for source in [directory(), head()] {
+        let inspected = project::inspect(app.root(), source, checks()).await;
+        assert_eq!(inspected.unwrap().configuration.advice.join("\n"), "");
+    }
+}
+
+/// Nothing has checked the name of a file that is not published.
+#[tokio::test]
+async fn a_warning_shows_the_control_characters_of_a_name() {
+    let app = App::new("\"app.py\"", "");
+    app.write("app.py", "");
+    app.write("\u{1b}[2Jhelpers.py", "");
+    let inspected = project::inspect(app.root(), directory(), checks()).await;
+    let advice = inspected.unwrap().configuration.advice.join("\n");
+    assert!(
+        advice.contains("are: \\u{1b}[2Jhelpers.py; add"),
+        "{advice}"
+    );
+}
+
 #[tokio::test]
 async fn the_digest_of_a_directory_is_that_of_its_bundle() {
     let app = App::new("\"a\"", "");

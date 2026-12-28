@@ -9,7 +9,7 @@ use crate::{
     link::Link,
     references::BoundInstallation,
     releases,
-    workdir::copy::{LocalChanges, LocalCopy},
+    workdir::copy::{Base, LocalChanges, LocalCopy},
 };
 use serde::Serialize;
 use vsdeploy_domain::{
@@ -167,19 +167,28 @@ async fn revision(
 
 /// The copy as its files say, without the server.
 pub fn local(copy: &LocalCopy) -> CopySide {
+    looked_at(copy).0
+}
+
+/// The copy and the base it stands on, of one look.
+fn looked_at(copy: &LocalCopy) -> (CopySide, Option<Base>) {
     match copy.look() {
-        Ok(None) => CopySide::Absent,
-        Ok(Some((state, changes))) => CopySide::Present(CopyAnswer {
-            release: state.release,
-            release_label: None,
-            base: state.base.map(|base| base.number),
-            unpushed: changes.into(),
-            outdated: None,
-            awaits: Vec::new(),
-        }),
-        Err(error) => CopySide::Unusable {
-            reason: error.to_string(),
-        },
+        Ok(None) => (CopySide::Absent, None),
+        Ok(Some((state, changes))) => {
+            let answer = CopyAnswer {
+                release: state.release,
+                release_label: None,
+                base: state.base.map(|base| base.number),
+                unpushed: changes.into(),
+                outdated: None,
+                awaits: Vec::new(),
+            };
+            (CopySide::Present(answer), state.base)
+        }
+        Err(error) => {
+            let reason = error.to_string();
+            (CopySide::Unusable { reason }, None)
+        }
     }
 }
 
@@ -205,10 +214,9 @@ pub async fn copy(
         }
         Err(error) => return Err(error),
     };
-    let mut side = local(copy);
+    let (mut side, base) = looked_at(copy);
     if let CopySide::Present(answer) = &mut side {
         answer.awaits = running.operations().collect();
-        let base = copy.load()?.and_then(|state| state.base);
         let (named, _) = config::base_to_name(link, installation, base).await?;
         answer.outdated = Some(named < installation.newest_number);
         answer.release_label = release_label(link, answer.release).await?;

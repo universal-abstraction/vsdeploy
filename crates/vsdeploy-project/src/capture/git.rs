@@ -82,7 +82,7 @@ fn selected(
             refused.insert(super::directory_named_as_file(directory));
         }
         if !patterns.selects(&path) {
-            if patterns.passes_over(&path) {
+            if entry.is_file() && patterns.passes_over(&path) {
                 passed_over.push(path.into_owned());
             }
             continue;
@@ -145,6 +145,11 @@ impl<'a> TreeEntry<'a> {
             object,
             path: &record[tab + 1..],
         })
+    }
+
+    /// Whether it is a regular file, which alone can be published.
+    fn is_file(&self) -> bool {
+        matches!(self.mode, "100644" | "100755")
     }
 
     /// The file, or the rule that refuses it.

@@ -81,19 +81,22 @@ async fn unconfirmed(
     listed: &[HistoryEntry],
 ) -> Result<Vec<Ticket>> {
     let mut unconfirmed = Vec::new();
-    for ticket in mine {
+    for mut ticket in mine {
         let on_page = listed
             .iter()
             .any(|entry| entry.operation.operation == ticket.operation);
-        if ticket.is_refused() || (ticket.absent && !on_page) {
+        if ticket.is_refused() {
             unconfirmed.push(ticket);
             continue;
         }
-        if !matches!(ticket.state, TicketState::Pending) {
+        if on_page || !matches!(ticket.state, TicketState::Pending) {
             continue;
         }
-        if !on_page && link.known(ticket.operation).await?.is_none() {
-            unconfirmed.push(link.tickets.unknown(ticket.operation, now())?);
+        if ticket.absent {
+            unconfirmed.push(ticket);
+        } else if link.known(ticket.operation).await?.is_none() {
+            link.write_ticket(&mut ticket, |stored| stored.unknown_at(now()));
+            unconfirmed.push(ticket);
         }
     }
     Ok(unconfirmed)

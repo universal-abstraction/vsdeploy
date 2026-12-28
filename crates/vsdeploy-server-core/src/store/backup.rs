@@ -190,6 +190,9 @@ impl Store {
         );
         let result = unpack(&staging, source).and_then(|()| {
             let info = check_restored(&staging)?;
+            // Until the Store has its name: two restores of one backup at
+            // once would not see each other.
+            let _one = lock(stores.path())?;
             if let Some(other) = with_id(stores, info.id)? {
                 return Err(StoreError::SameStore {
                     name: other,
@@ -212,6 +215,13 @@ impl Store {
         files::sync_dir(stores.path())?;
         Ok(info)
     }
+}
+
+/// Hold the only lock on `directory` until the answer is dropped.
+fn lock(directory: &Path) -> Result<File, StoreError> {
+    let opened = File::open(directory).map_err(files::io("cannot open", directory))?;
+    opened.lock().map_err(files::io("cannot lock", directory))?;
+    Ok(opened)
 }
 
 /// The Store of this account that has `id`. One whose database cannot be

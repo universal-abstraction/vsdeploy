@@ -669,6 +669,10 @@ mod tests {
         }
         // The server has it after all.
         assert!(!machine.tickets().confirm(id).unwrap().absent);
+        let listed = history::operation_history(&mut link, None, limit, None, false)
+            .await
+            .unwrap();
+        assert_eq!(listed.unconfirmed.len(), 0);
         machine.workers_done();
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
