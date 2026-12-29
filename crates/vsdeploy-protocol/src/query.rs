@@ -792,7 +792,7 @@ impl Download for LogsDownload {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionConfigGet {
     pub installation: InstallationId,
-    /// `None`: the newest Revision of the Installation.
+    /// `None`: the installed Revision, or the newest while there is none.
     pub revision: Option<RevisionId>,
 }
 impl Query for RevisionConfigGet {
@@ -811,7 +811,7 @@ pub struct ConfigDownload {
     pub release: ReleaseId,
     /// The Revision's settings (published ports and networks).
     pub settings: InstallationSettings,
-    /// The newest Revision number of the Installation now: the base of a push
+    /// The number of the Revision a push is made over now: the base of one
     /// that starts from this copy (D29).
     pub base: RevisionNumber,
     pub payload: Payload,

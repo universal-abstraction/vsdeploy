@@ -239,7 +239,7 @@ Revision
   settings: InstallationSettings                 { ports: Map<service, Map<port name, HostBinding>>,
                                                  connections: Map<network of the Project, NetworkName or none>,
                                                  aliases: Map<service, Map<network of the Project, Set<alias>>> }
-  derived_from: Option<RevisionId>               the newest Revision when it was created
+  derived_from: Option<RevisionId>               the Revision it was made over
   copied_from: Option<CopiedFrom { revision, number }>   the Revision it repeats
   created_at, created_by: OperationId
 ```
@@ -283,14 +283,17 @@ the settings.
 
 A change of settings (`SettingsChange`) holds single values; what it does not name
 stays. `InstallationConfigure { installation, release, settings,
-allow_rolled_back }` applies one to the newest Revision and makes the next
+allow_rolled_back }` applies one to the installed Revision and makes the next
 one, with the same config files and the named Release or the same one
 ([decision 58](decisions.md#d58-the-server-keeps-the-installation-config)).
 Nothing to change makes no Revision. A change a person decided on what they
 saw carries those values (`SettingsInput.seen`): one the server has differently
-by then is refused, so nobody undoes a change they did not see. Without a named Release it is refused
-while the newest Revision holds another package than the active one, because a
-change of a port must not start code that never ran.
+by then is refused, so nobody undoes a change they did not see.
+
+**What a new Revision is made over** ([decision 66](decisions.md#d66-a-new-version-is-made-over-the-installed-one)):
+the installed Revision (`active`), or the newest while nothing is installed.
+A push, a change of settings and a copy all are: its settings, and for a change its
+files and Release, come from there and never from a Revision that waits.
 
 The Installation keeps two things between its Revisions:
 
@@ -301,11 +304,12 @@ The Installation keeps two things between its Revisions:
   A new value replaces the one the file gave before. One that would replace a
   value decided on the server, or a file older than the one delivered last, is
   refused unless the command overwrites. A name the Release does not declare is
-  refused; `false` for a port only the newest Revision still publishes closes it.
+  refused; `false` for a port only the installed Revision still publishes closes it.
   A value a rollback brought back is not a change of somebody's.
-  It also keeps the values for what an earlier Release had and the newest does
+  It also keeps the values for what an earlier Release had and the installed one does
   not, as after a rollback: a Release that has the port or the network again
-  takes them.
+  takes them. What a Revision brings of this belongs to that Revision alone until
+  it is switched to.
 - `rolled_back`: the package digests of the later Releases that ran, from the
   Promote of an older one on, whether a rollback or `--allow-downgrade` brought it.
   A Revision with one of them is refused unless the command allows it, which
@@ -314,14 +318,14 @@ The Installation keeps two things between its Revisions:
 One rule creates every Revision from a complete set of configuration files, in one
 transaction: every required config is present, every file is declared by the
 Release, Resources for new names are reserved. In the first release the set comes
-from `config push` (`RevisionCreate { installation, release, configs, change, base,
-allow_stale, allow_rolled_back }`): `base` is the Installation's newest Revision number when the
-user's copy was taken or last pushed (none for a copy that did not start from
-a Revision), and the push is refused if a Revision with another Release or other files was
-created since, unless `allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
+from `config push` (`RevisionCreate { installation, release, configs, input, base,
+allow_stale, allow_rolled_back }`): `base` is the number of the Revision that was installed when the
+user's copy was taken, or of the last push from it (none for a copy that did not start from
+a Revision), and the push is refused if the Revision it is made over is newer and has another
+Release or other files, unless `allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
 same rule. The files of a push travel as a configuration set, a typed value in
 `vsdeploy-domain` ([protocol](contracts/protocol.md#configuration-set));
-`derived_from` is the Installation's newest Revision before the push.
+`derived_from` is the Revision it was made over.
 
 ## Plan (immutable, from Prepare)
 

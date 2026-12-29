@@ -268,7 +268,7 @@ async fn send(
         release: sending.release.map(|release| release.value.id),
         allow_stale: sending.allow_stale,
         allow_rolled_back: sending.allow_rolled_back,
-        change: sending.change,
+        input: sending.change.into(),
         edited: sending.edited,
         wait: sending.wait,
     };

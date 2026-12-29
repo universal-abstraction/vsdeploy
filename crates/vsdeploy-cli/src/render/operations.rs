@@ -570,6 +570,16 @@ fn publishes(ports: &[PublishedPort]) -> Option<String> {
     (!bindings.is_empty()).then(|| format!("publishes {}", bindings.join(", ")))
 }
 
+/// The version that waited and was removed for this one.
+pub(crate) fn displaced(plan: &PlanView) -> Option<String> {
+    let waited = plan.displaced.as_ref()?;
+    let name = waited.revision.map_or_else(
+        || release_name(waited.release.sequence, &waited.release.version),
+        |number| format!("Revision {number}"),
+    );
+    Some(format!("removed {name}, which never started"))
+}
+
 fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String {
     let mut parts = vec![
         format!(
@@ -587,6 +597,7 @@ fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String 
         let names: Vec<String> = plan.created.iter().map(ToString::to_string).collect();
         parts.push(format!("created volumes {}", names.join(", ")));
     }
+    parts.extend(displaced(plan));
     parts.join(" · ")
 }
 

@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 17 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 18 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -97,7 +97,7 @@ the recovery of a later session, after what the operation left running has ended
   Installation and by Project, and the one of the Revision each start made run. Schema 16 adds the table `execs`.
   Schema 17 adds the columns `chain`, `chain_first` and `notices` to `operations`, and indexes by
   the first step of a command, for the Promotes that failed, for the Plan each Prepare made and
-  for what each removal removed. A
+  for what each removal removed. Schema 18 adds the version a Prepare displaced to that last index. A
   migration is one write transaction, and `store restore` of a backup of an older schema does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
@@ -107,7 +107,7 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the changes up to schema 17 leave every row it knows as it
+  0.8.0 does not check, and the changes up to schema 18 leave every row it knows as it
   is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
@@ -321,7 +321,7 @@ CREATE TABLE revisions (
   release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE RESTRICT,
   number INTEGER NOT NULL CHECK (number >= 1),  -- RevisionNumber
   settings TEXT NOT NULL,          -- JSON InstallationSettings (ports, connections, aliases)
-  derived_from TEXT,               -- the newest Revision when it was created; no foreign key
+  derived_from TEXT,               -- the Revision it was made over; no foreign key
   copied_from TEXT,                -- the Revision a copy repeats; no foreign key
   copied_number INTEGER,           -- its RevisionNumber, readable after it is removed
   created_at INTEGER NOT NULL,

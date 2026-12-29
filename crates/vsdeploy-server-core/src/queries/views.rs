@@ -1,7 +1,7 @@
 //! The views of stored objects, one builder per object, shared by the
 //! queries of those objects and by the details of the operations that made
 //! them (D25).
-use super::resolve::load as load_installation;
+use super::{history, resolve::load as load_installation};
 use crate::{
     pipeline::{Missing, PipelineError},
     store::{images, networks, operations, plans, releases, revisions},
@@ -16,6 +16,7 @@ use vsdeploy_domain::{
     manifest::{Artifact, ArtifactSource, Service},
     network::Network,
     network::NetworkMember,
+    operation::Prepared,
     plan::Plan,
     release::Release,
     revision::Revision,
@@ -164,20 +165,17 @@ pub(super) fn settings(
     db: &Connection,
     installation: &Installation,
 ) -> Result<SettingsView, PipelineError> {
-    let newest = match installation.latest_revision() {
+    let base = match installation.base_revision() {
         Some(id) => revisions::get(db, id)?,
         None => None,
     };
-    let release = match &newest {
-        Some(newest) => Some(release(db, newest.release_id())?),
+    let release = match &base {
+        Some(base) => Some(release(db, base.release_id())?),
         None => releases::newest(db, installation.project_id())?,
     };
     let origin = installation.settings();
     Ok(SettingsView {
-        values: newest.map_or_else(
-            || origin.initial().clone(),
-            |newest| newest.settings().values(),
-        ),
+        values: base.map_or_else(|| origin.initial().clone(), |base| base.settings().values()),
         waiting: origin.waiting().clone(),
         declared: release
             .as_ref()
@@ -525,7 +523,7 @@ fn closed(release: &Release, plan: &Plan) -> BTreeMap<LogicalName, BTreeSet<Logi
 pub(super) fn plan_view(
     db: &Connection,
     plan: &Plan,
-    created: Vec<LogicalName>,
+    prepared: Option<&Prepared>,
 ) -> Result<PlanView, PipelineError> {
     let revision = revisions::get(db, plan.revision_id())?.ok_or(PipelineError::NotFound(
         Missing::Revision(plan.revision_id()),
@@ -581,7 +579,10 @@ pub(super) fn plan_view(
         network_changes: network_changes(before.as_ref(), plan),
         neighbours: neighbours(db, plan)?,
         restart: plan.strategy().restart().clone(),
-        created,
+        created: prepared.map_or_else(Vec::new, |it| it.created.clone()),
+        displaced: prepared
+            .and_then(|it| it.displaced.as_ref())
+            .map(history::of_removed_revision),
         created_at: plan.created_at(),
     })
 }

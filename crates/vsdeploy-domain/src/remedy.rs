@@ -35,7 +35,8 @@ pub enum Remedy {
     /// Get the history that tells which commit is newer, or send the file
     /// whatever its age.
     FetchHistory,
-    /// Deploy the Revision that waits, or remove it.
+    /// Deploy the Revision that waits, or remove it. No rule asks for it since
+    /// 0.10.0 (D66); operations of older servers have it.
     SettleRevision(RevisionNumber),
     /// Deploy a Release with a fix, or allow the code that was left.
     AllowRolledBack,
@@ -45,7 +46,7 @@ pub enum Remedy {
     AllowRestart(LogicalName),
     /// Fill in the config the Release requires and push it.
     AddConfig(ConfigName),
-    /// Take the newest Revision's files first, or keep these over them.
+    /// Take the installed Revision's files first, or keep these over them.
     PullFirst,
     /// Wait for the operation that keeps the Installation busy, or cancel it.
     WaitFor(OperationId),

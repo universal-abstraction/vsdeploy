@@ -615,13 +615,18 @@ impl DeployView {
         let revision = match (configured.revision, next.then) {
             (_, Then::Keep) => return Ok(()),
             (Some(made), Then::Deploy | Then::DeployChange) => made,
-            (None, Then::Deploy) => Deployable::latest(link, installation).await?.0.id,
-            (None, Then::DeployChange) => {
+            (None, then) => {
                 let summary = settings::of(link, installation.id).await?.summary;
-                let runs = summary.active.map(|active| active.selection.revision());
-                match summary.latest_revision {
-                    Some(newest) if runs != Some(newest) => newest,
-                    Some(_) | None => return Ok(()),
+                let installed = summary.active.map(|active| active.selection.revision());
+                match (installed, summary.latest_revision, then) {
+                    (Some(installed), _, Then::Deploy) => installed,
+                    // Nothing is installed: the change waits in the newest.
+                    (None, Some(newest), _) => newest,
+                    // There is nothing to deploy, and the error says so.
+                    (None, None, Then::Deploy) => {
+                        Deployable::latest(link, installation).await?.0.id
+                    }
+                    (Some(_) | None, _, _) => return Ok(()),
                 }
             }
         };

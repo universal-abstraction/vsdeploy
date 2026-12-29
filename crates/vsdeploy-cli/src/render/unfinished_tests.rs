@@ -40,6 +40,7 @@ fn plan() -> PlanView {
         neighbours: std::collections::BTreeMap::new(),
         restart: ["db".parse().unwrap()].into(),
         created: Vec::new(),
+        displaced: None,
         created_at: Timestamp::from_unix_millis(0),
     }
 }

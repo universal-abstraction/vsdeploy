@@ -1,7 +1,7 @@
 //! Handlers that make a Revision: `config push` (`RevisionCreate`), a change
 //! of the settings or the Release (`InstallationConfigure`) and `revision
 //! copy` (`RevisionCopy`). Each assembles what its command says over the
-//! newest Revision; the rule that makes it is the domain's
+//! Revision that is installed (D66); the rule that makes it is the domain's
 //! ([`Revision::create`]).
 use super::{installation::load, sharing};
 use crate::{
@@ -26,36 +26,33 @@ use vsdeploy_domain::{
     settings::NextSettings,
 };
 
-/// An Installation and its newest Revision, which the next one follows.
+/// An Installation and the Revision the next one is made over: the installed
+/// one, so nothing goes along that somebody left waiting (D66).
 struct Basis {
     installation: Installation,
-    newest: Option<Revision>,
+    base: Option<Revision>,
 }
 impl Basis {
     fn load(db: &Connection, id: InstallationId) -> Result<Self, StoreError> {
         let installation = load(db, id)?;
-        let newest = match installation.latest_revision() {
-            Some(newest) => revisions::get(db, newest)?,
+        let base = match installation.base_revision() {
+            Some(base) => revisions::get(db, base)?,
             None => None,
         };
-        Ok(Self {
-            installation,
-            newest,
-        })
+        Ok(Self { installation, base })
     }
 
-    /// What the next Revision is made of; its provenance is the newest
-    /// Revision before it (D29).
+    /// What the next Revision is made of; its provenance is its base.
     fn next<'a>(&self, own: Own, next: Next<'a>) -> NewRevision<'a> {
-        let newest = self.newest.as_ref();
+        let base = self.base.as_ref();
         NewRevision {
             id: own.id,
             release: next.release,
             config: next.config,
             settings: next.settings,
-            settings_before: newest.map(|newest| newest.settings().clone()),
+            settings_before: base.map(|base| base.settings().clone()),
             base: next.base,
-            derived_from: newest.map(Revision::id),
+            derived_from: base.map(Revision::id),
             copied_from: None,
             at: own.at,
             operation: own.operation,
@@ -119,13 +116,13 @@ pub(super) fn push(
         if let Err(refused) = installation.admit(&release, command.allow_rolled_back) {
             return Err(push_refused(db, project, installation, refused)?.into());
         }
-        let newest = basis.newest.as_ref();
+        let now = basis.base.as_ref();
         let settings = installation.settings().next(
-            newest.map(Revision::settings),
-            &command.change.clone().into(),
+            now.map(Revision::settings),
+            &command.input,
             release.definition(),
         )?;
-        let base = base(db, command, installation, newest)?;
+        let base = follows(db, command, now)?;
         let next = Next {
             release: &release,
             config: set.digests(),
@@ -172,29 +169,32 @@ fn push_refused(
     Ok(RuleError::PushRolledBack { left, runs })
 }
 
-/// What a push must follow (D29). Only the application's files and its
-/// Release count: a Revision that changed the settings since is no reason to
-/// pull, because a push takes the newest settings anyway.
-fn base(
+/// What a push must follow (D29): the Revision it is made over, by the
+/// application's files and its Release. One that changed only the settings is
+/// no reason to pull, because a push takes those from the server anyway, and
+/// one that waits beside the installed one took nothing away.
+fn follows(
     db: &Connection,
     command: &RevisionCreate,
-    installation: &Installation,
-    newest: Option<&Revision>,
+    now: Option<&Revision>,
 ) -> Result<Base, StoreError> {
     if command.allow_stale {
         return Ok(Base::Unchecked);
     }
-    if let (Some(number), Some(newest)) = (command.base, newest)
-        && let Some(base) = revisions::by_number(db, installation.id(), number)?
-        && base.same_application(newest)
+    if let (Some(number), Some(now)) = (command.base, now)
+        && let Some(base) = revisions::by_number(db, now.installation_id(), number)?
+        && base.same_application(now)
     {
-        return Ok(Base::Checked(installation.newest_number()));
+        return Ok(Base::Unchecked);
     }
-    Ok(Base::Checked(command.base))
+    Ok(Base::Checked {
+        base: command.base,
+        now: now.map(Revision::number),
+    })
 }
 
 /// Change the settings, the Release or both: a new Revision with the config
-/// files of the newest one. Nothing to change makes none, and neither does a
+/// files of the installed one. Nothing to change makes none, and neither does a
 /// change before the first Revision, which waits for it.
 pub(super) fn configure(
     command: &InstallationConfigure,
@@ -205,27 +205,24 @@ pub(super) fn configure(
     steps.record(|tx| {
         let mut basis = Basis::load(tx, command.installation)?;
         basis.installation.ensure_active()?;
-        let release = match (command.release, &basis.newest) {
+        let release = match (command.release, &basis.base) {
             (Some(named), _) => release(tx, project, named)?,
-            (None, Some(newest)) => {
-                nothing_waits(tx, &basis.installation, newest)?;
-                release(tx, project, newest.release_id())?
-            }
+            (None, Some(base)) => release(tx, project, base.release_id())?,
             (None, None) => return begin(tx, command, project, basis.installation, own),
         };
         let definition = release.definition();
-        let newest = basis.newest.as_ref();
+        let base = basis.base.as_ref();
         basis
             .installation
             .admit(&release, command.allow_rolled_back)?;
         let next = basis.installation.settings().next(
-            newest.map(Revision::settings),
+            base.map(Revision::settings),
             &command.settings,
             definition,
         )?;
         let configured = |revision| configured(&next, revision);
-        if newest.is_some_and(|newest| {
-            newest.release_id() == release.id() && *newest.settings() == next.settings
+        if base.is_some_and(|base| {
+            base.release_id() == release.id() && *base.settings() == next.settings
         }) {
             if let Some(file) = &next.file {
                 basis.installation.record_delivery(file, own.operation)?;
@@ -235,7 +232,7 @@ pub(super) fn configure(
         }
         let answer = configured(Some(own.id));
         let declared = definition.sections().configs();
-        let mut config = newest.map_or_else(BTreeMap::new, |newest| newest.config().clone());
+        let mut config = base.map_or_else(BTreeMap::new, |base| base.config().clone());
         config.retain(|name, _| declared.contains_key(name));
         let next = Next {
             release: &release,
@@ -278,38 +275,6 @@ fn configured(next: &NextSettings, revision: Option<RevisionId>) -> Configured {
     }
 }
 
-/// A change of a setting starts no code that never ran: the newest Revision
-/// may hold a Release somebody has not deployed yet.
-fn nothing_waits(
-    db: &Connection,
-    installation: &Installation,
-    newest: &Revision,
-) -> Result<(), StepError> {
-    let Some(active) = installation.active() else {
-        return Ok(());
-    };
-    let Some(active) = revisions::get(db, active.revision())? else {
-        return Ok(());
-    };
-    if active.release_id() == newest.release_id() {
-        return Ok(());
-    }
-    let (running, waiting) = (
-        releases::get(db, active.release_id())?,
-        releases::get(db, newest.release_id())?,
-    );
-    match (running, waiting) {
-        (Some(running), Some(waiting)) if running.package() != waiting.package() => {
-            Err(RuleError::ReleaseWaiting {
-                waiting: waiting.sequence(),
-                revision: newest.number(),
-            }
-            .into())
-        }
-        _ => Ok(()),
-    }
-}
-
 /// `revision copy` (D36): a new Revision that repeats an earlier one of the
 /// Installation, by the same domain rule as a push. No file moves:
 /// configuration is addressed by digest within the Installation, and the
@@ -330,12 +295,12 @@ pub(super) fn copy(
             ))
         })?;
         let release = release(tx, project, source.release_id())?;
-        let newest = basis.newest.as_ref();
+        let base = basis.base.as_ref();
         let copy = NewCopy {
             id: own.id,
             newest: command.newest,
-            derived_from: newest.map(Revision::id),
-            settings_before: newest.map(|newest| newest.settings().clone()),
+            derived_from: base.map(Revision::id),
+            settings_before: base.map(|base| base.settings().clone()),
             at: own.at,
             operation: own.operation,
         };

@@ -106,7 +106,7 @@ def configuration(vsd, booted, root, directory, installation, report):
     report["stale_push"] = failed(
         stale,
         "operation_failed",
-        "started from Revision #1, but Revision #2 of the Installation was pushed since",
+        "started from Revision #1, but the Installation has Revision #2 now",
     )
     allowed = vsd("config", "push", "-i", "staging", "--allow-stale", project=second)
     require("Succeeded" in allowed["operation"]["state"], f"push of a stale copy: {allowed}")

@@ -19,7 +19,7 @@ use vsdeploy_domain::{
     config_set::ConfigSet,
     operation::{OperationKind, command::RevisionCreate},
     payload::Payload,
-    settings::SettingsChange,
+    settings::SettingsInput,
 };
 use vsdeploy_protocol::{
     ConfigChanges, ConfigDownload, PageLimit, ReleaseExamples, ReleaseShow, RevisionConfigGet,
@@ -289,8 +289,8 @@ pub struct Push {
     pub allow_stale: bool,
     /// Push for a Release a rollback left.
     pub allow_rolled_back: bool,
-    /// Values of the installation config the new Revision gets besides.
-    pub change: SettingsChange,
+    /// What of the installation config the new Revision gets besides.
+    pub input: SettingsInput,
     /// Send what an editor saved, unless a person chose since it was opened
     /// what the copy holds: the editor may have written an old text over it.
     pub edited: Option<Opened>,
@@ -395,12 +395,10 @@ pub(crate) async fn goes_along(
     let Some(state) = copy.load()? else {
         return Ok(None);
     };
-    let (Some(base), Some(newest)) = (state.base, installation.newest_number) else {
+    let Some(base) = state.base else {
         return Ok(None);
     };
-    let numbers = (base.number, newest);
-    let since = made_since(link, installation.id, numbers).await?;
-    if !since.is_some_and(|since| since.iter().all(same_files)) {
+    if !stands_on_what_is_installed(link, installation, base.number).await? {
         return Ok(None);
     }
     let files = if needs_a_revision(link, installation.id).await? {
@@ -419,6 +417,41 @@ pub(crate) async fn goes_along(
         },
     };
     Ok(Some((state, effect)))
+}
+
+/// Whether a Revision has the files and the Release of the one a new Revision
+/// is made over: the installed one, or the newest while nothing is installed.
+/// Any has while there is no Revision.
+async fn stands_on_what_is_installed(
+    link: &mut Link,
+    installation: &BoundInstallation,
+    base: RevisionNumber,
+) -> Result<bool> {
+    let summary = settings::of(link, installation.id).await?.summary;
+    let active = summary.active.as_ref();
+    let over = active.map(|active| active.selection.revision());
+    let (Some(newest), Some(over)) = (installation.newest_number, over.or(summary.latest_revision))
+    else {
+        return Ok(true);
+    };
+    let first = active.map_or(base, |active| base.min(active.revision_number));
+    let before = RevisionNumber::new(first.get().saturating_sub(1));
+    let Some(revisions) = made_since(link, installation.id, (before, newest)).await? else {
+        return Ok(false);
+    };
+    // The first Revision a chain of them that changed only settings goes
+    // back to.
+    let origin = |mut id: RevisionId| {
+        while let Some(entry) = revisions.iter().find(|entry| entry.revision.id == id)
+            && same_files(entry)
+            && let Some(before) = entry.revision.derived_from
+        {
+            id = before;
+        }
+        id
+    };
+    let own = revisions.iter().find(|entry| entry.revision.number == base);
+    Ok(own.is_some_and(|own| origin(own.revision.id) == origin(over)))
 }
 
 /// The files of a push as a set the Release declares.
@@ -504,7 +537,7 @@ pub async fn push(
         installation: installation.id,
         release: state.release,
         configs: Payload::of(&encoded)?,
-        change: push.change,
+        input: push.input,
         base,
         allow_stale: push.allow_stale,
         allow_rolled_back: push.allow_rolled_back,

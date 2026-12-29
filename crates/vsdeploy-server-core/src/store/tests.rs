@@ -92,10 +92,10 @@ fn open_refuses_a_store_directory_others_can_read() {
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
     for (found, after) in [
-        (10, "Store schema 10, this server needs 17"),
+        (10, "Store schema 10, this server needs 18"),
         (
-            18,
-            "Store schema 18, this server needs 17: a newer vsd-server updated it, \
+            19,
+            "Store schema 19, this server needs 18: a newer vsd-server updated it, \
              install that version or a later one",
         ),
     ] {
@@ -150,8 +150,8 @@ fn a_write_after_a_newer_server_migrated_the_store_is_refused() {
         matches!(
             error,
             StoreError::Schema {
-                found: 18,
-                needed: 17
+                found: 19,
+                needed: 18
             }
         ),
         "{error}"

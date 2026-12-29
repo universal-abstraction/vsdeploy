@@ -240,8 +240,8 @@ to it (schema 6): the Installation's ID, the Release the files are for,
 `followed` (that Release's number, when a publish put the copy on it),
 `choices` (how often a person chose the copy's Release: `config init
 --release`, a pull, a push for a named Release),
-`base` and `base_release` (the newest Revision number when the copy was
-pulled or pushed, named by the next push, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), and that Revision's Release),
+`base` and `base_release` (the number of the Revision that was installed when the copy was
+pulled, or that it was pushed as, named by the next push, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), and that Revision's Release),
 and the SHA-256 of each file of that Revision. A directory whose state names another Installation (the name was
 used again after a removal) is refused. `.vsd/` is excluded from Git before
 anything is written. `init` writes the Release's examples for missing files and

@@ -27,7 +27,7 @@ impl Deploying {
             installation,
             release,
             configs: Payload::of(&bytes).unwrap(),
-            change: [super::port(port)].into_iter().collect(),
+            input: SettingsChange::from_iter([super::port(port)]).into(),
             base: self.get(installation).newest_number(),
             allow_stale: true,
             allow_rolled_back: false,
