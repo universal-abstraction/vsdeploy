@@ -12,7 +12,12 @@ use crate::{
 };
 use std::{
     io::{ErrorKind, IsTerminal as _, Write},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
 use tokio::sync::oneshot;
 use vsdeploy_domain::{
@@ -23,6 +28,7 @@ use vsdeploy_domain::{
     operation::command,
 };
 use vsdeploy_workspace::{
+    interrupt::Interrupt,
     once::{self, Said},
     operations::{failed_command, into_outcome},
 };
@@ -94,7 +100,7 @@ pub(crate) async fn run(args: RunArgs, ui: &Ui) -> Result<()> {
     })
     .await;
     // What came before a lost connection is shown, too.
-    let written = ui.interrupt.or(output.end()).await;
+    let written = output.end(&ui.interrupt).await;
     let answer = followed?;
     if !shown {
         return stage.sent(answer, true).await;
@@ -125,6 +131,9 @@ fn incomplete(error: &std::io::Error, operation: OperationId) -> CliError {
     ))
 }
 
+/// How long an interrupted `vsd` waits for output that is being written.
+const GRACE: Duration = Duration::from_millis(300);
+
 /// What `timeout` exits with, too.
 const TIMED_OUT: u8 = 124;
 
@@ -144,15 +153,23 @@ pub(crate) fn exit_code(end: OnceEnd) -> u8 {
 struct Output {
     pieces: mpsc::Sender<(LogStream, Vec<u8>)>,
     written: oneshot::Receiver<std::io::Result<()>>,
+    /// Whether the thread is writing to standard error now.
+    on_stderr: Arc<AtomicBool>,
 }
 impl Output {
     fn begin() -> Self {
         let (pieces, waiting) = mpsc::channel();
         let (done, written) = oneshot::channel();
+        let on_stderr = Arc::new(AtomicBool::new(false));
+        let writes = Arc::clone(&on_stderr);
         std::thread::spawn(move || {
-            let _ = done.send(write_all(&waiting));
+            let _ = done.send(write_all(&waiting, &writes));
         });
-        Self { pieces, written }
+        Self {
+            pieces,
+            written,
+            on_stderr,
+        }
     }
 
     fn show(&self, said: Said<'_>) {
@@ -172,14 +189,30 @@ impl Output {
     }
 
     /// When everything is written, or with the first error that kept some of
-    /// it from being written.
-    async fn end(self) -> std::io::Result<()> {
+    /// it from being written; `None` when the interrupt does not wait for a
+    /// reader. One that holds standard error leaves no way to say anything:
+    /// `vsd` just ends then.
+    async fn end(self, interrupt: &Interrupt) -> Option<std::io::Result<()>> {
         drop(self.pieces);
-        self.written.await.map_err(std::io::Error::other)?
+        let mut written = self.written;
+        let ended = match interrupt.or(&mut written).await {
+            Some(ended) => ended,
+            None => match tokio::time::timeout(GRACE, written).await {
+                Ok(ended) => ended,
+                Err(_) if self.on_stderr.load(Ordering::Relaxed) => {
+                    std::process::exit(i32::from(INTERRUPTED))
+                }
+                Err(_) => return None,
+            },
+        };
+        Some(ended.map_err(std::io::Error::other).flatten())
     }
 }
 
-fn write_all(pieces: &mpsc::Receiver<(LogStream, Vec<u8>)>) -> std::io::Result<()> {
+fn write_all(
+    pieces: &mpsc::Receiver<(LogStream, Vec<u8>)>,
+    on_stderr: &AtomicBool,
+) -> std::io::Result<()> {
     let (mut stdout, mut stderr) = (Ok(()), Ok(()));
     for (stream, bytes) in pieces {
         match stream {
@@ -187,7 +220,9 @@ fn write_all(pieces: &mpsc::Receiver<(LogStream, Vec<u8>)>) -> std::io::Result<(
                 stdout = write(&mut std::io::stdout().lock(), &bytes);
             }
             LogStream::Stderr if stderr.is_ok() => {
+                on_stderr.store(true, Ordering::Relaxed);
                 stderr = write(&mut std::io::stderr().lock(), &bytes);
+                on_stderr.store(false, Ordering::Relaxed);
             }
             LogStream::Stdout | LogStream::Stderr => {}
         }

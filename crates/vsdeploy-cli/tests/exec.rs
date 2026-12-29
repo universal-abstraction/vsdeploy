@@ -596,10 +596,14 @@ mod tests {
     fn a_reader_that_stops_reading_does_not_hold_ctrl_c() {
         let bench = Bench::new();
         let root = bench.directory.path();
-        for (name, then) in [("runs", "sleep 3"), ("ended", "true")] {
+        for (name, to, then) in [
+            ("runs", 1, "sleep 3"),
+            ("ended", 1, "true"),
+            ("errors", 2, "sleep 3"),
+        ] {
             let printed = root.join(name);
             let script = format!(
-                "head -c 300000 /dev/zero | tr '\\0' x; touch '{}'; {then}",
+                "head -c 300000 /dev/zero | tr '\\0' x >&{to}; touch '{}'; {then}",
                 printed.display()
             );
             let mut command = bench.run(&["app", "sh", "-c", &script]);
