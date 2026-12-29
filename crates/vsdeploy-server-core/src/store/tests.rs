@@ -92,10 +92,10 @@ fn open_refuses_a_store_directory_others_can_read() {
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
     for (found, after) in [
-        (10, "Store schema 10, this server needs 15"),
+        (10, "Store schema 10, this server needs 16"),
         (
-            16,
-            "Store schema 16, this server needs 15: a newer vsd-server updated it, \
+            17,
+            "Store schema 17, this server needs 16: a newer vsd-server updated it, \
              install that version or a later one",
         ),
     ] {
@@ -109,6 +109,20 @@ fn open_refuses_another_schema_with_both_numbers() {
     }
 }
 
+/// A Store of a build between two releases gets what came after it: each
+/// change has a number of its own.
+#[test]
+fn a_store_of_an_unreleased_schema_gets_the_later_tables() {
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .db
+        .execute_batch("DROP TABLE execs; PRAGMA user_version = 15")
+        .unwrap();
+    let store = Store::open(&fixture.stores(), &name()).unwrap();
+    store.db.prepare("SELECT id FROM execs").unwrap();
+}
+
 /// A process of this server that still runs when a newer one migrates the
 /// Store must not write into a schema it does not know.
 #[test]
@@ -116,19 +130,19 @@ fn a_write_after_a_newer_server_migrated_the_store_is_refused() {
     let mut fixture = Fixture::new();
     let operation = publish(&fixture.info());
     let newer = Connection::open(fixture.store.root().database()).unwrap();
-    newer.pragma_update(None, "user_version", 16).unwrap();
+    newer.pragma_update(None, "user_version", 17).unwrap();
     let error = fixture.store.write().err().unwrap();
     assert!(
         matches!(
             error,
             StoreError::Schema {
-                found: 16,
-                needed: 15
+                found: 17,
+                needed: 16
             }
         ),
         "{error}"
     );
-    newer.pragma_update(None, "user_version", 15).unwrap();
+    newer.pragma_update(None, "user_version", 16).unwrap();
     commit_new(&mut fixture.store, &operation);
 }
 
