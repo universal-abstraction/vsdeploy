@@ -2,7 +2,7 @@
 //! none answers: exit status 2, before anything else is read or asked.
 use crate::{address::shell, cli::Cli, help, output};
 use clap::{
-    Command,
+    Arg, Command,
     error::{ContextKind, ContextValue, ErrorKind},
 };
 use std::{ffi::OsString, process::ExitCode};
@@ -62,31 +62,88 @@ impl Refused {
     }
 }
 
+/// The words up to the command they name, which is the innermost one that
+/// exists.
+struct Named {
+    command: Command,
+    /// Where the words behind it begin.
+    behind: usize,
+    /// `vsd`, what stands in front of the command, and its whole name.
+    line: String,
+}
+
+fn named(words: &[OsString]) -> Named {
+    let mut root = help::command();
+    // Gives every command the global options.
+    root.build();
+    let (mut command, mut behind, mut line) = (&root, 1, "vsd".to_owned());
+    while command.has_subcommands() {
+        let Some(word) = words.get(behind).map(|word| word.to_string_lossy()) else {
+            break;
+        };
+        if word.starts_with('-') {
+            let two = takes_next(command, &word) == Some(true);
+            for word in words.iter().skip(behind).take(1 + usize::from(two)) {
+                line = format!("{line} {}", shell(word.to_string_lossy()));
+            }
+            behind += 1 + usize::from(two);
+            continue;
+        }
+        let Some(inner) = command.find_subcommand(word.as_ref()) else {
+            break;
+        };
+        command = inner;
+        line = format!("{line} {}", command.get_name());
+        behind += 1;
+    }
+    Named {
+        command: command.clone(),
+        behind: behind.min(words.len()),
+        line,
+    }
+}
+
+/// Whether the command runs another one, which has words of its own.
+fn carries(command: &Command) -> bool {
+    ["exec", "run"].contains(&command.get_name())
+}
+
 /// Whether the words ask for JSON, which a line that could not be parsed
 /// says nowhere else.
 fn asks_for_json(words: &[OsString]) -> bool {
-    let words: Vec<_> = own(words)
+    let named = named(words);
+    let words: Vec<_> = own(words, &named)
         .iter()
         .map(|word| word.to_string_lossy())
         .collect();
     let options = words.iter().take_while(|word| *word != "--");
-    options
-        .enumerate()
-        .any(|(place, word)| match word.as_ref() {
-            "--json" | "-ojson" | "-o=json" | "--output=json" => true,
-            "-o" | "--output" => words.get(place + 1).is_some_and(|value| value == "json"),
-            _ => false,
-        })
+    options.enumerate().any(|(place, word)| {
+        let next = || words.get(place + 1).is_some_and(|value| value == "json");
+        match word.as_ref() {
+            "--json" | "--output=json" => true,
+            "--output" => next(),
+            long if long.starts_with("--") => false,
+            // `-ojson`, and `-yo json` behind flags of one letter.
+            word => match word
+                .strip_prefix('-')
+                .and_then(|it| valued(&named.command, it))
+            {
+                Some(('o', "")) => next(),
+                Some(('o', value)) => value.strip_prefix('=').unwrap_or(value) == "json",
+                Some(_) | None => false,
+            },
+        }
+    })
 }
 
 /// The words that are for `vsd`: those behind the service of `exec` and
 /// `run` are a command's, but for options of `vsd` in front of it.
-fn own(words: &[OsString]) -> &[OsString] {
-    let Some((place, command)) = carrier(words) else {
+fn own<'a>(words: &'a [OsString], named: &Named) -> &'a [OsString] {
+    if !carries(&named.command) {
         return words;
-    };
+    }
     let mut service = false;
-    let mut end = place + 1;
+    let mut end = named.behind;
     while let Some(word) = words.get(end) {
         let word = word.to_string_lossy();
         if !word.starts_with('-') {
@@ -97,8 +154,8 @@ fn own(words: &[OsString]) -> &[OsString] {
             end += 1;
             continue;
         }
-        match option(&command, &word) {
-            Some(takes_next) => end += 1 + usize::from(takes_next),
+        match takes_next(&named.command, &word) {
+            Some(two) => end += 1 + usize::from(two),
             // `--`, or an option of the command.
             None if service => break,
             None => end += 1,
@@ -107,53 +164,54 @@ fn own(words: &[OsString]) -> &[OsString] {
     &words[..end.min(words.len())]
 }
 
-/// Where `exec` or `run` stands in the line, if that is its command.
-fn carrier(words: &[OsString]) -> Option<(usize, Command)> {
-    let mut place = 1;
-    while words.get(place)? == "-C" {
-        place += 2;
+/// Whether `word`, options of `command`, has a value in the next word;
+/// `None` when the command has no such option.
+fn takes_next(command: &Command, word: &str) -> Option<bool> {
+    if let Some(long) = word.strip_prefix("--") {
+        let name = long.split_once('=').map_or(long, |(name, _)| name);
+        let mut args = command.get_arguments();
+        let arg = args.find(|arg| arg.get_long() == Some(name))?;
+        return Some(name == long && arg.get_action().takes_values());
     }
-    let name = words.get(place)?;
-    let command = help::command().find_subcommand(name)?.clone();
-    ["exec", "run"]
-        .contains(&command.get_name())
-        .then_some((place, command))
+    let letters = word.strip_prefix('-').filter(|it| !it.is_empty())?;
+    if let Some((_, value)) = valued(command, letters) {
+        return Some(value.is_empty());
+    }
+    letters
+        .chars()
+        .all(|letter| short(command, letter).is_some())
+        .then_some(false)
 }
 
-/// Whether `word`, an option of `command`, has its value in the next word;
-/// `None` when the command has no such option.
-fn option(command: &Command, word: &str) -> Option<bool> {
-    // The global one, which only a built command has.
-    if word == "-C" {
-        return Some(true);
-    }
-    let (arg, whole) = if let Some(long) = word.strip_prefix("--") {
-        let (name, value) = long
-            .split_once('=')
-            .map_or((long, None), |it| (it.0, Some(it.1)));
-        let mut args = command.get_arguments();
-        (
-            args.find(|arg| arg.get_long() == Some(name))?,
-            value.is_none(),
-        )
-    } else {
-        let mut letters = word.chars().skip(1);
-        let letter = letters.next()?;
-        let mut args = command.get_arguments();
-        let arg = args.find(|arg| arg.get_short() == Some(letter))?;
-        (arg, letters.next().is_none())
-    };
-    Some(whole && arg.get_action().takes_values())
+/// The first of the `letters` behind a dash that takes a value, and the rest
+/// of them, which is the value unless it is empty.
+fn valued<'a>(command: &Command, letters: &'a str) -> Option<(char, &'a str)> {
+    letters.char_indices().find_map(|(place, letter)| {
+        // `-o` also of a line whose command does not exist.
+        let takes = letter == 'o'
+            || short(command, letter).is_some_and(|arg| arg.get_action().takes_values());
+        takes.then(|| (letter, &letters[place + letter.len_utf8()..]))
+    })
+}
+
+fn short(command: &Command, letter: char) -> Option<&Arg> {
+    let mut args = command.get_arguments();
+    args.find(|arg| arg.get_short() == Some(letter))
 }
 
 /// `-it` and its like in front of the service of a command to run: other
 /// tools ask for a terminal with it, and here `-i` and `-t` say where.
 fn habit(line: &[OsString]) -> Option<String> {
     const HABITS: [&str; 5] = ["-it", "-ti", "--interactive", "--tty", "-itd"];
-    let (place, command) = carrier(line)?;
+    let Named {
+        command, behind, ..
+    } = named(line);
+    if !carries(&command) {
+        return None;
+    }
     let options: Vec<_> = line
         .iter()
-        .skip(place + 1)
+        .skip(behind)
         .map(|word| word.to_string_lossy())
         .collect();
     let habit = options
@@ -201,20 +259,16 @@ pub(crate) fn told_better(error: clap::Error, words: &[OsString]) -> clap::Error
 /// `vsd installation set -i staging`: the commands about an Installation
 /// take it as their argument, so the tip is the line that does.
 fn installation_as_argument(words: &[OsString]) -> Option<String> {
-    let mut words = words.iter().skip(1).map(|word| word.to_string_lossy());
-    let mut line = "vsd".to_owned();
-    let root = help::command();
-    let mut command: &Command = &root;
-    while command.has_subcommands() {
-        let word = words.next()?;
-        if word == "-C" {
-            line = format!("{line} -C {}", shell(words.next()?));
-            continue;
-        }
-        command = command.find_subcommand(word.as_ref())?;
-        line = format!("{line} {}", command.get_name());
+    let Named {
+        command,
+        behind,
+        line,
+    } = named(words);
+    let mut names = command.get_positionals().map(|arg| arg.get_id().as_str());
+    if !line.ends_with(" installation create") {
+        names.find(|id| ["installation", "address"].contains(id))?;
     }
-    command.get_positionals().next()?;
+    let mut words = words.iter().skip(behind).map(|word| word.to_string_lossy());
     let mut name = None;
     let mut rest = String::new();
     while let Some(word) = words.next() {
@@ -253,12 +307,21 @@ mod tests {
                 "vsd -C app installation rm --yes --installation=staging",
                 "vsd -C app installation remove staging --yes",
             ),
+            (
+                "vsd -Capp installation create -i staging",
+                "vsd -Capp installation create staging",
+            ),
         ] {
             let message = refused(line).message();
             assert!(message.ends_with(&format!("tip: {tip}")), "{message}");
         }
         // Nothing to write again: clap says what it knows.
-        for line in ["vsd installation set -i", "vsd installation list -i web"] {
+        for line in [
+            "vsd installation set -i",
+            "vsd installation list -i web",
+            "vsd release show -i 2",
+            "vsd network show -i net",
+        ] {
             let message = refused(line).message();
             assert!(message.starts_with("unexpected argument '-i'"), "{message}");
         }
@@ -328,6 +391,9 @@ mod tests {
             "vsd exec -t box/main app -o json --user root sh",
             "vsd -C app run --timeout 1h -o json app",
             "vsd exec -C web app --json",
+            "vsd deploy -yojson --bad",
+            "vsd deploy -yo json --bad",
+            "vsd run -yt box/main app -o json --timeout soon",
         ] {
             assert!(asks(line), "{line}");
         }
@@ -341,6 +407,8 @@ mod tests {
             "vsd run -t box/main app --json-lines --json",
             "vsd exec app -- cat --json",
             "vsd exec -C web app cat --json",
+            "vsd -C. run --timeout soon app echo --json",
+            "vsd deploy -iojson",
         ] {
             assert!(!asks(line), "{line}");
         }

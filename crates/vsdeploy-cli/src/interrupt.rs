@@ -97,9 +97,10 @@ impl Interrupts {
     }
 
     /// Do `work`, a program that has the terminal: Ctrl-C reaches both of
-    /// them there and is the program's.
+    /// them there and is the program's. SIGTERM is still for vsd.
     pub(crate) async fn lent_to<T>(&self, work: impl Future<Output = T>) -> io::Result<T> {
         let mut interrupt = [signal(SignalKind::interrupt())?];
+        let mut terminate = [signal(SignalKind::terminate())?];
         {
             let mut held = self.held();
             held.lent = true;
@@ -111,6 +112,11 @@ impl Interrupts {
                 biased;
                 answer = &mut work => break answer,
                 () = any(&mut interrupt) => {}
+                () = any(&mut terminate) => {
+                    if !self.held().taken {
+                        exit(i32::from(crate::progress::INTERRUPTED));
+                    }
+                }
             }
         };
         self.held().lent = false;
