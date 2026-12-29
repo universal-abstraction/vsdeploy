@@ -107,16 +107,23 @@ fn ending<'a>(newest: &'a Operation, steps: &'a [Operation]) -> &'a Operation {
         .unwrap_or(newest)
 }
 
-/// The version an operation was about.
-fn about(db: &Connection, operation: &Operation) -> Result<Option<OperationAbout>, PipelineError> {
-    let result = match operation.state() {
+/// What a succeeded operation made or did.
+fn result(operation: &Operation) -> Option<&OperationResult> {
+    match operation.state() {
         OperationState::Succeeded { result } => Some(result),
         OperationState::Accepted
         | OperationState::Running { .. }
         | OperationState::Failed { .. }
         | OperationState::Interrupted { .. }
         | OperationState::Unknown { .. } => None,
-    };
+    }
+}
+
+/// The version an operation was about.
+pub(super) fn about(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<Option<OperationAbout>, PipelineError> {
     match operation.request() {
         OperationRequest::Check(command) => return of_plan(db, command.plan),
         OperationRequest::Promote(command) => {
@@ -126,6 +133,11 @@ fn about(db: &Connection, operation: &Operation) -> Result<Option<OperationAbout
             }
         }
         OperationRequest::Prepare(command) => return of_revision(db, command.revision),
+        OperationRequest::Run(command) => {
+            return command
+                .revision
+                .map_or(Ok(None), |revision| of_revision(db, revision));
+        }
         OperationRequest::ReleasePublish(_)
         | OperationRequest::ReleaseRemove(_)
         | OperationRequest::InstallationCreate(_)
@@ -137,12 +149,11 @@ fn about(db: &Connection, operation: &Operation) -> Result<Option<OperationAbout
         | OperationRequest::Start(_)
         | OperationRequest::Stop(_)
         | OperationRequest::Restart(_)
-        | OperationRequest::Run(_)
         | OperationRequest::Cancel(_)
         | OperationRequest::NetworkCreate(_)
         | OperationRequest::NetworkRemove(_) => {}
     }
-    match result {
+    match result(operation) {
         Some(OperationResult::Release(id)) => {
             Ok(label(db, *id)?.map(|release| version(None, release)))
         }

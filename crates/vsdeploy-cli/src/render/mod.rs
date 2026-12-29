@@ -244,6 +244,7 @@ fn subject(view: &OperationView) -> String {
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
             | OperationDetail::NetworkCreated(_)
+            | OperationDetail::Ran(_)
             | OperationDetail::Gone,
         )
         | None => view.operation.to_string(),

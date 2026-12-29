@@ -188,6 +188,8 @@ pub enum RuleError {
     NotChecked(PlanId),
     #[error("the running version changed since the check, check again")]
     ActiveChanged,
+    #[error("another version became active meanwhile; the command did not run, send it again")]
+    AnotherActive,
     #[error("Release {requested} is older than Release {baseline}, the Installation's baseline")]
     Downgrade {
         /// The Release the Installation compares with (D36).

@@ -77,7 +77,8 @@ everywhere, `--version` on `vsd` itself.
   configuration copy follows while the working copy has some says so and
   gives the push for them (`No configuration copy follows the new Release:
   … vsd config push -t box/main -i web --release 6`); one that a copy follows
-  ends with `Next: vsd deploy --release 6 -t box/main -i web`. A rollback and a
+  ends with `Next: vsd deploy --release 6`, with `-t` and `-i` where the context
+  alone does not name that Installation. A rollback and a
   `revision copy` say that the local copy keeps its own files, and a push
   over a Revision this machine copied says that too. A `deploy` of the
   newest Revision warns when the directory has other code than the Release
@@ -100,7 +101,8 @@ everywhere, `--version` on `vsd` itself.
   text from the operation log: what is not UTF-8 is replaced, control characters but tab become spaces, and
   when the log is full (16 MiB) the output stops and standard error says so. The line that says where they act is
   printed only when standard error is a terminal, because a program that reads it wants the
-  command's. With `-o json`, `run` prints the outcome alone; the output stays in the log.
+  command's; for `run` it names the Release too. When a newer Release is published, `run` says on
+  standard error which one it runs in, always. With `-o json`, `run` prints the outcome alone; the output stays in the log.
 - Color and redrawn lines only when the stream is a terminal, `NO_COLOR` is
   unset and `TERM` is not `dumb`. Otherwise every line is final when printed. Redrawn lines fit
   the width the terminal has at that moment.
@@ -273,7 +275,8 @@ vsd: the command in app exited with 7; its log: vsd operation log 3f9c2a1b-4c71-
 `run` ends with this line on standard error when the exit code is not 0; `exec` adds nothing, since the command said
 what there is to say. In JSON a `run` whose command failed is an `error` with the code
 `command_failed` and the `operation`, whose `state.Succeeded.result.Ran` has `service` and `end`:
-`{"Exited": 7}` or `"TimedOut"`. A `run` that succeeded is `.result.operation`.
+`{"Exited": 7}` or `"TimedOut"`. A `run` that succeeded is `.result.operation`. Both have
+`detail.Ran` with the `revision` and the `release` the command ran in.
 
 ### Lost connections
 

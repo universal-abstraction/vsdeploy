@@ -110,6 +110,7 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
         Restart { installation }.into(),
         Run {
             installation,
+            revision: None,
             service: "app".parse().unwrap(),
             command: crate::exec::CommandLine::new(vec!["migrate".to_owned()]).unwrap(),
             limit: crate::once::TimeLimit::from_seconds(60).unwrap(),

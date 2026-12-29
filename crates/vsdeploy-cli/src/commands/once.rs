@@ -7,6 +7,7 @@ use crate::{
     options::{Agreed, OnInstallation, Waiting},
     output::Format,
     progress::{INTERRUPTED, Ui},
+    render::operations::release_name,
     run::{Action, Stage, close},
     scope::Scope,
 };
@@ -25,7 +26,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_workspace::{
     interrupt::Interrupt,
-    once::{self, Said},
+    once::{self, InstalledVersion, Said},
     operations::{failed_command, into_outcome},
 };
 
@@ -71,13 +72,13 @@ pub(crate) async fn run(args: RunArgs, ui: &Ui) -> Result<()> {
         yes: args.agreed.yes,
     };
     let context = stage.context(Some(&installation));
-    if std::io::stderr().is_terminal() {
-        eprintln!("{} · {}", stage.acting(&action), args.service);
-    }
+    let installed = once::version(&mut stage.link, installation.id).await?;
+    introduce(&stage, &action, &args.service, &installed);
     stage.asking(&action).ask().await?;
     stage.link.record(context);
     let request = command::Run {
         installation: installation.id,
+        revision: installed.active.map(|active| active.selection.revision()),
         service: args.service,
         command,
         limit: args.timeout,
@@ -117,6 +118,34 @@ pub(crate) async fn run(args: RunArgs, ui: &Ui) -> Result<()> {
     close(stage.link).await;
     written.map_err(|error| incomplete(&error, operation))?;
     ran.map_or(Ok(()), |ran| Err(CliError::Exited(exit_code(ran.end))))
+}
+
+/// Say where the command runs and in which version. That line is for a person;
+/// a newer Release is named without a terminal too: whoever published a
+/// migration may take it for the one that runs, and a script would go on with
+/// the old one.
+fn introduce(
+    stage: &Stage<'_>,
+    action: &Action<'_>,
+    service: &LogicalName,
+    installed: &InstalledVersion,
+) {
+    let active = installed
+        .active
+        .as_ref()
+        .map(|active| release_name(active.release_sequence, &active.release_version));
+    if std::io::stderr().is_terminal() {
+        let version = active
+            .as_ref()
+            .map_or_else(String::new, |name| format!(" · {name}"));
+        eprintln!("{} · {service}{version}", stage.acting(action));
+    }
+    if let (Some(active), Some(newer)) = (active, &installed.newer) {
+        eprintln!(
+            "vsd: the command runs in the installed {active}; {} is newer and not deployed here",
+            release_name(newer.sequence, &newer.version)
+        );
+    }
 }
 
 /// The command ran, and what it printed is not whole here.

@@ -1884,7 +1884,9 @@ stopped. `exec` can do neither.
 - **The container is the one a check gets, with the volumes and networks of the service.** No published
   port and no name on a network, so it takes nothing from the service that may run beside it. The entry point
   of the image is not used, as for a check: one rule for every command a person writes.
-- **It takes the active version,** which is what runs or ran last. A task of the version that is about to be deployed is a
+- **It takes the active version,** which is what runs or ran last, and names it: who published a migration may
+  take it for the one that runs. The request carries the Revision the person was shown, and is refused when
+  another became active since. A task of the version that is about to be deployed is a
   step of the deploy, which is planned separately.
 - **The operation succeeds when the command ran,** as a Check does (D11). The exit code is its result, and the
   exit code of vsd.

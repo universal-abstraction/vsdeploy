@@ -1,6 +1,6 @@
 //! The view of an operation, with what it did once it succeeded (D25),
 //! built from the records when the server answers.
-use super::views;
+use super::{history::about, views};
 use crate::{
     pipeline::PipelineError,
     store::{checks, installations, networks, operations, plans, projects, releases, revisions},
@@ -154,10 +154,10 @@ fn detail(
         // when its Plan, or the Plan it was compared with, is removed.
         OperationResult::Promoted(promoted) => started(db, operation, promoted.effects.clone()),
         OperationResult::Done => done(db, store, operation),
+        OperationResult::Ran(_) => Ok(about(db, operation)?.map(OperationDetail::Ran)),
         OperationResult::ReleaseRemoved(_)
         | OperationResult::RevisionRemoved(_)
         | OperationResult::InstallationRemoved(_)
-        | OperationResult::Ran(_)
         | OperationResult::NetworkRemoved(_) => Ok(None),
     }
 }

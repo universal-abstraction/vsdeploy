@@ -703,6 +703,7 @@ fn summary(view: &OperationView) -> String {
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
             | OperationDetail::NetworkCreated(_)
+            | OperationDetail::Ran(_)
             | OperationDetail::Gone,
         )
         | None => outcome_text(&view.state),

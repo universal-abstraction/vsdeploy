@@ -170,10 +170,16 @@ fn left_behind(target: &Target, following: &Following, published: Option<u64>) -
     ))
 }
 
-/// The command that deploys a new Release where the context points.
-fn next(following: &Following, release: u64) -> Option<String> {
-    let on = advice::scope(&following.copy()?.of_installation());
-    Some(format!("Next: vsd deploy --release {release} {on}"))
+/// The command that deploys a new Release where the context points. It names
+/// the Installation only when it would not find it by itself: a command that
+/// names all it acts on asks no question.
+fn next(site: &Site, following: &Following, release: u64) -> Option<String> {
+    let on = following.copy()?.of_installation();
+    let mut next = format!("Next: vsd deploy --release {release}");
+    if !site.now_at(&on) {
+        next = format!("{next} {}", advice::scope(&on));
+    }
+    Some(next)
 }
 
 async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
@@ -229,7 +235,7 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
     }
     let next = published
         .filter(|_| matches!(stage.format(), Format::Text | Format::Wide))
-        .and_then(|release| next(&following, release));
+        .and_then(|release| next(&stage.site, &following, release));
     stage.sent(answer, publishing.wait).await?;
     if let Some(next) = next {
         eprintln!("{next}");

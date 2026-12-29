@@ -13,8 +13,8 @@ use vsdeploy_domain::{
     settings::{Setting, SettingDifference},
 };
 use vsdeploy_protocol::{
-    CheckView, InstallationSummary, OperationDetail, OperationView, PlanView, ReleaseDetail,
-    RevisionEntry,
+    CancelledOperation, CheckView, InstallationSummary, OperationDetail, OperationView, PlanView,
+    ReleaseDetail, RevisionEntry,
 };
 use vsdeploy_workspace::{
     operations::outcome_text,
@@ -270,12 +270,16 @@ pub(crate) fn line(view: &OperationView, style: &Style<'_>) -> String {
         return checked(view, outcome, detail, style);
     }
     match view.detail.as_deref() {
-        Some(detail) => detailed(view, detail, style),
+        Some(detail) => detailed(view, (result, detail), style),
         None => told(view, result, style),
     }
 }
 
-fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -> String {
+fn detailed(
+    view: &OperationView,
+    (result, detail): (&OperationResult, &OperationDetail),
+    style: &Style<'_>,
+) -> String {
     match detail {
         OperationDetail::Published(release) => published(release, style),
         OperationDetail::InstallationCreated(installation) => format!(
@@ -318,25 +322,31 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
             format!("{line} · {}", went(view, effects, style.wide))
         }
         OperationDetail::Stopped(installation) => format!("{} stopped", installation.name),
-        OperationDetail::Cancelled(operation) => format!(
-            "Cancel recorded for {} {}; it stops at its next step{}",
-            command_name(operation.kind),
-            style.id(operation.operation),
-            // They stop the application before they start it.
-            if matches!(
-                operation.kind,
-                OperationKind::Promote | OperationKind::Restart
-            ) {
-                ", which may leave the application stopped"
-            } else {
-                ""
-            }
-        ),
+        OperationDetail::Cancelled(operation) => cancelled(operation, style),
+        OperationDetail::Ran(_) => told(view, result, style),
         OperationDetail::Gone => format!(
             "{} succeeded; what it made was removed since",
             command_name(view.kind)
         ),
     }
+}
+
+fn cancelled(operation: &CancelledOperation, style: &Style<'_>) -> String {
+    // They stop the application before they start it.
+    let stops = matches!(
+        operation.kind,
+        OperationKind::Promote | OperationKind::Restart
+    );
+    let left = if stops {
+        ", which may leave the application stopped"
+    } else {
+        ""
+    };
+    format!(
+        "Cancel recorded for {} {}; it stops at its next step{left}",
+        command_name(operation.kind),
+        style.id(operation.operation)
+    )
 }
 
 /// What runs on an Installation: "staging runs Revision #3 · Release 5
@@ -606,12 +616,21 @@ fn told(view: &OperationView, result: &OperationResult, style: &Style<'_>) -> St
         OperationResult::NetworkRemoved(removed) => {
             format!("Network {} removed{}", removed.name, style.on_target())
         }
-        OperationResult::Ran(ran) => format!(
-            "The command in {} of {} {}",
-            ran.service,
-            installation(view),
-            ran.end
-        ),
+        OperationResult::Ran(ran) => {
+            let version = match view.detail.as_deref() {
+                Some(OperationDetail::Ran(about)) => format!(
+                    ", {},",
+                    release_name(about.release.sequence, &about.release.version)
+                ),
+                Some(_) | None => String::new(),
+            };
+            format!(
+                "The command in {} of {}{version} {}",
+                ran.service,
+                installation(view),
+                ran.end
+            )
+        }
         OperationResult::Release(_)
         | OperationResult::Network(_)
         | OperationResult::Installation(_)

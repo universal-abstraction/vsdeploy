@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "6b94336d97de36039d0f2cf7309a5b489e639ec5affc96c376b1aa1dca21dd3e";
+const MESSAGES_SCHEMA: &str = "93d250bb8381684c7b4798dbb265fd6c922a188648b388834939fa3e512328d8";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -353,6 +353,7 @@ fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
         Restart { installation }.into(),
         Run {
             installation,
+            revision: None,
             service: LogicalName::new("app").unwrap(),
             command: command_line(),
             limit: "10m".parse().unwrap(),

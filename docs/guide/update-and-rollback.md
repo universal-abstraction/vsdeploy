@@ -48,8 +48,11 @@ to the new Release and says so, and ends with the command for a change of code a
 ```text
 The local files of web go with Release 6 (1.1.0) now
 …
-Next: vsd deploy --release 6 -t box/main -i web
+Next: vsd deploy --release 6
 ```
+
+That command takes the Installation from the context, so it asks before it changes anything. With
+`VSD_TARGET` or `VSD_INSTALLATION` set the line has the whole address.
 
 Until that push, the copy has a change that was not pushed, so `vsd deploy`
 refuses instead of deploying the old code again (`--allow-unpushed` deploys

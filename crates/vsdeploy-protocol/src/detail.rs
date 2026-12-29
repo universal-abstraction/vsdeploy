@@ -1,7 +1,9 @@
 //! What a finished operation did (D25): the objects its result names, built
 //! by the server from its records when it answers, with the same views the
 //! queries of those objects use.
-use crate::{InstallationSummary, NetworkSummary, ReleaseDetail, RevisionEntry, SettingsView};
+use crate::{
+    InstallationSummary, NetworkSummary, OperationAbout, ReleaseDetail, RevisionEntry, SettingsView,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
@@ -49,6 +51,8 @@ pub enum OperationDetail {
     /// The operation a cancel was recorded on.
     Cancelled(CancelledOperation),
     NetworkCreated(NetworkSummary),
+    /// The version whose container a command ran in once.
+    Ran(OperationAbout),
     /// The object the result names was removed since.
     Gone,
 }

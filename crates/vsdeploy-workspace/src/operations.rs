@@ -709,6 +709,7 @@ pub fn failed_run(view: &OperationView) -> Option<&vsdeploy_domain::check::Check
         | OperationDetail::Stopped(_)
         | OperationDetail::Cancelled(_)
         | OperationDetail::NetworkCreated(_)
+        | OperationDetail::Ran(_)
         | OperationDetail::Gone => return None,
     };
     runs.iter().find(|run| !run.passed())
