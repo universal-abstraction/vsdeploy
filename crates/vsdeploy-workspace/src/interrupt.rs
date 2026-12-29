@@ -23,7 +23,7 @@ impl Interrupt {
     }
 
     /// What `work` answers, or `None` when the interrupt comes first.
-    pub(crate) async fn or<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+    pub async fn or<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         let mut signal = self.0.subscribe();
         tokio::select! {
             biased;

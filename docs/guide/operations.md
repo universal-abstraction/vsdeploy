@@ -398,7 +398,8 @@ the program that runs.
 - **It has a time limit**, one hour unless `--timeout` says otherwise (at most `168h`). At the limit
   the command is asked to end and is killed ten seconds later.
 - **The command is recorded**, with its arguments: they are no place for a password. A configuration file is.
-- **Its output is text.** Control characters become spaces. For a binary file use `vsd exec`.
+- **Its output is text.** Control characters become spaces. For a binary file use `vsd exec`. Output that
+  cannot be written here (a full disk) does not end the command, but vsd exits with 125.
 
 ### Exit codes of both
 

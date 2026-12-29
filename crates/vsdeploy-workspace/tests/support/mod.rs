@@ -284,10 +284,13 @@ impl Plans for FakeDeploy {
         let completed = work
             .run(&command)
             .map_err(|error| BackendError::unfinished("the command", &error))?;
-        Ok(match completed.code {
-            Some(code) => OnceEnd::Exited(u8::try_from(code).unwrap()),
-            None => OnceEnd::TimedOut,
-        })
+        if completed.timed_out {
+            return Ok(OnceEnd::TimedOut);
+        }
+        match completed.code {
+            Some(code) => Ok(OnceEnd::Exited(u8::try_from(code).unwrap())),
+            None => Err(BackendError::failed("a signal ended the command")),
+        }
     }
     fn check(
         &self,

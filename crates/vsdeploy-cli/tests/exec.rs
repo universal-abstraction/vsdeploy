@@ -434,13 +434,15 @@ mod tests {
             let said = format!("{stdout}{stderr}");
             assert!(said.contains(hint), "{args:?}: {said}");
         }
-        for (args, hint) in [
-            (&["-it", "app", "sh"][..], "vsd run app sh"),
-            (&["app", "--rm", "ls"], "no option of vsd run"),
-        ] {
-            let (_, _, stderr) = parts(&bench.run(args).output().unwrap());
-            assert!(stderr.contains(hint), "{args:?}: {stderr}");
-        }
+        let output = bench.run(&["app", "--rm", "ls"]).output().unwrap();
+        let (_, _, stderr) = parts(&output);
+        assert!(stderr.contains("no option of vsd run"), "{stderr}");
+        // `run` has no terminal to offer: `exec` has.
+        let output = bench.run(&["-it", "app", "sh"]).output().unwrap();
+        let (code, _, stderr) = parts(&output);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains("no terminal and no input"), "{stderr}");
+        assert!(stderr.contains("tip: vsd exec app sh"), "{stderr}");
     }
 
     /// The operation's ID in a line of `vsd`.
@@ -573,6 +575,53 @@ mod tests {
         let (code, _, stderr) = parts(&child.wait_with_output().unwrap());
         assert_eq!(code, Some(6), "{stderr}");
         assert!(!stderr.contains("not complete"), "{stderr}");
+    }
+
+    /// Output that cannot be written is an error, though the command
+    /// succeeded, and the way to the whole of it is told.
+    #[test]
+    fn an_output_that_cannot_be_written_is_an_error() {
+        let bench = Bench::new();
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let mut command = bench.run(&["app", "echo", "lost"]);
+        let (code, _, stderr) = parts(&command.stdout(full).output().unwrap());
+        assert_eq!(code, Some(125), "{stderr}");
+        assert!(stderr.contains("not complete here"), "{stderr}");
+        assert!(stderr.contains("vsd operation log "), "{stderr}");
+    }
+
+    /// A reader that stays and reads nothing does not hold Ctrl-C, neither
+    /// while the command runs nor when it has ended.
+    #[test]
+    fn a_reader_that_stops_reading_does_not_hold_ctrl_c() {
+        let bench = Bench::new();
+        let root = bench.directory.path();
+        for (name, then) in [("runs", "sleep 3"), ("ended", "true")] {
+            let printed = root.join(name);
+            let script = format!(
+                "head -c 300000 /dev/zero | tr '\\0' x; touch '{}'; {then}",
+                printed.display()
+            );
+            let mut command = bench.run(&["app", "sh", "-c", &script]);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            // The pipe is full long before all of it is written.
+            until("the command did not print", || printed.exists());
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(child.try_wait().unwrap(), None, "{name}");
+            let pid = rustix::process::Pid::from_child(&child);
+            rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{name}: the wait did not end");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(child.wait().unwrap().code(), Some(130), "{name}");
+        }
     }
 
     /// The person's side of a new terminal, and the side for `vsd`.

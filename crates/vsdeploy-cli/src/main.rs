@@ -90,10 +90,13 @@ fn habit(line: &[std::ffi::OsString]) -> Option<String> {
         .take_while(|word| word.starts_with('-') && *word != "--")
         .position(|word| HABITS.contains(&word.as_ref()))?;
     let (option, rest) = (options.get(habit)?, options.get(habit + 1..)?);
+    let why = if words.get(command)? == "run" {
+        "vsd run gives a command no terminal and no input; vsd exec does, in the running service"
+    } else {
+        "a command gets a terminal and its input by itself, and -i and -t say where it runs"
+    };
     Some(format!(
-        "vsd takes no {option}: a command gets a terminal and its input by itself, and -i and -t \
-         say where it runs\n\n  tip: vsd {} {}",
-        words.get(command)?,
+        "vsd takes no {option}: {why}\n\n  tip: vsd exec {}",
         rest.join(" ")
     ))
 }

@@ -96,7 +96,9 @@ everywhere, `--version` on `vsd` itself.
   what a shell reports for a program ended by `SIGPIPE`. An operation that was sent goes on at
   the server.
 - `vsd exec` and `vsd run` pass the output of the command on: its standard output on standard output, its
-  standard error on standard error, nothing added to the first. The line that says where they act is
+  standard error on standard error, nothing added to the first. `exec` passes on every byte. `run` prints
+  text from the operation log: what is not UTF-8 is replaced, control characters but tab become spaces, and
+  when the log is full (16 MiB) the output stops and standard error says so. The line that says where they act is
   printed only when standard error is a terminal, because a program that reads it wants the
   command's. With `-o json`, `run` prints the outcome alone; the output stays in the log.
 - Color and redrawn lines only when the stream is a terminal and `NO_COLOR` is

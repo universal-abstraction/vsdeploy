@@ -288,10 +288,15 @@ fn forward(
 
 /// How many of the bytes come before a character that was only begun.
 fn whole_characters(bytes: &[u8]) -> usize {
-    match std::str::from_utf8(bytes) {
-        Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => error.valid_up_to(),
-        Ok(_) | Err(_) => bytes.len(),
+    let mut rest = bytes;
+    while let Err(error) = std::str::from_utf8(rest) {
+        let valid = error.valid_up_to();
+        let Some(invalid) = error.error_len() else {
+            return bytes.len() - rest.len() + valid;
+        };
+        rest = &rest[valid + invalid..];
     }
+    bytes.len()
 }
 
 /// Keep the first `limit` bytes, raising `overflow` when later ones go; the
@@ -339,16 +344,21 @@ mod tests {
     /// A long line is cut between characters, and its pieces say so.
     #[test]
     fn the_pieces_of_a_long_line_join_to_what_was_printed() {
-        let text = format!("a{}\nend", "ж".repeat(LINE_MAX));
-        let (sender, lines) = sync_channel(QUEUE_LINES);
-        let printed = std::io::Cursor::new(text.clone().into_bytes());
-        forward(printed, LogStream::Stdout, sender).join().unwrap();
-        let mut joined = String::new();
-        for piece in lines {
-            joined.push_str(&piece.text);
-            joined.push_str(if piece.whole { "\n" } else { "" });
+        let text = format!("a{}\nend", "ж".repeat(LINE_MAX)).into_bytes();
+        // What is no text in front of the cut does not hide the character.
+        let invalid = [b"\xff", &text[1..]].concat();
+        for printed in [text, invalid] {
+            let expected = String::from_utf8_lossy(&printed).into_owned();
+            let (sender, lines) = sync_channel(QUEUE_LINES);
+            let printed = std::io::Cursor::new(printed);
+            forward(printed, LogStream::Stdout, sender).join().unwrap();
+            let mut joined = String::new();
+            for piece in lines {
+                joined.push_str(&piece.text);
+                joined.push_str(if piece.whole { "\n" } else { "" });
+            }
+            assert_eq!(joined, expected);
         }
-        assert_eq!(joined, text);
     }
 
     /// The head keeps the first bytes and the tail the last, each saying

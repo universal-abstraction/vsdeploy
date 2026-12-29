@@ -375,7 +375,8 @@ no record of the application, and nothing of it is worth following once its pers
 A command in a container of its own (`vsd run`) is the ordinary operation `Run { installation, service,
 command, limit }`. It succeeds when the command ran, whatever its exit code is; `Ran` has the code. Its output is in the
 operation log in lines of the command's own, marked behind the time: `1| ` standard output, `2| `
-standard error, `1+ ` and `2+ ` a piece whose line goes on in the next piece
+standard error, `1+ ` and `2+ ` a piece without the end of a line: the next piece of the stream goes on
+with it, or it is the last thing the command printed
 (`crates/vsdeploy-domain/src/once.rs`). So a client that polls the log prints both streams as they were.
 
 ## Errors
