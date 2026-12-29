@@ -3,6 +3,7 @@ use crate::again::Again;
 use crate::commands::once;
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, paint, plan::Canvas};
+use crate::say;
 use serde::Serialize;
 use std::{borrow::Cow, io::IsTerminal as _};
 use vsdeploy_domain::check::clean_output;
@@ -198,7 +199,11 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
             let style = presentation().style(format == Format::Wide);
             let text = value.text(&style)?;
             if !text.is_empty() {
-                line(&text)?;
+                if value.verbatim() {
+                    line(&text)?;
+                } else {
+                    line(&say::own(&text))?;
+                }
             }
             if let Some(hint) = value.hint() {
                 eprintln!("{hint}");
@@ -285,7 +290,7 @@ fn failure(error: &CliError) -> Failure<'_> {
         schema: SCHEMA,
         error: ErrorView {
             code: error.code(),
-            message: error.to_string(),
+            message: say::own(&error.to_string()).into_owned(),
             configuration,
             target: cause.and_then(WorkspaceError::target),
             operation: error.operation(),

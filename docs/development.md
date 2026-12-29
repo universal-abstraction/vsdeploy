@@ -35,7 +35,7 @@ CARGO_HOME="$PWD/.cargo-home" cargo install --locked cargo-deny
 | `make test` | Rust workspace tests, a debug CLI build, the tests of the scripts (`install.sh` among them) and the checksums of the fixtures |
 | `make deny` | the dependencies' licenses, sources and duplicates against `deny.toml`, offline |
 | `make advisories` | the dependencies against the RustSec advisories (fetches the database); before a release and when `Cargo.lock` changes |
-| `make build` | the release binaries `target/release/vsd` and `vsd-server` (`scripts/build_release.sh`); `./install.sh [PREFIX]` installs `vsd` into `PREFIX/bin` and `vsd-server`, with its SHA-256, into `PREFIX/libexec/vsdeploy` |
+| `make build` | the release binaries `target/release/vsd` and `vsd-server` (`scripts/build_release.sh`); `./install.sh [PREFIX]` installs `vsd` into `PREFIX/bin` and `vsd-server`, with its SHA-256, into `PREFIX/libexec/vsdeploy`; between releases it installs `vsd-dev` instead, [beside a released `vsd`](guide/install.md#a-development-version-beside-it) |
 | `make archive` | the release archive of [decision 39](decisions.md#d39-what-the-first-release-ships-and-promises): `vsd` and `vsd-server` linked statically for `x86_64-unknown-linux-musl` (`VSDEPLOY_ARCHIVE_TARGET` another), `bin/vsd-server.sha256`, `install.sh`, LICENSE, README and the documents it links to, as `.out/release/vsdeploy-VERSION-x86_64-linux-musl.tar.gz` and its `.sha256`; reproducible from the commit; needs `rustup target add x86_64-unknown-linux-musl` and musl-gcc (Debian: `musl-tools`) |
 | `make vm-base` | one-time preparation of the frozen QEMU base (below) |
 | `make vm-test` | native check of the operation families in a new clone of the frozen base (below) |

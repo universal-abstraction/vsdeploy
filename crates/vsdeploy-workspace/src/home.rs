@@ -2,7 +2,8 @@
 //! configuration under the XDG configuration directory, tickets and the names
 //! it has seen under the XDG state directory. [`Home::from_environment`] is the one place of the
 //! workspace that reads the environment; everything else is given a `Home`.
-use crate::{names::Names, remote::Remotes, ticket::Tickets};
+//! A development build keeps its own directories ([`crate::edition`]).
+use crate::{edition::Edition, names::Names, remote::Remotes, ticket::Tickets};
 use std::path::{Path, PathBuf};
 
 /// Why the user's directories cannot be told.
@@ -74,7 +75,9 @@ impl Home {
 
     /// The user's own configuration of vsd.
     pub fn user_config(&self) -> PathBuf {
-        self.config.join("vsdeploy/config.toml")
+        self.config
+            .join(Edition::current().directory())
+            .join("config.toml")
     }
 
     pub fn config(&self) -> &Path {

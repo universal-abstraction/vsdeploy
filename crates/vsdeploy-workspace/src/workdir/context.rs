@@ -8,6 +8,7 @@
 //! absolute transitions applied under a lock, so two terminals lose nothing.
 use super::{PrivateError, staging};
 use crate::{
+    edition::Edition,
     private_files::{self, Staging, bounded_read},
     target::Target,
 };
@@ -604,7 +605,7 @@ impl Journal {
     }
 
     pub fn path(&self) -> PathBuf {
-        self.root.join(".vsd/context.toml")
+        Edition::current().private(&self.root).join("context.toml")
     }
 
     fn invalid(&self, reason: impl Into<String>) -> ContextError {

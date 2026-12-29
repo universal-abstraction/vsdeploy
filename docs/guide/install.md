@@ -8,10 +8,13 @@ machine, a runtime account on the server, and a Store on it.
 From source (Linux, the Rust toolchain pinned in `rust-toolchain.toml`):
 
 ```sh
-git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
+git clone --branch v0.9.0 https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
 ./install.sh            # builds vsd and vsd-server and installs them (below)
 vsd --version
 ```
+
+The `main` branch is a development version, which `install.sh` installs as `vsd-dev`
+([below](#a-development-version-beside-it)).
 
 Or, for an x86-64 Linux client and server, from a release archive with both
 statically linked binaries. Download the archive and its `.sha256` from the
@@ -99,6 +102,55 @@ rollback <TAB>`), and it knows the last operations you started. What TAB does no
 Before 0.10 the script came from `vsd completions`, a command that does not exist any more. Remove
 what you set up for it: a line with `vsd completions` in `~/.bashrc`, `~/.zfunc/_vsd`, or
 `~/.config/fish/completions/vsd.fish`. `install.sh` names the ones it finds.
+
+### A development version beside it
+
+`install.sh` of a development version (`vsd --version` ends in `-dev`, as on the `main` branch) installs
+`vsd-dev` and touches nothing of a released `vsd`. Use both on one machine:
+
+```sh
+git switch main && ./install.sh     # vsd-dev; TAB completes it too
+vsd --version                       # vsd 0.9.0
+vsd-dev --version                   # vsd-dev 0.10.0-dev
+```
+
+They share the Project's files and nothing else:
+
+| | `vsd` | `vsd-dev` |
+| --- | --- | --- |
+| Remote profiles, your settings | `~/.config/vsdeploy/` | `~/.config/vsdeploy-dev/` |
+| Tickets, names for TAB | `~/.local/state/vsdeploy/` | `~/.local/state/vsdeploy-dev/` |
+| Context and configuration copies of a Project | `.vsd/` | `.vsd/dev/` |
+| `vsd-server` to upload | `~/.local/libexec/vsdeploy/` | `~/.local/libexec/vsdeploy-dev/` |
+
+Every hint of `vsd-dev` names `vsd-dev`. Both read `VSD_TARGET` and `VSD_INSTALLATION`; a Target without a
+profile of that version is refused.
+
+**On a server** a development version needs its own `vsd-server` and its own runtime account. Client and server must
+be the same build, and a newer `vsd-server` updates a Store so that the released one cannot open it any more. On
+one server that is:
+
+```sh
+sudo useradd --create-home --home-dir /srv/vsd-dev --shell /usr/sbin/nologin vsd-dev   # as in step 2
+```
+
+```toml
+# ~/.config/vsdeploy-dev/remotes/box.toml, from `vsd-dev remote example`
+[access]
+mode = "sudo"
+runtime_user = "vsd-dev"
+
+[server]
+binary = "/usr/local/bin/vsd-server-dev"
+```
+
+Then `vsd-dev server install box` and `vsd-dev store init box/main`, as below. Do not copy a profile of `vsd` without
+changing these two values: `vsd-dev server upgrade` would replace the server the released `vsd` works with.
+Two applications on one server still cannot publish the same port.
+
+Before 0.10 a development version was installed as `vsd`. If `vsd --version` ends in `-dev`, install a release
+over it. If its servers run that development version too, move their profiles:
+`mkdir -p ~/.config/vsdeploy-dev && mv ~/.config/vsdeploy/remotes ~/.config/vsdeploy-dev/`.
 
 ## 2. The server
 

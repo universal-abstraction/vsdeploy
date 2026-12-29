@@ -148,9 +148,12 @@ Install the Rust toolchain pinned in `rust-toolchain.toml`. Changing vsd takes a
 little more ([prerequisites](docs/development.md#prerequisites)).
 
 ```sh
-git clone https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
+git clone --branch v0.9.0 https://github.com/universal-abstraction/vsdeploy && cd vsdeploy
 ./install.sh      # builds, then vsd into ~/.local/bin, vsd-server into ~/.local/libexec/vsdeploy
 ```
+
+The `main` branch is a development version: there `./install.sh` installs `vsd-dev`, which
+[stands beside](docs/guide/install.md#a-development-version-beside-it) the released `vsd`.
 
 The `make` targets work offline: `CARGO_HOME="$PWD/.cargo-home" cargo fetch --locked`
 once before the first

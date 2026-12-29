@@ -4,7 +4,7 @@
 //! nobody. The file is a convenience and never an authority: a server
 //! resolves every name again, a file that cannot be read is empty, and one
 //! that cannot be written fails no command.
-use crate::{link::Endpoint, private_files, target::Target, ticket::Tickets};
+use crate::{edition::Edition, link::Endpoint, private_files, target::Target, ticket::Tickets};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::{InstallationName, ProjectId, ProjectName, StoreId};
@@ -45,7 +45,9 @@ impl Names {
     /// ([`crate::home::Home::names`]).
     pub fn new(state_home: &Path) -> Self {
         Self {
-            path: state_home.join("vsdeploy/names.json"),
+            path: state_home
+                .join(Edition::current().directory())
+                .join("names.json"),
         }
     }
 

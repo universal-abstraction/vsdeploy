@@ -2,9 +2,10 @@
 //! (`crate::cli` and `crate::commands`); this module adds what the derive
 //! cannot say: the sections of the root help (D34), the shared options of
 //! each command (`crate::options`) and one look for all of them.
-use crate::{cli::Cli, options};
+use crate::{cli::Cli, options, say};
 use clap::{Arg, ArgAction, Command, CommandFactory, ValueHint, builder::ValueParser};
 use std::fmt::Write as _;
+use vsdeploy_workspace::edition::Edition;
 
 /// The commands of `vsd` in the sections its help shows them in; the
 /// interface tests check that every command is in exactly one.
@@ -54,7 +55,31 @@ pub(crate) fn command() -> Command {
          Global options:\n{{options}}{{after-help}}",
         sections(&command)
     );
-    command.help_template(template).after_help(AFTER_ROOT)
+    let command = command
+        .help_template(say::example(&template).into_owned())
+        .after_help(AFTER_ROOT);
+    match Edition::current() {
+        Edition::Released => command,
+        Edition::Development => own(command).name(Edition::Development.command()),
+    }
+}
+
+/// `command` and those under it with the texts of a development build
+/// (`crate::say`).
+fn own(mut command: Command) -> Command {
+    let said = |text: &dyn std::fmt::Display| say::example(&text.to_string()).into_owned();
+    if let Some(about) = command.get_about().map(|text| said(text)) {
+        command = command.about(about);
+    }
+    if let Some(after) = command.get_after_help().map(|text| said(text)) {
+        command = command.after_help(after);
+    }
+    command
+        .mut_args(|arg| match arg.get_help().map(|text| said(text)) {
+            Some(help) => arg.help(help),
+            None => arg,
+        })
+        .mut_subcommands(own)
 }
 
 /// The commands under their section headings, with their summaries.

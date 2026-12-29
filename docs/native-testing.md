@@ -119,7 +119,7 @@ runner's machine-ID and hostname checks for every lifecycle test.
    from the archive's directory. Build the same commit again and compare the
    digest. Extract into an empty directory, run its `install.sh PREFIX` into a
    temporary prefix and invoke both installed binaries (`PREFIX/bin/vsd`,
-   `PREFIX/libexec/vsdeploy/vsd-server`). Verify their matching
+   `PREFIX/libexec/vsdeploy/vsd-server`; a `-dev` version would be installed as `vsd-dev`). Verify their matching
    versions, with no `-dev` suffix, static linkage and architecture. Load each completion script from
    `PREFIX/share` in its shell and complete a subcommand and an option.
    Include `bash -n`, `zsh -n` and `fish --no-execute`. The offline Rust

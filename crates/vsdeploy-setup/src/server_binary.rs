@@ -1,17 +1,13 @@
 //! The `vsd-server` that `vsd server install|upgrade` uploads, and its check
 //! before anything leaves this machine. `install.sh` puts it out of `PATH`,
-//! in `PREFIX/libexec/vsdeploy/`, with the SHA-256 it installed in
+//! in `PREFIX/libexec/vsdeploy/` (`vsdeploy-dev/` for `vsd-dev`), with the SHA-256 it installed in
 //! `vsd-server.sha256` beside it: the client carries the server binary for
 //! the server and never runs it. A build tree or an archive keeps it next to
 //! `vsd`, without a checksum file.
 use crate::error::Result;
 use std::path::{Path, PathBuf};
 use vsdeploy_domain::Digest;
-use vsdeploy_workspace::WorkspaceError;
-
-/// Where `install.sh` puts the server binary, relative to `PREFIX` (the
-/// parent of the directory of `vsd`).
-pub const INSTALLED: &str = "libexec/vsdeploy/vsd-server";
+use vsdeploy_workspace::{WorkspaceError, edition::Edition};
 
 /// Why the server binary was refused before the upload.
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +64,10 @@ impl ServerBinary {
     /// `PREFIX/libexec/vsdeploy/`, else next to it (a build tree, an archive).
     pub fn beside(directory: &Path) -> Result<Self> {
         let prefix = directory.parent().unwrap_or(directory);
-        let installed = prefix.join(INSTALLED);
+        let installed = prefix
+            .join("libexec")
+            .join(Edition::current().directory())
+            .join("vsd-server");
         if installed.is_file() {
             return Ok(Self {
                 path: installed,

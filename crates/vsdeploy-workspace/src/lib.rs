@@ -9,6 +9,7 @@
 mod catch_up;
 pub mod config;
 pub mod deploy;
+pub mod edition;
 pub mod error;
 pub mod exec;
 pub mod fleet;

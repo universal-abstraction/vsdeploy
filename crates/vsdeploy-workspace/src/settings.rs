@@ -207,8 +207,8 @@ pub async fn keep_copy(
         project: None,
         name: detail.summary.name,
     };
-    let path = copy::directory_of(root, ".vsd/installations", &on.target)
-        .join(format!("{}.toml", on.name));
+    let path =
+        copy::directory_of(root, "installations", &on.target).join(format!("{}.toml", on.name));
     let text = text::kept(&on, &detail.settings);
     let new = !path.exists();
     let write = || -> std::io::Result<()> {

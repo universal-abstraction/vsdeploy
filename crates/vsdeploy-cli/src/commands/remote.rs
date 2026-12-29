@@ -7,6 +7,7 @@
 use crate::{
     error::{Problem, Result},
     output::{self, Format},
+    say,
 };
 use clap::Subcommand;
 use serde::Serialize;
@@ -169,6 +170,6 @@ pub(crate) fn run(command: RemoteCommand, format: Format) -> Result<()> {
             };
             output::result(&view, format)
         }
-        RemoteCommand::Example => output::write(EXAMPLE.as_bytes()),
+        RemoteCommand::Example => output::write(say::example(EXAMPLE).as_bytes()),
     }
 }

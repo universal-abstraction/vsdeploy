@@ -112,7 +112,7 @@ id = "STORE_UUID"               # printed by `vsd store init` and `vsd store sho
   in vsd is an open question and would revisit this rule.
 - **T5. `vsd server install` and `vsd server upgrade`** upload a `vsd-server` of
   the client's own version (`--server-binary`, default: the one `install.sh` put
-  in `PREFIX/libexec/vsdeploy`, else the one next to `vsd`), first checked
+  in `PREFIX/libexec/vsdeploy`, for `vsd-dev` in `PREFIX/libexec/vsdeploy-dev`, else the one next to it), first checked
   against `FILE.sha256` beside it (required for the installed one), over SSH
   as the login user into `~/.cache/vsdeploy/vsd-server-VERSION-SHA`
   (`SHA` the first 12 hex digits of its SHA-256, so another build never

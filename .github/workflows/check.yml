@@ -239,7 +239,8 @@ jobs:
           mkdir "$RUNNER_TEMP/archive"
           tar -xzf .out/release/*.tar.gz -C "$RUNNER_TEMP/archive" --strip-components=1
           "$RUNNER_TEMP/archive/install.sh" "$RUNNER_TEMP/prefix"
-          server=$RUNNER_TEMP/prefix/libexec/vsdeploy/vsd-server
+          # Between releases the archive installs vsd-dev (D64).
+          server=$(echo "$RUNNER_TEMP"/prefix/libexec/vsdeploy*/vsd-server)
           "$server" store init first
           "$server" store backup first "$RUNNER_TEMP/first.tar.gz"
           # Restore refuses a copy next to its original, so the original goes first.

@@ -1,6 +1,6 @@
 //! From the words of a command line to a command, and what a line that makes
 //! none answers: exit status 2, before anything else is read or asked.
-use crate::{address::shell, cli::Cli, help, output};
+use crate::{address::shell, cli::Cli, help, output, say};
 use clap::{
     Arg, Command,
     error::{ContextKind, ContextValue, ErrorKind},
@@ -25,7 +25,7 @@ pub(crate) fn read(words: &[OsString]) -> Result<Cli, Refused> {
         json: asks_for_json(words),
     };
     if let Some(message) = habit(words) {
-        let error = help::command().error(ErrorKind::UnknownArgument, message);
+        let error = help::command().error(ErrorKind::UnknownArgument, say::own(&message));
         return Err(refused(error));
     }
     let mut command = help::command();
@@ -251,7 +251,7 @@ pub(crate) fn told_better(error: clap::Error, words: &[OsString]) -> clap::Error
             .and_then(|_| installation_as_argument(words))
     };
     match better {
-        Some(message) => help::command().error(error.kind(), message),
+        Some(message) => help::command().error(error.kind(), say::own(&message)),
         None => error,
     }
 }
