@@ -1,6 +1,8 @@
 //! Local presentation while the client's existing status poll is running:
 //! it follows the observations of the mutation path (D33).
-use crate::{again::Again, cli::Cli, commands, error::Result, interrupt::Interrupts};
+use crate::{
+    again::Again, cli::Cli, commands, error::Result, interrupt::Interrupts, render::paint,
+};
 use std::{
     io::{self, Write},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -8,14 +10,15 @@ use std::{
 };
 use tokio::sync::Notify;
 use vsdeploy_domain::{
-    OperationId,
+    OperationId, Remedy,
     operation::{CheckPhase, OperationKind, OperationResult, OperationState, Phase},
+    symptom::told,
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
     deploy::Chain,
     interrupt::Interrupt,
-    operations::{LocalNote, OperationObserver, outcome_text, succeeded},
+    operations::{LocalNote, OperationObserver, failed_text, outcome_text, succeeded},
 };
 
 const DELAY: Duration = Duration::from_secs(2);
@@ -327,7 +330,7 @@ impl Screen {
             .map_or_else(Vec::new, |checks| checks.lines(None));
         let indent = text_column(width);
         if self.redraw || rows.is_empty() {
-            let _ = writeln!(out, "{}", step_line(view, width));
+            let _ = writeln!(out, "{}", step_line(view, width, self.redraw));
             for line in crate::render::checks::tree(indent, &rows) {
                 let _ = writeln!(out, "{line}");
             }
@@ -343,7 +346,7 @@ impl Screen {
             {
                 let _ = writeln!(out, "{line}");
             }
-            let _ = writeln!(out, "{}", step_line(view, width));
+            let _ = writeln!(out, "{}", step_line(view, width, self.redraw));
         }
         if self.verbose {
             Self::passed_output(view, out);
@@ -458,7 +461,13 @@ impl Screen {
             active.frame = (active.frame + 1) % FRAMES.len();
             active.painted = lines.len();
         } else if first && !(self.chain.is_some() && active.view.kind == OperationKind::Check) {
-            let _ = writeln!(out, "{phase}");
+            let width = self.width;
+            let _ = if self.chain.is_some() {
+                let name = crate::render::operations::command_name(active.view.kind);
+                writeln!(out, "  · {name:<width$}  {phase}")
+            } else {
+                writeln!(out, "{phase}")
+            };
         }
     }
 
@@ -549,8 +558,12 @@ fn step_width(chain: Chain) -> usize {
 }
 
 /// One finished step of a chain: mark, command, what it did, how long.
-fn step_line(view: &OperationView, width: usize) -> String {
-    let mark = if succeeded(view) { "✓" } else { "✗" };
+fn step_line(view: &OperationView, width: usize, color: bool) -> String {
+    let mark = if succeeded(view) {
+        "✓".to_owned()
+    } else {
+        paint::failure("✗", color)
+    };
     let took = view.finished_at.map_or(0, |finished| {
         finished
             .unix_millis()
@@ -569,6 +582,24 @@ fn step_line(view: &OperationView, width: usize) -> String {
     format!("{head}{}", &line[column..])
 }
 
+/// What stopped a step, in a few words: the error under the steps says it all.
+fn unsuccessful(state: &OperationState) -> String {
+    if let OperationState::Failed {
+        phase,
+        remedy,
+        symptoms,
+        ..
+    } = state
+    {
+        return match remedy {
+            Some(Remedy::AllowRestart(service)) => format!("{service} needs a confirmation"),
+            Some(_) | None if symptoms.is_empty() => failed_text(*phase),
+            Some(_) | None => told(symptoms, ""),
+        };
+    }
+    outcome_text(state)
+}
+
 const NO_CHECKS: &str = "no checks declared · passed";
 
 fn summary(view: &OperationView) -> String {
@@ -576,7 +607,7 @@ fn summary(view: &OperationView) -> String {
         return findings;
     }
     if !matches!(view.state, OperationState::Succeeded { .. }) {
-        return outcome_text(&view.state);
+        return unsuccessful(&view.state);
     }
     if let OperationState::Succeeded {
         result: OperationResult::ReleaseRemoved(release),
@@ -588,7 +619,10 @@ fn summary(view: &OperationView) -> String {
         result: OperationResult::RevisionRemoved(revision),
     } = &view.state
     {
-        return format!("Revision {}", revision.revision);
+        return revision.number.map_or_else(
+            || format!("Revision {}", revision.revision),
+            |number| format!("Revision {number}"),
+        );
     }
     match view.detail.as_deref() {
         Some(OperationDetail::Prepared(plan)) => {

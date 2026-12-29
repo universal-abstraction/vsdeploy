@@ -497,6 +497,7 @@ fn whichever_command_learns_an_outcome_records_it_in_the_entry_it_was_sent_with(
         phase: None,
         error: Reason::new("no space left").unwrap(),
         remedy: None,
+        symptoms: Vec::new(),
     };
     let view = OperationView {
         operation: next,
@@ -523,6 +524,7 @@ fn a_removal_never_makes_its_object_current_and_clears_it_everywhere() {
     );
     let removed = OperationResult::RevisionRemoved(RemovedRevision {
         revision: revision.id,
+        number: None,
         release: release.id,
         release_sequence: release.number,
         release_version: release.version.clone(),
@@ -706,6 +708,7 @@ fn a_merge_keeps_an_operation_still_to_be_learned() {
     let release = sent.release.clone().unwrap();
     let removed = OperationResult::RevisionRemoved(RemovedRevision {
         revision: revision.id,
+        number: None,
         release: release.id,
         release_sequence: release.number,
         release_version: release.version.clone(),

@@ -7,7 +7,7 @@ use crate::store::{Snapshot, StoreError, Tx, operations};
 use std::marker::PhantomData;
 use vsdeploy_backend::BackendError;
 use vsdeploy_domain::{
-    OperationId, Remedy, RuleError,
+    OperationId, Remedy, RuleError, Symptom,
     operation::{Command, Operation},
 };
 
@@ -26,6 +26,10 @@ pub(crate) enum StepError {
     /// A native step failed; details are in the operation log.
     #[error("{0}")]
     Failed(String),
+    /// The application did not start or become ready, or an image was not
+    /// built: the reason, and what was seen.
+    #[error("{0}")]
+    Shown(String, Vec<Symptom>),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -34,7 +38,23 @@ impl StepError {
     pub(crate) fn remedy(&self) -> Option<Remedy> {
         match self {
             Self::Rule(rule) | Self::Store(StoreError::Rule(rule)) => rule.remedy(),
-            Self::Cancelled | Self::Refused(_) | Self::Failed(_) | Self::Store(_) => None,
+            Self::Cancelled
+            | Self::Refused(_)
+            | Self::Failed(_)
+            | Self::Shown(..)
+            | Self::Store(_) => None,
+        }
+    }
+
+    /// What was seen of the services or the artifact it stopped at.
+    pub(crate) fn symptoms(&self) -> Vec<Symptom> {
+        match self {
+            Self::Shown(_, symptoms) => symptoms.clone(),
+            Self::Cancelled
+            | Self::Refused(_)
+            | Self::Rule(_)
+            | Self::Failed(_)
+            | Self::Store(_) => Vec::new(),
         }
     }
 }
@@ -43,7 +63,8 @@ impl From<BackendError> for StepError {
         match error {
             BackendError::Refused { reason } => Self::Refused(reason),
             BackendError::Failed { .. } => Self::Failed(format!("{error}; see the operation log")),
-            BackendError::NotReady { reason } => Self::Failed(reason),
+            BackendError::NotReady { reason, symptoms }
+            | BackendError::NotBuilt { reason, symptoms } => Self::Shown(reason, symptoms),
             BackendError::Cancelled => Self::Cancelled,
         }
     }

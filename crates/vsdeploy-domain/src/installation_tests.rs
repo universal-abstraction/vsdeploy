@@ -632,8 +632,8 @@ fn a_promote_records_attention_before_it_stops_and_switches_before_new_code_star
     // Readiness failed: the attention stays and names the reason.
     let phase = Phase::Promote(PromotePhase::WaitingForReadiness);
     let reason = || Reason::new("readiness failed").unwrap();
-    assert!(!installation.explain_attention(op(), phase, reason()));
-    assert!(installation.explain_attention(operation, phase, reason()));
+    assert!(!installation.explain_attention(Attention::new(op(), phase, reason())));
+    assert!(installation.explain_attention(Attention::new(operation, phase, reason())));
     let attention = installation.attention().unwrap();
     assert_eq!(
         (attention.phase(), attention.reason().as_str()),
@@ -681,8 +681,8 @@ fn a_changed_confirm_service_must_be_named_and_takes_its_dependents_along() {
     );
     assert_eq!(
         refused.to_string(),
-        "service db would be replaced (image) and its on_change is confirm, so the \
-         deploy must allow it"
+        "this deploy would replace db, which project.toml protects (on_change = \"confirm\"): \
+         its image changed"
     );
     assert_eq!(refused.remedy(), Some(Remedy::AllowRestart(name("db"))));
     let named = Strategy::replace([name("db")].into());
@@ -853,7 +853,10 @@ fn a_plan_records_what_happens_to_each_service_and_why() {
     let dropped = effect_of(Action::Stop, Difference::Dropped);
     assert_eq!(without.effects()[&name("cache")], dropped);
     assert_eq!(without.stopped(), [name("cache")].into());
-    assert_eq!(dropped.to_string(), "stopped (the new Release drops it)");
+    assert_eq!(
+        dropped.cause.to_string(),
+        "the new Release does not have it"
+    );
 
     // A record whose effects miss a service, or keep one it does not have,
     // is refused.

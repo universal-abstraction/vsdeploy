@@ -30,15 +30,16 @@ pub enum Health {
 pub struct HealthCheck {
     pub at: crate::Timestamp,
     pub exit_code: i32,
-    /// The first line of what the check printed, at most
-    /// [`HealthCheck::OUTPUT_MAX`] characters.
+    /// The last line of what the check printed, at most
+    /// [`HealthCheck::OUTPUT_MAX`] characters: a program that prints several
+    /// ends with its error.
     pub output: String,
 }
 impl HealthCheck {
     pub const OUTPUT_MAX: usize = 200;
 
     pub fn new(at: crate::Timestamp, exit_code: i32, output: &str) -> Self {
-        let line = output.lines().map(str::trim).find(|line| !line.is_empty());
+        let line = output.lines().map(str::trim).rfind(|line| !line.is_empty());
         let output = line
             .unwrap_or_default()
             .chars()

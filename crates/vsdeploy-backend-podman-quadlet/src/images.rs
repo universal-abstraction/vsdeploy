@@ -8,12 +8,13 @@ use crate::{
 use std::time::Duration;
 use std::{collections::BTreeMap, path::Path};
 use vsdeploy_backend::{
-    BackendError, BuildRequest, Built, NativeCommand, RuntimeAccount, StoredImage, Work,
+    BackendError, BuildRequest, Built, Completed, NativeCommand, RuntimeAccount, StoredImage, Work,
 };
 use vsdeploy_domain::{
-    Digest, Hasher, OperationId, StoreId,
+    Digest, Hasher, LogicalName, OperationId, StoreId,
     manifest::{ArtifactSource, BuildContext, BuildSpec, ImageReference, PullPolicy},
     release::ArtifactIdentity,
+    symptom::{Symptom, Trouble},
 };
 
 const STORE_LABEL: &str = "io.vsdeploy.store";
@@ -22,6 +23,9 @@ const CPU_PERIOD: f64 = 100_000.0;
 
 /// Time limit of a pull or build whose manifest sets none.
 const LONG_STEP: Duration = Duration::from_hours(1);
+
+/// How much of the end of a build's output is read to say why it failed.
+const BUILD_TOLD_BYTES: usize = 8 * 1024;
 
 /// Builds `podman` commands for one Store with the environment rootless Podman
 /// needs: the runtime account's runtime directory and user bus (D18).
@@ -310,7 +314,11 @@ pub(crate) fn build(
             (key, registry_image(podman, request, reference, iid, work)?)
         }
     };
-    succeed(work, &command, "image build")?;
+    let command = command.keep_log_tail(BUILD_TOLD_BYTES);
+    let completed = run(work, &command, "image build")?;
+    if !completed.success() {
+        return Err(not_built(request.artifact, &completed));
+    }
     let id = std::fs::read_to_string(&iidfile)
         .ok()
         .as_deref()
@@ -323,6 +331,27 @@ pub(crate) fn build(
         key,
         reused: false,
     })
+}
+
+/// Why an image was not built, with the end of what the build printed.
+fn not_built(artifact: &LogicalName, completed: &Completed) -> BackendError {
+    let lines: Vec<String> = completed.log_tail.lines().map(str::to_owned).collect();
+    // The first line of a cut tail is the end of one.
+    let lines = &lines[usize::from(completed.log_tail_cut && lines.len() > 1)..];
+    let detail = if completed.code.is_none() {
+        "ended by a signal"
+    } else {
+        lines
+            .iter()
+            .rev()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty())
+            .unwrap_or("the build failed")
+    };
+    BackendError::not_built(
+        Symptom::new(artifact.clone(), Trouble::WasNotBuilt).output(lines),
+        detail,
+    )
 }
 
 /// The images Podman lists with this Store's label and the operation label
@@ -705,7 +734,13 @@ mod tests {
         });
         assert_eq!(
             build(&podman(), &workspace.request(), &mut failing).unwrap_err(),
-            BackendError::failed_with("image build", "Error: building at STEP \"RUN false\"")
+            BackendError::not_built(
+                Symptom::new(workspace.name.clone(), Trouble::WasNotBuilt).output(&[
+                    "+ false".to_owned(),
+                    "Error: building at STEP \"RUN false\"".to_owned(),
+                ]),
+                "Error: building at STEP \"RUN false\"",
+            )
         );
         let mut cancelled = FakeWork::new(|_: &NativeCommand| Err(RunError::Cancelled));
         assert_eq!(

@@ -299,6 +299,8 @@ struct Shown<'s> {
     text: String,
     /// The service manager's word that the unit stopped.
     stopped: bool,
+    /// Podman's word that the health check of the service failed.
+    unhealthy: bool,
 }
 
 /// The entries of journalctl's JSON output, as they come. A line cut by the
@@ -361,6 +363,7 @@ fn shown<'s>(
                 source,
                 text,
                 stopped: entry.message_id.as_deref() == Some(STOPPED),
+                unhealthy: entry.health.as_deref() == Some("unhealthy"),
             })
         })
         .collect()
@@ -404,36 +407,57 @@ pub(crate) fn explanation_selection(name: &LogicalName, service: &NativeService)
     args
 }
 
-/// Why `service` failed, in its own words, oldest first, each line once: what
-/// the application, Podman and the health check said since the unit was last
-/// stopped, so nothing of the version before it. The service manager only says
-/// that it failed; its lines are the answer when there are no others.
+/// Why a service failed, in its own words.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Explanation {
+    /// Oldest first, each line once, indented as it was written.
+    pub(crate) lines: Vec<String>,
+    /// Its health check failed.
+    pub(crate) unhealthy: bool,
+}
+
+/// Why `service` failed: what the application said since the unit was last
+/// stopped, so nothing of the version before it. Podman's lines are the answer
+/// when the application said nothing, and those of the service manager, which
+/// only says that it failed, when there are no others.
 pub(crate) fn explanation(
     output: &[u8],
     name: &LogicalName,
     service: &NativeService,
-) -> Vec<String> {
+) -> Explanation {
     let entries = shown(output, &[(name, service)].into(), false);
     let start = entries
         .iter()
         .rposition(|entry| entry.stopped)
         .map_or(0, |at| at + 1);
-    let (manager, own): (Vec<_>, Vec<_>) = entries
-        .into_iter()
-        .skip(start)
-        .filter(|entry| says_something(&entry.text))
-        .partition(|entry| matches!(entry.source, Source::Manager));
-    let told = if own.is_empty() { manager } else { own };
-    let mut lines: Vec<String> = Vec::new();
-    // A crash loop repeats itself; the newest of equal lines stays.
-    for entry in told.into_iter().rev() {
-        let line = entry.text.trim().to_owned();
-        if !lines.contains(&line) {
-            lines.push(line);
+    let entries = &entries[start..];
+    let lines = |of: fn(&Source) -> bool| {
+        let mut lines: Vec<String> = Vec::new();
+        let told = entries
+            .iter()
+            .filter(|entry| of(&entry.source) && says_something(&entry.text));
+        // A crash loop repeats itself; the newest of equal lines stays.
+        for entry in told.rev() {
+            let line = entry.text.trim_end().to_owned();
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
         }
+        lines.reverse();
+        lines
+    };
+    let lines = [
+        lines(|source| matches!(source, Source::Application)),
+        lines(|source| matches!(source, Source::Podman | Source::Other(_))),
+        lines(|source| matches!(source, Source::Manager)),
+    ];
+    Explanation {
+        lines: lines
+            .into_iter()
+            .find(|lines| !lines.is_empty())
+            .unwrap_or_default(),
+        unhealthy: entries.iter().any(|entry| entry.unhealthy),
     }
-    lines.reverse();
-    lines
 }
 
 /// Not the underline of a traceback, an empty line or a stack frame
@@ -655,6 +679,10 @@ mod tests {
     /// Lines of the unit `api` in the shape of the samples: who wrote each,
     /// and what.
     fn told(lines: &[(&str, &str)]) -> Vec<String> {
+        explained(lines).lines
+    }
+
+    fn explained(lines: &[(&str, &str)]) -> Explanation {
         let service = native("api");
         let output: Vec<String> = lines
             .iter()
@@ -667,6 +695,11 @@ mod tests {
                 let fields: &[(&str, &str)] = match *who {
                     "app" => &[("CONTAINER_NAME", &service.container), ("_COMM", "conmon")],
                     "podman" => &[("_SYSTEMD_USER_UNIT", &service.unit), ("_COMM", "podman")],
+                    "health" => &[
+                        ("PODMAN_EVENT", "health_status"),
+                        ("PODMAN_NAME", &service.container),
+                        ("PODMAN_HEALTH_STATUS", message),
+                    ],
                     "stopped" => &[("USER_UNIT", &service.unit), ("MESSAGE_ID", STOPPED)],
                     _ => &[("USER_UNIT", &service.unit)],
                 };
@@ -690,6 +723,7 @@ mod tests {
             ("app", "KeyError: 'DATABASE_URL'"),
             ("systemd", "Failed with result 'exit-code'."),
             ("app", "Traceback (most recent call last):"),
+            ("app", "  File \"app.py\", line 5"),
             ("app", "KeyError: 'DATABASE_URL'"),
             ("app", "    at main (app.js:1:7)"),
             ("app", ""),
@@ -699,6 +733,7 @@ mod tests {
             lines,
             [
                 "Traceback (most recent call last):",
+                "  File \"app.py\", line 5",
                 "KeyError: 'DATABASE_URL'"
             ],
             "a crash loop is told once, without what surrounds the error"
@@ -725,5 +760,14 @@ mod tests {
             ["systemd: Failed with result 'timeout'."]
         );
         assert_eq!(told(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_explanation_says_whether_the_health_check_failed() {
+        let failed = explained(&[("app", "listening"), ("health", "unhealthy")]);
+        assert_eq!(failed.lines, ["listening"]);
+        assert!(failed.unhealthy);
+        assert!(!explained(&[("health", "starting")]).unhealthy);
+        assert!(!explained(&[("health", "unhealthy"), ("stopped", "Stopped api.")]).unhealthy);
     }
 }

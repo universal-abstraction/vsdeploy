@@ -47,14 +47,14 @@ impl Action {
             Self::Start | Self::Keep => false,
         }
     }
-    /// The action as a refusal words it: "would be replaced".
-    fn passive(self) -> &'static str {
+    /// The action as a refusal words it: "would replace db".
+    pub(crate) fn verb(self) -> &'static str {
         match self {
-            Self::Start => "started",
-            Self::Stop => "stopped",
-            Self::Replace => "replaced",
-            Self::Restart => "restarted",
-            Self::Keep => "kept",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Replace => "replace",
+            Self::Restart => "restart",
+            Self::Keep => "keep",
         }
     }
 }
@@ -87,30 +87,32 @@ impl ServiceEffect {
     }
 }
 
-/// "replaced (image, configuration)": the effect as a refusal names it.
-impl std::fmt::Display for ServiceEffect {
+/// Why a service changes, as a refusal words it: "its image and configuration
+/// changed".
+impl std::fmt::Display for Cause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let why = match self.cause {
-            Cause::Difference(Difference::New) => "it is new".to_owned(),
-            Cause::Difference(Difference::Dropped) => "the new Release drops it".to_owned(),
-            Cause::Difference(Difference::Changed {
+        f.write_str(match self {
+            Self::Difference(Difference::New) => "it is new",
+            Self::Difference(Difference::Dropped) => "the new Release does not have it",
+            Self::Difference(Difference::Changed {
                 image,
                 configuration,
                 definition,
-            }) => [
-                ("image", image),
-                ("configuration", configuration),
-                ("definition", definition),
-            ]
-            .into_iter()
-            .filter_map(|(part, changed)| changed.then_some(part))
-            .collect::<Vec<_>>()
-            .join(", "),
-            Cause::Difference(Difference::Unchanged) => "it is unchanged".to_owned(),
-            Cause::Dependency => "a service it depends on changes".to_owned(),
-            Cause::Requested => "the command asks for it".to_owned(),
-        };
-        write!(f, "{} ({why})", self.action.passive())
+            }) => {
+                let parts: Vec<&str> = [
+                    ("image", *image),
+                    ("configuration", *configuration),
+                    ("definition", *definition),
+                ]
+                .into_iter()
+                .filter_map(|(part, changed)| changed.then_some(part))
+                .collect();
+                return write!(f, "its {} changed", crate::symptom::listed(&parts));
+            }
+            Self::Difference(Difference::Unchanged) => "it is unchanged",
+            Self::Dependency => "a service it depends on changes",
+            Self::Requested => "the command asks for it",
+        })
     }
 }
 

@@ -88,7 +88,7 @@ fn plain(line: String) -> (Tone, String) {
 fn paint(tone: Tone, line: String, color: bool) -> String {
     match (tone, color) {
         (Tone::Strong, true) => format!("\x1b[1m{line}\x1b[0m"),
-        (Tone::Warning, true) => format!("\x1b[1;33m{line}\x1b[0m"),
+        (Tone::Warning, true) => super::paint::warning(&line, true),
         (Tone::Plain, _) | (_, false) => line,
     }
 }

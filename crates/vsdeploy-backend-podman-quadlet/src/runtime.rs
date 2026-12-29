@@ -1,10 +1,11 @@
 //! Lifecycle and volumes of an Installation (B8). Every call makes the native
 //! state what was asked and is safe to repeat; `start` never stops anything.
 use crate::{
-    journal,
+    journal::{self, Explanation},
     native::{INSTALLATION_LABEL, Native, RESOURCE_LABEL, STORE_LABEL},
     networks::{self, Network},
-    render::NativePlan,
+    probe,
+    render::{NativePlan, NativeService},
 };
 use serde::Deserialize;
 use std::{
@@ -18,7 +19,11 @@ use vsdeploy_backend::{
     BackendError, Completed, ConfigFile, NativeCommand, RunError, VolumeRef, Work,
 };
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName, plan::Plan, resource::NativeIdentity,
+    Digest, InstallationId, InstanceIndex, LogicalName,
+    plan::Plan,
+    resource::NativeIdentity,
+    status::HealthCheck,
+    symptom::{Symptom, Trouble},
 };
 
 /// How long the units Quadlet generates wait for `network-online.target`
@@ -255,7 +260,7 @@ pub(crate) fn start(
     networks::ensure(native, plan, &networks, work)?;
     install(native, plan, &units, &networks, work)?;
     let names = units.units();
-    forget_failures(native, &names, work)?;
+    let before = forget_failures(native, &names, work)?;
     // `After=` starts the services one after another, so their times add up.
     let services: u64 = units.services.values().map(|s| s.start_timeout).sum();
     let command = native
@@ -265,19 +270,28 @@ pub(crate) fn start(
         .timeout(NETWORK_WAIT + Duration::from_secs(services + 60));
     match work.run(&command) {
         Ok(completed) if completed.success() => Ok(()),
-        Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, work)),
+        Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, &before, work)),
         Err(error) => Err(BackendError::unfinished("systemctl start", &error)),
     }
 }
 
+/// When systemd last started the main process of a unit.
+const STARTED_AT: &str = "ExecMainStartTimestampMonotonic";
+
 /// Let `start` try again units that failed or that systemd is restarting: it
-/// counts their earlier starts and refuses one more soon after them.
+/// counts their earlier starts and refuses one more soon after them. Returns
+/// when the main process of each unit started last.
 fn forget_failures(
     native: &Native,
     names: &[String],
     work: &mut dyn Work,
-) -> Result<(), BackendError> {
-    let shown = show(native, names, &["ActiveState"], work)?;
+) -> Result<BTreeMap<String, String>, BackendError> {
+    let shown = show(native, names, &["ActiveState", STARTED_AT], work)?;
+    let before = names
+        .iter()
+        .zip(&shown)
+        .map(|(name, unit)| (name.clone(), unit.get(STARTED_AT).to_owned()))
+        .collect();
     let failing: Vec<String> = names
         .iter()
         .zip(&shown)
@@ -285,117 +299,121 @@ fn forget_failures(
         .map(|(name, _)| name.clone())
         .collect();
     if failing.is_empty() {
-        return Ok(());
+        return Ok(before);
     }
     let command = native.systemctl().arg("reset-failed").args(failing);
     succeed(work, &command, "systemctl reset-failed")?;
-    Ok(())
+    Ok(before)
 }
 
-/// Why `systemctl start` failed, naming each service that is not active,
-/// with the last lines of their log.
-fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> BackendError {
-    let names: Vec<String> = units.services.values().map(|s| s.unit.clone()).collect();
-    let down: Vec<(&LogicalName, String)> = show(native, &names, &["ActiveState"], work)
-        .map_or_default(|shown| {
-            units
-                .services
-                .keys()
-                .zip(&shown)
-                .filter(|(_, unit)| unit.get("ActiveState") != "active")
-                .map(|(name, unit)| (name, unit.get("ActiveState").to_owned()))
-                .collect()
-        });
-    let described: Vec<String> = down
-        .iter()
-        .map(|(name, state)| format!("{name} ({state})"))
-        .collect();
-    let subject = match described.as_slice() {
-        [] => "a service".to_owned(),
-        [one] => format!("service {one}"),
-        several => format!("services {}", several.join(", ")),
-    };
-    let failed: Vec<&LogicalName> = down.iter().map(|(name, _)| *name).collect();
-    BackendError::not_ready(format!(
-        "{subject} did not start or become healthy{}",
-        log_tail(native, units, &failed, work)
-    ))
-}
-
-/// How many of its last log lines a readiness error tells of a service.
-const TAIL_LINES: usize = 6;
-/// The most characters one of those lines keeps.
-const TAIL_LINE_CHARS: usize = 160;
-/// The most characters all of them take, so the error keeps its end within
-/// the limit of a recorded reason.
-const TAIL_CHARS: usize = 780;
-/// How many of a service's newest journal entries are read to find them.
-const TAIL_ENTRIES: usize = 200;
-
-/// `; last log lines: …` with what the services of `failed` said about their
-/// failure ([`journal::explanation`]), on one line, for a readiness error;
-/// empty when there is nothing to read or the journal cannot be read: the
-/// error itself must never be lost to it.
-fn log_tail(
+/// Why `systemctl start` failed: each service that is not up, with what it
+/// said. One that never began to start only waits for another, so it is named
+/// when there is no other; one that started since `before` and ended cleanly
+/// is inactive too, and named.
+fn not_started(
     native: &Native,
     units: &NativePlan,
-    failed: &[&LogicalName],
+    before: &BTreeMap<String, String>,
     work: &mut dyn Work,
-) -> String {
-    let told: Vec<(&LogicalName, Vec<String>)> = units
-        .services
-        .iter()
-        .filter(|(name, _)| failed.is_empty() || failed.contains(name))
-        .filter_map(|(name, service)| {
-            let command = journal::explanation_selection(name, service)
-                .into_iter()
-                .fold(native.journalctl(), NativeCommand::arg)
-                .arg(format!("--lines={TAIL_ENTRIES}"))
-                .timeout(Duration::from_secs(10))
-                .capture_tail();
-            let completed = work.run(&command).ok().filter(Completed::success)?;
-            let lines = journal::explanation(&completed.output, name, service);
-            (!lines.is_empty()).then_some((name, lines))
-        })
-        .collect();
-    let room = TAIL_CHARS / told.len().max(1);
-    let shown: Vec<String> = told
-        .iter()
-        .map(|(name, lines)| {
-            let lines = newest(lines, room);
-            if failed.len() == 1 {
-                format!("; last log lines: {lines}")
-            } else {
-                format!("; last log lines of {name}: {lines}")
-            }
-        })
-        .collect();
-    shown.concat()
-}
-
-/// The newest of `lines` that fit into `room` characters, oldest first; the
-/// newest one always, for it most often is the reason.
-fn newest(lines: &[String], room: usize) -> String {
-    let mut kept: Vec<String> = Vec::new();
-    let mut used = 0;
-    for line in lines.iter().rev().take(TAIL_LINES) {
-        let line = shortened(line, TAIL_LINE_CHARS.min(room));
-        used += line.chars().count() + 3;
-        if used > room && !kept.is_empty() {
-            break;
+) -> BackendError {
+    let names: Vec<String> = units.services.values().map(|s| s.unit.clone()).collect();
+    let shown = show(native, &names, &["ActiveState", STARTED_AT], work).unwrap_or_default();
+    let mut described = Vec::new();
+    let mut waiting = Vec::new();
+    let mut tried = Vec::new();
+    for ((name, unit), shown) in units.services.keys().zip(&names).zip(&shown) {
+        let state = shown.get("ActiveState");
+        if state == "active" {
+            continue;
         }
-        kept.push(line);
+        described.push(format!("{name} ({state})"));
+        if state != "inactive" {
+            tried.push((name, Trouble::DidNotStart));
+        } else if before.get(unit).map(String::as_str) != Some(shown.get(STARTED_AT)) {
+            tried.push((name, Trouble::DidNotKeepRunning));
+        } else {
+            waiting.push((name, Trouble::DidNotStart));
+        }
     }
-    kept.reverse();
-    kept.join(" | ")
+    work.note(&format!("not started: {}", described.join(", ")));
+    let failed = if tried.is_empty() { waiting } else { tried };
+    BackendError::not_ready(symptoms(native, units, &failed, work))
 }
 
-fn shortened(line: &str, most: usize) -> String {
-    if line.chars().count() <= most {
-        return line.to_owned();
+/// How many of a service's newest journal entries are read to say why it
+/// failed.
+const TOLD_ENTRIES: usize = 200;
+/// How often a second is waited for the health check of a service that is
+/// started again to fail once more: systemd starts it after five seconds, and
+/// Podman removes the results of a check with its container and logs none of
+/// its output.
+const CHECK_TRIES: u32 = 9;
+
+/// What the services `failed` said about their failure
+/// ([`journal::explanation`]) and the health check of those that did not
+/// become healthy, of those the error keeps. A journal or a container that cannot be read leaves a
+/// symptom without them: the error itself must never be lost to it.
+fn symptoms(
+    native: &Native,
+    units: &NativePlan,
+    failed: &[(&LogicalName, Trouble)],
+    work: &mut dyn Work,
+) -> Vec<Symptom> {
+    let mut found: Vec<Symptom> = failed
+        .iter()
+        .map(|(name, trouble)| {
+            let service = &units.services[*name];
+            let told = explained(native, name, service, work);
+            let trouble = if told.unhealthy && service.healthcheck {
+                Trouble::DidNotBecomeHealthy
+            } else {
+                *trouble
+            };
+            Symptom::new((*name).clone(), trouble).output(&told.lines)
+        })
+        .collect();
+    let unhealthy: Vec<(usize, &str)> = found
+        .iter()
+        .enumerate()
+        .take(Symptom::COUNT_MAX)
+        .filter(|(_, symptom)| symptom.trouble == Trouble::DidNotBecomeHealthy)
+        .map(|(at, symptom)| (at, units.services[&symptom.subject].container.as_str()))
+        .collect();
+    for (at, container) in unhealthy {
+        let check = failed_check(native, container, work);
+        found[at] = found[at].clone().check(check);
     }
-    let kept: String = line.chars().take(most).collect();
-    format!("{kept}…")
+    found
+}
+
+fn explained(
+    native: &Native,
+    name: &LogicalName,
+    service: &NativeService,
+    work: &mut dyn Work,
+) -> Explanation {
+    let command = journal::explanation_selection(name, service)
+        .into_iter()
+        .fold(native.journalctl(), NativeCommand::arg)
+        .arg(format!("--lines={TOLD_ENTRIES}"))
+        .timeout(Duration::from_secs(10))
+        .capture_tail();
+    work.run(&command)
+        .ok()
+        .filter(Completed::success)
+        .map_or_default(|completed| journal::explanation(&completed.output, name, service))
+}
+
+/// The newest failed run of the health check of `container`.
+fn failed_check(native: &Native, container: &str, work: &mut dyn Work) -> Option<HealthCheck> {
+    for attempt in 1..=CHECK_TRIES {
+        let check = probe::last_check(native, container, work).filter(|check| !check.passed());
+        if check.is_some() || attempt == CHECK_TRIES {
+            return check;
+        }
+        work.wait(Duration::from_secs(1)).ok()?;
+    }
+    None
 }
 
 /// Whether a service of the Installation runs, by the files of its unit
@@ -635,10 +653,9 @@ pub(crate) fn ready(native: &Native, plan: &Plan, work: &mut dyn Work) -> Result
     for ((name, earlier), later) in units.services.keys().zip(&before).zip(&after) {
         let active = later.get("ActiveState");
         if active != "active" || later.get("NRestarts") != earlier.get("NRestarts") {
-            let tail = log_tail(native, &units, &[name], work);
-            return Err(BackendError::not_ready(format!(
-                "service {name} is not ready ({active}){tail}"
-            )));
+            let failed = [(name, Trouble::DidNotKeepRunning)];
+            let found = symptoms(native, &units, &failed, work);
+            return Err(BackendError::not_ready(found));
         }
     }
     Ok(())

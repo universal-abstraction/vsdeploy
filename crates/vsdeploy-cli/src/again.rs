@@ -22,6 +22,10 @@ pub(crate) struct Again {
     rest: String,
     /// The command takes the address of an Installation as its argument.
     argument: bool,
+    /// ` --yes`, if it was given.
+    agreed: &'static str,
+    /// The long options the command takes.
+    options: Vec<String>,
 }
 impl Again {
     /// What `matches` were parsed from by `command`.
@@ -60,7 +64,32 @@ impl Again {
             argument: command
                 .get_positionals()
                 .any(|arg| WHERE.contains(&arg.get_id().as_str())),
+            options: command
+                .get_arguments()
+                .filter_map(|arg| arg.get_long().map(str::to_owned))
+                .collect(),
+            agreed: if matches.try_get_one::<bool>(AGREED).ok().flatten() == Some(&true) {
+                " --yes"
+            } else {
+                ""
+            },
         }
+    }
+
+    /// The command for this Installation with one more option, which a refusal
+    /// asked for; a person who agreed to it once is not asked again. `None`
+    /// when the command does not take it, such as one that only shows a
+    /// refused operation.
+    pub(crate) fn allowing(&self, option: &str, address: impl fmt::Display) -> Option<String> {
+        let name = option.split_whitespace().next()?.strip_prefix("--")?;
+        if !self.options.iter().any(|own| own == name) {
+            return None;
+        }
+        let more = Self {
+            rest: format!("{}{} {option}", self.rest, self.agreed),
+            ..self.clone()
+        };
+        Some(more.on(address, true))
     }
 
     /// The command for this address, of an Installation or of a Project.
@@ -69,6 +98,7 @@ impl Again {
             command,
             rest,
             argument,
+            ..
         } = self;
         let address = shell(address);
         match (installation, argument) {
@@ -125,6 +155,20 @@ impl Again {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal is answered with the same command and one more option, if
+    /// the command takes it; `--yes` stays with a person who gave it.
+    #[test]
+    fn a_command_is_printed_with_the_option_that_allows_it() {
+        let on = "box/main/shop/web";
+        let deploy = Again::typed(&["vsd", "deploy", "--release", "3", "--yes", "-i", "web"]);
+        assert_eq!(
+            deploy.allowing("--restart db", on).unwrap(),
+            "vsd deploy --release 3 --yes --restart db -i box/main/shop/web"
+        );
+        let shown = Again::typed(&["vsd", "operation", "show", "5970"]);
+        assert_eq!(shown.allowing("--restart db", on), None);
+    }
 
     #[test]
     fn a_command_keeps_every_option_but_where_it_acts_and_the_consent() {

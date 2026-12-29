@@ -120,6 +120,7 @@ fn error_of(view: OperationView, chain: bool) -> crate::error::CliError {
     let error = if chain {
         WorkspaceError::ChainStopped {
             chain: Chain::Deploy,
+            target: "box/main".parse().unwrap(),
             steps: vec![OperationAnswer { operation: view }],
             withdrawn: false,
             source: Box::new(failed),
@@ -213,12 +214,11 @@ fn a_failed_check_shows_how_it_ended_and_its_output() {
     assert_eq!(
         text,
         format!(
-            "Error [check_failed]: deploy stopped: check \"files\" of acceptance on box/main failed (exited with 2)\n\
+            "Error [check_failed]: nothing changed on acceptance: check \"files\" failed (exited with 2)\n\
              \x20 credential-master: the file is missing or empty.\n\
              \x20 It encrypts the groups' model keys. Create it with:\n\
              \x20   openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/acceptance/credential-master\n\
              \x20 then run: vsd config push && vsd deploy\n\
-             \x20 operation  {id} (accepted 1970-01-01T00:00:00.000Z, took 1s)\n\
              \x20 log        vsd operation log {id}\n"
         )
     );
@@ -305,7 +305,7 @@ fn a_time_limit_and_a_signal_say_how_the_check_ended() {
     let text = crate::render::errors::human(&error_of(view, true));
     assert!(
         text.starts_with(
-            "Error [check_failed]: deploy stopped: check \"declarations\" of acceptance on box/main \
+            "Error [check_failed]: nothing changed on acceptance: check \"declarations\" \
              failed (timed out after 60s)\n  waiting for the database\n"
         ),
         "what it printed before the limit: {text}"

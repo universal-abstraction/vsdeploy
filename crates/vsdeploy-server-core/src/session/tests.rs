@@ -685,7 +685,9 @@ fn a_busy_installation_refuses_without_recording() {
         "{messages:?}"
     );
     assert!(
-        matches!(body(&messages[1]), Reply::NotAccepted(error) if error.code == ErrorCode::Busy),
+        matches!(body(&messages[1]), Reply::NotAccepted(error) if error.code == ErrorCode::Busy
+            && error.message.contains("is busy with another operation, started ")
+            && matches!(error.remedy.as_deref(), Some(vsdeploy_domain::Remedy::WaitFor(_)))),
         "{messages:?}"
     );
     let db = host.fixture.store.read().unwrap();

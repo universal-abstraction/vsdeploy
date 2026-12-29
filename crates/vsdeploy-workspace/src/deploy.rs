@@ -75,6 +75,7 @@ impl Chain {
     /// ended; the operation the error carries is its last step.
     pub(crate) fn stopped(
         self,
+        target: &crate::target::Target,
         mut steps: Vec<OperationAnswer>,
         withdrawn: bool,
         error: WorkspaceError,
@@ -86,6 +87,7 @@ impl Chain {
         }
         WorkspaceError::ChainStopped {
             chain: self,
+            target: target.clone(),
             steps,
             withdrawn,
             source: Box::new(error),
@@ -548,7 +550,7 @@ impl DeployView {
         {
             link.left_nothing(last.operation.operation);
         }
-        Err(chain.stopped(self.steps, self.withdrawn, error))
+        Err(chain.stopped(link.target(), self.steps, self.withdrawn, error))
     }
 
     /// One waited-for step; a step that does not succeed ends the chain.

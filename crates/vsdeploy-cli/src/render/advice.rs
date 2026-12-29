@@ -5,10 +5,13 @@
 use super::{remedy::Place, unfinished::Unfinished};
 use crate::{address::shell, error::CliError};
 use vsdeploy_domain::{
-    OperationId,
+    OperationId, Symptom,
+    effect::Action,
+    installation::RunIntent,
     operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
+    symptom::{Trouble, listed},
 };
-use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView};
+use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, PlanView, ReplacedPlan};
 use vsdeploy_workspace::{
     Stage, WorkspaceError,
     deploy::Chain,
@@ -46,22 +49,30 @@ pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
     let Some((cause, steps)) = error.cause() else {
         return Vec::new();
     };
-    let mut lines = remedy(cause);
+    let mut lines = remedy(error, cause);
     lines.extend(after(cause, (error.chain(), error.withdrawn()), steps));
-    // A "no" says it in its own words.
-    if error.withdrawn() && !matches!(cause, WorkspaceError::NotConfirmed(_)) {
+    // A "no" says it in its own words, and a step that failed says what runs
+    // and shows the removal among the steps.
+    let told = error.ruled_out().is_some()
+        || matches!(
+            cause,
+            WorkspaceError::NotConfirmed(_) | WorkspaceError::OperationFailed { .. }
+        );
+    if error.withdrawn() && !told {
         lines.insert(0, ("left", super::unfinished::REMOVED.to_owned()));
     }
     lines
 }
 
 /// What the rule that refused says a person can do.
-fn remedy(cause: &WorkspaceError) -> Vec<(&'static str, String)> {
+fn remedy(error: &CliError, cause: &WorkspaceError) -> Vec<(&'static str, String)> {
     let Some(remedy) = cause.remedy() else {
         return Vec::new();
     };
     let place = if let WorkspaceError::OperationFailed { operation, target } = cause {
         Place::of(target, operation)
+    } else if let Some((target, last)) = error.ruled_out() {
+        Place::of(target, last)
     } else {
         Place::new(cause.target(), None)
     };
@@ -134,7 +145,12 @@ fn after(
 ) -> Vec<(&'static str, String)> {
     match cause {
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
-            refused(*code)
+            // A remedy of the server names the operation to wait for.
+            if cause.remedy().is_some() {
+                Vec::new()
+            } else {
+                refused(*code)
+            }
         }
         WorkspaceError::OtherVersion { .. } => refused(ErrorCode::VersionMismatch),
         WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
@@ -198,12 +214,7 @@ fn failed(
     ended: &Unfinished<'_>,
     withdrawn: bool,
 ) -> Vec<(&'static str, String)> {
-    let steps = ended.steps;
-    let mut lines = way_on(
-        operation,
-        ended.target,
-        (Before::of(steps), &restarts(steps)),
-    );
+    let mut lines = way_on(operation, ended.target, ended.steps);
     if operation.state.left_what_runs(operation.kind) && !withdrawn {
         lines.extend(ended.refused());
     }
@@ -304,7 +315,7 @@ fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
 fn way_on(
     view: &OperationView,
     target: &Target,
-    (before, restarts): (Before, &str),
+    steps: &[OperationAnswer],
 ) -> Vec<(&'static str, String)> {
     let (OperationState::Failed {
         phase: Some(phase), ..
@@ -314,39 +325,38 @@ fn way_on(
         return Vec::new();
     };
     let on = scope_of(view, target);
+    let before = Before::of(steps);
     match (phase, view.kind) {
         (Phase::Promote(PromotePhase::StoppingApplication), _) => match before {
-            Before::Nothing => vec![("installed", "nothing yet, no service was started".to_owned())],
-            Before::AVersion | Before::Unknown => vec![
+            Before::Nothing => vec![("now", "nothing is installed yet, no service was started".to_owned())],
+            Before::AVersion | Before::Stopped | Before::Unknown => vec![
+                ("go back", format!("vsd start {on}")),
                 (
-                    "installed",
-                    "still what ran before; the services this deploy changes are stopped or stopping, and a reboot starts nothing"
+                    "now",
+                    "what ran before is still installed; the services this deploy changes are stopped or stopping, and a reboot starts nothing"
                         .to_owned(),
                 ),
-                ("try", format!("run it again: vsd start {on}")),
             ],
         },
         (
             Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
             _,
-        ) => after_the_switch(&on, before, restarts),
+        ) => after_the_switch(&on, before, (&view.state, steps)),
         (Phase::Promote(PromotePhase::EnablingAutostart), _) => vec![
+            ("try", format!("vsd start {on}")),
             (
-                "installed",
-                "the new version, which runs and became ready; a reboot starts nothing".to_owned(),
+                "now",
+                "the new version runs and became ready, but a reboot starts nothing".to_owned(),
             ),
-            ("try", format!("start it again, which turns on autostart: vsd start {on}")),
         ],
-        (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![(
-            "try",
-            format!("the application is stopped or stopping, run it again: vsd start {on}"),
-        )],
+        (Phase::Control(ControlPhase::Stopping), OperationKind::Restart) => vec![
+            ("try", format!("vsd start {on}")),
+            ("now", "the application is stopped or stopping".to_owned()),
+        ],
         (Phase::Control(ControlPhase::Stopping), OperationKind::Stop) => vec![
-            (
-                "try",
-                format!("a part of the application may still run, stop it again: vsd stop {on}"),
-            ),
-            ("or", format!("run it again: vsd start {on}")),
+            ("try", format!("vsd stop {on}")),
+            ("or", format!("vsd start {on}")),
+            ("now", "a part of the application may still run".to_owned()),
         ],
         _ => Vec::new(),
     }
@@ -354,62 +364,114 @@ fn way_on(
 
 /// Once the old version stopped, a Promote makes the new one the installed
 /// version before it starts it (domain, "Promote records its intent").
-fn after_the_switch(on: &str, before: Before, restarts: &str) -> Vec<(&'static str, String)> {
-    let old = match before {
-        Before::Nothing => "",
-        Before::AVersion | Before::Unknown => {
-            "what it replaced is stopped, what it did not change still runs; "
-        }
+fn after_the_switch(
+    on: &str,
+    before: Before,
+    (state, steps): (&OperationState, &[OperationAnswer]),
+) -> Vec<(&'static str, String)> {
+    let back = format!("vsd rollback {on}{}", restarts(steps));
+    let fix = "fix the code, publish it and deploy again".to_owned();
+    let mut lines = match before {
+        Before::Nothing => vec![("try", fix)],
+        Before::AVersion | Before::Stopped => vec![("go back", back), ("or", fix)],
+        Before::Unknown => vec![
+            ("go back", format!("{back}, if a version ran before")),
+            ("or", fix),
+        ],
     };
-    let mut lines = vec![
-        (
-            "installed",
-            format!(
-                "the new version, which did not become ready; {old}a reboot starts nothing until `vsd start` runs it again"
-            ),
-        ),
-        ("try", format!("vsd logs {on}, then fix forward")),
-    ];
-    let back = match before {
-        Before::Nothing => return lines,
-        Before::AVersion => "go back to what ran before",
-        Before::Unknown => "go back to what ran before, if anything did",
-    };
-    lines.push(("or", format!("{back}: vsd rollback {on}{restarts}")));
+    let mut now: Vec<String> = down_and_up(state, steps);
+    now.push(format!(
+        "nothing starts after a reboot until `vsd start {on}`"
+    ));
+    lines.push(("now", now.join("; ")));
     lines
 }
 
-/// The `--restart` options the Plan of the steps was allowed, which the way
-/// back needs too.
-fn restarts(steps: &[OperationAnswer]) -> String {
-    let plan = steps
+/// "api is down, db and worker run": the services that did not come up, those
+/// that came up and did not stay, and those the deploy did not touch.
+fn down_and_up(state: &OperationState, steps: &[OperationAnswer]) -> Vec<String> {
+    let OperationState::Failed { symptoms, .. } = state else {
+        return Vec::new();
+    };
+    // One that ended may have been started again.
+    let unsteady = |it: &&Symptom| it.trouble == Trouble::DidNotKeepRunning;
+    let (ended, down): (Vec<&Symptom>, Vec<&Symptom>) = symptoms.iter().partition(unsteady);
+    let ended: Vec<&str> = ended.iter().map(|it| it.subject.as_str()).collect();
+    let down: Vec<&str> = down.iter().map(|it| it.subject.as_str()).collect();
+    let kept: Vec<&str> = prepared(steps)
+        .into_iter()
+        .flat_map(|plan| &plan.effects)
+        .filter(|(_, effect)| effect.action == Action::Keep)
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !symptoms.iter().any(|it| it.subject.as_str() == *name))
+        .collect();
+    let said: Vec<String> = [
+        (down, "is down", "are down"),
+        (ended, "did not keep running", "did not keep running"),
+        (kept, "runs", "run"),
+    ]
+    .into_iter()
+    .filter(|(names, ..)| !names.is_empty())
+    .map(|(names, one, many)| {
+        let verb = if names.len() == 1 { one } else { many };
+        format!("{} {verb}", listed(&names))
+    })
+    .collect();
+    if said.is_empty() {
+        said
+    } else {
+        vec![said.join(", ")]
+    }
+}
+
+/// The Plan the steps of a chain prepared.
+fn prepared(steps: &[OperationAnswer]) -> Option<&PlanView> {
+    steps
         .iter()
         .find_map(|step| match step.operation.detail.as_deref() {
-            Some(OperationDetail::Prepared(plan)) => Some(plan),
+            Some(OperationDetail::Prepared(plan)) => Some(&**plan),
             Some(_) | None => None,
-        });
-    plan.map_or_else(String::new, |plan| super::unfinished::restarts(plan))
+        })
+}
+
+/// The `--restart` options for the services the Plan of the steps was allowed
+/// to replace and did: the way back replaces them again.
+fn restarts(steps: &[OperationAnswer]) -> String {
+    let Some(plan) = prepared(steps) else {
+        return String::new();
+    };
+    let kept = |name| {
+        plan.effects
+            .get(name)
+            .is_some_and(|effect| effect.action == Action::Keep)
+    };
+    let replaced = plan.restart.iter().filter(|name| !kept(*name));
+    replaced.fold(String::new(), |words, name| {
+        format!("{words} --restart {name}")
+    })
 }
 
 /// Whether the Installation ran a version when its Plan was prepared, as the
 /// steps of a chain tell; a Promote on its own does not say.
 #[derive(Clone, Copy)]
-enum Before {
+pub(super) enum Before {
     Nothing,
     AVersion,
+    /// A version that was stopped.
+    Stopped,
     Unknown,
 }
 impl Before {
-    fn of(steps: &[OperationAnswer]) -> Self {
-        steps
-            .iter()
-            .find_map(|step| match step.operation.detail.as_deref() {
-                Some(OperationDetail::Prepared(plan)) => Some(plan.prepared_against),
-                Some(_) | None => None,
-            })
-            .map_or(Self::Unknown, |against| {
-                against.map_or(Self::Nothing, |_| Self::AVersion)
-            })
+    pub(super) fn of(steps: &[OperationAnswer]) -> Self {
+        let Some(plan) = prepared(steps) else {
+            return Self::Unknown;
+        };
+        let stopped = |replaces: &ReplacedPlan| replaces.run_intent == RunIntent::Stopped;
+        match (plan.prepared_against, &plan.replaces) {
+            (None, _) => Self::Nothing,
+            (Some(_), Some(replaces)) if stopped(replaces) => Self::Stopped,
+            (Some(_), _) => Self::AVersion,
+        }
     }
 }
 
@@ -422,6 +484,39 @@ mod tests {
             target: "box/main".parse().unwrap(),
             project: None,
             name: "web".parse().unwrap(),
+        }
+    }
+
+    /// The operation that keeps an Installation busy may be of another
+    /// machine, so its commands name the Store, also inside a chain.
+    #[test]
+    fn a_busy_installation_is_waited_for_where_it_is() {
+        let id = crate::render::fixed_id::<OperationId>(63);
+        let refused = || WorkspaceError::NotAccepted {
+            target: on().target,
+            code: ErrorCode::Busy,
+            message: "web is busy".to_owned(),
+            remedy: Some(Box::new(vsdeploy_domain::Remedy::WaitFor(id))),
+        };
+        let stopped = WorkspaceError::ChainStopped {
+            chain: Chain::Deploy,
+            target: on().target,
+            steps: Vec::new(),
+            withdrawn: false,
+            source: Box::new(refused()),
+        };
+        for error in [refused(), stopped] {
+            let lines = of(&CliError::from(error));
+            assert_eq!(
+                lines[..2],
+                [
+                    (
+                        "wait",
+                        format!("vsd operation show {id} --wait -t box/main")
+                    ),
+                    ("or", format!("vsd operation cancel {id} -t box/main")),
+                ]
+            );
         }
     }
 

@@ -15,6 +15,8 @@ use vsdeploy_domain::{
     manifest::ProjectManifest,
     plan::{BackendPlan, DigestParts, PublishedPort, ServicePlan, Strategy},
     release::ArtifactIdentity,
+    status::HealthCheck,
+    symptom::{Symptom, Trouble},
 };
 
 const MANIFEST: &str = r#"schema = 4
@@ -1325,6 +1327,10 @@ fn removal_reads_network_labels_as_podman_prints_them() {
     drop(fixture.home);
 }
 
+fn symptom(service: &str, trouble: Trouble) -> Symptom {
+    Symptom::new(LogicalName::new(service).unwrap(), trouble)
+}
+
 /// A start that fails names the services that are not active, as the
 /// application's reason, not as a failed native step.
 #[test]
@@ -1347,14 +1353,14 @@ fn a_failed_start_names_the_services_that_did_not_start() {
     let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
     assert_eq!(
         error,
-        BackendError::not_ready("service web (failed) did not start or become healthy")
+        BackendError::not_ready(vec![symptom("web", Trouble::DidNotStart)])
     );
     drop(fixture.home);
 }
 
-/// a service that does not start or become ready is named with the
-/// last lines of its log, on one line, so the error says why without a
-/// second command; a journal that cannot be read leaves the error as it is.
+/// A service that does not start or become ready is named with the last lines
+/// of its log, so the error says why without a second command; a journal that
+/// cannot be read leaves the error as it is.
 #[test]
 fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
     let fixture = Fixture::new();
@@ -1402,10 +1408,110 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
     let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
     assert_eq!(
         error,
-        BackendError::not_ready(
-            "service web (failed) did not start or become healthy; last log \
-             lines: starting | OSError: [Errno 30] Read-only file system: '/var/cache/app'"
-        )
+        BackendError::not_ready(vec![symptom("web", Trouble::DidNotStart).output(&[
+            "starting".to_owned(),
+            "OSError: [Errno 30] Read-only file system: '/var/cache/app'".to_owned(),
+        ])])
+    );
+    drop(fixture.home);
+}
+
+/// A service that ended cleanly while another failed is down too; one that
+/// never began, also when it ran at another time, only waited.
+#[test]
+fn a_service_that_ended_during_a_failed_start_is_named() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let named = |db_started: &'static str| {
+        let mut started = false;
+        let mut work = Script::new(move |line: &str| {
+            if line.starts_with("systemctl --user start ") {
+                started = true;
+                exit(1)
+            } else if started && line.contains(" show ") {
+                ok(&format!(
+                    "ActiveState=inactive\nExecMainStartTimestampMonotonic={db_started}\n\n\
+                     ActiveState=failed\nExecMainStartTimestampMonotonic=9\n"
+                ))
+            } else if line.contains(" show ") {
+                let units = line.split(' ').filter(|word| word.contains(".service"));
+                let unit = "ActiveState=inactive\nExecMainStartTimestampMonotonic=5\n\n";
+                ok(&unit.repeat(units.count() + line.matches(".target").count()))
+            } else if line.contains("network ls") {
+                all(line, "inactive")
+            } else {
+                ok("")
+            }
+        });
+        fixture.runtime.start(&plan, &[], &mut work).unwrap_err()
+    };
+    let web = symptom("web", Trouble::DidNotStart);
+    assert_eq!(named("5"), BackendError::not_ready(vec![web.clone()]));
+    let db = symptom("db", Trouble::DidNotKeepRunning);
+    assert_eq!(named("8"), BackendError::not_ready(vec![db, web]));
+}
+
+/// A service that waits for another one is not what failed, and one whose
+/// health check failed carries what the check said, read once systemd has
+/// started it again.
+#[test]
+fn a_readiness_error_carries_what_the_failed_health_check_said() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let native = crate::render::NativePlan::of(&plan).unwrap();
+    let mut services = native.services.iter();
+    let (name, service) = services.find(|(_, it)| it.healthcheck).unwrap();
+    let state = |each| {
+        if each == name {
+            "activating"
+        } else {
+            "inactive"
+        }
+    };
+    let states = native.services.keys().map(state);
+    let states: Vec<String> = states.map(|it| format!("ActiveState={it}\n")).collect();
+    let states = states.join("\n");
+    let unhealthy = serde_json::json!({
+        "__REALTIME_TIMESTAMP": "1000000",
+        "PODMAN_EVENT": "health_status",
+        "PODMAN_NAME": service.container,
+        "PODMAN_HEALTH_STATUS": "unhealthy",
+    })
+    .to_string();
+    let container = serde_json::json!({
+        "Name": service.container,
+        "State": { "Health": { "Status": "starting", "Log": [
+            { "End": "2026-12-28T13:00:00Z", "ExitCode": 1, "Output": "connection refused\n" },
+        ] } },
+    })
+    .to_string();
+    let (mut started, mut looked) = (false, 0);
+    let mut work = Script::new(move |line: &str| {
+        if line.starts_with("systemctl --user start ") {
+            started = true;
+            exit(1)
+        } else if started && line.contains(" show ") {
+            ok(&states)
+        } else if line.contains(" show ") || line.contains("network ls") {
+            all(line, "inactive")
+        } else if line.starts_with("journalctl") {
+            ok(&unhealthy)
+        } else if line.contains("container inspect") {
+            looked += 1;
+            let there = looked > 1;
+            if there { ok(&container) } else { exit(125) }
+        } else {
+            ok("")
+        }
+    });
+    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    let at = vsdeploy_domain::Timestamp::parse_rfc3339("2026-12-28T13:00:00.000Z").unwrap();
+    let check = HealthCheck::new(at, 1, "connection refused");
+    assert_eq!(
+        error,
+        BackendError::not_ready(vec![
+            symptom(name.as_str(), Trouble::DidNotBecomeHealthy).check(Some(check))
+        ])
     );
     drop(fixture.home);
 }
@@ -2267,9 +2373,10 @@ fn a_start_has_time_for_every_service_and_names_those_that_did_not_make_it() {
     let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
     assert_eq!(
         error,
-        BackendError::not_ready(
-            "services db (activating), web (activating) did not start or become healthy"
-        )
+        BackendError::not_ready(vec![
+            symptom("db", Trouble::DidNotStart),
+            symptom("web", Trouble::DidNotStart),
+        ])
     );
     let each: u64 = native.services.values().map(|s| s.start_timeout).sum();
     assert_eq!(native.services.len(), 2);
