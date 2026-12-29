@@ -283,8 +283,8 @@ pub(super) async fn change(
     let context = stage.context(Some(installation));
     stage.link.record(context);
     let copy = stage.copy_here(installation)?;
-    let (format, on) = (stage.format(), stage.on(installation));
-    let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Change, plan).await;
+    let (ui, on) = (stage.ui, stage.on(installation));
+    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Change, plan).await;
     let next = NextRevision {
         basis: Basis::NEWEST,
         settings: input,
@@ -297,6 +297,7 @@ pub(super) async fn change(
     let link = &mut stage.link;
     let on = (installation, copy.as_ref());
     let view = deploy::configure(link, on, next, consent).await?;
+    ui.progress.outcome();
     changed(stage, installation, &view).await;
     file_left_behind(stage, installation).await;
     let made = view

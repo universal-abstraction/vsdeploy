@@ -82,6 +82,7 @@ ends:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
+
 Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   …

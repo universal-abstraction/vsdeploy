@@ -26,8 +26,8 @@ deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
   ✓ prepare  starts app                       1.4s
   ✓ check    1 check passed                   0.9s
              └ ✓ app                          0.9s
-Deploy of box/main/my-app/web: first start, Revision #1
 
+Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
   Release        1 (1.0.0)
   Port app.http  127.0.0.1:8080
@@ -35,8 +35,10 @@ Deploy of box/main/my-app/web: first start, Revision #1
 
   SERVICE        ACTION  WHY
   app            starts  first start
+
 Continue? [y/N] y
   ✓ promote  started app                      2.3s
+
 web runs Revision #1 · Release 1 (1.0.0)
 ```
 

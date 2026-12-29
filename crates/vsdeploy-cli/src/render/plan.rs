@@ -55,8 +55,9 @@ pub(crate) fn table(
     let columns = canvas.columns;
     let mut lines: Vec<(Tone, String)> = Vec::new();
     let title = format!("{command} of {on}: {}", step(plan));
-    lines.extend(wrapped(&title, "", INDENT, columns).map(plain));
-    lines.push(plain(String::new()));
+    // The table is indented once, so more of a long title is twice.
+    let hanging = format!("{INDENT}{INDENT}");
+    lines.extend(wrapped(&title, "", &hanging, columns).map(plain));
 
     let changes = changes(plan);
     let services = services(plan);
@@ -71,7 +72,6 @@ pub(crate) fn table(
         lines.push(plain(String::new()));
     }
     for (tone, line) in notes {
-        let hanging = format!("{INDENT}{INDENT}");
         lines.extend(wrapped(&line, INDENT, &hanging, columns).map(|line| (tone, line)));
     }
     let painted: Vec<String> = lines

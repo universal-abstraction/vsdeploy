@@ -1108,6 +1108,14 @@ mod tests {
             shown.contains("\nDeploy of box/main/example-service/web: first start, Revision #1\n"),
             "the table is shown without a question too: {shown}"
         );
+        for (block, next) in [
+            ("s\n\nDeploy of box/main/", "the plan after the steps"),
+            ("Revision #1\n  STARTS WITH", "the table under its title"),
+            ("first start\n\n  ", "Promote after the plan"),
+        ] {
+            assert!(shown.contains(block), "{next}: {shown}");
+        }
+        assert!(shown.ends_with("s\n\n"), "before the result: {shown}");
         let (_, shown) = bench.ok(&["deploy", "--yes", "-o", "json"]);
         assert!(!shown.contains("Deploy of web"), "{shown}");
         bench.ok(&["revision", "copy", "1", "--yes"]);
@@ -1119,6 +1127,7 @@ mod tests {
             shown.find("Rollback of box/main/example-service/web: Revision #2 → #3 (copy of #1)");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
+        assert!(shown.contains("\n\nContinue? [y/N]"), "{shown}");
         assert!(
             shown.contains("the Revision this command made is removed again"),
             "{shown}"
