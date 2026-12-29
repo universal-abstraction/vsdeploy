@@ -4,10 +4,13 @@
 //! (`crate::scope`), and a command line that asks for something that cannot
 //! be done as written.
 use crate::{elsewhere::SeekError, scope::ScopeError};
+use vsdeploy_domain::exec::ExecEnd;
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
 use vsdeploy_setup::{ServerBinaryError, SetupError};
-use vsdeploy_workspace::{WorkspaceError, deploy::Chain, operations::OperationAnswer};
+use vsdeploy_workspace::{
+    WorkspaceError, deploy::Chain, operations::OperationAnswer, target::InstallationOn,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -32,6 +35,14 @@ pub(crate) enum CliError {
         source: Box<WorkspaceError>,
         taken: Vec<String>,
     },
+    /// The server refused something about this Installation that is no
+    /// operation, so its answer does not name the Installation.
+    #[error("{source}")]
+    Refused {
+        on: Box<InstallationOn>,
+        #[source]
+        source: Box<WorkspaceError>,
+    },
     /// Arguments that clap accepted and that still make no command.
     #[error("invalid input: {0}")]
     Usage(String),
@@ -54,6 +65,31 @@ pub(crate) enum CliError {
     /// rest is missing.
     #[error(transparent)]
     Reported(Box<CliError>),
+    /// The command inside a service ended with this exit code, which is
+    /// `vsd`'s own then. It said what there is to say.
+    #[error("the command exited with {0}")]
+    Exited(u8),
+    /// The command inside a service ran and its end is not known here.
+    #[error("{0}; the server ends the command, its exit code is unknown")]
+    ExecCut(#[source] Box<WorkspaceError>),
+    /// The command inside a service did not end by itself.
+    #[error("{}", ended_early(.service, *.end))]
+    ExecEnded {
+        service: vsdeploy_domain::LogicalName,
+        end: ExecEnd,
+    },
+}
+
+fn ended_early(service: &vsdeploy_domain::LogicalName, end: ExecEnd) -> String {
+    match end {
+        ExecEnd::ServiceStopped => format!(
+            "service {service} stopped or was replaced while the command ran, and the command \
+             ended with its container"
+        ),
+        ExecEnd::ClientGone | ExecEnd::ServerGone | ExecEnd::Failed | ExecEnd::Exited(_) => {
+            format!("the command in {service} ended without an exit code")
+        }
+    }
 }
 
 /// An error inside an answer: a part that is missing, and why.
@@ -116,7 +152,7 @@ impl CliError {
         match self {
             Self::Project(error) => error.code(),
             Self::Workspace(error) => error.code(),
-            Self::Unresolved { source, .. } => source.code(),
+            Self::Unresolved { source, .. } | Self::Refused { source, .. } => source.code(),
             Self::ServerBinary(_) => "server_binary",
             Self::Scope(error) => error.code(),
             Self::Seek(error) => error.code(),
@@ -125,6 +161,9 @@ impl CliError {
             Self::Problems { .. } => "host_problems",
             Self::Partial { .. } => "transport",
             Self::Reported(error) => error.code(),
+            Self::Exited(_) => "command_failed",
+            Self::ExecCut(error) => error.code(),
+            Self::ExecEnded { .. } => "command_ended",
         }
     }
 
@@ -132,7 +171,7 @@ impl CliError {
     pub(crate) fn workspace(&self) -> Option<&WorkspaceError> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Unresolved { source, .. } => Some(source),
+            Self::Unresolved { source, .. } | Self::Refused { source, .. } => Some(source),
             Self::Reported(error) => error.workspace(),
             Self::Project(_)
             | Self::ServerBinary(_)
@@ -141,6 +180,9 @@ impl CliError {
             | Self::Usage(_)
             | Self::Io(_)
             | Self::ClosedOutput
+            | Self::Exited(_)
+            | Self::ExecCut(_)
+            | Self::ExecEnded { .. }
             | Self::Partial { .. }
             | Self::Problems { .. } => None,
         }
@@ -207,12 +249,16 @@ impl CliError {
             Self::Reported(error) => error.taken(),
             Self::Project(_)
             | Self::Workspace(_)
+            | Self::Refused { .. }
             | Self::ServerBinary(_)
             | Self::Scope(_)
             | Self::Seek(_)
             | Self::Usage(_)
             | Self::Io(_)
             | Self::ClosedOutput
+            | Self::Exited(_)
+            | Self::ExecCut(_)
+            | Self::ExecEnded { .. }
             | Self::Partial { .. }
             | Self::Problems { .. } => &[],
         }

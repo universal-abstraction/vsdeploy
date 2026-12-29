@@ -7,6 +7,7 @@ pub(crate) mod changes;
 pub(crate) mod checks;
 pub(crate) mod content;
 mod encoding;
+pub(crate) mod execs;
 mod files;
 pub(crate) mod images;
 pub(crate) mod installations;

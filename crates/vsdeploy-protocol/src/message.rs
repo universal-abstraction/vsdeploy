@@ -28,6 +28,8 @@ pub enum ClientMessage {
     },
     /// Liveness; the server answers with the same number.
     Ping(u32),
+    /// About the command that runs since [`ClientRequest::Exec`].
+    Exec(crate::ExecControl),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,12 @@ pub enum ClientRequest {
         project: Option<ProjectId>,
         query: crate::QueryRequest,
     },
+    /// Run a command inside a running service of `project`; the session is
+    /// about it until [`crate::ExecEvent::Ended`].
+    Exec {
+        project: ProjectId,
+        start: Box<crate::ExecStart>,
+    },
 }
 
 #[allow(
@@ -68,6 +76,8 @@ pub enum ServerMessage {
         body: Reply,
     },
     Pong(u32),
+    /// About the command that runs since [`Reply::ExecStarted`].
+    Exec(crate::ExecEvent),
     /// The last message of a session the server ends by itself.
     Closing(SessionEnd),
 }
@@ -83,6 +93,8 @@ pub enum Reply {
     Status(OperationView),
     Changes(ChangePage),
     Query(crate::QueryResult),
+    /// The command runs: its input is taken and its output follows.
+    ExecStarted(vsdeploy_domain::ExecId),
     /// A submission refused before anything was recorded (D27b): no
     /// operation, change, worker or log exists for it.
     NotAccepted(ErrorReply),

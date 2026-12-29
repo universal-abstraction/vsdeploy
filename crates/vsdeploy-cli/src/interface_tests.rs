@@ -179,7 +179,9 @@ fn the_scope_is_named_by_the_same_options_everywhere() {
     ];
     for (words, command) in leaves() {
         let path = words.join(" ");
-        let positionals = command.get_positionals().count();
+        // The words of a command to run are no argument of vsd.
+        let own = |arg: &&clap::Arg| !arg.is_trailing_var_arg_set();
+        let positionals = command.get_positionals().filter(own).count();
         assert!(positionals <= 1, "{path} takes {positionals} positionals");
         let within = |list: &[&str]| {
             list.iter()
@@ -227,6 +229,7 @@ fn mutations_take_yes_and_lists_take_after() {
         "start",
         "stop",
         "restart",
+        "exec",
         "release publish",
         "release remove",
         "release prune",

@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 15 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 16 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -93,9 +93,9 @@ the recovery of a later session, after what the operation left running has ended
   schema it can migrate ([decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080)). A Store of schema 11
   (0.8.0) gets the tables `check_runs`, `networks` and `plan_networks`, and `project_id` of
   `operations` and `changes` may be NULL from then on; `installations` gets the columns
-  `settings` and `rolled_back`. Schema 15 changes only indexes: those of `operations` by
-  Installation and by Project, and the one of the Revision each start made run. A migration is one
-  write transaction, and `store restore` of a backup of an older schema does the same to
+  `settings` and `rolled_back`. Schema 15 changes indexes: those of `operations` by
+  Installation and by Project, and the one of the Revision each start made run. Schema 16 adds the table `execs`. A
+  migration is one write transaction, and `store restore` of a backup of an older schema does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
 - Only a session whose client the server accepted, or a worker, migrates a
@@ -104,7 +104,7 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the changes up to schema 15 leave every row it knows as it
+  0.8.0 does not check, and the changes up to schema 16 leave every row it knows as it
   is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
@@ -390,6 +390,18 @@ CREATE TABLE plan_networks (
   PRIMARY KEY (plan_id, service, network_id)
 ) STRICT;
 CREATE INDEX plan_networks_network ON plan_networks(network_id);
+CREATE TABLE execs (  -- who ran a command inside a service, never which command
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,         -- ExecId, also the mark on its processes
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  service TEXT NOT NULL,           -- LogicalName
+  caller TEXT NOT NULL,            -- JSON Caller: the login, and what the client calls itself
+  terminal INTEGER NOT NULL CHECK (terminal IN (0, 1)),
+  started_at INTEGER NOT NULL,
+  ended TEXT                       -- JSON Ended { at, how }; NULL while it runs
+) STRICT;
+CREATE INDEX execs_installation ON execs(installation_id, position);
+CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
 CREATE TABLE changes (
   cursor INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id TEXT,                 -- NULL for an object of the Store
@@ -459,6 +471,9 @@ What an operation's answer shows ([decision 25](../decisions.md#d25-a-finished-o
   recorded when the Plan was prepared against the Plan then active
   (`plans.prepared_against`, which may be removed since), so it is shown
   later as it was ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)).
+- `execs` has a row for each command of `vsd exec`, written before the command starts and completed at
+  its end. An Installation keeps its newest 1000. The command itself is not in it, since its
+  words may hold a password; they are on no log either. No change entry announces a row.
 - `release_starts` is the last successful Promote, start or restart of a
   Revision of the Release, written in that operation's last transaction.
 - The results in `operations.state`: a Prepare records the volumes it

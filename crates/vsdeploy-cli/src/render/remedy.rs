@@ -45,18 +45,20 @@ impl Place {
 
     /// Where `operation` acts.
     pub(super) fn of(target: &Target, operation: &OperationView) -> Self {
-        let place = Self::new(Some(target), None);
-        match InstallationOn::of(operation, target) {
-            Some(on) => Self {
-                installation: format!(" {}", scope(&on)),
-                argument: match on.project {
-                    Some(_) => format!(" {}", shell(&on)),
-                    None => format!(" {}{}", on.name, place.store),
-                },
-                address: Some(on),
-                ..place
+        InstallationOn::of(operation, target)
+            .map_or_else(|| Self::new(Some(target), None), Self::at)
+    }
+
+    pub(super) fn at(on: InstallationOn) -> Self {
+        let place = Self::new(Some(&on.target), None);
+        Self {
+            installation: format!(" {}", scope(&on)),
+            argument: match on.project {
+                Some(_) => format!(" {}", shell(&on)),
+                None => format!(" {}{}", on.name, place.store),
             },
-            None => place,
+            address: Some(on),
+            ..place
         }
     }
 }
@@ -104,10 +106,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
     } = place;
     match remedy {
         Remedy::CreateNetwork(network) => create_network(network, store),
-        Remedy::DisconnectMembers => two(
-            format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
-            format!("vsd installation rm NAME{store}"),
-        ),
+        Remedy::DisconnectMembers => disconnect(store),
         Remedy::AnswerNetworks(networks) => answer(networks),
         Remedy::DeclareNetwork(network) => one(format!(
             "a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
@@ -144,6 +143,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             allow(place, &format!("--restart {service}"), "which allows it")
         }
         Remedy::Restart => restart(on),
+        Remedy::Start => one(format!("vsd start{}", place.argument)),
         Remedy::AddConfig(config) => add_config(config, on),
         Remedy::PullFirst => two(
             format!("vsd config pull{on}"),
@@ -156,6 +156,13 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         Remedy::PushConfig => one(format!("vsd config push{on}")),
         Remedy::Prepare => one(format!("vsd prepare{on}")),
     }
+}
+
+fn disconnect(store: &str) -> Lines {
+    two(
+        format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
+        format!("vsd installation rm NAME{store}"),
+    )
 }
 
 fn create_network(network: &NetworkName, store: &str) -> Lines {

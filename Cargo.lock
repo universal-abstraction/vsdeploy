@@ -945,6 +945,7 @@ version = "0.10.0-dev"
 dependencies = [
  "clap",
  "clap_complete",
+ "rustix",
  "serde",
  "serde_json",
  "tar",

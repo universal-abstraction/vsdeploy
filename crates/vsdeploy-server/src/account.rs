@@ -21,6 +21,13 @@ fn runtime_account(user: nix::unistd::User) -> RuntimeAccount {
     }
 }
 
+/// The account a client logged in with: what sudo says of whoever called it,
+/// or the runtime account itself. It names a person in a record and decides
+/// nothing: sudo sets it, but a login as the runtime account could too.
+pub(crate) fn login(account: &RuntimeAccount) -> String {
+    std::env::var("SUDO_USER").unwrap_or_else(|_| account.name.clone())
+}
+
 /// The account, its Stores and the server's own binary.
 pub(crate) struct RuntimeHost {
     pub(crate) account: RuntimeAccount,

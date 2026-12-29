@@ -2,12 +2,14 @@
 //! The core receives each capability as `&dyn Trait`; a backend crate implements
 //! them, and the core never parses a backend's manifest section itself.
 mod deploy;
+mod exec;
 mod work;
 
 pub use deploy::{
     CheckProgress, CheckRequest, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs,
     Observation, Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
 };
+pub use exec::{EnterRequest, Execution, Inside};
 pub use work::{
     CAPTURE_MAX_BYTES, Capture, Completed, DEFAULT_TIMEOUT, NativeCommand, RunError, Work,
 };

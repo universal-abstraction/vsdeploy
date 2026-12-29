@@ -4,6 +4,7 @@
 mod bootstrap;
 mod detail;
 mod error;
+mod exec;
 mod frame;
 mod handshake;
 mod message;
@@ -23,6 +24,7 @@ pub use detail::{
     Reasons, ReplacedPlan,
 };
 pub use error::{ErrorCode, ErrorReply};
+pub use exec::{EXEC_WINDOW, ExecControl, ExecEvent, ExecList, ExecPage, ExecStart};
 pub use frame::{CodecError, Frame, FrameDecoder, MAX_CHUNK, MAX_FRAME, append_chunk};
 pub use handshake::{Hello, HelloReply};
 pub use message::{

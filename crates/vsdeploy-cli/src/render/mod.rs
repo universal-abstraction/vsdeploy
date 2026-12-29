@@ -32,7 +32,7 @@ use serde::Serialize;
 use vsdeploy_domain::Timestamp;
 use vsdeploy_project::{Initialization, Inspection};
 use vsdeploy_protocol::{
-    InstallationDetail, InstallationPage, NetworkDetail, NetworkPage, OperationDetail,
+    ExecPage, InstallationDetail, InstallationPage, NetworkDetail, NetworkPage, OperationDetail,
     OperationView, ReleaseDetail, ReleasePage, RevisionEntry, RevisionPage,
 };
 use vsdeploy_setup::{Installation, StoreAnswer};
@@ -351,6 +351,11 @@ impl Render for InstallationDetail {
     }
     fn text(&self, style: &Style<'_>) -> Result<String> {
         details::installation(self, style)
+    }
+}
+impl Render for ExecPage {
+    fn text(&self, style: &Style<'_>) -> Result<String> {
+        lists::execs(self, style)
     }
 }
 /// A network is named, never picked by its ID, so its answers have no

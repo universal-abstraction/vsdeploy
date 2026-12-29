@@ -8,7 +8,7 @@ use vsdeploy_server_core::{
     pipeline::{Deploy, Pipeline, PipelineError, Ports, RunOutcome, StoredCancel, SystemClock},
     process::{NeverCancelled, ProcessWork},
     queries::Probe,
-    session::{self, Session, SessionError},
+    session::{self, Commands, Session, SessionError},
     store::{FoundStore, Store, StoreError},
 };
 
@@ -35,7 +35,7 @@ fn version() -> Result<Version, Error> {
 
 /// Serve one session of Store `name` on standard input and output.
 pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error> {
-    let (input, output) = (std::io::stdin(), std::io::stdout().lock());
+    let (input, output) = (std::io::stdin(), std::io::stdout());
     let version = version()?;
     let opened = session::open(&host.stores, name, &version, input, output)?;
     let Some((mut store, connection)) = opened else {
@@ -65,6 +65,11 @@ pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error>
         logs: &*runtime,
         work: &mut reads,
     };
+    let commands = Commands {
+        execution: &*runtime,
+        work: ProcessWork::for_reads(&host.account, &root),
+        login: crate::account::login(&host.account),
+    };
     let session = Session {
         store: &mut store,
         clock: &SystemClock,
@@ -74,6 +79,7 @@ pub(crate) fn session(host: &RuntimeHost, name: &StoreName) -> Result<(), Error>
         work_for: &mut work_for,
         mutations,
         probe: Some(probe),
+        commands: Some(commands),
     };
     session::serve(session, connection)?;
     Ok(())

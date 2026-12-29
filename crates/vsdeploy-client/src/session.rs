@@ -5,6 +5,8 @@
 //! through it: its references in one [`Session::resolve`], its queries with
 //! [`Session::ask`], and each submission once with [`Session::submit`]; the
 //! session never repeats a request on its own (D33).
+pub mod exec;
+
 use crate::{
     VERSION,
     error::{ClientError, Result, SubmitError},
@@ -232,6 +234,7 @@ impl Session {
             | Reply::Status(_)
             | Reply::Changes(_)
             | Reply::Query(_)
+            | Reply::ExecStarted(_)
             | Reply::Error(_)) => Err(SubmitError::Unknown(ClientError::unexpected(&other))),
         }
     }
@@ -256,6 +259,7 @@ impl Session {
             | Reply::Changes(_)
             | Reply::Query(_)
             | Reply::NotAccepted(_)
+            | Reply::ExecStarted(_)
             | Reply::Error(_)) => Err(ClientError::unexpected(&other)),
         }
     }
@@ -294,6 +298,7 @@ impl Session {
             | Reply::Changes(_)
             | Reply::Query(_)
             | Reply::NotAccepted(_)
+            | Reply::ExecStarted(_)
             | Reply::Error(_)) => Err(ClientError::unexpected(&other)),
         }
     }
@@ -315,6 +320,7 @@ impl Session {
             | Reply::Status(_)
             | Reply::Changes(_)
             | Reply::NotAccepted(_)
+            | Reply::ExecStarted(_)
             | Reply::Error(_)) => return Err(ClientError::unexpected(&other)),
         };
         let bytes = match result.download() {
@@ -338,7 +344,9 @@ impl Session {
                 Frame::Message(body) => match decode(&body)? {
                     ServerMessage::Pong(_) => {}
                     ServerMessage::Closing(end) => return Err(ended(end)),
-                    ServerMessage::Reply { .. } => return Err(interrupted_download()),
+                    ServerMessage::Reply { .. } | ServerMessage::Exec(_) => {
+                        return Err(interrupted_download());
+                    }
                 },
                 Frame::Chunk { .. } => return Err(interrupted_download()),
             }
@@ -471,8 +479,14 @@ impl Session {
                         | Reply::Status(_)
                         | Reply::Changes(_)
                         | Reply::Query(_)
+                        | Reply::ExecStarted(_)
                         | Reply::NotAccepted(_) => Ok(body),
                     };
+                }
+                ServerMessage::Exec(_) => {
+                    return Err(ClientError::Transport(
+                        "the server speaks of a command that does not run".into(),
+                    ));
                 }
                 ServerMessage::Reply { id: other, .. } => {
                     return Err(ClientError::Transport(format!(
@@ -732,7 +746,9 @@ mod tests {
             .iter()
             .map(|body| match decode::<ClientMessage>(body).unwrap() {
                 ClientMessage::Ping(number) => number,
-                other @ ClientMessage::Request { .. } => panic!("{other:?}"),
+                other @ (ClientMessage::Request { .. } | ClientMessage::Exec(_)) => {
+                    panic!("{other:?}")
+                }
             })
             .collect();
         assert!(pings.len() >= 3, "{pings:?}");

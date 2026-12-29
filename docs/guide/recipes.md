@@ -333,6 +333,8 @@ the context holds for staging.
   push, `.result.operation.state.Succeeded.result.Revision`; the running
   Revision, `.result.summary.active.selection.revision` of `installation
   show`; the Revisions, `.result.revisions[].revision.id` of `revision list`.
+- `vsd exec SERVICE COMMAND` exits with the command's own code, and with 125 when vsd failed
+  ([codes](operations.md#exit-codes-of-vsd-exec)).
 - ssh runs non-interactively (`BatchMode=yes`): give CI a key and a
   `known_hosts` entry; in sudo mode the narrow sudo rule is all it needs.
 - `--no-wait` returns once the operation is accepted; `vsd operation log ID

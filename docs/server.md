@@ -110,6 +110,7 @@ src/
   lib.rs              public surface: Server, its configuration, session entry point
   session/            client sessions: request dispatch, `Put` of content,
                       submissions, queries, change polling
+    exec/               a command inside a service: its streams, its end, its record
   pipeline/           the one operation pipeline: accept (ID + request digest),
                       authorize, busy check, run, phases, outcome, cancel, recovery
   operations/         one handler per command; `dispatch` in mod.rs is the only map
@@ -267,7 +268,7 @@ the operation's log.
   the label. The core calls it after a failed or cancelled operation and before it
   interrupts an abandoned one.
 
-- **B8. Plans, resources, lifecycle, observation, logs and the host.** Six capabilities; the replace strategy and every
+- **B8. Plans, resources, lifecycle, observation, logs and the host.** Seven capabilities; the replace strategy and every
   later one live in the core and use them as steps:
 
   | Trait | Methods | Used by |
@@ -275,6 +276,7 @@ the operation's log.
   | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan, for one operation; a check stopped at its time limit has ended when it returns) | Prepare, Check |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
   | `Lifecycle` | `publishable(bindings)` and `networks_usable(plan)`, `altered(plan)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `remove_network(network)`, `retain_configs(installation, keyed names)` | Check, Promote, start, stop, restart, removal; Revision removal; `network remove` |
+  | `Execution` | `inside(plan, service)` (the container that runs now), `still_runs`, `enter(request)` (the native command that runs a command in it), `end(exec)` (end whatever it started) | `vsd exec` |
   | `Observation` | `observe(plans)`: for many Plans in one look at the backend (a Store is one runtime account), state, running digest, health, restarts and start time per service, whether autostart is on, and whether the Installation's network keeps the others out; the Podman/Quadlet backend runs one `systemctl --user show` of all their units and targets, one `podman ps --all` of the Store's containers, one `podman network ls` and one `podman container inspect` per 100 containers of these Plans, asked only for the fields it reads, structured sources only, the facts besides the state optional ([decision 26](decisions.md#d26-what-the-server-reports-about-a-running-service)) | `installation show`, `installation ls` |
   | `Logs` | `read(plan, request)`: bounded, selected in the backend's log store (below, [decision 32](decisions.md#d32-a-log-read-selects-in-the-backend)); after an opaque cursor, answering the lines, the next cursor and whether entries were lost ([decision 21](decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor); journald's `__CURSOR`, read with `--cursor`, the entry it names dropped) | `logs`, `logs --follow` |
   | `Host` | `findings(work)`: what `vsd doctor` reads of the host for this backend (Podman/Quadlet: linger and the user manager of the runtime account, Podman 5.2 or later, the Quadlet generator, `network-online.target`, a persistent journal, Installations whose network others still reach), each `ok` or a problem with what to do; never fails and changes nothing; `accepts_operations()`: whether the host can run operations now, asked before a session accepts one; `preparation()`: what an administrator sets up once for the runtime account (Podman/Quadlet: linger), as commands and what is in place | `vsd-server doctor`, sessions, `vsd-server prepare` |
@@ -388,6 +390,12 @@ the operation's log.
     records no Check; so does a cancel. A check gets the service's `ShmSize`,
     `Ulimit`, `RunInit` and `WorkingDir`, so it runs in the surroundings of the
     service.
+  - A command inside a service ([decision 63](decisions.md#d63-a-command-inside-a-service-is-a-session-of-its-own)): `enter` describes
+    `podman exec --detach-keys= --env=VSD_EXEC=ID CONTAINER …`, with `--interactive` and `--tty` as the
+    request says. An empty `--detach-keys` keeps Ctrl-P Ctrl-Q for the command. The core runs it with the streams of the session or on a
+    pseudo-terminal it makes (`process/interactive.rs`), never through the operation log. `podman exec` leaves its command
+    running when it is killed, so `end` looks for the variable in the processes of the runtime account's
+    containers, sends TERM and soon after KILL.
   - Observation takes each service's state from the user manager (`systemctl
     --user show`), which answers even while Podman's storage is locked by a
     build, and its running digest from the container's label with a short time

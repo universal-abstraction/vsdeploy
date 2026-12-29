@@ -5,7 +5,7 @@ use vsdeploy_protocol::{ErrorCode, Reply, selector::Candidate};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// Reading a file given to upload.
+    /// Reading a file given to upload, or passing on what a command wrote.
     #[error("local I/O failed: {0}")]
     Io(#[from] std::io::Error),
     /// The far end sent what the protocol does not allow, or answered
@@ -56,6 +56,7 @@ impl ClientError {
             Reply::Status(_) => "a status",
             Reply::Changes(_) => "changes",
             Reply::Query(_) => "a query's answer",
+            Reply::ExecStarted(_) => "a command that runs",
             Reply::NotAccepted(_) => "a refused submission",
             Reply::Error(_) => "an error",
         };

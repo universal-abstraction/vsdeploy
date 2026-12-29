@@ -12,6 +12,7 @@ use vsdeploy_domain::{
     ConfigName, Digest, LogicalName, OperationId, ResourceId, RevisionId, Timestamp,
     attachment::Attachment,
     check::{CheckResult, CheckRunOutcome},
+    exec::CommandLine,
     manifest::ProjectManifest,
     plan::{BackendPlan, DigestParts, PublishedPort, ServicePlan, Strategy},
     release::ArtifactIdentity,
@@ -2448,4 +2449,57 @@ fn a_check_gets_the_native_options_of_its_service() {
         assert!(arguments.iter().any(|a| a == option), "{arguments:?}");
     }
     assert!(!arguments.iter().any(|a| a.contains("SIGINT")));
+}
+
+/// A command inside a service is found again by its mark, gets no key taken
+/// away, and only the streams it was given.
+#[test]
+fn a_command_inside_a_service_is_marked() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let web = LogicalName::new("web").unwrap();
+    let mut work = Script::new(|line: &str| {
+        ok(if line.starts_with("podman ps") {
+            "c1\n"
+        } else {
+            ""
+        })
+    });
+    let inside = fixture.runtime.inside(&plan, &web, &mut work).unwrap();
+    let inside = inside.unwrap();
+    assert!(fixture.runtime.still_runs(&inside, &mut work).unwrap());
+    let name = fixture
+        .runtime
+        .native
+        .container(fixture.installation, InstanceIndex::FIRST, &web);
+    assert_eq!(
+        work.commands,
+        [
+            format!("podman ps --no-trunc --quiet --filter=status=running --filter=name=^{name}$"),
+            "podman ps --no-trunc --quiet --filter=status=running --filter=id=c1".to_owned(),
+        ]
+    );
+    let exec = vsdeploy_domain::ExecId::generate();
+    let command = CommandLine::new(vec!["sh".to_owned(), "--tty".to_owned()]).unwrap();
+    for (input, terminal, options) in [
+        (false, false, ""),
+        (true, false, "--interactive "),
+        (true, true, "--interactive --tty "),
+    ] {
+        let entered = fixture.runtime.enter(&vsdeploy_backend::EnterRequest {
+            exec,
+            inside: &inside,
+            command: &command,
+            input,
+            terminal,
+        });
+        assert_eq!(
+            entered.arguments().join(" "),
+            format!("exec --detach-keys= --env=VSD_EXEC={exec} {options}c1 sh --tty")
+        );
+    }
+    let mut left = Script::new(|_: &str| exit(1));
+    assert!(fixture.runtime.end(exec, &mut left).is_err());
+    let mark = format!("VSD_EXEC={exec} [despite cancel]");
+    assert!(left.commands[0].ends_with(&mark), "{:?}", left.commands);
 }

@@ -1,4 +1,4 @@
-"""Native feature checks F1-F20 of docs/native-testing.md.
+"""Native feature checks F1-F21 of docs/native-testing.md.
 
 They run in order and share a single-template Project with its first Release;
 F2 creates the Installation the later checks use. Text output is read from the
@@ -9,7 +9,9 @@ failure. The report is .out/vm-runs/features-*/features-report.json.
 """
 
 import json
+import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -83,6 +85,19 @@ class Commands:
         if state:
             env["XDG_STATE_HOME"] = str(state)
         return self.record([self.vsd.binary, *args], cwd=cwd, env=env, expected=expected)
+
+    def start(self, *args):
+        """A `vsd` that goes on, with pipes for its output."""
+        argv = [str(self.vsd.binary), *args]
+        self.entries.append(dict(command=shlex.join(argv), cwd=str(self.root)))
+        return subprocess.Popen(
+            argv,
+            cwd=self.root,
+            env=self.vsd.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
 
     def data(self, *args, **kwargs):
         out, _ = self.cli(*args, "--json", **kwargs)
@@ -935,6 +950,106 @@ def f20(c):
         manifest.write_text(before)
 
 
+def with_volume(c, name):
+    """An Installation of a Release whose service has a volume at /data."""
+    manifest = c.root / "deploy/project.toml"
+    before = manifest.read_text()
+    head = "[services.app]\n"
+    changed = before.replace(head, head + 'volumes = { data = "/data" }\n')
+    try:
+        manifest.write_text(changed + '\n[resources.data]\nstorage = { type = "volume" }\n')
+        c.cli("release", "publish", "-q")
+        installation = whole(c.cli("installation", "create", name, "--port", "app.http=18091", "-q")[0])
+        c.cli("config", "init", "-i", name)
+        write_message(c.root, name, name)
+        c.cli("config", "push", "-i", name)
+        c.cli("deploy", "-i", name)
+    finally:
+        manifest.write_text(before)
+    return installation
+
+
+def processes(c, word, count):
+    """Wait until so many processes of the runtime account have `word`."""
+    # The brackets keep the search from finding itself.
+    pattern = f"[{word[0]}]{word[1:]}"
+    deadline = time.monotonic() + 30
+    while True:
+        out, _ = c.guest(f"ps -eo args | grep -c -- {shlex.quote(pattern)}", expected=None)
+        if (out != "0") == bool(count):
+            return
+        require(time.monotonic() < deadline, f"processes of {word}: {out}, not {count}")
+        time.sleep(0.5)
+
+
+def ready(child):
+    """Wait until the command of `child` says that it runs."""
+    deadline = time.monotonic() + 60
+    line = b""
+    while not line.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([child.stdout], [], [], left)[0]:
+            break
+        byte = os.read(child.stdout.fileno(), 1)
+        if not byte:
+            break
+        line += byte
+    if line != b"ready\n":
+        child.kill()
+        _, err = child.communicate(timeout=60)
+        require(False, f"the command did not start: {line!r} {err!r}")
+
+
+def f21(c):
+    """`vsd exec` carries streams and exit codes of a command in a running
+    service, and leaves nothing behind when the client or the service goes."""
+    with_volume(c, "inside")
+    on = ("exec", "-i", "inside", "app")
+    code = "import os, sys; print(os.getuid(), os.getcwd()); print('no', file=sys.stderr); sys.exit(7)"
+    out, err = c.cli(*on, "python", "-c", code, expected=7)
+    require(out.startswith("1000 ") and err == "no", f"the service's own user: {out!r} {err!r}")
+    c.cli(*on, "no-such-program", expected=127)
+    c.cli(*on, "sh", "-c", "exit 125", expected=125)
+
+    # Bytes in both directions, more than any buffer holds.
+    sent = bytes(range(256)) * 40_000
+    child = c.start(*on, "sh", "-c", "cat; exit 3")
+    received, _ = child.communicate(sent, timeout=120)
+    require(received == sent and child.returncode == 3, f"{len(received)} of {len(sent)} bytes")
+
+    # Whoever kills the client ends the command, also a stubborn one.
+    stubborn = "trap '' HUP TERM PIPE; echo ready; while :; do sleep 0.2; done; : outlives"
+    child = c.start(*on, "sh", "-c", stubborn)
+    ready(child)
+    processes(c, "outlives", 1)
+    child.kill()
+    child.wait()
+    processes(c, "outlives", 0)
+
+    # A restart of the service ends the command, and that is no exit code.
+    child = c.start(*on, "sh", "-c", stubborn)
+    ready(child)
+    c.cli("restart", "-i", "inside")
+    _, err = child.communicate(timeout=60)
+    require(child.returncode == 125, f"exit {child.returncode}: {err!r}")
+    matches(err.decode(), "[command_ended]", "service app stopped or was replaced")
+
+    # The record has the end of each command and no word of it.
+    history = c.data("exec", "-i", "inside", "--history")["execs"]
+    ends = [entry["ended"]["how"] for entry in history]
+    require(
+        ends == ["ServiceStopped", "ClientGone", *({"Exited": code} for code in (3, 125, 127, 7))],
+        f"ends: {ends}",
+    )
+    require(all(entry["caller"]["login"] == "vmoperator" for entry in history), f"callers: {history}")
+    require("outlives" not in json.dumps(history), f"the command is recorded: {history}")
+
+    # Nothing to enter in a stopped service.
+    c.cli("stop", "-i", "inside")
+    _, err = c.cli(*on, "true", expected=125)
+    matches(err, "service app does not run", "vsd start")
+
+
 def diagnostics(c):
     # Collecting evidence must not stop the failure report from being written.
     try:
@@ -969,7 +1084,29 @@ def setup(vsd, booted, directory, report):
 def cases(vsd, booted, directory, report):
     c = setup(vsd, booted, directory, report)
     failures = []
-    for check in (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20):
+    for check in (
+        f1,
+        f2,
+        f3,
+        f4,
+        f5,
+        f6,
+        f7,
+        f8,
+        f9,
+        f10,
+        f11,
+        f12,
+        f13,
+        f14,
+        f15,
+        f16,
+        f17,
+        f18,
+        f19,
+        f20,
+        f21,
+    ):
         name = check.__name__.upper()
         c.entries = []
         entry = report[name] = dict(commands=c.entries)

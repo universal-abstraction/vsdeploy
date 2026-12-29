@@ -78,6 +78,7 @@ mod tests {
             work_for: &mut work_for,
             mutations: Ok(()),
             probe: None,
+            commands: None,
         };
         session::serve(session, connection).unwrap();
     }

@@ -12,6 +12,7 @@
 //! one reader thread lets an idle deadline end a silent session. Async I/O
 //! joins with log streams (`logs --follow`), where several streams share one session.
 mod connection;
+mod exec;
 
 use crate::{
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
@@ -22,6 +23,7 @@ use crate::{
     },
 };
 pub use connection::Connection;
+pub use exec::Commands;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
@@ -33,9 +35,9 @@ use vsdeploy_domain::{
     Timestamp, Version, payload::Content,
 };
 use vsdeploy_protocol::{
-    ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, Frame, Hello, HelloReply,
-    MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, SessionEnd, Submission,
-    decode,
+    ClientMessage, ClientRequest, CodecError, ErrorCode, ErrorReply, ExecStart, Frame, Hello,
+    HelloReply, MAX_CHUNK, OperationView, PROTOCOL, Reply, RequestId, ServerMessage, SessionEnd,
+    Submission, decode,
 };
 
 /// Why a session ended other than by the client closing it.
@@ -84,6 +86,8 @@ pub struct Session<'a> {
     /// Observation and logs of the backend, with a `Work` that writes no
     /// operation log (B8); without it reads report the runtime unavailable.
     pub probe: Option<queries::Probe<'a>>,
+    /// Commands inside running services; without it they are refused.
+    pub commands: Option<Commands<'a>>,
 }
 
 /// A `Put` in progress: received into its own file, or read and dropped
@@ -193,8 +197,9 @@ fn admit(
     Ok(found.migrate()?)
 }
 
-/// Serve an opened session until the client closes its side.
-pub fn serve<W: Write>(
+/// Serve an opened session until the client closes its side, or until the
+/// command it ran inside a service is over.
+pub fn serve<W: Write + Send + 'static>(
     session: Session<'_>,
     connection: Connection<W>,
 ) -> Result<(), SessionError> {
@@ -207,13 +212,22 @@ pub fn serve<W: Write>(
         looked: None,
     };
     // Uploads still open when the session ends go with their files.
-    let ended = server.run();
+    let ended = match server.run() {
+        Ok(Some((id, project, start))) => {
+            return exec::serve(server.session, server.connection, id, project, &start);
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
     if let Some(end) = ended.as_ref().err().and_then(SessionError::end) {
         // The client may be gone; this process still reports the reason.
         let _ = server.connection.send(&ServerMessage::Closing(end));
     }
     ended
 }
+
+/// A request to run a command inside a service.
+type ExecRequest = (RequestId, ProjectId, Box<ExecStart>);
 
 struct Server<'a, W> {
     session: Session<'a>,
@@ -229,7 +243,9 @@ struct Server<'a, W> {
 }
 
 impl<W: Write> Server<'_, W> {
-    fn run(&mut self) -> Result<(), SessionError> {
+    /// Answer requests until the client closes its side (`None`) or runs a
+    /// command inside a service, which the rest of the session is about.
+    fn run(&mut self) -> Result<Option<ExecRequest>, SessionError> {
         self.recover();
         while let Some(frame) = self.connection.next_frame()? {
             match frame {
@@ -237,12 +253,19 @@ impl<W: Write> Server<'_, W> {
                     ClientMessage::Ping(number) => {
                         self.connection.send(&ServerMessage::Pong(number))?;
                     }
+                    ClientMessage::Request {
+                        id,
+                        body: ClientRequest::Exec { project, start },
+                    } => return Ok(Some((id, project, start))),
                     ClientMessage::Request { id, body } => self.request(id, body)?,
+                    ClientMessage::Exec(_) => {
+                        return Err(SessionError::Protocol("no command runs".to_owned()));
+                    }
                 },
                 Frame::Chunk { stream, data } => self.chunk(stream, &data)?,
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Recover before serving, then collect the content nothing refers to
@@ -252,6 +275,7 @@ impl<W: Write> Server<'_, W> {
         self.interrupt_abandoned();
         if self.session.mutations.is_ok() {
             let _ = content::collect(self.session.store, std::time::SystemTime::now());
+            exec::recover(&mut self.session);
         }
     }
 
@@ -343,6 +367,9 @@ impl<W: Write> Server<'_, W> {
                 None => return Ok(()),
             },
             ClientRequest::Submit(submission) => self.submit(&submission),
+            ClientRequest::Exec { .. } => {
+                return Err(SessionError::Protocol("a command already runs".to_owned()));
+            }
             ClientRequest::Status { operation } => self
                 .status(operation)
                 .map_or_else(|error| failure(&error), Reply::Status),

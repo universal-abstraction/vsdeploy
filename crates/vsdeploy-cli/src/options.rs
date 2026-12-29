@@ -368,7 +368,7 @@ fn formats(ids: bool) -> Vec<Arg> {
                 PossibleValuesParser::new(formats)
                     .try_map(|value| <Format as clap::ValueEnum>::from_str(&value, false)),
             )
-            .help("The answer's format: text by default; json is CLI JSON schema 16")
+            .help("The answer's format: text by default; json is CLI JSON schema 17")
             .display_order(1100),
         Arg::new("json")
             .long("json")

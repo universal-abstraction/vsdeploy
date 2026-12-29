@@ -207,8 +207,9 @@ pub(crate) fn result<T: Render>(value: &T, format: Format) -> Result<()> {
 }
 
 pub(crate) fn error(error: &CliError, json: bool) {
-    // Nobody reads the answer any more, and nothing else went wrong.
-    if matches!(error, CliError::ClosedOutput) {
+    // Nobody reads the answer any more and nothing else went wrong, or the
+    // command inside the service printed what it had to say.
+    if matches!(error, CliError::ClosedOutput | CliError::Exited(_)) {
         return;
     }
     // What the command printed is the one document; the exit status says
@@ -273,8 +274,25 @@ fn failure(error: &CliError) -> Failure<'_> {
     }
 }
 
+/// The exit code of a `vsd` that stands for a command it runs elsewhere: the
+/// command's own, that of clap for a command line that makes no command, or
+/// one that programs rarely use when `vsd` failed.
+pub(crate) fn exit_code_of_command(error: &CliError) -> std::process::ExitCode {
+    let code = if let CliError::Exited(code) = error {
+        *code
+    } else if let CliError::Usage(_) = error {
+        2
+    } else {
+        125
+    };
+    std::process::ExitCode::from(code)
+}
+
 pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
     use vsdeploy_workspace::operations::negative_check;
+    if let CliError::Exited(code) = error {
+        return std::process::ExitCode::from(*code);
+    }
     let code = match error.cause() {
         Some((
             WorkspaceError::Detached { .. }

@@ -8,13 +8,14 @@ use super::{
 };
 use crate::error::Result;
 use vsdeploy_domain::{
+    exec::{Exec, ExecEnd},
     installation::{Lifecycle, RunIntent},
     operation::{AccessClass, OperationState},
     release::SourceProvenance,
 };
 use vsdeploy_protocol::{
-    InstallationEntry, InstallationPage, InstallationSummary, NetworkPage, NetworkSummary,
-    ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage,
+    ExecPage, InstallationEntry, InstallationPage, InstallationSummary, NetworkPage,
+    NetworkSummary, ReleasePage, ReleaseSummary, ReleaseUseKind, RevisionEntry, RevisionPage,
 };
 use vsdeploy_workspace::{
     history::{HistoryEntry, OperationHistory},
@@ -138,6 +139,41 @@ const NETWORKS: &[Column<NetworkSummary>] = &[
 
 pub(super) fn networks(page: &NetworkPage, style: &Style<'_>) -> Result<String> {
     table(&page.networks, NETWORKS, style)
+}
+
+const EXECS: &[Column<Exec>] = &[
+    text("STARTED", |row, style| time(row.started_at, style)),
+    text("SERVICE", |row, _| row.service.to_string()),
+    text("LOGIN", |row, _| row.caller.login().to_owned()),
+    text("FROM", |row, _| {
+        row.caller.client().unwrap_or(NONE).to_owned()
+    }),
+    text("ENDED", |row, _| {
+        row.ended.map_or_else(
+            || "runs".to_owned(),
+            |ended| match ended.how {
+                ExecEnd::Exited(code) => format!("exit {code}"),
+                ExecEnd::ServiceStopped => "with the service".to_owned(),
+                ExecEnd::ClientGone => "connection lost".to_owned(),
+                ExecEnd::ServerGone => "server ended".to_owned(),
+                ExecEnd::Failed => "failed".to_owned(),
+            },
+        )
+    }),
+    text("TOOK", |row, _| {
+        took(row.started_at, row.ended.map(|ended| ended.at))
+    }),
+    wide("TERMINAL", |row, _| {
+        if row.terminal { "yes" } else { "no" }.to_owned()
+    }),
+    wide("ID", |row, style| style.id(row.id)),
+];
+
+pub(super) fn execs(page: &ExecPage, style: &Style<'_>) -> Result<String> {
+    if page.execs.is_empty() {
+        return Ok("no command was run in a service of this Installation".to_owned());
+    }
+    table(&page.execs, EXECS, style)
 }
 
 /// Whether an object exists, in one word.

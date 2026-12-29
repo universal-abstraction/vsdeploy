@@ -11,6 +11,7 @@ pub mod check;
 pub mod config_set;
 pub mod draft;
 pub mod effect;
+pub mod exec;
 pub mod host;
 pub mod id;
 pub mod installation;
@@ -38,7 +39,7 @@ pub mod value;
 mod testing;
 
 pub use id::{
-    CheckId, DraftId, InstallationId, InvalidId, NetworkId, OperationId, PlanId, ProjectId,
+    CheckId, DraftId, ExecId, InstallationId, InvalidId, NetworkId, OperationId, PlanId, ProjectId,
     ReleaseId, ResourceId, RevisionId, StoreId,
 };
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};

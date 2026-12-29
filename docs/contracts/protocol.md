@@ -101,6 +101,7 @@ overlap.
 | `Status { operation }` | `Status(OperationView)`: kind, access class, scope, the Installation's name, state with phase or result, cancel request, server version, times, and once it succeeded its `detail` (below); a Check that has not succeeded has `Checking(CheckRunsView)`: its Plan, the declared check names and the runs recorded so far. A running Check's phase is `RunningCheck { index, total, name }`, `index` counting from 1 |
 | `Changes { project, since, limit }` | `Changes(ChangePage { records, next })`; `limit` is 1 … 500 |
 | `Query { project, query }` | `Query(QueryResult)`: the answer type the query declares |
+| `Exec { project, start }` | `ExecStarted(ExecId)`; the session is then about the command alone ([below](#exec)) |
 | any | `Error(ErrorReply { code, message, candidates, remedy })` |
 
 - `request` is the domain command itself (`OperationRequest`, one variant per
@@ -186,6 +187,7 @@ refuses `project_mismatch` like for a command, and answers with that type only.
 | `OperationList { installation, limit, before }` | Project, or the Installation when given | R | `OperationPage { operations, next }`: `OperationView`s of the Project (or of one Installation) with the Installation's name and without `detail`, newest first in the order they were accepted, whoever submitted them |
 | `NetworkList { limit, after }` | Store | R | `NetworkPage { networks, next }` by name, without removed ones; each `NetworkSummary` has ID, name, lifecycle and `created_at` |
 | `NetworkShow { name }` | Store | R | `NetworkDetail` of the network with this name that is not removed: its `summary` and `members`, one `NetworkMember { project, installation, installation_name, service, aliases, prepared }` per service that an active or prepared Plan attaches to it, running or not; `prepared` when it joins, or has these aliases, only after a Promote |
+| `ExecList { installation, limit }` | Installation | P | `ExecPage { execs }`: who ran commands in its services, newest first: ID, service, `caller` (the login the server saw and the name the client gave itself), whether it had a terminal, when it started, when and how it ended. The words of a command are nowhere |
 | `Resolve { lookups }` | Project | R | `Resolved { found }`: one `Found { reference, label }` per `Lookup`, in order (below) |
 | `OperationLog { operation, offset }` | Operation | P | download: `OperationLogDownload { operation, offset, next, complete, payload }`, at most 1 MiB of the operation's log from `offset` (clamped to its length) with the operation's state, read before the log; `complete` when that state is final and `next` is the end of the log. The cursor is a byte offset ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)); a part may end inside a line or a UTF-8 sequence, and the next part continues it |
 
@@ -331,6 +333,43 @@ file is private (0600 wherever it is written). An encoded set holds at most 256
 files and 16 MiB; the size is checked before anything is decoded. Its digest is
 the upload's or download's `Payload` digest; the server records the SHA-256 of
 each file in the Revision.
+
+## Exec
+
+A command inside a running service (`vsd exec`,
+[decision 63](../decisions.md#d63-a-command-inside-a-service-is-a-session-of-its-own)). It is no operation: it changes
+no record of the application, and nothing of it is worth following once its person is gone.
+
+1. The client sends `Exec { project, start }` with `ExecStart { installation, service, command, terminal,
+   input, errors, client }`. The server refuses with `Error` before anything ran: a service the active
+   Plan does not have, one that does not run (remedy `Start`), a host that accepts no
+   operations. A command has at most 1000 words of 100 KiB together.
+2. The server records who runs it, then starts it, then answers `ExecStarted`.
+3. Until the end the session carries only pings and these:
+
+   | Direction | What | Meaning |
+   | --- | --- | --- |
+   | client | chunks on the request's ID | standard input, when `input` says that there is one |
+   | client | `Exec(EndOfInput)`, `Exec(Resize(size))` | the input ends; the terminal has another size |
+   | server | chunks on the request's ID | standard output; both outputs when the command has a terminal |
+   | server | chunks on the ID `errors` | standard error |
+   | server | `Exec(Taken(n))` | the command took `n` more bytes of input |
+   | server | `Exec(Ended(how))` | the end, after the last byte of both outputs |
+
+- **Input never stands before a ping.** At most 1 MiB (`EXEC_WINDOW`) may be sent and not yet `Taken`; a
+  client that sends more breaks the protocol. So a command that reads nothing does not make the
+  session look silent.
+- **Output waits for its reader.** The server holds at most 512 KiB; then the command's own writes wait.
+- **Output without `Ended` was cut.** The client reports an error then, whatever arrived before.
+- **Answers wait only so far.** A client that sends pings or input and leaves 256 KiB of the answers to
+  them unread breaks the protocol.
+- `Ended` is `Exited(code)` (128 + the signal for a command a signal ended), `ServiceStopped` (the
+  container went away under it) or `Failed` (among others when its output could not be read to the
+  end). What the command left running in the background is ended before it is sent.
+- **The command does not outlive the session.** When the client closes it, is silent for 60 s or breaks
+  the protocol, the server ends the command inside the container and records `ClientGone`. When the
+  session's own process dies, the next session of the Store finds the record without an end, ends the
+  command and records `ServerGone`.
 
 ## Errors
 

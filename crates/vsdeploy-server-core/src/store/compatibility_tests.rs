@@ -176,7 +176,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 15"),
+        detail.ends_with("schema 11; the next session updates it to 16"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);

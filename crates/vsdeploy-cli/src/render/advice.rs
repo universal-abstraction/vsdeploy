@@ -73,6 +73,8 @@ fn remedy(error: &CliError, cause: &WorkspaceError) -> Vec<(&'static str, String
         Place::of(target, operation)
     } else if let Some((target, last)) = error.ruled_out() {
         Place::of(target, last)
+    } else if let CliError::Refused { on, .. } = error {
+        Place::at((**on).clone())
     } else {
         Place::new(cause.target(), None)
     };

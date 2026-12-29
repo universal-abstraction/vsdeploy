@@ -15,6 +15,7 @@ use crate::{
         deploy::{
             ControlArgs, DeployArgs, LogsArgs, PlanArgs, PrepareArgs, PromoteArgs, RollbackArgs,
         },
+        exec::ExecArgs,
         installation::InstallationCommand,
         network::NetworkCommand,
         operation::OperationCommand,
@@ -290,6 +291,30 @@ Then, once per server and Store:
                             vsd logs -v --since 2026-11-24T18:45:00Z")]
     Logs(LogsArgs),
 
+    /// Run a command inside a running service
+    ///
+    /// The command joins the container that serves right now: it sees its
+    /// files, volumes, environment and network, shares its limits, and ends
+    /// with it when the service stops or a deploy replaces it. What it
+    /// changes outside volumes is gone with the container.
+    ///
+    /// On a terminal the command gets one, and without COMMAND it is `sh`.
+    /// Elsewhere input, output and errors pass through unchanged. The exit
+    /// status is the command's own; 125 says that vsd failed, and why is on
+    /// standard error. When vsd is interrupted or the connection is lost, the
+    /// server ends the command.
+    ///
+    /// The server records who ran a command, in which service and when, but
+    /// not the command itself: --history shows it.
+    #[command(after_help = "Examples:\n  vsd exec app\n  \
+                            vsd exec db psql -U app\n  \
+                            vsd exec -i shop/staging app python manage.py shell\n  \
+                            vsd exec db pg_dump -U app app > dump.sql\n  \
+                            vsd exec db psql -U app < fix.sql\n  \
+                            vsd exec app sh -c 'ls /data | wc -l'\n  \
+                            vsd exec --history")]
+    Exec(ExecArgs),
+
     /// List, show, copy, remove and prune Revisions
     #[command(
         after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
@@ -346,6 +371,7 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Exec(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -384,6 +410,7 @@ impl Command {
             | Self::Stop(_)
             | Self::Restart(_)
             | Self::Logs(_)
+            | Self::Exec(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -420,6 +447,7 @@ impl Command {
             Self::Config { command } => command.prints_id(),
             Self::Operation { command } => command.prints_id(),
             Self::Logs(_)
+            | Self::Exec(_)
             | Self::Status(_)
             | Self::Network { .. }
             | Self::Context { .. }

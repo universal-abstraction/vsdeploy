@@ -27,7 +27,7 @@ Revision are in [concepts](concepts.md).
 | `init: true` | `services.NAME.container = { RunInit = "true" }` in the [backend section](projects.md#podman-options-the-backend-section) |
 | `docker compose up -d --build` | `vsd release publish`, then `vsd deploy --release @` ([update](update-and-rollback.md)) |
 | `docker compose ps`, `logs -f`, `down` | `vsd status`, `vsd logs --follow`, `vsd stop` |
-| `docker compose exec db psql …` | SSH and `podman exec` ([a shell](operations.md#a-shell-or-a-one-off-command)) |
+| `docker compose exec db psql …`, `exec -T` | `vsd exec db psql …`; without a terminal it needs no option ([a shell](operations.md#a-shell-or-a-one-off-command)) |
 
 A container also has less freedom than with Docker: its file system is
 read-only, it has no Linux capabilities, and it does not run as root of the
@@ -211,7 +211,7 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
 
 Deploy first, so that the volumes exist. On the old server stop what writes, so that
 nothing is written after the copy, but not the database: `docker compose stop web`. The names of containers and volumes and the
-prefix `$RUN` are explained in [a shell](operations.md#a-shell-or-a-one-off-command).
+prefix `$RUN` are explained in [on the server, by hand](operations.md#on-the-server-by-hand).
 
 **A database server.** Dump the old one, copy the file to the server, and
 [put the dump back](operations.md#put-a-database-dump-back), which replaces the
@@ -253,7 +253,7 @@ Then `vsd start -i production` from your machine, and look at a page that needs 
 consistent one while it runs:
 
 ```sh
-$RUN podman exec CONTAINER python -c \
+vsd exec app python -c \
   "import sqlite3; sqlite3.connect('/app/data/app.db').backup(sqlite3.connect('/tmp/copy.db'))"
-$RUN podman exec CONTAINER cat /tmp/copy.db > app-$(date +%F).db
+vsd exec app cat /tmp/copy.db > app-$(date +%F).db
 ```

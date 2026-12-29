@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 15;
+pub(crate) const SCHEMA: i64 = 16;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -275,6 +275,22 @@ CREATE INDEX operations_ran ON operations(installation_id, ",
 "
 );
 
+/// Who ran a command inside a service, when, and how it ended. Schema 16.
+const EXECS: &str = "
+CREATE TABLE execs (
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  installation_id TEXT NOT NULL REFERENCES installations(id),
+  service TEXT NOT NULL,
+  caller TEXT NOT NULL,
+  terminal INTEGER NOT NULL CHECK (terminal IN (0, 1)),
+  started_at INTEGER NOT NULL,
+  ended TEXT
+) STRICT;
+CREATE INDEX execs_installation ON execs(installation_id, position);
+CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
+";
+
 /// The Revision a finished start made run, as an expression on a row of
 /// `operations`; NULL when it did not succeed. A query uses the index
 /// `operations_ran` only with the same text.
@@ -289,6 +305,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (12, NETWORKS),
     (13, SETTINGS),
     (14, HISTORY),
+    (15, EXECS),
 ];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.

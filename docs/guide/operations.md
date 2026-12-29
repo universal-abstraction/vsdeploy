@@ -217,7 +217,7 @@ variable is named. When all of it came from one place, that is said once. Then:
 | `deploy`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment |
 | `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
-| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check` | never |
+| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check`, `exec` | never |
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
@@ -331,15 +331,57 @@ lists this machine's tickets of every Project.
 
 ## A shell or a one-off command
 
-`vsd exec` is [planned](../../ROADMAP.md#010). Until then, use SSH and Podman as the runtime account. With an
-administrator login that has full sudo:
+`vsd exec` runs a command in the container that serves right now, with the service's user, files and
+limits, not those of an administrator. On standard output is only what the command prints, and the exit
+code is the command's. Options of vsd go before the service; everything behind the command belongs to the
+command. On a protected Target it asks, and a script needs `--yes`.
+
+```sh
+vsd exec app                                    # a shell (sh)
+vsd exec db psql -U app app
+vsd exec -i my-app/staging app python manage.py shell
+vsd exec db pg_dump -U app app > dump.sql       # output to a file of this machine
+vsd exec db psql -U app app < fix.sql           # and input from one
+vsd exec app sh -c 'ls /data | wc -l'           # pipes and $VARIABLES of the container need its shell
+vsd exec --history                              # who ran commands here, and when
+```
+
+There are no `-i` and `-t` as in Docker, where they ask for an input and a terminal: input always
+passes, and a command gets a terminal when vsd has one on both sides. `-T` (`--no-tty`)
+gives it none. In a `while read` loop add `--no-stdin`, or the command eats the lines of the loop.
+
+- **The command never outlives you.** When vsd is interrupted or the connection breaks, the
+  server ends the command inside the container; no forgotten `psql` keeps a lock. What a command leaves
+  in the background ends with it as well.
+- **A restart or a deploy ends it** with its container. Then vsd says so and exits with 125.
+- **What it changes outside a volume** is gone with the container.
+- **An output that was cut is an error.** The exit code comes after the last byte, so exit 0 of a
+  dump means that all of it arrived.
+
+`--history` shows the login the server saw, the name the client gave itself (`FROM`, which nothing
+verifies), the service and how each command ended; the newest 1000 of an Installation are kept. The words of a command are never recorded, because
+they may hold a password.
+
+### Exit codes of `vsd exec`
+
+The command's own, and besides:
+
+| Code | Means |
+| --- | --- |
+| 125 | vsd failed, or the command had no end of its own; standard error says why |
+| 126, 127 | the program cannot be executed, or there is none of this name |
+| 141 | nobody read the output any more, as in `vsd exec … \| head` |
+
+### On the server, by hand
+
+vsd has no command yet that stops one service or repairs a volume. The names below, `$RUN` among
+them, are used by the steps further down. With an administrator login that has full sudo:
 
 ```sh
 ssh admin@box
 cd /tmp
 RUN="sudo -u vsd env XDG_RUNTIME_DIR=/run/user/$(id -u vsd)"
 $RUN podman ps --filter label=io.vsdeploy.service=db --format '{{.Names}} {{.Labels}}'
-$RUN podman exec -it CONTAINER_NAME psql -U app app
 ```
 
 Containers are named `vsdeploy-STORE_ID-INSTALLATION_ID-0-SERVICE` and
@@ -354,19 +396,19 @@ missing. When somebody edited the unit file of a running service, or put a drop-
 beside it, a deploy that would keep this service is refused before it stops
 anything, and the application goes on running. (A deploy that replaces the service
 installs vsd's file with it.) `vsd restart` puts back what vsd installed, and the deploy works again. What you
-wanted to change belongs in the manifest. Reading, `exec` and `pg_dump` are
-fine.
+wanted to change belongs in the manifest. Reading is fine.
 
 ## Backups
 
 Backups of application data are [planned](../../ROADMAP.md#014) with managed state. Until then, there are two separate things to back up:
 
 **Your data (volumes).** Use the application's own tool, for example a
-nightly `pg_dump` through the route above:
+nightly `pg_dump` through [`vsd exec`](#a-shell-or-a-one-off-command), run by cron on a machine that has a
+Remote profile (with `--yes` for a protected Target):
 
 ```sh
 FILE=/var/backups/app-$(date +%F).sql
-$RUN podman exec CONTAINER_NAME pg_dump -U app app > $FILE && gzip $FILE    # no .gz when the dump failed
+vsd exec -i box/main/my-app/web db pg_dump -U app app > $FILE && gzip $FILE    # no .gz when the dump failed
 ```
 
 [Put a database dump back](#put-a-database-dump-back) is the way back. A
@@ -376,11 +418,11 @@ scratch database, look at its tables and count the rows of one you know
 (`visits` in the web-postgres example), then drop it:
 
 ```sh
-gunzip -c app-2026-11-24.sql.gz | $RUN podman exec -i CONTAINER_NAME \
+gunzip -c app-2026-11-24.sql.gz | vsd exec db \
   sh -c 'createdb -U app restore_check && psql -q -U app restore_check'
-$RUN podman exec CONTAINER_NAME psql -U app restore_check -c '\dt+'   # tables and their sizes
-$RUN podman exec CONTAINER_NAME psql -U app restore_check -c 'SELECT count(*) FROM visits'
-$RUN podman exec CONTAINER_NAME dropdb -U app restore_check
+vsd exec db psql -U app restore_check -c '\dt+'   # tables and their sizes
+vsd exec db psql -U app restore_check -c 'SELECT count(*) FROM visits'
+vsd exec db dropdb -U app restore_check
 ```
 
 **vsd's own state** (Releases' sources, configuration, the journal of
@@ -415,25 +457,28 @@ other. To rehearse a restore, use a separate host or VM.
 The database must run and nothing else may use it, or the application creates
 its own tables first and the dump lands on top of them: rows twice, or errors
 in the middle. `vsd stop` stops the database too, so stop the other services
-on the server. The names are those of the
-[containers](#a-shell-or-a-one-off-command), here with `UNIT` for
+[on the server](#on-the-server-by-hand), here with `UNIT` for
 `vsdeploy-STORE_ID-INSTALLATION_ID-0`, the service `api` and the database `app`
 of the web-postgres example. The old content of the database is dropped, so
 save it first if you may still want it.
 
 ```sh
+$RUN systemctl --user stop UNIT-api.service     # on the server: every service but the database
+```
+
+The rest runs on your machine, where DUMP is:
+
+```sh
 gunzip -c DUMP | tail -n 9 | grep 'dump complete'    # prints nothing: DUMP is cut off, stop here
-$RUN systemctl --user stop UNIT-api.service     # every service but the database
-$RUN podman exec UNIT-db dropdb -U app app      # refuses while something is connected
-$RUN podman exec UNIT-db createdb -U app app
-gunzip -c DUMP | $RUN podman exec -i UNIT-db \
+vsd exec -i NAME db dropdb -U app app      # refuses while something is connected
+vsd exec -i NAME db createdb -U app app
+gunzip -c DUMP | vsd exec -i NAME db \
   psql -q -U app -v ON_ERROR_STOP=1 --single-transaction app
 ```
 
 The first line matters: a file that was cut off would go in as far as it reaches.
 An error inside the dump leaves the new database empty. Keep DUMP until you have
-looked at the data. Then start the application again, from
-your machine:
+looked at the data. Then start the application again:
 
 ```sh
 vsd start -i NAME
