@@ -626,8 +626,8 @@ Kept 2 Releases:
   5 (1.1.0)  production #5, #7
 ```
 
-When Revisions use every Release, `--keep` decides nothing. If only old Revisions of an Installation
-use two Releases or more, the answer says how to free some:
+When Revisions use every Release, `--keep` decides nothing. If two Releases or more
+are used only by old Revisions of one Installation, the answer says how to free some:
 
 ```text
 Nothing to remove: Revisions still use all 3 Releases

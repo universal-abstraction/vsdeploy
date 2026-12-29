@@ -228,8 +228,8 @@ vsd release prune --keep 3               # then the Releases nothing uses any mo
 
 In this order: a Release goes only when no Revision uses it, so `release prune`
 alone often finds nothing to remove. Then it names the Revisions that hold the
-Releases, and when only old Revisions use two Releases or more, the command that removes those
-Revisions.
+Releases. When Revisions hold every Release, and two or more of them only through old Revisions of
+one Installation, it also prints the command that removes those Revisions.
 
 `revision prune` keeps the active and the prepared Revision, then five more:
 the newest that have run first (a deploy, start or restart of them

@@ -736,19 +736,16 @@ fn all_used<Id: PartialEq>(pruned: &Pruned<Id>) -> bool {
 }
 
 /// The command that removes the old Revisions of each Installation with two
-/// Releases or more that only old Revisions use: it keeps one of them, so at
-/// least one Release gets free.
+/// Releases or more that only its old Revisions use: it keeps one of them, so
+/// at least one Release gets free, whatever other Installations keep.
 fn old_revisions<Id: PartialEq>(pruned: &Pruned<Id>) -> Vec<String> {
     let mut releases: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
     for (_, described) in &pruned.described {
         if let Described::Release { used_by, .. } = described
-            && used_by
-                .iter()
-                .all(|used| used.how == ReleaseUseKind::Revision)
+            && let [used] = used_by.as_slice()
+            && used.how == ReleaseUseKind::Revision
         {
-            for used in used_by {
-                *releases.entry(&used.name).or_default() += 1;
-            }
+            *releases.entry(&used.name).or_default() += 1;
         }
     }
     let many = releases.into_iter().filter(|(_, count)| *count > 1);

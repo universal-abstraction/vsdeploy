@@ -758,6 +758,17 @@ fn a_prune_says_how_to_free_a_release_when_a_command_does() {
     );
     pruned.described[0].1 = pruned_release(4, Revision, &[2]);
     pruned.retention.kept.push(oldest);
+    // Another Installation could keep the one this command lets go.
+    if let vsdeploy_workspace::pruning::Described::Release { used_by, .. } =
+        &mut pruned.described[0].1
+    {
+        let mut other = used_by[0].clone();
+        other.name = InstallationName::new("staging").unwrap();
+        used_by.push(other);
+    }
+    let shared = pruned.text(&Style::new(false)).unwrap();
+    assert!(!shared.contains("vsd revision prune"), "{shared}");
+    pruned.described[0].1 = pruned_release(4, Revision, &[2]);
     assert_eq!(
         pruned.text(&Style::new(false)).unwrap(),
         "Nothing to remove: Revisions still use all 3 Releases\n\
