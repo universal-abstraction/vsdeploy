@@ -19,37 +19,59 @@ fn mark(exec: ExecId) -> String {
 /// terminate, as a closed terminal does, then kill after 2 seconds. Run in the
 /// account's user namespace, where the processes of every user of a container
 /// can be read and signalled. A process that emptied its environment is found
-/// through its parent.
+/// through its parent, and remembered: its parent may end first. It is
+/// remembered with the time it started, so another one that gets its number is
+/// never taken for it.
 const END: &str = r#"
-running() {
-    found=$(grep -lszxF "$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
-    new=$found
-    while [ -n "$new" ]; do
-        next=
-        for pid in $new; do
-            next="$next $(cat /proc/"$pid"/task/*/children 2>/dev/null)"
-        done
-        new=$(echo $next)
-        found="$found $new"
-    done
-    echo $found
+# `PID:START` of a process that lives.
+alive() {
+    stat=$(cat /proc/"$1"/stat 2>/dev/null) || return 0
+    set -- "$1" ${stat##*) }
+    case "$2" in Z|X|"") return 0 ;; esac
+    echo "$1:${21}"
 }
-left=$(running "$1")
-[ -n "$left" ] || exit 0
+add() {
+    one=$(alive "$1")
+    [ -n "$one" ] || return 0
+    case " $all " in
+        *" $one "*) ;;
+        *) all="$all $one"; new="$new $1" ;;
+    esac
+}
+look() {
+    known=$all all= new=
+    for one in $known; do
+        [ "$(alive "${one%:*}")" != "$one" ] || add "${one%:*}"
+    done
+    for pid in $(grep -lszxF "$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+        add "$pid"
+    done
+    while [ -n "$new" ]; do
+        from=$new new=
+        for pid in $from; do
+            for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
+                add "$child"
+            done
+        done
+    done
+    left=
+    for one in $all; do left="$left ${one%:*}"; done
+    [ -n "$left" ] || exit 0
+}
+all=
+look "$1"
 kill -HUP $left 2>/dev/null
 kill -TERM $left 2>/dev/null
 for wait in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.2
-    left="$(running "$1")"
-    [ -n "$left" ] || exit 0
+    look "$1"
 done
 for again in 1 2 3 4 5; do
     kill -KILL $left 2>/dev/null
     sleep 0.1
-    left="$(running "$1")"
-    [ -n "$left" ] || exit 0
+    look "$1"
 done
-echo "still running: $left" >&2
+echo "still running:$left" >&2
 exit 1
 "#;
 
@@ -121,5 +143,43 @@ pub(crate) fn end(native: &Native, exec: ExecId, work: &mut dyn Work) -> Result<
         Ok(())
     } else {
         Err(unsuccessful(action, &ended))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_types, reason = "the script itself is under test")]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// A process without the mark, whose marked parent ends at the first
+    /// signal, is ended too.
+    #[test]
+    fn what_hides_behind_a_parent_that_ends_is_ended_too() {
+        let mark = mark(ExecId::generate());
+        let child = "trap '' HUP TERM; echo $$; while :; do sleep 0.05; done";
+        let parent = format!("env -i PATH=\"$PATH\" sh -c \"{child}\" & wait");
+        let parent = parent.replace("$$", "\\$\\$");
+        let mut started = Command::new("sh")
+            .args(["-c", &parent])
+            .env("VSD_EXEC", mark.trim_start_matches("VSD_EXEC="))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut hidden = String::new();
+        let output = started.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(output), &mut hidden).unwrap();
+        let running = || {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", hidden.trim()));
+            stat.is_ok_and(|stat| !stat.contains(") Z"))
+        };
+        assert!(running());
+        let ended = Command::new("sh").args(["-c", END, "sh", &mark]).status();
+        assert!(ended.unwrap().success());
+        assert!(!running());
+        started.wait().unwrap();
+        // Nothing left is no error.
+        let ended = Command::new("sh").args(["-c", END, "sh", &mark]).status();
+        assert!(ended.unwrap().success());
     }
 }

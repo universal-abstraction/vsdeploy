@@ -1,9 +1,9 @@
 //! A session that runs one command inside a service (docs/contracts/protocol.md,
 //! "Exec"). It holds on to four things:
 //!
-//! - The command never outlives its client. Whatever ends the session first,
+//! - Nothing of the command outlives the session. Whatever ends it first, also
 //!   a closed or silent connection or a breach of the protocol, ends the
-//!   command, inside the container too.
+//!   command and what it started, inside the container too.
 //! - The exit code follows the last byte of output, through the same queue.
 //! - Nothing blocks the thread that reads the client: input waits for the
 //!   command and output for the client on threads of their own, so a ping is
@@ -268,8 +268,16 @@ fn follow<W: Write + Send + 'static>(
     }
     match started.and_then(|()| carrier.until_exit(&process, &written)) {
         Ok(true) => {
-            let how = watch.outcome(process.finish());
-            let recorded = record.end(how);
+            let code = process.finish();
+            let how = if carrier.shared.cut.load(Ordering::Acquire) {
+                ExecEnd::Failed
+            } else {
+                watch.outcome(code)
+            };
+            // What it left in the background ends with it. When that fails,
+            // the open record has the next session try again.
+            let left = watch.execution.end(watch.exec, watch.work);
+            let recorded = left.map_or(Ok(()), |()| record.end(how));
             outbox.say(&ServerMessage::Exec(ExecEvent::Ended(how)))?;
             outbox.close();
             carrier.until_written(&written)?;
@@ -315,6 +323,7 @@ impl Carrier {
             outbox: Arc::default(),
             waker: waker.clone(),
             reading: Arc::default(),
+            cut: Arc::default(),
         };
         let Interactive {
             input,

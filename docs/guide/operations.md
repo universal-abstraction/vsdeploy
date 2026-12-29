@@ -366,8 +366,8 @@ passes, and a command gets a terminal when vsd has one on both sides. `-T` (`--n
 gives it none. In a `while read` loop add `--no-stdin`, or the command eats the lines of the loop.
 
 - **The command never outlives you.** When vsd is interrupted or the connection breaks, the
-  server ends the command inside the container; no forgotten `psql` keeps a lock. For
-  work that must go on, use `vsd run`.
+  server ends the command inside the container; no forgotten `psql` keeps a lock. What a command leaves
+  in the background ends with it as well. For work that must go on, use `vsd run`.
 - **A restart or a deploy ends it** with its container. Then vsd says so and exits with 125.
 - **What it changes outside a volume** is gone with the container.
 - **An output that was cut is an error.** The exit code comes after the last byte, so exit 0 of a

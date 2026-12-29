@@ -82,9 +82,23 @@ pub struct TerminalSize {
 /// Who ran a command: the login the server saw, and what the client calls
 /// itself (`user@machine`), which nothing verifies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Names")]
 pub struct Caller {
     login: String,
     client: Option<String>,
+}
+
+/// The form a [`Caller`] is read in, not checked yet.
+#[derive(Deserialize)]
+#[serde(rename = "Caller")]
+struct Names {
+    login: String,
+    client: Option<String>,
+}
+impl From<Names> for Caller {
+    fn from(names: Names) -> Self {
+        Self::new(&names.login, names.client.as_deref())
+    }
 }
 impl Caller {
     /// Characters kept of each name.
@@ -173,5 +187,8 @@ mod tests {
         assert_eq!(caller.client(), Some("anna@[31mbox"));
         assert_eq!(Caller::new("deploy", Some("\n")).client(), None);
         assert_eq!(Caller::new(&"x".repeat(500), None).login().len(), 100);
+        let read = r#"{"login":"a\u001bb","client":"\n"}"#;
+        let read: Caller = serde_json::from_str(read).unwrap();
+        assert_eq!((read.login(), read.client()), ("ab", None));
     }
 }

@@ -10,6 +10,7 @@ failure. The report is .out/vm-runs/features-*/features-report.json.
 
 import json
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -980,6 +981,16 @@ def processes(c, word, count):
         time.sleep(0.5)
 
 
+def ready(child, says="ready"):
+    """Wait until the command of `child` says that it runs."""
+    answers, _, _ = select.select([child.stdout], [], [], 60)
+    line = child.stdout.readline() if answers else b""
+    if line != f"{says}\n".encode():
+        child.kill()
+        _, err = child.communicate()
+        require(False, f"the command did not start: {line!r} {err!r}")
+
+
 def f21(c):
     """`vsd exec` carries streams and exit codes of a command in a running
     service, and leaves nothing behind when the client or the service goes."""
@@ -1000,7 +1011,7 @@ def f21(c):
     # Whoever kills the client ends the command, also a stubborn one.
     stubborn = "trap '' HUP TERM PIPE; echo ready; while :; do sleep 0.2; done; : outlives"
     child = c.start(*on, "sh", "-c", stubborn)
-    require(child.stdout.readline() == b"ready\n", "the command did not start")
+    ready(child)
     processes(c, "outlives", 1)
     child.kill()
     child.wait()
@@ -1008,7 +1019,7 @@ def f21(c):
 
     # A restart of the service ends the command, and that is no exit code.
     child = c.start(*on, "sh", "-c", stubborn)
-    require(child.stdout.readline() == b"ready\n", "the command did not start")
+    ready(child)
     c.cli("restart", "-i", "inside")
     _, err = child.communicate(timeout=60)
     require(child.returncode == 125, f"exit {child.returncode}: {err!r}")
@@ -1060,7 +1071,7 @@ def f22(c):
 
     # Without the client it goes on, the Installation is busy, a cancel ends it.
     child = c.start(*on, "app", "sh", "-c", stubborn)
-    require(child.stdout.readline() == b"begun\n", "the output comes while it runs")
+    ready(child, "begun")
     child.kill()
     child.wait()
     processes(c, "stubborn", 1)

@@ -94,7 +94,16 @@ pub(crate) async fn run(args: ExecArgs, ui: &Ui) -> Result<()> {
         terminal: tty.then(terminal::size),
         caller: caller(),
     };
-    let end = carry(&mut stage.link, inside, !args.no_stdin).await?;
+    let on = stage.on(&installation);
+    let end = match carry(&mut stage.link, inside, !args.no_stdin).await {
+        Err(CliError::Workspace(source)) => {
+            return Err(CliError::Refused {
+                on: Box::new(on),
+                source: Box::new(source),
+            });
+        }
+        ended => ended?,
+    };
     close(stage.link).await;
     match end {
         ExecEnd::Exited(0) => Ok(()),

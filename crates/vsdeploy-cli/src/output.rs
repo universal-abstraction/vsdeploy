@@ -276,11 +276,13 @@ fn failure(error: &CliError) -> Failure<'_> {
 }
 
 /// The exit code of a `vsd` that stands for a command it runs elsewhere: the
-/// command's own, or one that programs rarely use when `vsd` failed.
+/// command's own, that of clap for a command line that makes no command, or
+/// one that programs rarely use when `vsd` failed.
 pub(crate) fn exit_code_of_command(error: &CliError) -> std::process::ExitCode {
     const FAILED: u8 = 125;
     let code = match (error, error.cause()) {
         (CliError::Exited(code), _) => *code,
+        (CliError::Usage(_), _) => 2,
         (_, Some((WorkspaceError::OperationFailed { operation, .. }, _))) => {
             failed_command(&operation.state).map_or(FAILED, |ran| once::exit_code(ran.end))
         }

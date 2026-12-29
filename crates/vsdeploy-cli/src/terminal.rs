@@ -46,7 +46,12 @@ impl Raw {
     pub(crate) fn enter() -> Result<Self> {
         let before = tcgetattr(std::io::stdin()).map_err(std::io::Error::from)?;
         let raw = Self(Arc::new(Mutex::new(Some(before.clone()))));
-        for (kind, number) in [(SignalKind::terminate(), 15), (SignalKind::hangup(), 1)] {
+        let ending = [
+            (SignalKind::interrupt(), 2),
+            (SignalKind::terminate(), 15),
+            (SignalKind::hangup(), 1),
+        ];
+        for (kind, number) in ending {
             let mut signal = signal(kind)?;
             let before = Arc::clone(&raw.0);
             tokio::spawn(async move {
@@ -94,8 +99,9 @@ pub(crate) fn sizes() -> Result<mpsc::Receiver<TerminalSize>> {
 }
 
 /// Standard input as it comes, on a thread of its own: a read nobody waits
-/// for any more does not hold the process. It ends where the input does.
-pub(crate) fn input() -> mpsc::Receiver<Vec<u8>> {
+/// for any more does not hold the process. It ends where the input does, or
+/// with the error that keeps the rest of it from being read.
+pub(crate) fn input() -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
     let (sender, input) = mpsc::channel(4);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -103,12 +109,16 @@ pub(crate) fn input() -> mpsc::Receiver<Vec<u8>> {
         loop {
             match stdin.read(&mut buffer) {
                 Ok(read @ 1..) => {
-                    if sender.blocking_send(buffer[..read].to_vec()).is_err() {
+                    if sender.blocking_send(Ok(buffer[..read].to_vec())).is_err() {
                         break;
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(error) => {
+                    let _ = sender.blocking_send(Err(error));
+                    break;
+                }
             }
         }
     });
