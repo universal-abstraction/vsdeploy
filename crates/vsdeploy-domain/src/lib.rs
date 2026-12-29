@@ -18,6 +18,7 @@ pub mod installation;
 pub mod logs;
 pub mod manifest;
 pub mod network;
+pub mod notice;
 pub mod once;
 pub mod operation;
 pub mod payload;
@@ -43,6 +44,7 @@ pub use id::{
     CheckId, DraftId, ExecId, InstallationId, InvalidId, NetworkId, OperationId, PlanId, ProjectId,
     ReleaseId, ResourceId, RevisionId, StoreId,
 };
+pub use notice::Notice;
 pub use reference::{IdPrefix, Reference, ReleaseRef, RevisionRef};
 pub use remedy::Remedy;
 pub use rule::RuleError;

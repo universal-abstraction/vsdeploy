@@ -16,6 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
+pub use vsdeploy_domain::operation::Chain;
 use vsdeploy_domain::{
     InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber, RuleError,
     installation::RunIntent,
@@ -48,50 +49,26 @@ pub struct PromoteOptions {
     pub restart: BTreeSet<LogicalName>,
 }
 
-/// A command the workspace runs as several operations, each waited for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Chain {
-    /// Prepare, Check, Promote.
-    Deploy,
-    /// Make a Revision with other settings, then deploy it.
-    Configure,
-    /// Copy an earlier Revision, then deploy the copy (D36).
-    Rollback,
-    /// Remove what retention drops, one operation each (D11).
-    Prune,
-}
-impl std::fmt::Display for Chain {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Deploy => "deploy",
-            Self::Configure => "change of the installation config",
-            Self::Rollback => "rollback",
-            Self::Prune => "prune",
-        })
+/// The error of a chain whose `steps` succeeded and that `error` then
+/// ended; the operation the error carries is its last step.
+pub(crate) fn stopped(
+    chain: Chain,
+    target: &crate::target::Target,
+    mut steps: Vec<OperationAnswer>,
+    withdrawn: bool,
+    error: WorkspaceError,
+) -> WorkspaceError {
+    if let Some(view) = error.operation() {
+        steps.push(OperationAnswer {
+            operation: view.clone(),
+        });
     }
-}
-impl Chain {
-    /// The error of a chain whose `steps` succeeded and that `error` then
-    /// ended; the operation the error carries is its last step.
-    pub(crate) fn stopped(
-        self,
-        target: &crate::target::Target,
-        mut steps: Vec<OperationAnswer>,
-        withdrawn: bool,
-        error: WorkspaceError,
-    ) -> WorkspaceError {
-        if let Some(view) = error.operation() {
-            steps.push(OperationAnswer {
-                operation: view.clone(),
-            });
-        }
-        WorkspaceError::ChainStopped {
-            chain: self,
-            target: target.clone(),
-            steps,
-            withdrawn,
-            source: Box::new(error),
-        }
+    WorkspaceError::ChainStopped {
+        chain,
+        target: target.clone(),
+        steps,
+        withdrawn,
+        source: Box::new(error),
     }
 }
 
@@ -361,6 +338,7 @@ pub async fn deploy(
         steps: Vec::new(),
         withdrawn: false,
     };
+    link.begin_chain(Chain::Deploy);
     let result = view.run(link, revision.id, options, consent).await;
     view.finish(link, Chain::Deploy, result)
 }
@@ -479,6 +457,7 @@ pub async fn configure(
         steps: Vec::new(),
         withdrawn: false,
     };
+    link.begin_chain(chain);
     let result = view
         .make_and_run(link, (installation, copy), next, consent)
         .await;
@@ -508,6 +487,7 @@ pub async fn rollback(
         allow_rolled_back: false,
         restart,
     };
+    link.begin_chain(Chain::Rollback);
     let result = view.roll_back(link, source, options, consent).await;
     view.finish(link, Chain::Rollback, result)
 }
@@ -542,6 +522,7 @@ impl DeployView {
     /// A step that did not succeed is the chain's last step and its error.
     /// One that changed nothing does not make its context the current one.
     fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
+        link.end_chain();
         let Err(error) = result else {
             return Ok(self);
         };
@@ -550,7 +531,13 @@ impl DeployView {
         {
             link.left_nothing(last.operation.operation);
         }
-        Err(chain.stopped(link.target(), self.steps, self.withdrawn, error))
+        Err(stopped(
+            chain,
+            link.target(),
+            self.steps,
+            self.withdrawn,
+            error,
+        ))
     }
 
     /// One waited-for step; a step that does not succeed ends the chain.
@@ -653,8 +640,8 @@ impl DeployView {
     }
 
     /// Remove the Revision the chain made when nothing of it ran: a change
-    /// that was declined or refused waits for nobody. The removal is no step
-    /// of the chain. One that fails is the error of a chain that was
+    /// that was declined or refused waits for nobody. The removal is none of
+    /// its reported steps. One that fails is the error of a chain that was
     /// declined or interrupted; a refusal stays the chain's error, and the
     /// Revision stays.
     async fn unless_it_ran(

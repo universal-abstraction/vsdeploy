@@ -4,7 +4,7 @@ use crate::{
     store::{installations, releases},
 };
 use vsdeploy_domain::{
-    InstallationId, RuleError,
+    InstallationId, Notice, RuleError,
     installation::Selection,
     operation::{
         Command, ControlPhase,
@@ -42,9 +42,10 @@ pub(in crate::operations) fn restart(
     let startable = startable(&steps, id, ports)?;
     let plan = &startable.active.plan;
     steps.enter(ControlPhase::Stopping)?;
-    deploy(ports)?
+    let killed = deploy(ports)?
         .lifecycle
         .stop(plan, &every_service(plan), ports.work)?;
+    steps.notice(killed)?;
     start_and_wait(&startable, steps, ports)
 }
 
@@ -86,7 +87,10 @@ fn start_and_wait<C: Command<Phase = ControlPhase, Output = Selection>>(
     let id = active.installation.id();
     steps.enter(ControlPhase::Starting)?;
     let lifecycle = deploy.lifecycle;
-    lifecycle.start(&active.plan, &files.refs(), ports.work)?;
+    let ran = lifecycle.start(&active.plan, &files.refs(), ports.work)?;
+    if !ran.is_empty() {
+        steps.notice(vec![Notice::AlreadyRan { services: ran }])?;
+    }
     steps.enter(ControlPhase::WaitingForReadiness)?;
     lifecycle.ready(&active.plan, ports.work)?;
     lifecycle.autostart(id, active.plan.instance(), true, ports.work)?;
@@ -114,7 +118,7 @@ pub(in crate::operations) fn stop(
         active.installation.ensure_active()?;
         let lifecycle = deploy.lifecycle;
         lifecycle.autostart(id, active.plan.instance(), false, ports.work)?;
-        lifecycle.stop(&active.plan, &every_service(&active.plan), ports.work)?;
+        steps.notice(lifecycle.stop(&active.plan, &every_service(&active.plan), ports.work)?)?;
     }
     let by = steps.operation();
     steps.record(|tx| {

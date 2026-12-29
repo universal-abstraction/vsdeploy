@@ -100,6 +100,9 @@ pub struct PlanView {
     /// services both have.
     pub manifest_changes: Vec<ManifestChange>,
     pub published: Vec<PublishedPort>,
+    /// The ports of the Release that are open on no address of the host, by
+    /// service.
+    pub closed: BTreeMap<LogicalName, BTreeSet<LogicalName>>,
     /// The networks of the Store its services join.
     pub networks: Vec<Attachment>,
     /// What that changes against the Plan it was prepared against; empty when

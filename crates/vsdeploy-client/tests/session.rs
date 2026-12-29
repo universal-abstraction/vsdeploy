@@ -106,6 +106,7 @@ mod tests {
         let project = ProjectId::generate();
         let submission = Submission {
             operation: OperationId::generate(),
+            step_of: None,
             expected_project: Some(project),
             request: ReleasePublish {
                 project_name: "fixture".parse().unwrap(),

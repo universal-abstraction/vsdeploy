@@ -63,6 +63,9 @@ pub(crate) struct NativeCheck {
     pub(crate) timeout: u64,
 }
 
+/// Seconds a stop of a unit may take beyond the stop grace period.
+pub(crate) const STOP_MARGIN: u64 = 30;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NativeService {
@@ -243,7 +246,7 @@ impl Context<'_> {
                 .container(self.installation, self.instance, name),
             healthcheck: service.healthcheck().is_some(),
             start_timeout: start_timeout(service),
-            stop_timeout: service.stop_grace_period().as_secs() + 30,
+            stop_timeout: service.stop_grace_period().as_secs() + STOP_MARGIN,
         }
     }
 

@@ -373,6 +373,7 @@ mod tests {
                 symptoms: Vec::new(),
             },
             cancel: None,
+            notices: Vec::new(),
             server_version: Version::new("0.8.0").unwrap(),
             accepted_at: Timestamp::from_unix_millis(1),
             finished_at: Some(Timestamp::from_unix_millis(2)),

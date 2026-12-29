@@ -8,7 +8,7 @@ use vsdeploy_backend::{
     Quiescence, RunError, SnapshotFiles, StoredImage, Work,
 };
 use vsdeploy_domain::{
-    Digest, LogicalName, OperationId, Timestamp,
+    Digest, LogicalName, Notice, OperationId, Timestamp,
     manifest::ProjectDefinition,
     release::ArtifactIdentity,
     symptom::{Symptom, Trouble},
@@ -254,6 +254,7 @@ fn submit_command(
         crate::store::testing::put(store, content, bytes);
     }
     let submission = vsdeploy_protocol::Submission {
+        step_of: None,
         operation,
         expected_project: Some(crate::store::testing::PROJECT),
         request,
@@ -393,6 +394,10 @@ pub(crate) struct FakeDeploy {
     pub(crate) not_ready: Cell<bool>,
     /// The services whose definition somebody edited while they run.
     pub(crate) altered: RefCell<std::collections::BTreeSet<vsdeploy_domain::LogicalName>>,
+    /// The services that run before a start.
+    pub(crate) already: RefCell<std::collections::BTreeSet<LogicalName>>,
+    /// What a stop came across.
+    pub(crate) killed: RefCell<Vec<Notice>>,
     /// Happens during the next call that can fail this way and whose line
     /// starts with this.
     during: RefCell<Option<(&'static str, Event)>>,
@@ -575,20 +580,22 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         plan: &vsdeploy_domain::plan::Plan,
         _: &[vsdeploy_backend::ConfigFile<'_>],
         _: &mut dyn Work,
-    ) -> Result<(), BackendError> {
-        self.act(format!("start {}", plan.id()))
+    ) -> Result<std::collections::BTreeSet<LogicalName>, BackendError> {
+        self.act(format!("start {}", plan.id()))?;
+        Ok(self.already.borrow().clone())
     }
     fn stop(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
         services: &std::collections::BTreeSet<vsdeploy_domain::LogicalName>,
         _: &mut dyn Work,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<Notice>, BackendError> {
         let names: Vec<&str> = services
             .iter()
             .map(vsdeploy_domain::LogicalName::as_str)
             .collect();
-        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))
+        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))?;
+        Ok(self.killed.borrow().clone())
     }
     fn ready(
         &self,

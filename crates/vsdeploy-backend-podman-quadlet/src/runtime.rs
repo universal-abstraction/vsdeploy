@@ -5,7 +5,7 @@ use crate::{
     native::{INSTALLATION_LABEL, Native, RESOURCE_LABEL, STORE_LABEL},
     networks::{self, Network},
     probe,
-    render::{NativePlan, NativeService},
+    render::{NativePlan, NativeService, STOP_MARGIN},
 };
 use serde::Deserialize;
 use std::{
@@ -19,7 +19,7 @@ use vsdeploy_backend::{
     BackendError, Completed, ConfigFile, NativeCommand, RunError, VolumeRef, Work,
 };
 use vsdeploy_domain::{
-    Digest, InstallationId, InstanceIndex, LogicalName,
+    Digest, InstallationId, InstanceIndex, LogicalName, Notice,
     plan::Plan,
     resource::NativeIdentity,
     status::HealthCheck,
@@ -253,7 +253,7 @@ pub(crate) fn start(
     plan: &Plan,
     configs: &[ConfigFile<'_>],
     work: &mut dyn Work,
-) -> Result<(), BackendError> {
+) -> Result<BTreeSet<LogicalName>, BackendError> {
     let units = NativePlan::of(plan)?;
     write_configs(native, plan.installation_id(), configs, work)?;
     let networks = networks::of_plan(native, plan, &units);
@@ -269,7 +269,12 @@ pub(crate) fn start(
         .args(names)
         .timeout(NETWORK_WAIT + Duration::from_secs(services + 60));
     match work.run(&command) {
-        Ok(completed) if completed.success() => Ok(()),
+        Ok(completed) if completed.success() => Ok(units
+            .services
+            .iter()
+            .filter(|(_, service)| was(&before, &service.unit, "ActiveState") == "active")
+            .map(|(name, _)| name.clone())
+            .collect()),
         Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, &before, work)),
         Err(error) => Err(BackendError::unfinished("systemctl start", &error)),
     }
@@ -278,32 +283,31 @@ pub(crate) fn start(
 /// When systemd last started the main process of a unit.
 const STARTED_AT: &str = "ExecMainStartTimestampMonotonic";
 
+/// What a property of `unit` was before the start.
+fn was<'a>(before: &'a BTreeMap<String, Shown>, unit: &str, property: &str) -> &'a str {
+    before.get(unit).map_or("", |unit| unit.get(property))
+}
+
 /// Let `start` try again units that failed or that systemd is restarting: it
 /// counts their earlier starts and refuses one more soon after them. Returns
-/// when the main process of each unit started last.
+/// the state of each unit and when its main process started last.
 fn forget_failures(
     native: &Native,
     names: &[String],
     work: &mut dyn Work,
-) -> Result<BTreeMap<String, String>, BackendError> {
+) -> Result<BTreeMap<String, Shown>, BackendError> {
     let shown = show(native, names, &["ActiveState", STARTED_AT], work)?;
-    let before = names
-        .iter()
-        .zip(&shown)
-        .map(|(name, unit)| (name.clone(), unit.get(STARTED_AT).to_owned()))
-        .collect();
     let failing: Vec<String> = names
         .iter()
         .zip(&shown)
         .filter(|(_, unit)| matches!(unit.get("ActiveState"), "failed" | "activating"))
         .map(|(name, _)| name.clone())
         .collect();
-    if failing.is_empty() {
-        return Ok(before);
+    if !failing.is_empty() {
+        let command = native.systemctl().arg("reset-failed").args(failing);
+        succeed(work, &command, "systemctl reset-failed")?;
     }
-    let command = native.systemctl().arg("reset-failed").args(failing);
-    succeed(work, &command, "systemctl reset-failed")?;
-    Ok(before)
+    Ok(names.iter().cloned().zip(shown).collect())
 }
 
 /// Why `systemctl start` failed: each service that is not up, with what it
@@ -313,7 +317,7 @@ fn forget_failures(
 fn not_started(
     native: &Native,
     units: &NativePlan,
-    before: &BTreeMap<String, String>,
+    before: &BTreeMap<String, Shown>,
     work: &mut dyn Work,
 ) -> BackendError {
     let names: Vec<String> = units.services.values().map(|s| s.unit.clone()).collect();
@@ -329,7 +333,7 @@ fn not_started(
         described.push(format!("{name} ({state})"));
         if state != "inactive" {
             tried.push((name, Trouble::DidNotStart));
-        } else if before.get(unit).map(String::as_str) != Some(shown.get(STARTED_AT)) {
+        } else if was(before, unit, STARTED_AT) != shown.get(STARTED_AT) {
             tried.push((name, Trouble::DidNotKeepRunning));
         } else {
             waiting.push((name, Trouble::DidNotStart));
@@ -552,11 +556,11 @@ pub(crate) fn stop(
     plan: &Plan,
     services: &BTreeSet<LogicalName>,
     work: &mut dyn Work,
-) -> Result<(), BackendError> {
+) -> Result<Vec<Notice>, BackendError> {
     let units = NativePlan::of(plan)?;
     let names = units.units_of(services);
     if names.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let timeout = units
         .services
@@ -566,7 +570,15 @@ pub(crate) fn stop(
         .unwrap_or(40)
         + 30;
     stop_units(native, &names, Duration::from_secs(timeout), work)?;
-    clear_failed(native, &names, work)
+    let killed = clear_failed(native, &names, work)?;
+    let services = units.services.iter();
+    Ok(services
+        .filter(|(_, service)| killed.contains(&service.unit))
+        .map(|(name, service)| Notice::Killed {
+            service: name.clone(),
+            grace_seconds: service.stop_timeout.saturating_sub(STOP_MARGIN),
+        })
+        .collect())
 }
 
 /// Stop `names`. systemd answers with an error for a unit it does not know,
@@ -603,20 +615,25 @@ pub(crate) fn stop_units(
     )))
 }
 
+/// How a container killed by SIGKILL ends.
+const KILLED: &str = "137";
+
 /// A service that did not end on its stop signal within its grace period
 /// was killed, and systemd marks its unit failed; it was stopped as asked,
 /// so the mark is cleared and the operation log keeps how it ended.
+/// Returns the units that were killed.
 fn clear_failed(
     native: &Native,
     names: &[String],
     work: &mut dyn Work,
-) -> Result<(), BackendError> {
+) -> Result<BTreeSet<String>, BackendError> {
     let shown = show(
         native,
         names,
         &["ActiveState", "Result", "ExecMainStatus"],
         work,
     )?;
+    let mut killed = BTreeSet::new();
     let failed: Vec<String> = names
         .iter()
         .zip(&shown)
@@ -627,15 +644,18 @@ fn clear_failed(
                 unit.get("Result"),
                 unit.get("ExecMainStatus")
             ));
+            if unit.get("ExecMainStatus") == KILLED {
+                killed.insert(name.clone());
+            }
             name.clone()
         })
         .collect();
     if failed.is_empty() {
-        return Ok(());
+        return Ok(killed);
     }
     let command = native.systemctl().arg("reset-failed").args(failed);
     succeed(work, &command, "systemctl reset-failed")?;
-    Ok(())
+    Ok(killed)
 }
 
 /// Healthy services were healthy when `start` returned; the others must keep

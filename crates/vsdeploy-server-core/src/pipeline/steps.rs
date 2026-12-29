@@ -7,7 +7,7 @@ use crate::store::{Snapshot, StoreError, Tx, operations};
 use std::marker::PhantomData;
 use vsdeploy_backend::BackendError;
 use vsdeploy_domain::{
-    OperationId, Remedy, RuleError, Symptom,
+    Notice, OperationId, Remedy, RuleError, Symptom,
     operation::{Command, Operation},
 };
 
@@ -164,6 +164,15 @@ impl<'p, 'a, C: Command> Steps<'p, 'a, C> {
         effects(&mut tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Keep what the operation came across that is no failure; a cancel
+    /// request does not stop it, as with [`Self::progress`].
+    pub(crate) fn notice(&mut self, notices: Vec<Notice>) -> Result<(), StepError> {
+        if notices.is_empty() {
+            return Ok(());
+        }
+        self.transition(false, |operation| operation.notice(notices))
     }
 
     /// Write Store effects as a commit point of their own, for a command

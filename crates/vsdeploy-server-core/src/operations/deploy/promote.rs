@@ -188,7 +188,7 @@ fn replace(
         }
     ));
     if let Some(old) = &promoting.old {
-        lifecycle.stop(old, &stopped, ports.work)?;
+        steps.notice(lifecycle.stop(old, &stopped, ports.work)?)?;
     }
     let by = steps.operation();
     let release = &promoting.context.release;

@@ -940,7 +940,8 @@ fn stop_stops_exactly_the_named_services() {
 }
 
 /// A service killed after its stop grace period leaves its unit failed;
-/// the stop asked for it, so the mark is cleared and the log says why.
+/// the stop asked for it, so the mark is cleared, and the operation and its
+/// log say what happened.
 #[test]
 fn a_service_killed_while_stopping_reads_as_stopped() {
     let fixture = Fixture::new();
@@ -953,7 +954,12 @@ fn a_service_killed_while_stopping_reads_as_stopped() {
         }
     });
     let db = [LogicalName::new("db").unwrap()].into();
-    fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    let notices = fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    let killed = vsdeploy_domain::Notice::Killed {
+        service: LogicalName::new("db").unwrap(),
+        grace_seconds: 10,
+    };
+    assert_eq!(notices, [killed]);
     assert_eq!(work.commands.len(), 3, "{:?}", work.commands);
     assert!(work.commands[2].starts_with("systemctl --user reset-failed "));
     assert!(work.commands[2].ends_with("-db.service"));
@@ -962,6 +968,37 @@ fn a_service_killed_while_stopping_reads_as_stopped() {
         "{:?}",
         work.notes
     );
+}
+
+/// A program that ends on SIGTERM without handling it also leaves its unit
+/// failed, but nobody had to kill it.
+#[test]
+fn a_service_that_ends_on_its_signal_was_not_killed() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut work = Script::new(|line: &str| {
+        if line.contains(" show ") {
+            ok("ActiveState=failed\nResult=exit-code\nExecMainStatus=143\n")
+        } else {
+            ok("")
+        }
+    });
+    let db = [LogicalName::new("db").unwrap()].into();
+    let notices = fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    assert_eq!(notices, []);
+}
+
+/// A start names the services it found running: it left them alone.
+#[test]
+fn a_start_names_the_services_that_ran_before() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let mut down = Script::new(|line: &str| all(line, "inactive"));
+    let ran = fixture.runtime.start(&plan, &[], &mut down).unwrap();
+    assert!(ran.is_empty(), "{ran:?}");
+    let mut up = Script::new(|line: &str| all(line, "active"));
+    let ran = fixture.runtime.start(&plan, &[], &mut up).unwrap();
+    assert!(ran.iter().eq(plan.services().keys()), "{ran:?}");
 }
 
 /// systemd fails a stop that names a unit it does not know and stops the rest:

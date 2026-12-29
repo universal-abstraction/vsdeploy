@@ -158,6 +158,10 @@ fn first(plan: &PlanView, release: String) -> Vec<Row> {
         let name = port_name(&published.service, &published.port);
         vec![name, published.binding.to_string()]
     }));
+    rows.extend(plan.closed.iter().flat_map(|(service, ports)| {
+        let closed = |port| vec![port_name(service, port), "closed".to_owned()];
+        ports.iter().map(closed)
+    }));
     rows.extend(plan.networks.iter().map(|attachment| {
         let name = network_name(&attachment.name, &attachment.service);
         vec![name, joined(Some(&attachment.aliases))]

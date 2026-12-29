@@ -416,6 +416,8 @@ Operation
                           Failed { phase?, error, remedy?, symptoms }, Interrupted { phase? },
                           Unknown { phase? }}
   cancel: Option<CancelRequest { by: OperationId, at }>   set by a Cancel while unfinished
+  notices: [Notice::{Killed { service, grace_seconds }, AlreadyRan { services }}]
+                                       what it came across that is no failure
   server_version, accepted_at, finished_at
   log: payload
 ```

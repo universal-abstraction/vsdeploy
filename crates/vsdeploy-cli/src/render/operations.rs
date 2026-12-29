@@ -3,7 +3,7 @@
 use super::Style;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    LogicalName, NetworkName, ReleaseSequence, RevisionId, RevisionNumber, Version,
+    LogicalName, NetworkName, Notice, ReleaseSequence, RevisionId, RevisionNumber, Version,
     attachment::NetworkChangeKind,
     check::CheckRun,
     effect::{Action, Cause, Difference, Effects, ServiceEffect},
@@ -185,6 +185,47 @@ pub(crate) fn effects(effects: &Effects, done: bool, reasons: bool) -> String {
     }
 }
 
+/// What a finished command did to each service, and which it found running.
+pub(crate) fn went(view: &OperationView, done: &Effects, reasons: bool) -> String {
+    let ran: BTreeSet<&LogicalName> = view
+        .notices
+        .iter()
+        .flat_map(|notice| match notice {
+            Notice::AlreadyRan { services } => services.iter().collect(),
+            Notice::Killed { .. } => Vec::new(),
+        })
+        .collect();
+    if ran.is_empty() {
+        return effects(done, true, reasons);
+    }
+    let mut acted = done.clone();
+    acted.retain(|name, _| !ran.contains(name));
+    let names: Vec<&str> = ran.iter().map(|name| name.as_str()).collect();
+    let ran = format!("already running: {}", names.join(", "));
+    if acted.is_empty() {
+        ran
+    } else {
+        format!("{} · {ran}", effects(&acted, true, reasons))
+    }
+}
+
+/// What an operation came across that a person may want to act on, a line
+/// each.
+pub(crate) fn notice_lines(view: &OperationView) -> Vec<String> {
+    let notices = view.notices.iter();
+    notices
+        .filter_map(|notice| match notice {
+            Notice::Killed {
+                service,
+                grace_seconds,
+            } => Some(format!(
+                "! {service} did not stop by itself and was killed after {grace_seconds}s; handle SIGTERM or set RunInit"
+            )),
+            Notice::AlreadyRan { .. } => None,
+        })
+        .collect()
+}
+
 /// "1 volume", "3 volumes".
 pub(crate) fn count(count: impl Into<u64>, word: &str) -> String {
     let count = count.into();
@@ -272,7 +313,10 @@ fn detailed(view: &OperationView, detail: &OperationDetail, style: &Style<'_>) -
         OperationDetail::Started {
             installation,
             effects,
-        } => started(installation, Some(effects), style),
+        } => {
+            let line = started(installation, None, style);
+            format!("{line} · {}", went(view, effects, style.wide))
+        }
         OperationDetail::Stopped(installation) => format!("{} stopped", installation.name),
         OperationDetail::Cancelled(operation) => format!(
             "Cancel recorded for {} {}; it stops at its next step{}",

@@ -5,7 +5,9 @@ use crate::{
     elsewhere::Effect,
     error::Result,
     options::{Agreed, OnProject, OnTarget, Waiting, Written},
+    output::Format,
     progress::Ui,
+    render::advice,
     run::{Action, Site, Stage, on_target, release_label},
     scope::{Chosen, Field, Scope, Unwritten},
 };
@@ -115,7 +117,7 @@ pub(crate) async fn run(command: ReleaseCommand, ui: &Ui) -> Result<()> {
                 wait: !waiting.no_wait,
                 yes: agreed.yes,
             };
-            publish(&on, publishing, ui).await
+            Box::pin(publish(&on, publishing, ui)).await
         }
         ReleaseCommand::List { on, limit, after } => {
             let target = on_target(&on.on);
@@ -170,6 +172,12 @@ fn left_behind(target: &Target, following: &Following, published: Option<u64>) -
     ))
 }
 
+/// The command that deploys a new Release where the context points.
+fn next(following: &Following, release: u64) -> Option<String> {
+    let on = advice::scope(&following.copy()?.of_installation());
+    Some(format!("Next: vsd deploy --release {release} {on}"))
+}
+
 async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
     let on = on_target(on);
     let site = Site::find()?;
@@ -221,7 +229,14 @@ async fn publish(on: &OnTarget, publishing: Publishing, ui: &Ui) -> Result<()> {
     {
         eprintln!("{line}");
     }
-    stage.sent(answer, publishing.wait).await
+    let next = published
+        .filter(|_| matches!(stage.format(), Format::Text | Format::Wide))
+        .and_then(|release| next(&following, release));
+    stage.sent(answer, publishing.wait).await?;
+    if let Some(next) = next {
+        eprintln!("{next}");
+    }
+    Ok(())
 }
 
 /// The Release a command names, found on the server.
@@ -299,7 +314,11 @@ async fn prune(keep: usize, decision: PruneArgs, on: &OnProject, ui: &Ui) -> Res
         asking: &asking,
     };
     let confirm = async |decided: &pruning::Decision<ReleaseId>| question.confirm(decided).await;
-    let pruned = pruning::release_prune(&mut stage.link, keep, confirm).await?;
+    let mut pruned = pruning::release_prune(&mut stage.link, keep, confirm).await?;
+    pruned.project = on
+        .project
+        .as_ref()
+        .map(|address| address.project().to_string());
     stage.finish(pruned).await
 }
 

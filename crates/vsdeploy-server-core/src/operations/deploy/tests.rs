@@ -108,6 +108,14 @@ struct Deploying {
     last: Option<vsdeploy_domain::OperationId>,
 }
 impl Deploying {
+    /// What the operation run last came across.
+    fn notices(&self) -> Vec<vsdeploy_domain::Notice> {
+        let store = &self.fixture.store;
+        let snapshot = store.read().unwrap();
+        let last = self.last.unwrap();
+        let operation = crate::store::operations::get(&snapshot, store.info().id, last);
+        operation.unwrap().unwrap().notices().to_vec()
+    }
     fn new() -> Self {
         Self {
             fixture: Fixture::new(),
@@ -447,6 +455,10 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
     assert!(attention.reason().as_str().contains("app did not start"));
     assert_eq!(attention.symptoms()[0].subject.as_str(), "app");
     assert!(!deploying.calls().contains(&"autostart true".to_owned()));
+    assert_eq!(
+        deploying.trouble(id, revision),
+        Some(vsdeploy_domain::symptom::Trouble::DidNotStart)
+    );
     // Fixed: a start brings the new version up and clears the attention.
     deploying.backend.not_ready.set(false);
     let started = deploying.run(Start { installation: id }, None);
@@ -455,9 +467,27 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
         "{started:?}"
     );
     assert!(deploying.get(id).attention().is_none());
+    assert_eq!(deploying.trouble(id, revision), None, "it ran since");
 }
 
 impl Deploying {
+    /// What the list says kept a Revision from running.
+    fn trouble(
+        &self,
+        installation: InstallationId,
+        revision: RevisionId,
+    ) -> Option<vsdeploy_domain::symptom::Trouble> {
+        use vsdeploy_protocol::{QueryResult, RevisionShow};
+        let show = RevisionShow {
+            installation,
+            revision,
+        };
+        let answer = crate::queries::answer(&self.fixture.store, Some(PROJECT), &show.into(), None);
+        let QueryResult::Revision(entry) = answer.unwrap().result else {
+            panic!("expected a Revision");
+        };
+        entry.trouble
+    }
     /// An Installation that runs one version, with a second one prepared and
     /// checked; returns the Plans of both.
     fn next_version(&mut self) -> (InstallationId, PlanId, PlanId) {
@@ -489,6 +519,7 @@ impl Deploying {
             };
             let cancel = vsdeploy_protocol::Submission {
                 operation: vsdeploy_domain::OperationId::generate(),
+                step_of: None,
                 expected_project: Some(PROJECT),
                 request: vsdeploy_domain::operation::command::Cancel {
                     operation: running.id(),
@@ -889,6 +920,37 @@ fn restart_stops_then_starts_the_active_plan_and_waits_for_readiness() {
     assert_eq!(deploying.get(id).run_intent(), RunIntent::Started);
 }
 
+/// What a stop or start came across stays with the operation, also when it
+/// fails afterwards.
+#[test]
+fn an_operation_keeps_what_it_came_across() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    deploying.deploy(id, revision);
+    let app = LogicalName::new("app").unwrap();
+    let killed = vsdeploy_domain::Notice::Killed {
+        service: app.clone(),
+        grace_seconds: 10,
+    };
+    deploying.backend.killed.borrow_mut().push(killed.clone());
+    deploying.run(Stop { installation: id }, None);
+    assert_eq!(deploying.notices(), std::slice::from_ref(&killed));
+    deploying.backend.not_ready.set(true);
+    let restart = deploying.run(Restart { installation: id }, None);
+    assert!(matches!(restart, OperationState::Failed { .. }));
+    assert_eq!(deploying.notices(), [killed]);
+    deploying.backend.not_ready.set(false);
+    deploying.backend.already.borrow_mut().insert(app.clone());
+    deploying.run(Start { installation: id }, None);
+    let services = [app].into();
+    assert_eq!(
+        deploying.notices(),
+        [vsdeploy_domain::Notice::AlreadyRan { services }]
+    );
+}
+
 #[test]
 fn removal_takes_the_runtime_then_the_volumes_and_keeps_a_removed_row() {
     let mut deploying = Deploying::new();
@@ -1253,11 +1315,16 @@ fn operations_come_newest_first_and_logs_after_an_offset() {
         installation: Some(id),
         limit: limit(500),
         before: None,
+        steps: true,
     }
     .into()) else {
         panic!("expected operations");
     };
-    let kinds: Vec<_> = operations.operations.iter().map(|o| o.kind).collect();
+    let kinds: Vec<_> = operations
+        .operations
+        .iter()
+        .map(|o| o.operation.kind)
+        .collect();
     assert_eq!(
         kinds,
         [
@@ -1272,16 +1339,53 @@ fn operations_come_newest_first_and_logs_after_an_offset() {
         installation: None,
         limit: limit(500),
         before: None,
+        steps: true,
     }
     .into()) else {
         panic!("expected operations");
     };
     assert_eq!(
-        all.operations.last().unwrap().kind,
+        all.operations.last().unwrap().operation.kind,
         OperationKind::ReleasePublish
     );
-    let prepare = operations.operations[3].operation;
+    let prepare = operations.operations[3].operation.operation;
     log_parts_follow_the_offset(&deploying, prepare);
+}
+
+/// The history still says which version an operation was about once that
+/// version is gone.
+#[test]
+fn the_history_names_versions_that_were_removed() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    use vsdeploy_protocol::{OperationList, PageLimit, QueryResult};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    deploying.push(id, release, Some("8081"));
+    let remove = RevisionRemove {
+        installation: id,
+        revision: first,
+        prepared: false,
+    };
+    let _ = deploying.run(remove, None);
+    let list = OperationList {
+        installation: Some(id),
+        limit: PageLimit::new(10).unwrap(),
+        before: None,
+        steps: false,
+    };
+    let answer =
+        crate::queries::answer(&deploying.fixture.store, Some(PROJECT), &list.into(), None);
+    let QueryResult::Operations(page) = answer.unwrap().result else {
+        panic!("expected operations");
+    };
+    let revisions: Vec<_> = page
+        .operations
+        .iter()
+        .map(|entry| entry.about.as_ref().unwrap().revision.unwrap().get())
+        .collect();
+    assert_eq!(revisions, [1, 2, 1]);
 }
 
 /// An operation's log comes in parts from an offset, completes once the

@@ -91,6 +91,7 @@ fn first_plan() -> PlanView {
         effects: BTreeMap::new(),
         reasons: BTreeMap::new(),
         published: vec![port("app", "127.0.0.1:3457")],
+        closed: BTreeMap::new(),
         networks: Vec::new(),
         manifest_changes: Vec::new(),
         network_changes: Vec::new(),
@@ -308,6 +309,7 @@ fn older_code_over_newer_is_said() {
 #[test]
 fn a_first_start_has_nothing_to_compare_with() {
     let mut plan = first_plan();
+    plan.closed = [("app".parse().unwrap(), names(&["metrics"]))].into();
     plan.networks = vec![attachment("app", "edge", &["shop"])];
     plan.network_changes = network_changes(&[], &plan.networks);
     effects(&mut plan, &[("app", NEW), ("db", NEW)]);
@@ -319,6 +321,7 @@ Deploy of web on box/main: first start, Revision #6
   STARTS WITH
   Release             2 (1.3.0)
   Port app.http       127.0.0.1:3457
+  Port app.metrics    closed
   Network edge (app)  joined as shop
   Files               app.env, db-password
 

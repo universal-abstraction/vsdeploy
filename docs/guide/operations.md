@@ -108,7 +108,7 @@ Installation web  4c71d2e8 on box/main
   wanted     started 2 hours ago
   latest     Revision #3
   autostart  yes
-  created    3 days ago by 9a0b1c2d
+  created    3 days ago
 
 SERVICE  STATE    HEALTH   RESTARTS  STARTED      PORTS
 app      running  healthy  0         2 hours ago  127.0.0.1:8080->http
@@ -116,7 +116,7 @@ db       failed   -        3         2 hours ago  -
 db: its last run exited with 1
 
 RESOURCE  STORAGE  STATE
-data      volume   created (vsd-…-data)
+data      volume   created
 ```
 
 | Line | Meaning |
@@ -268,6 +268,7 @@ apply to both the original wait and `operation show ID --wait`.
 ```sh
 vsd operation list                    # the Project's operations, newest first, whoever started them
 vsd operation list -i web --limit 50  # one Installation's history
+vsd operation list --steps            # every operation of a deploy by itself
 vsd operation show [OPERATION_ID] [--wait]
 vsd operation cancel OPERATION_ID     # stops at its next step (a publish: before the next image)
 vsd operation log [OPERATION_ID]      # its log
@@ -295,14 +296,19 @@ Release, a Revision) becomes the context's then.
 
 Every one of them asks the server, so an operation started from CI or
 another laptop is shown and cancelled the same way. `operation list` pages
-with `--after ID` (standard error names the row, as for every list); a row
-has the command, Installation, state, when it started, how long it took and
+with `--after ID` (standard error names the row, as for every list).
+
+A row is one command, also of a deploy, rollback or prune, which are several
+operations: which version it was about, how it ended, when it started and how
+long it took. Its ID is that of the operation that says how it ended, so
+`vsd operation log ID` of a failed deploy has the reason. `-o wide` adds
 `SENT FROM`: `here` when this machine sent it, `elsewhere` otherwise:
 
 ```text
-OPERATION  KIND     INSTALLATION  STATE      STARTED         TOOK  SENT FROM
-1fe76660   promote  production    succeeded  20s ago         12s   here
-096d566e   check    staging       failed     10 minutes ago  5s    elsewhere
+OPERATION  COMMAND          INSTALLATION  WHAT                        RESULT                     STARTED         TOOK
+1fe76660   deploy           production    #6 → #7, Release 4 (1.3.0)  failed: api did not start  20s ago         12s
+096d566e   deploy           staging       #3, Release 4 (1.3.0)       check failed               10 minutes ago  5s
+5b1d0c37   release publish  -             Release 4 (1.3.0)           done                       12 minutes ago  41s
 
 Only on this machine: tickets the server has no record of.
 `vsd operation show ID` asks again; a refused one was never recorded.

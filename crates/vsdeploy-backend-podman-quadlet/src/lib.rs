@@ -30,8 +30,8 @@ use vsdeploy_backend::{
 
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId,
-    StoreId, ValueError, Version,
+    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, NetworkId, Notice, OperationId,
+    PlanId, StoreId, ValueError, Version,
     check::CheckResult,
     manifest::{ArtifactSource, BackendDeployment, ProjectDefinition, ProjectSections},
     once::OnceEnd,
@@ -186,7 +186,7 @@ impl Lifecycle for PodmanRuntime {
         plan: &Plan,
         configs: &[ConfigFile<'_>],
         work: &mut dyn Work,
-    ) -> Result<(), BackendError> {
+    ) -> Result<BTreeSet<LogicalName>, BackendError> {
         runtime::start(&self.native, plan, configs, work)
     }
     fn stop(
@@ -194,7 +194,7 @@ impl Lifecycle for PodmanRuntime {
         plan: &Plan,
         services: &BTreeSet<LogicalName>,
         work: &mut dyn Work,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<Notice>, BackendError> {
         runtime::stop(&self.native, plan, services, work)
     }
     fn ready(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError> {

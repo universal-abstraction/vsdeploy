@@ -2,7 +2,7 @@
 //! (docs/contracts/cli-output.md, "Details", "Prune", "Local commands").
 use super::{
     Style,
-    lists::lifecycle,
+    lists::{lifecycle, standing},
     operations::{count, release_name, revision_name},
     remedy::Place,
     state::State,
@@ -23,13 +23,14 @@ use vsdeploy_project::{
     ConfigurationReport, ConfigurationStatus, Initialization, InitializationStatus, Inspection,
 };
 use vsdeploy_protocol::{
-    ConfigChanges, InstallationDetail, NetworkDetail, ReleaseDetail, ReleaseUseKind, ResourceView,
-    RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
+    ConfigChanges, InstallationDetail, NetworkDetail, ReleaseDetail, ReleaseUse, ReleaseUseKind,
+    ResourceView, RevisionEntry, RuntimeView, ServerBuild, ServiceView, SettingsView,
 };
 use vsdeploy_setup::{Installation, StoreAnswer};
 use vsdeploy_workspace::{
     config::{ConfigInitView, ConfigPullView},
     pruning::{Described, Held, Pruned},
+    target::InstallationOn,
 };
 
 /// A header line, then "key  value" lines, aligned.
@@ -62,9 +63,14 @@ fn or_none<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| NONE.to_owned(), show)
 }
 
-/// "by 3f9c2a1b, 2 hours ago".
+/// "2 hours ago"; `wide` adds the operation that did it.
 fn made(by: impl std::fmt::Display, at: vsdeploy_domain::Timestamp, style: &Style<'_>) -> String {
-    format!("{} by {}", time(at, style), style.id(by))
+    let at = time(at, style);
+    if style.wide {
+        format!("{at} by operation {}", style.id(by))
+    } else {
+        at
+    }
 }
 
 pub(super) fn network(network: &NetworkDetail, style: &Style<'_>) -> Result<String> {
@@ -518,13 +524,18 @@ fn resources(detail: &InstallationDetail, style: &Style<'_>) -> Result<String> {
         return Ok(String::new());
     }
     let rows: Vec<_> = detail.resources.iter().collect();
+    // The backend's name of a volume is for its own tools.
     let columns: &[Column<(&vsdeploy_domain::LogicalName, &ResourceView)>] = &[
         text("RESOURCE", |row, _| row.0.to_string()),
         text("STORAGE", |row, _| storage(&row.1.storage).to_owned()),
         text("STATE", |row, _| match &row.1.state {
             ResourceState::Reserved => "reserved".to_owned(),
             ResourceState::Creating { .. } => "creating".to_owned(),
-            ResourceState::Created { native } => format!("created ({native})"),
+            ResourceState::Created { .. } => "created".to_owned(),
+        }),
+        wide("NATIVE NAME", |row, _| match &row.1.state {
+            ResourceState::Created { native } => native.to_string(),
+            ResourceState::Reserved | ResourceState::Creating { .. } => NONE.to_owned(),
         }),
     ];
     table(&rows, columns, style)
@@ -543,7 +554,7 @@ fn changed(changes: &ConfigChanges, style: &Style<'_>) -> String {
         }
     }
     if changes.release_changed {
-        parts.push("another Release".to_owned());
+        parts.push(format!("Release {} before", changes.release_before));
     }
     parts.extend(changes.settings.iter().map(super::operations::difference));
     parts.join(", ")
@@ -557,14 +568,6 @@ pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
         style.id(revision.id),
         style.header_target()
     );
-    let marks = [
-        (entry.active, "active"),
-        (entry.prepared, "prepared"),
-        (entry.latest, "latest"),
-        (entry.has_run, "ran"),
-    ]
-    .into_iter()
-    .filter_map(|(set, mark)| set.then_some(mark));
     let changes = or_none(entry.changes.as_ref(), |changes| changed(changes, style));
     let ports = revision
         .settings
@@ -586,7 +589,7 @@ pub(super) fn revision(entry: &RevisionEntry, style: &Style<'_>) -> String {
                 "created",
                 made(revision.created_by, revision.created_at, style),
             ),
-            ("status", joined(marks)),
+            ("status", standing(entry)),
             ("configs", joined(&revision.configs)),
             ("ports", joined(ports)),
             ("networks", joined(connections(&revision.settings))),
@@ -671,14 +674,21 @@ pub(super) fn pruned<Id: std::fmt::Display + Copy + PartialEq>(
     // One line per entry, so a long prune stays readable and greppable.
     let line = |id: &Id, reason: bool| {
         let described = pruned.describe(id);
-        let mut parts = vec![style.id(*id)];
+        let mut parts = Vec::new();
         parts.extend(described.map(short_name));
         if reason {
-            parts.push(kept_because(described).to_owned());
+            parts.push(kept_because(described));
+        }
+        if style.wide || parts.is_empty() {
+            parts.push(style.id(*id));
         }
         format!("  {}", parts.join("  "))
     };
     let (removed_head, kept_head) = match (retention.removed.is_empty(), pruned.applied) {
+        (true, _) if all_used(pruned) => (
+            None,
+            format!("Nothing to remove: Revisions still use {}", all(&kept)),
+        ),
         (true, _) => (None, format!("Nothing to remove; keeps {kept}:")),
         (false, true) => (
             Some(format!("Removed {gone}, oldest first:")),
@@ -698,17 +708,72 @@ pub(super) fn pruned<Id: std::fmt::Display + Copy + PartialEq>(
         lines.push(kept_head);
         lines.extend(retention.kept.iter().map(|id| line(id, true)));
     }
+    if retention.removed.is_empty() && all_used(pruned) {
+        lines.push("To free some, remove old Revisions first:".to_owned());
+        lines.extend(old_revisions(pruned));
+    }
     lines.join("\n")
 }
 
+/// "all 4 Releases", "1 Release".
+fn all(kept: &str) -> String {
+    if kept.starts_with("1 ") {
+        kept.to_owned()
+    } else {
+        format!("all {kept}")
+    }
+}
+
+/// Whether Revisions hold everything there is, so `--keep` decides nothing.
+fn all_used<Id: PartialEq>(pruned: &Pruned<Id>) -> bool {
+    let mut kept = pruned.retention.kept.iter().peekable();
+    kept.peek().is_some()
+        && kept.all(|id| pruned.describe(id).and_then(Described::held) == Some(Held::Used))
+}
+
+/// The command that removes the old Revisions of each Installation with more
+/// than one.
+fn old_revisions<Id: PartialEq>(pruned: &Pruned<Id>) -> Vec<String> {
+    let mut revisions: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
+    for (_, described) in &pruned.described {
+        if let Described::Release { used_by, .. } = described {
+            for used in used_by {
+                *revisions.entry(&used.name).or_default() += used.revisions.len();
+            }
+        }
+    }
+    let many = revisions.into_iter().filter(|(_, count)| *count > 1);
+    many.map(|(name, _)| {
+        let on = super::advice::scope(&InstallationOn {
+            target: pruned.target.clone(),
+            project: pruned.project.clone(),
+            name: name.clone(),
+        });
+        format!("  vsd revision prune --keep 1 {on}")
+    })
+    .collect()
+}
+
 /// Why a prune keeps an entry: what protects it, or the `--keep` count.
-pub(crate) fn kept_because(described: Option<&Described>) -> &'static str {
+pub(crate) fn kept_because(described: Option<&Described>) -> String {
+    if let Some(Described::Release { used_by, .. }) = described
+        && !used_by.is_empty()
+    {
+        let users: Vec<String> = used_by.iter().map(user).collect();
+        return users.join("; ");
+    }
     match described.and_then(Described::held) {
         Some(Held::Active) => "active",
         Some(Held::Prepared) => "prepared",
         Some(Held::Used) => "used by a Revision",
         None => "within --keep",
     }
+    .to_owned()
+}
+
+/// "production #5, #7": the Revisions of an Installation that use a Release.
+fn user(used: &ReleaseUse) -> String {
+    format!("{} {}", used.name, joined(&used.revisions))
 }
 
 /// What a configuration is missing or gets wrong, one line each.
@@ -929,7 +994,8 @@ pub(super) fn operation(
     } else {
         String::new()
     };
-    sections(vec![fields(header, &rows), symptoms, checks])
+    let notices = super::operations::notice_lines(view).join("\n");
+    sections(vec![fields(header, &rows), symptoms, notices, checks])
 }
 
 /// "4 (1.0.0)" of a Release, "#3" of a Revision: the number a person knows.

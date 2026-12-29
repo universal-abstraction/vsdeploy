@@ -20,7 +20,10 @@ use vsdeploy_client::{
     session::Session,
     transport::{Connection, ssh::Ssh},
 };
-use vsdeploy_domain::{ProjectId, StoreId, Version};
+use vsdeploy_domain::{
+    OperationId, ProjectId, StoreId, Version,
+    operation::{Chain, StepOf},
+};
 use vsdeploy_protocol::{
     InstallationSelector, Query,
     selector::{Found, Label, Lookup},
@@ -114,6 +117,9 @@ pub struct Link {
     pub(crate) observer: Option<Arc<dyn OperationObserver>>,
     pub(crate) recording: Option<Recording>,
     pub(crate) interrupt: Interrupt,
+    /// The command the next operations are steps of, with its first one once
+    /// that is chosen.
+    chain: Option<(Chain, Option<OperationId>)>,
 }
 impl Link {
     /// Reach the endpoint's server and open the session with its Store.
@@ -173,7 +179,24 @@ impl Link {
             observer: None,
             recording: None,
             interrupt: Interrupt::default(),
+            chain: None,
         }
+    }
+
+    /// The operations sent until [`Self::end_chain`] are one command.
+    pub(crate) fn begin_chain(&mut self, chain: Chain) {
+        self.chain = Some((chain, None));
+    }
+    pub(crate) fn end_chain(&mut self) {
+        self.chain = None;
+    }
+    /// What `operation`, sent next, is a step of.
+    pub(crate) fn step_of(&mut self, operation: OperationId) -> Option<StepOf> {
+        let (chain, first) = self.chain.as_mut()?;
+        Some(StepOf {
+            chain: *chain,
+            first: *first.get_or_insert(operation),
+        })
     }
 
     /// Report the operations this command waits for to `observer`.

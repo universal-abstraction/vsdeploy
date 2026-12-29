@@ -43,6 +43,7 @@ fn base(kind: OperationKind) -> OperationView {
         scope: Scope::project(fixed_id::<StoreId>(2), fixed_id::<ProjectId>(3)),
         state: OperationState::Accepted,
         cancel: None,
+        notices: Vec::new(),
         server_version: Version::new("0.9.0").unwrap(),
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: None,

@@ -29,6 +29,7 @@ fn pipeline(fixture: &mut Fixture) -> Pipeline<'_> {
 fn submission(request: impl Into<OperationRequest>) -> Submission {
     Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(PROJECT),
         request: request.into(),
     }

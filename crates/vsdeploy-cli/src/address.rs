@@ -118,6 +118,13 @@ pub(crate) struct ProjectAddress {
     project: ProjectName,
 }
 
+impl ProjectAddress {
+    /// Its last part.
+    pub(crate) fn project(&self) -> &ProjectName {
+        &self.project
+    }
+}
+
 const PROJECT_FORMS: &str =
     "expected PROJECT or REMOTE/STORE/PROJECT; a Project with a / in its name goes by its ID";
 

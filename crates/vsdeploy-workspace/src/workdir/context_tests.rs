@@ -395,6 +395,7 @@ fn finished(
         scope: Scope::installation(store, ProjectId::generate(), installation.id),
         state,
         cancel: None,
+        notices: Vec::new(),
         server_version: Version::new("0.8.0").unwrap(),
         accepted_at: Timestamp::from_unix_millis(1),
         finished_at: Some(Timestamp::from_unix_millis(2)),
@@ -432,6 +433,7 @@ fn pushed(context: &Context) -> (OperationResult, OperationDetail) {
         prepared: false,
         latest: true,
         has_run: false,
+        trouble: None,
         changes: None,
     };
     (

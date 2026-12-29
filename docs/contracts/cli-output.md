@@ -69,15 +69,15 @@ everywhere, `--version` on `vsd` itself.
   read, and the command goes on ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)).
 - What an operation's outcome did to this machine's state is said when the
   outcome is learned, by the command that waited or a later `operation
-  show` or `operation list`: `The configuration copy of web now
-  follows Release 6 (1.1.0); send it with vsd config push -t box/main -i
-  web`; `vsd: the configuration copy of web on box/main moved on since … was sent; its outcome changed
+  show` or `operation list`: `The local files of web go
+  with Release 6 (1.1.0) now`; `vsd: the configuration copy of web on box/main moved on since … was sent; its outcome changed
   nothing in the copy`; `vsd: what operation ID changes on this machine
   could not be applied: …; vsd operation show ID tries again`; `vsd: the
   ticket of operation ID could not be updated: …`. A publish that no
   configuration copy follows while the working copy has some says so and
   gives the push for them (`No configuration copy follows the new Release:
-  … vsd config push -t box/main -i web --release 6`). A rollback and a
+  … vsd config push -t box/main -i web --release 6`); one that a copy follows
+  ends with `Next: vsd deploy --release 6 -t box/main -i web`. A rollback and a
   `revision copy` say that the local copy keeps its own files, and a push
   over a Revision this machine copied says that too. A `deploy` of the
   newest Revision warns when the directory has other code than the Release
@@ -568,7 +568,7 @@ A standalone operation prints a single result on stdout, for example
 | `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
 | check | `Check of Plan 1a2b3c4d passed · 2 checks`; no checks: `Check of Plan 1a2b3c4d passed · no checks declared`; not passed: `Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4 checks ran` |
-| promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db` |
+| promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db`; a start names the services that ran before: `… · already running: api, db` |
 | stop | `staging stopped` |
 | removals | `Release 4 (1.0.0) removed · 2 images freed`, `Revision 77d0e1f2 of staging removed · Release 4 (1.0.0)`, `Installation staging removed · 3 Revisions, 1 volume` |
 | `operation cancel` | `Cancel recorded for prepare 3f9c2a1b; it stops at its next step`; a promote or restart adds `, which may leave the application stopped` |
@@ -577,6 +577,14 @@ A Check's line, as a result, as a step and in `operation show`, is the
 outcome recorded with the operation. Only a completed Check has a verdict;
 a failed (also cancelled), interrupted or unknown one shows its state and
 reason.
+
+A service that did not end on its stop signal and was killed after its stop
+grace period (the operation's `notices`) has a line of its own, under the step
+of a chain, under the result of one command and in `operation show`:
+
+```text
+! worker did not stop by itself and was killed after 10s; handle SIGTERM or set RunInit
+```
 
 What a deploy does to each service is the Plan's recorded effects ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service)), by
 action in this order: `replaces` (it stops and starts in its new form),
@@ -606,16 +614,26 @@ stopped the application adds `try`.
 **Prune**: on a terminal what goes and what stays, by number and age
 (`Release 4 (1.0.0), published 3 days ago`), and the question on stderr; then
 the result in two blocks, one line per entry (`Would remove …` and `Keeps …`
-with `--dry-run`). A kept entry says why: `active`, `prepared`, `used by a
-Revision`, or `within --keep`:
+with `--dry-run`). A kept entry says why: `active`, `prepared`, the Revisions that use a
+Release, or `within --keep`; `wide` adds the IDs:
 
 ```text
 Removed 2 Releases, oldest first:
-  77d0e1f2  3 (0.9.0)
-  9f3e1a2b  4 (1.0.0)
+  3 (0.9.0)
+  4 (1.0.0)
 Kept 2 Releases:
-  4c1d9e70  6 (1.2.0)  within --keep
-  b3501403  5 (1.1.0)  used by a Revision
+  6 (1.2.0)  within --keep
+  5 (1.1.0)  production #5, #7
+```
+
+When Revisions use every Release, `--keep` decides nothing, and the answer says how to free some:
+
+```text
+Nothing to remove: Revisions still use all 2 Releases
+  6 (1.2.0)  production #8
+  5 (1.1.0)  production #5, #7
+To free some, remove old Revisions first:
+  vsd revision prune --keep 1 -t box/main -i production
 ```
 
 **Lists** (`release`, `installation`, `revision`, `operation`, `network`): a table,
@@ -633,10 +651,10 @@ TUI will use the same ordered rows.
 
 | List | `text` columns | `wide` adds |
 | --- | --- | --- |
-| `release ls` | SEQ, RELEASE, VERSION, SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | PACKAGE, CREATED BY, ARTIFACTS |
+| `release ls` | RELEASE (its number and version, `6 (1.2.0)`), SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | ID, PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, starting, not ready, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (what is wrong: `api keeps failing`, `web is stopped but should run`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with the reason of the failed operation |
-| `revision ls` | #, REVISION, RELEASE, CREATED, CHANGES (against the Revision newest at its push: added, changed, removed configs, another Release, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), STATUS (active, prepared, latest, ran before) | CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
-| `operation ls` | OPERATION, KIND, INSTALLATION, STATE, STARTED, TOOK, SENT FROM (here, elsewhere); then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | ERROR, ACCESS, SERVER VERSION |
+| `revision ls` | #, RELEASE, CHANGES (against the Revision newest at its push: added, changed, removed configs, `Release 3 → 4`, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), CREATED, STATUS (`active`, `prepared`, `ran before`, `never ran`, or what kept its newest Promote from success, such as `did not start`) | ID, CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
+| `operation ls` | one row per command, whose operations are `command.steps` in JSON: OPERATION (the one that says how it ended), COMMAND (what was typed: `deploy`, `rollback`, `run`), INSTALLATION, WHAT (`#6 → #7, Release 3 (1.2.0)`, or how many a prune removed), RESULT (`done`, `failed: app keeps failing`, `check failed`, `not promoted`, `command failed: exited with 7` for a `run`, or the state of an unfinished one), STARTED, TOOK; `--steps` has a row for every operation; then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | SENT FROM (here, elsewhere), ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
 | `remote ls` | REMOTE (the file's name), HOST, USER, ACCESS (`sudo as vsd`, `direct`), STORES, PROBLEM (why a profile cannot be used; it is a row like any other, and the exit code stays 0) | PORT, SERVER BINARY, FILE |
@@ -644,7 +662,7 @@ TUI will use the same ordered rows.
 
 A missing value is `-`. When more rows remain, standard error says how to
 see them: every list continues with `--after ROW`, where `ROW` is what the
-first column shows for the last row (`More: --after 4`, `More: --after web`;
+first column names for the last row (`More: --after 4`, `More: --after web`;
 a Revision's number without its `#`, an operation's whole ID). A server page
 holds at most its limit of rows and no more than fit in half a message
 frame, so a page of large rows is shorter and says so the same way.

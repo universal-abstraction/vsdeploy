@@ -20,6 +20,7 @@ use vsdeploy_protocol::{ErrorCode, NetworkList, NetworkShow, PageLimit, QueryRes
 fn submission(project: Option<ProjectId>, request: impl Into<OperationRequest>) -> Submission {
     Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: project,
         request: request.into(),
     }

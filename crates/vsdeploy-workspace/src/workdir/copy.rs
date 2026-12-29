@@ -323,7 +323,7 @@ impl LocalCopy {
     }
 
     /// The Installation the copy is of, for an error or a note about it.
-    pub(crate) fn of_installation(&self) -> InstallationOn {
+    pub fn of_installation(&self) -> InstallationOn {
         InstallationOn {
             target: self.target.clone(),
             project: None,

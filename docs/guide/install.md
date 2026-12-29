@@ -239,7 +239,7 @@ Doctor of box/main · vsd 0.10.0 (protocol 37) · vsd-server 0.10.0 (protocol 37
   ok       network       network-online.target is active
   ok       journal       /var/log/journal keeps the journal
   ok       isolation     no Installation reaches another's services by address
-  ok       store         Store main 4b1e3c1a-…, schema 16
+  ok       store         Store main 4b1e3c1a-…, schema 17
   ok       free space    41230 MiB free on the file system of /srv/vsd/.local/share/vsdeploy/stores/main
 ```
 

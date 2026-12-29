@@ -219,6 +219,7 @@ impl Render for OperationAnswer {
     fn text(&self, style: &Style<'_>) -> Result<String> {
         let mut lines = vec![operations::line(&self.operation, style)];
         lines.extend(operations::check_lines(&self.operation));
+        lines.extend(operations::notice_lines(&self.operation));
         Ok(lines.join("\n"))
     }
 }
