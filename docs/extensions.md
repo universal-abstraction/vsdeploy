@@ -254,13 +254,14 @@ Capability and group design are independent of the strategy choice.
 
 ## Completion of object names
 
-- **Hook.** Remotes, Targets, Projects, Installations, Releases, Revisions and operations are completed
+- **Hook.** Remotes, Targets, Projects, Installations, Releases, Revisions, operations, services and
+  configs are completed
   ([CLI arguments](contracts/cli-arguments.md#shell-completion), [decision 61](decisions.md#d61-one-address-for-an-installation-in-any-directory)).
   The type of a value says which kind of object it names (`candidates::Kind`),
   and the scripts of all shells ask one place (`candidates::answer`), so another kind
   needs no change in them.
 - **Plan** ([0.10](../ROADMAP.md#010)). Releases and Revisions outside a Project directory and those
-  that others made, kept by the commands that list them; `--plan`; the `@` forms. TAB still
+  that others made, kept by the commands that list them; services and configs outside a Project directory; `--plan`; the `@` forms. TAB still
   opens no session.
 - **Start with.** The numbers in `names.json`, written by `release list` and `revision list`.
 
