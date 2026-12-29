@@ -627,6 +627,7 @@ impl<'a> Stage<'a> {
     /// End the command with its answer.
     pub(crate) async fn finish<T: Render>(self, value: T) -> Result<()> {
         let format = self.format();
+        self.ui.progress.outcome();
         output::result(&self.link.answer(value), format)?;
         close(self.link).await;
         Ok(())
@@ -650,6 +651,7 @@ impl<'a> Stage<'a> {
     ) -> Result<()> {
         let format = self.format();
         let answer = self.link.answer(value);
+        self.ui.progress.outcome();
         if waited {
             operations::into_outcome(&answer.target, OperationAnswer { operation })?;
             output::result(&answer, format)?;

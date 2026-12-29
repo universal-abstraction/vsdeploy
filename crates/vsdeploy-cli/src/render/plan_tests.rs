@@ -160,7 +160,6 @@ fn a_moved_port_replaces_its_service_and_keeps_the_database() {
         deploy(&plan),
         "\
 Deploy of web on box/main: Revision #6 → #7
-
   CHANGES        NOW             AFTER
   Release        2 (1.3.0)       2 (1.3.0), same code
   Port app.http  127.0.0.1:3457  127.0.0.1:3458
@@ -202,7 +201,6 @@ fn a_new_release_says_what_stops_why_and_what_is_easy_to_regret() {
         deploy(&plan),
         "\
 Deploy of web on box/main: Revision #6 → #7
-
   CHANGES        NOW             AFTER
   Release        2 (1.3.0)       3 (1.4.0)
   Port app.http  127.0.0.1:3457  0.0.0.0:3457
@@ -240,7 +238,6 @@ fn a_rollback_says_what_comes_back_and_that_the_code_does_not_change() {
         drawn_on("Rollback", &plan, WIDE),
         "\
 Rollback of web on box/main: Revision #6 → #7 (copy of #5)
-
   CHANGES        NOW             AFTER
   Release        2 (1.3.0)       2 (1.3.0), same code
   Port app.http  127.0.0.1:3457  127.0.0.1:3456
@@ -317,7 +314,6 @@ fn a_first_start_has_nothing_to_compare_with() {
         deploy(&plan),
         "\
 Deploy of web on box/main: first start, Revision #6
-
   STARTS WITH
   Release             2 (1.3.0)
   Port app.http       127.0.0.1:3457
@@ -339,7 +335,6 @@ fn nothing_to_change_is_said_in_words() {
         deploy(&plan),
         "\
 Deploy of web on box/main: Revision #6 → #7
-
   The Release, ports, networks and configuration files are the same
 
   Nothing goes down
@@ -366,7 +361,6 @@ fn a_stopped_installation_starts() {
         deploy(&plan),
         "\
 Deploy of web on box/main: Revision #6 → #7
-
   CHANGES        NOW (STOPPED)   AFTER
   Release        2 (1.3.0)       2 (1.3.0), same code
   Port app.http  127.0.0.1:3457  closed
