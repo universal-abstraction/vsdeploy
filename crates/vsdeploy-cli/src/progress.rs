@@ -60,6 +60,23 @@ impl Progress {
         self.screen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Show the table of a Plan as a block of its own, before the question
+    /// if there is one.
+    pub(crate) fn plan(&self, table: &str) {
+        eprintln!("\n{table}\n");
+        self.screen().last = Last::Apart;
+    }
+
+    /// The question was answered, on a line that what follows belongs to.
+    pub(crate) fn answered(&self) {
+        self.screen().last = Last::Steps;
+    }
+
+    /// The outcome of the command comes next: it stands apart from the steps.
+    pub(crate) fn outcome(&self) {
+        self.screen().outcome(&mut io::stderr().lock());
+    }
+
     /// The screen as wide as the terminal is now.
     fn screen_now(&self) -> MutexGuard<'_, Screen> {
         let mut screen = self.screen();
@@ -192,7 +209,20 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
     progress
         .screen()
         .end(result.is_ok(), &mut io::stderr().lock());
+    if result.is_err() {
+        progress.outcome();
+    }
     result
+}
+
+/// What the last lines are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Last {
+    /// Nothing the outcome has to stand apart from.
+    #[default]
+    Apart,
+    /// Steps of a chain, or a question that was answered.
+    Steps,
 }
 
 #[derive(Debug)]
@@ -208,6 +238,7 @@ struct Screen {
     verbose: bool,
     /// The terminal's width, when known: redrawn lines are cut to it.
     columns: Option<usize>,
+    last: Last,
     active: Option<Active>,
 }
 
@@ -270,7 +301,14 @@ impl Screen {
             json,
             verbose: false,
             columns: None,
+            last: Last::Apart,
             active: None,
+        }
+    }
+
+    fn outcome(&mut self, out: &mut impl Write) {
+        if std::mem::take(&mut self.last) == Last::Steps && !self.json {
+            let _ = writeln!(out);
         }
     }
 
@@ -291,6 +329,7 @@ impl Screen {
             if self.chain.is_some() {
                 if !self.json {
                     self.finished_step(view, printed, out);
+                    self.last = Last::Steps;
                 }
             } else if self.verbose && !self.json {
                 Self::passed_output(view, out);
@@ -386,6 +425,7 @@ impl Screen {
         if !active.plain_head {
             let _ = writeln!(out, "{}", plain_head(&active.view, width, &checks));
             active.plain_head = true;
+            self.last = Last::Steps;
         }
         // The guide of a check depends on what follows it in the
         // declaration, not on what is known yet.
@@ -472,6 +512,7 @@ impl Screen {
         } else if first && !(self.chain.is_some() && active.view.kind == OperationKind::Check) {
             let width = self.width;
             let _ = if self.chain.is_some() {
+                self.last = Last::Steps;
                 let name = crate::render::operations::command_name(active.view.kind);
                 writeln!(out, "  · {name:<width$}  {phase}")
             } else {
@@ -486,6 +527,9 @@ impl Screen {
             // A Check's lines say where it got; its phases would repeat them.
             let lines = crate::render::checks::Checks::of(&active.view).is_some();
             if self.redraw && !success && !lines {
+                if self.chain.is_some() && !active.shown.is_empty() {
+                    self.last = Last::Steps;
+                }
                 for phase in active.shown {
                     let _ = writeln!(out, "  {phase}");
                 }

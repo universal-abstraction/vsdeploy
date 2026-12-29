@@ -322,29 +322,31 @@ pub(super) enum Making {
 /// is its first word, `declined` what a refusal leaves.
 async fn agreed_on(
     asking: &Asking,
-    format: Format,
+    ui: &Ui,
     (command, on): (&str, &InstallationOn),
     plan: &PlanView,
     declined: &str,
 ) -> vsdeploy_workspace::Result<()> {
-    if matches!(format, Format::Text | Format::Wide) || asking.question != Question::None {
+    if matches!(ui.format, Format::Text | Format::Wide) || asking.question != Question::None {
         let root = asking.root.as_deref();
         let earlier = root.is_some_and(|root| {
             deploy::of_earlier_commit(plan, |new, old| project::came_before(root, new, old))
         });
-        eprintln!(
-            "\n{}",
-            render::plan::table((command, on), plan, earlier, output::canvas())
-        );
+        let table = render::plan::table((command, on), plan, earlier, output::canvas());
+        ui.progress.plan(&table);
     }
-    asking.ask_after(declined).await
+    asking.ask_after(declined).await?;
+    if asking.question != Question::None {
+        ui.progress.answered();
+    }
+    Ok(())
 }
 
 /// The question between Check and Promote of a chain: the Plan is known
 /// and nothing runs differently yet.
 pub(super) async fn consent(
     asking: &Asking,
-    format: Format,
+    ui: &Ui,
     on: &InstallationOn,
     making: Making,
     plan: &PlanView,
@@ -358,7 +360,7 @@ pub(super) async fn consent(
         Making::Nothing => render::unfinished::not_promoted(plan, on),
         Making::Next | Making::Copy | Making::Change => render::unfinished::REMOVED.to_owned(),
     };
-    agreed_on(asking, format, (command, on), plan, &declined).await
+    agreed_on(asking, ui, (command, on), plan, &declined).await
 }
 
 /// A deploy of the newest Revision runs the code of its Release. When the
@@ -448,12 +450,12 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         .link
         .record(with_revision(context, revision.id, &revision.label));
     let on = stage.on(&installation);
-    let format = stage.format();
-    let consent =
-        async |plan: &PlanView| consent(&asking, format, &on, Making::Nothing, plan).await;
+    let ui = stage.ui;
+    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Nothing, plan).await;
     let options = args.promote_options();
     let link = &mut stage.link;
     let view = deploy::deploy(link, &deployable, options, consent).await?;
+    ui.progress.outcome();
     if let Some(promote) = view.steps.last() {
         continue_hint(&promote.operation, &stage);
     }
@@ -506,11 +508,12 @@ async fn deploy_next(
         then: Then::Deploy,
         options: args.promote_options(),
     };
-    let (format, on) = (stage.format(), stage.on(&installation));
-    let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Next, plan).await;
+    let (ui, on) = (stage.ui, stage.on(&installation));
+    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Next, plan).await;
     let link = &mut stage.link;
     let of = (&installation, copy.as_ref());
     let view = deploy::configure(link, of, next, consent).await?;
+    ui.progress.outcome();
     settings::changed(&mut stage, &installation, &view).await;
     stage.finish(view).await
 }
@@ -542,11 +545,12 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     let context = stage.context(Some(&installation));
     stage.link.record(context);
     let on = stage.on(&installation);
-    let format = stage.format();
-    let consent = async |plan: &PlanView| consent(&asking, format, &on, Making::Copy, plan).await;
+    let ui = stage.ui;
+    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Copy, plan).await;
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
+    ui.progress.outcome();
     if let Some(made) = view.copied() {
         let made = (made.id, made.number);
         copy_after_rollback(&mut stage, &installation, made).await;
@@ -720,7 +724,7 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
     deploy::no_downgrade(&view, args.allow_downgrade)?;
     let on = stage.on(&installation);
-    agreed_on(&asking, stage.format(), ("Promote", &on), &view, UNCHANGED).await?;
+    agreed_on(&asking, ui, ("Promote", &on), &view, UNCHANGED).await?;
     let context = stage.context(Some(&installation));
     let context = with_revision(context, plan.revision, &plan.of);
     stage.link.record(context);
@@ -732,6 +736,7 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     };
     let link = &mut stage.link;
     let answer = deploy::promote(link, installation.id, plan.id, options, wait).await?;
+    ui.progress.outcome();
     continue_hint(&answer.operation, &stage);
     stage.sent(answer, wait).await
 }

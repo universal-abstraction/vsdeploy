@@ -365,8 +365,8 @@ deploy of box/main/app/staging (context) · Revision #3 · Release 5 (1.0.1)
   ✓ check    2 checks passed                  5.0s
              ├ ✓ migrate                      3.1s
              └ ✓ worker                       1.9s
-Deploy of box/main/app/staging: Revision #2 → #3
 
+Deploy of box/main/app/staging: Revision #2 → #3
   CHANGES  NOW        AFTER
   Release  4 (1.0.0)  5 (1.0.1)
 
@@ -375,8 +375,10 @@ Deploy of box/main/app/staging: Revision #2 → #3
 
   Down during the switch: api
   Keeps running: db
+
 Continue? [y/N] y
   ✓ promote  replaced api, kept db           12.0s
+
 staging runs Revision #3 · Release 5 (1.0.1)
 ```
 
@@ -392,13 +394,20 @@ rollback of box/main/app/staging (context) · to Revision #2 · Release 4 (1.0.0
   ✓ check          2 checks passed                  5.0s
                    ├ ✓ migrate                      3.1s
                    └ ✓ worker                       1.9s
+
 Rollback of box/main/app/staging: Revision #3 → #4 (copy of #2)
   …
+
   ✓ promote        replaced api, kept db           12.0s
+
 staging runs Revision #4 · Release 4 (1.0.0)
 ```
 
 Durations end in one column, for the step lines and the lines under them.
+
+An empty line stands between the blocks: what was prepared and checked, the plan,
+the question with the Promote after it, and the outcome, which is the result or the
+error. The empty lines are on standard error, so standard output has the result alone.
 
 ### The plan table
 
@@ -409,7 +418,6 @@ too. With `-o json` and `-o id` it is shown only before a question.
 
 ```text
 Deploy of box/main/app/web: Revision #6 → #7
-
   CHANGES        NOW             AFTER
   Release        2 (1.3.0)       3 (1.4.0)
   Port app.http  127.0.0.1:3457  0.0.0.0:3457
@@ -424,6 +432,7 @@ Deploy of box/main/app/web: Revision #6 → #7
   ! Port app.http will be open to other hosts: 0.0.0.0:3457
   ! Stops for good: legacy
   Down during the switch: app, db, worker
+
 Continue? [y/N]
 ```
 
@@ -500,6 +509,7 @@ then; one ended by a signal says `ended by a signal (a memory limit?)`:
              ├ ✓ config                       0.9s
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
+
 Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   It encrypts the groups' model keys. Create it with:
@@ -524,6 +534,7 @@ follows when the check ends, and the step line comes last:
              ├ ✗ files  exited with 2         0.7s
              └ ○ token  not run
   ✗ check    files failed · 2 of 3 ran        1.5s
+
 Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   …
