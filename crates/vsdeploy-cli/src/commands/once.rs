@@ -12,11 +12,7 @@ use crate::{
 };
 use std::{
     io::{ErrorKind, IsTerminal as _, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -153,22 +149,55 @@ pub(crate) fn exit_code(end: OnceEnd) -> u8 {
 struct Output {
     pieces: mpsc::Sender<(LogStream, Vec<u8>)>,
     written: oneshot::Receiver<std::io::Result<()>>,
-    /// Whether the thread is writing to standard error now.
-    on_stderr: Arc<AtomicBool>,
+    stderr: Arc<Turn>,
+}
+
+/// Whose standard error is: the output's while a piece of it is written, and
+/// never again after `vsd` took it to say its last words.
+#[derive(Default)]
+struct Turn(Mutex<TurnState>);
+
+#[derive(Default)]
+struct TurnState {
+    writing: bool,
+    taken: bool,
+}
+impl Turn {
+    fn state(&self) -> MutexGuard<'_, TurnState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Begin to write a piece; `false` when it is taken.
+    fn begin(&self) -> bool {
+        let mut state = self.state();
+        state.writing = !state.taken;
+        state.writing
+    }
+
+    fn done(&self) {
+        self.state().writing = false;
+    }
+
+    /// Let no further piece begin; `false` when one is being written.
+    fn take(&self) -> bool {
+        let mut state = self.state();
+        state.taken = true;
+        !state.writing
+    }
 }
 impl Output {
     fn begin() -> Self {
         let (pieces, waiting) = mpsc::channel();
         let (done, written) = oneshot::channel();
-        let on_stderr = Arc::new(AtomicBool::new(false));
-        let writes = Arc::clone(&on_stderr);
+        let stderr = Arc::new(Turn::default());
+        let turn = Arc::clone(&stderr);
         std::thread::spawn(move || {
-            let _ = done.send(write_all(&waiting, &writes));
+            let _ = done.send(write_all(&waiting, &turn));
         });
         Self {
             pieces,
             written,
-            on_stderr,
+            stderr,
         }
     }
 
@@ -199,9 +228,7 @@ impl Output {
             Some(ended) => ended,
             None => match tokio::time::timeout(GRACE, written).await {
                 Ok(ended) => ended,
-                Err(_) if self.on_stderr.load(Ordering::Relaxed) => {
-                    std::process::exit(i32::from(INTERRUPTED))
-                }
+                Err(_) if !self.stderr.take() => std::process::exit(i32::from(INTERRUPTED)),
                 Err(_) => return None,
             },
         };
@@ -209,20 +236,16 @@ impl Output {
     }
 }
 
-fn write_all(
-    pieces: &mpsc::Receiver<(LogStream, Vec<u8>)>,
-    on_stderr: &AtomicBool,
-) -> std::io::Result<()> {
+fn write_all(pieces: &mpsc::Receiver<(LogStream, Vec<u8>)>, turn: &Turn) -> std::io::Result<()> {
     let (mut stdout, mut stderr) = (Ok(()), Ok(()));
     for (stream, bytes) in pieces {
         match stream {
             LogStream::Stdout if stdout.is_ok() => {
                 stdout = write(&mut std::io::stdout().lock(), &bytes);
             }
-            LogStream::Stderr if stderr.is_ok() => {
-                on_stderr.store(true, Ordering::Relaxed);
+            LogStream::Stderr if stderr.is_ok() && turn.begin() => {
                 stderr = write(&mut std::io::stderr().lock(), &bytes);
-                on_stderr.store(false, Ordering::Relaxed);
+                turn.done();
             }
             LogStream::Stdout | LogStream::Stderr => {}
         }
@@ -237,4 +260,23 @@ fn write_all(
 fn write(stream: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
     stream.write_all(bytes)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A piece that comes up after `vsd` took standard error does not begin,
+    /// and `vsd` does not take it from one that is being written.
+    #[test]
+    fn standard_error_has_one_owner_at_a_time() {
+        let turn = Turn::default();
+        assert!(turn.begin());
+        turn.done();
+        assert!(turn.take());
+        assert!(!turn.begin());
+        let turn = Turn::default();
+        assert!(turn.begin());
+        assert!(!turn.take());
+    }
 }

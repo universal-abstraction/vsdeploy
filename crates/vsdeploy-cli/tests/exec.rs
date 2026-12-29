@@ -594,14 +594,15 @@ mod tests {
     /// while the command runs nor when it has ended.
     #[test]
     fn a_reader_that_stops_reading_does_not_hold_ctrl_c() {
-        let bench = Bench::new();
-        let root = bench.directory.path();
         for (name, to, then) in [
             ("runs", 1, "sleep 3"),
             ("ended", 1, "true"),
             ("errors", 2, "sleep 3"),
+            ("both", 1, "echo no >&2; sleep 3"),
         ] {
-            let printed = root.join(name);
+            // The command of the case before may still run.
+            let bench = Bench::new();
+            let printed = bench.directory.path().join(name);
             let script = format!(
                 "head -c 300000 /dev/zero | tr '\\0' x >&{to}; touch '{}'; {then}",
                 printed.display()
