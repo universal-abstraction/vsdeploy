@@ -11,7 +11,7 @@ use crate::{
     confirm::{self, Question, Weight},
     elsewhere::Effect,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, OnProject, OnTarget, Values, Waiting, Written},
+    options::{Agreed, OnInstallation, OnProject, OnTarget, Rows, Values, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, on_target},
     scope::{Chosen, Origin, Scope},
@@ -66,9 +66,8 @@ pub(crate) enum InstallationCommand {
     List {
         #[command(flatten)]
         on: OnProject,
-        /// Rows per page (1 to 500)
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        limit: u16,
+        #[command(flatten)]
+        page: Rows,
         /// Only Installations after this row: the name of the last one shown
         #[arg(long, value_name = "NAME")]
         after: Option<InstallationName>,
@@ -230,7 +229,7 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
             file,
             on,
         } => write_file(&OnInstallation { on, installation }, file, ui).await,
-        InstallationCommand::List { on, limit, after } => list(&on, limit, after, ui).await,
+        InstallationCommand::List { on, page, after } => list(&on, page.limit, after, ui).await,
         InstallationCommand::Show { installation, on } => {
             show(&OnInstallation { on, installation }, ui).await
         }
@@ -249,11 +248,15 @@ pub(crate) async fn run(command: InstallationCommand, ui: &Ui) -> Result<()> {
     }
 }
 
-async fn list(on: &OnProject, limit: u16, after: Option<InstallationName>, ui: &Ui) -> Result<()> {
+async fn list(
+    on: &OnProject,
+    limit: PageLimit,
+    after: Option<InstallationName>,
+    ui: &Ui,
+) -> Result<()> {
     let target = on_target(&on.on);
     let scope = Scope::project(&target, on.project.as_ref());
     let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
-    let limit = PageLimit::new(limit)?;
     let page = installations::list(&mut stage.link, limit, after).await?;
     stage.finish(page).await
 }

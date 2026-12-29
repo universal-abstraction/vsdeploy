@@ -28,7 +28,7 @@ fn cell(row: &RemoteRow, show: impl FnOnce(&Profile) -> Option<String>) -> Strin
     shown.unwrap_or_else(|| NONE.to_owned())
 }
 
-const REMOTES: &[Column<RemoteRow>] = &[
+pub(super) const REMOTES: &[Column<RemoteRow>] = &[
     text("REMOTE", |row, _| row.name.clone()),
     text("HOST", |row, _| cell(row, |it| Some(it.host.clone()))),
     text("USER", |row, _| cell(row, |it| it.user.clone())),

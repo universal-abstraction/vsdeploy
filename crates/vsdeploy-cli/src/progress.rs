@@ -24,7 +24,7 @@ use vsdeploy_workspace::{
 const DELAY: Duration = Duration::from_secs(2);
 const FRAME: Duration = Duration::from_millis(100);
 const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-/// The exit status of a command that Ctrl-C ended.
+/// The exit status of a command that Ctrl-C or SIGTERM ended.
 pub(crate) const INTERRUPTED: u8 = 130;
 const CLEAR: &str = "\r\x1b[2K";
 /// One line up, for a frame of more than one line.
@@ -35,7 +35,7 @@ pub(crate) struct Ui {
     /// The command line, for an error that prints it again.
     pub(crate) typed: Again,
     pub(crate) progress: Arc<Progress>,
-    /// Raised by Ctrl-C once the command has sent or follows an operation.
+    /// Raised by Ctrl-C or SIGTERM once the command has sent or follows an operation.
     pub(crate) interrupt: Interrupt,
 }
 
@@ -58,6 +58,13 @@ impl Progress {
 
     fn screen(&self) -> MutexGuard<'_, Screen> {
         self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The screen as wide as the terminal is now.
+    fn screen_now(&self) -> MutexGuard<'_, Screen> {
+        let mut screen = self.screen();
+        screen.columns = crate::output::canvas().columns;
+        screen
     }
 }
 
@@ -131,7 +138,7 @@ impl OperationObserver for Progress {
     }
 
     fn updated(&self, view: &OperationView) {
-        self.screen()
+        self.screen_now()
             .update(view, Instant::now(), &mut io::stderr().lock());
         self.changed.notify_one();
     }
@@ -147,8 +154,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         typed: cli.typed.clone(),
         progress: Arc::new(Progress::new(
             Screen::new(canvas.color, chain, format == crate::output::Format::Json)
-                .verbose(verbose)
-                .columns(canvas.columns),
+                .verbose(verbose),
         )),
         interrupt: Interrupt::default(),
     };
@@ -161,15 +167,15 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         result = &mut command => return result,
         () = progress.changed.notified() => {}
     }
-    let mut signal = progress.interrupts.take_over()?;
+    let mut signals = progress.interrupts.take_over()?;
     let mut interrupted = false;
     let result = loop {
         let tick = progress.screen().needs_tick();
         tokio::select! {
             biased;
             // The command ends itself and says where it stood; a second
-            // Ctrl-C does not wait for that.
-            _ = signal.recv() => {
+            // signal does not wait for that.
+            () = signals.next(&progress.interrupts) => {
                 if interrupted {
                     std::process::exit(i32::from(INTERRUPTED));
                 }
@@ -179,7 +185,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
             result = &mut command => break result,
             () = progress.changed.notified() => {}
             () = tokio::time::sleep(FRAME), if tick => {
-                progress.screen().tick(Instant::now(), &mut io::stderr().lock());
+                progress.screen_now().tick(Instant::now(), &mut io::stderr().lock());
             }
         }
     };
@@ -394,6 +400,7 @@ impl Screen {
     }
 
     /// The width of the terminal the redrawn lines are drawn on.
+    #[cfg(test)]
     #[must_use]
     fn columns(mut self, columns: Option<usize>) -> Self {
         self.columns = columns;

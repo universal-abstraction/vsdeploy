@@ -133,10 +133,16 @@ const UNKNOWN_STORE: &str = "vsd store show -t REMOTE/STORE for a Store that exi
                              vsd store init REMOTE/STORE for a new one";
 
 fn unpushed(copy: &InstallationOn) -> Vec<(&'static str, String)> {
-    let without = "--allow-unpushed, which takes the newest Revision without them";
+    let typed = &crate::output::presentation().typed;
+    let without = typed
+        .allowing("--allow-unpushed", copy)
+        .unwrap_or_else(|| "--allow-unpushed".to_owned());
     vec![
         ("try", format!("vsd config push {}", scope(copy))),
-        ("or", without.to_owned()),
+        (
+            "or",
+            format!("{without}, which takes the newest Revision without them"),
+        ),
     ]
 }
 

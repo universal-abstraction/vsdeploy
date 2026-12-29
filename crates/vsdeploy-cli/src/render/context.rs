@@ -74,7 +74,7 @@ fn entry_card(entry: &Entry, style: &Style<'_>) -> String {
     )
 }
 
-const ENTRIES: &[Column<Entry>] = &[
+pub(super) const ENTRIES: &[Column<Entry>] = &[
     text("@", |row, _| row.serial.to_string()),
     text("TARGET", |row, _| row.target.to_string()),
     text("INSTALLATION", |row, _| {

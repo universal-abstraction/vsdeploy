@@ -7,7 +7,7 @@ use crate::{
     confirm::Weight,
     elsewhere::Effect,
     error::Result,
-    options::{Agreed, OnInstallation, Waiting, Written},
+    options::{Agreed, OnInstallation, Rows, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, revision_label},
     scope::{Chosen, Field, Origin, Scope, Unwritten},
@@ -24,9 +24,8 @@ pub(crate) enum RevisionCommand {
     List {
         #[command(flatten)]
         on: OnInstallation,
-        /// Rows per page (1 to 500)
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        limit: u16,
+        #[command(flatten)]
+        page: Rows,
         /// Only Revisions after this row: the number of the last Revision
         /// shown
         #[arg(long, value_name = "REVISION")]
@@ -92,7 +91,7 @@ pub(crate) enum RevisionCommand {
 
 pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
     match command {
-        RevisionCommand::List { on, limit, after } => list(&on, limit, after, ui).await,
+        RevisionCommand::List { on, page, after } => list(&on, page.limit, after, ui).await,
         RevisionCommand::Show { revision, on } => {
             let scope = Scope::installation(&on).object(at(revision.as_ref()), Field::Revision);
             let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
@@ -119,8 +118,12 @@ pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
     }
 }
 
-async fn list(on: &OnInstallation, limit: u16, after: Option<RevisionRef>, ui: &Ui) -> Result<()> {
-    let limit = PageLimit::new(limit)?;
+async fn list(
+    on: &OnInstallation,
+    limit: PageLimit,
+    after: Option<RevisionRef>,
+    ui: &Ui,
+) -> Result<()> {
     let mut stage = Stage::reach(ui, Scope::installation(on), Effect::Reads).await?;
     let (installation, before) = match after {
         // A number needs no lookup: its Revision may have been removed since.

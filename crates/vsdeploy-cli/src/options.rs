@@ -10,6 +10,7 @@
 use crate::address::{Address, ProjectAddress};
 use crate::error::CliError;
 use crate::output::Format;
+use crate::render::List;
 use clap::{
     Arg, ArgAction, ArgMatches, Command, ValueHint,
     builder::{PossibleValuesParser, TypedValueParser},
@@ -19,6 +20,7 @@ use vsdeploy_domain::{
     LogicalName, NetworkName,
     settings::{Connection, HostBinding, Setting, SettingsChange},
 };
+use vsdeploy_protocol::PageLimit;
 use vsdeploy_workspace::target::Target;
 
 /// An `@` form: a value taken from the context journal (D31).
@@ -242,6 +244,21 @@ fn alias(text: &str) -> Result<Setting, String> {
     })
 }
 
+/// How much of a list one page shows.
+#[derive(clap::Args, Clone, Copy, Debug)]
+pub(crate) struct Rows {
+    /// Rows per page (1 to 500)
+    #[arg(long, value_name = "COUNT", default_value = "20", value_parser = rows)]
+    pub(crate) limit: PageLimit,
+}
+
+pub(crate) fn rows(text: &str) -> Result<PageLimit, String> {
+    let count = text.parse().ok();
+    count
+        .and_then(|count| PageLimit::new(count).ok())
+        .ok_or_else(|| format!("expected 1 to {}", PageLimit::MAX))
+}
+
 /// Whether a command that started an operation waits for its outcome.
 #[derive(clap::Args, Clone, Copy, Debug, Default)]
 pub(crate) struct Waiting {
@@ -260,6 +277,8 @@ pub(crate) struct Shared {
     pub(crate) quiet: bool,
     pub(crate) columns: Option<Vec<String>>,
     pub(crate) whole: bool,
+    /// The list the command prints, if it prints one.
+    pub(crate) list: Option<List>,
 }
 
 impl Shared {
@@ -268,7 +287,9 @@ impl Shared {
     pub(crate) fn of(matches: &ArgMatches) -> Self {
         let directory = matches.get_one::<PathBuf>("directory").cloned();
         let mut leaf = matches;
-        while let Some((_, inner)) = leaf.subcommand() {
+        let mut path = Vec::new();
+        while let Some((name, inner)) = leaf.subcommand() {
+            path.push(name);
             leaf = inner;
         }
         let flag = |id: &str| {
@@ -289,6 +310,11 @@ impl Shared {
                 .flatten()
                 .map(|values| values.cloned().collect()),
             whole: flag("no_trunc"),
+            list: List::at(&path.join(" ")).map(
+                |list| {
+                    if flag("local") { List::Tickets } else { list }
+                },
+            ),
         }
     }
 
@@ -326,7 +352,7 @@ pub(crate) fn add(command: Command, path: &str) -> Command {
     }
     let ids = prints_ids(path);
     let mut args = formats(ids);
-    if is_list(path) {
+    if List::at(path).is_some() {
         args.push(
             Arg::new("columns")
                 .long("columns")
@@ -368,7 +394,7 @@ fn formats(ids: bool) -> Vec<Arg> {
                 PossibleValuesParser::new(formats)
                     .try_map(|value| <Format as clap::ValueEnum>::from_str(&value, false)),
             )
-            .help("The answer's format: text by default; json is CLI JSON schema 17")
+            .help("The answer's format: text by default; json is for programs")
             .display_order(1100),
         Arg::new("json")
             .long("json")
@@ -395,20 +421,6 @@ fn formats(ids: bool) -> Vec<Arg> {
 /// example` prints a file.
 pub(crate) fn answers(path: &str) -> bool {
     path != "remote example"
-}
-
-/// Commands whose answer is a table (`--columns`).
-fn is_list(path: &str) -> bool {
-    matches!(
-        path,
-        "release list"
-            | "installation list"
-            | "network list"
-            | "revision list"
-            | "operation list"
-            | "context list"
-            | "remote list"
-    )
 }
 
 /// Commands that may print the IDs they created, chose or listed (`-q`,

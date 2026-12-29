@@ -369,7 +369,7 @@ pub(super) async fn edit(
     let draft = Draft::new(work.map(|work| work.copy.root()), &text)?;
     let shown = Edited::of(&before);
     loop {
-        super::config::run_editor(draft.path()).await?;
+        super::config::run_editor(draft.path(), stage.ui).await?;
         let edited = match draft.read() {
             Ok(edited) => edited,
             Err(reason) => {

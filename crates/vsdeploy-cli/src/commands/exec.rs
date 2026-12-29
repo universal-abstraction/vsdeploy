@@ -3,8 +3,7 @@ use crate::{
     confirm::Weight,
     elsewhere::Effect,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation},
-    output::Format,
+    options::{Agreed, OnInstallation, rows},
     progress::Ui,
     run::{Action, Stage, close},
     scope::Scope,
@@ -50,8 +49,8 @@ pub(crate) struct ExecArgs {
     #[arg(long, conflicts_with_all = ["service", "yes"])]
     pub(crate) history: bool,
     /// How many of them, newest first (1 to 500)
-    #[arg(long, value_name = "COUNT", requires = "history", default_value_t = 20)]
-    limit: u16,
+    #[arg(long, value_name = "COUNT", requires = "history", default_value = "20", value_parser = rows)]
+    limit: PageLimit,
     #[command(flatten)]
     on: OnInstallation,
     #[command(flatten)]
@@ -65,11 +64,6 @@ pub(crate) async fn run(args: ExecArgs, ui: &Ui) -> Result<()> {
     let Some(service) = args.service else {
         return Err(CliError::Usage("name the service".into()));
     };
-    if ui.format != Format::Text {
-        return Err(CliError::Usage(
-            "vsd exec prints what the command prints; -o goes with --history".into(),
-        ));
-    }
     let tty = terminal::present() && !args.no_tty && !args.no_stdin;
     let (command, default) = words(args.command, tty)?;
     let scope = Scope::installation(&args.on);
@@ -200,11 +194,10 @@ fn caller() -> Option<String> {
 }
 
 async fn history(args: &ExecArgs, ui: &Ui) -> Result<()> {
-    let limit = PageLimit::new(args.limit)?;
     let scope = Scope::installation(&args.on);
     let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let installation = stage.installation().await?;
-    let page = exec::list(&mut stage.link, installation.id, limit).await?;
+    let page = exec::list(&mut stage.link, installation.id, args.limit).await?;
     stage.finish(page).await
 }
 

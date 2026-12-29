@@ -311,13 +311,13 @@ the context holds for staging.
   it runs (exit 2).
 - `-o json` (or `--json`) writes one document to stdout, either `{"schema": 17, "result": …}`
   or `{"schema": 17, "error": {"code": …, "message": …}}`. Exit 0 means success,
-  1 an error and 2 a usage error. A completed Check that reports a failed test
+  1 an error and 2 a usage error, which is a document too. A completed Check that reports a failed test
   exits 3 (`check_failed`). A stopped deploy includes every accepted step in
   `.error.steps`, in submission order. Reading a ticket with `operation show`
   exits 0 on a successful read. Add `--wait` to return the outcome's exit code.
 - Long-running phases appear on stderr after two seconds. A terminal animates
-  the current phase. A pipe or `NO_COLOR` gives one line per phase. Ctrl-C
-  ends the local wait with exit 130; a second one ends vsd at once. Use the
+  the current phase. A pipe, `NO_COLOR` or `TERM=dumb` gives one line per phase. Ctrl-C
+  or SIGTERM ends the local wait with exit 130; a second one ends vsd at once. Use the
   printed `vsd operation show ID --wait` from any directory to continue
   following the ticket (in the working copy, `vsd operation show --wait` is
   enough). Four cases are different:

@@ -313,7 +313,7 @@ async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
         })
     };
     let edited = config::edit(&mut stage.link, &copy, &installation, editing.config).await?;
-    run_editor(&edited.path).await?;
+    run_editor(&edited.path, ui).await?;
     let push = pushed(&mut stage, &copy, &installation, sending(edited.opened)).await?;
     // Read after the push: a push that succeeded is what the copy is now
     // based on.
@@ -361,19 +361,19 @@ fn editor(visual: Option<String>, editor: Option<String>) -> Vec<String> {
         .unwrap_or_else(|| vec!["vi".to_owned()])
 }
 
-pub(super) async fn run_editor(path: &Path) -> Result<()> {
+pub(super) async fn run_editor(path: &Path, ui: &Ui) -> Result<()> {
     let words = editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok());
     let (program, arguments) = words
         .split_first()
         .ok_or_else(|| CliError::Usage("no editor".into()))?;
-    let status = tokio::process::Command::new(program)
+    let running = tokio::process::Command::new(program)
         .args(arguments)
         .arg(path)
-        .status()
-        .await
-        .map_err(|source| {
-            CliError::Usage(format!("cannot start the editor {program}: {source}"))
-        })?;
+        .status();
+    let interrupts = &ui.progress.interrupts;
+    let status = interrupts.lent_to(running).await?.map_err(|source| {
+        CliError::Usage(format!("cannot start the editor {program}: {source}"))
+    })?;
     if !status.success() {
         return Err(CliError::Usage(format!(
             "the editor {program} ended with {status}"
