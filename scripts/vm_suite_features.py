@@ -160,10 +160,10 @@ def row(out, name):
 def f1(c):
     """Formats: text, wide, json, id and -q of a list; -q logs refused; --columns; --no-trunc."""
     text, _ = c.cli("release", "ls", "-o", "text")
-    matches(text, "RELEASE", "VERSION", "IN USE", c.first[:8])
+    matches(text, "RELEASE", "SOURCE", "IN USE", " (")
     wide, _ = c.cli("release", "ls", "-o", "wide")
     matches(wide, "PACKAGE", "CREATED BY", "ARTIFACTS", c.first)
-    require(c.first not in text, "text should use an abbreviated ID")
+    require(c.first[:8] not in text, "the ID is a column of wide")
     forms = [json.loads(c.cli("release", "ls", *flags)[0]) for flags in (("-o", "json"), ("--json",))]
     require(forms[0] == forms[1] and forms[0]["schema"] == formats.CLI_JSON, "JSON forms should agree")
     for flags in (("-o", "id"), ("-q",)):
@@ -171,9 +171,9 @@ def f1(c):
     _, err = c.cli("logs", "-i", NAME, "-t", "unconfigured/main", "-q", expected=2)
     matches(err, "'-q'")
     for spelling in ("in-use", "IN USE", "In_Use"):
-        out, _ = c.cli("release", "ls", "--columns", f"{spelling},seq")
-        require(out.splitlines()[0].split() == ["IN", "USE", "SEQ"], f"wrong column order: {out}")
-    matches(c.cli("release", "ls", "--no-trunc")[0], c.first)
+        out, _ = c.cli("release", "ls", "--columns", f"{spelling},release")
+        require(out.splitlines()[0].split() == ["IN", "USE", "RELEASE"], f"wrong column order: {out}")
+    matches(c.cli("release", "ls", "--no-trunc", "--columns", "id")[0], c.first)
 
 
 def f2(c):
@@ -225,12 +225,8 @@ def local_operation(c):
 
 def f3(c):
     """The 8 digits text shows resolve to the shown object."""
-    release, _ = c.cli("release", "ls")
-    matches(release, c.second[:8])
     matches(c.cli("release", "show", c.second[:8])[0], c.second[:8])
-    listing, _ = c.cli("revision", "ls", "-i", NAME)
     newest = c.data("revision", "ls", "-i", NAME)["revisions"][0]["revision"]["id"]
-    matches(listing, newest[:8])
     require(
         c.cli("revision", "show", "-i", NAME, newest[:8], "-q")[0] == newest,
         "revision prefix should resolve to its whole ID",
@@ -248,11 +244,12 @@ def f3(c):
 def f4(c):
     """release ls, revision ls and operation ls as the contract shows them, and paging."""
     rels, _ = c.cli("release", "ls")
-    matches(next(line for line in rels.splitlines() if c.first[:8] in line), f"{NAME} (revision)")
+    matches(rels.splitlines()[-1], f"{NAME} (revision)")
     revisions, _ = c.cli("revision", "ls", "-i", NAME)
     matches(revisions, "#", "CHANGES", "STATUS", "first", "changed")
     operations, _ = c.cli("operation", "ls")
-    matches(operations, "OPERATION", "STATE", "SENT FROM")
+    matches(operations, "OPERATION", "COMMAND", "WHAT", "RESULT")
+    matches(c.cli("operation", "ls", "-o", "wide")[0], "SENT FROM")
     for kind, extra in (("release", []), ("revision", ["-i", NAME])):
         first, hint = c.cli(kind, "ls", *extra, "--limit", "1")
         cursor = re.search(r"More: --after (\S+)", hint)
@@ -371,9 +368,9 @@ def remote_operations(c):
     c.cli("operation", "show", operation, "--wait", state=state)
     show, _ = c.cli("operation", "show", operation[:8])
     require(re.search(r"sent from\s+elsewhere", show), f"expected provenance: {show}")
-    listing, _ = c.cli("operation", "ls")
+    listing, _ = c.cli("operation", "ls", "-o", "wide")
     matches(listing, "SENT FROM")
-    matches(row(listing, operation[:8]), "elsewhere")
+    matches(row(listing, operation), "elsewhere")
     slow(c.root, True)
     try:
         pending = whole(c.cli("release", "publish", "--no-wait", "-q", state=state)[0])
@@ -535,7 +532,7 @@ def f12(c):
     """Prune lists entries in a dry run and refuses without a terminal or --yes."""
     before, _ = c.cli("release", "ls", "-q")
     preview, _ = c.cli("release", "prune", "--keep", "1", "--dry-run")
-    items = [line for line in preview.splitlines() if re.match(rf"\s*{SHORT}\s+\d+", line)]
+    items = [line for line in preview.splitlines() if re.match(r"  \d+ \(", line)]
     require(preview.startswith("Would remove") and items, f"expected a dry-run list: {preview}")
     _, err = c.cli("release", "prune", "--keep", "1", expected=1)
     matches(err, "Error [not_confirmed]")

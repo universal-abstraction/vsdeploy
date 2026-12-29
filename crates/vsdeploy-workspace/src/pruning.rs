@@ -5,10 +5,11 @@
 //! entry it drops, oldest first, stopping at the first that does not
 //! succeed (D11).
 use crate::{
-    deploy::Chain,
+    deploy::{Chain, stopped},
     error::Result,
     link::Link,
     operations::{OperationAnswer, into_outcome},
+    target::Target,
 };
 use serde::Serialize;
 use vsdeploy_domain::{
@@ -19,7 +20,9 @@ use vsdeploy_domain::{
     },
     retention::{Rank, Retention, retain},
 };
-use vsdeploy_protocol::{OperationView, PageLimit, ReleaseList, RevisionEntry, RevisionList};
+use vsdeploy_protocol::{
+    OperationView, PageLimit, ReleaseList, ReleaseUse, RevisionEntry, RevisionList,
+};
 
 /// What a person is shown about an entry a prune decided on: its number,
 /// not only its ID, and what protects it from any prune.
@@ -29,7 +32,8 @@ pub enum Described {
         sequence: ReleaseSequence,
         version: Version,
         created_at: Timestamp,
-        held: Option<Held>,
+        /// The Installations whose Revisions use it, and which.
+        used_by: Vec<ReleaseUse>,
     },
     Revision {
         number: RevisionNumber,
@@ -43,7 +47,8 @@ impl Described {
     /// Why no prune removes the entry; `None` when only `keep` keeps it.
     pub fn held(&self) -> Option<Held> {
         match self {
-            Self::Release { held, .. } | Self::Revision { held, .. } => *held,
+            Self::Release { used_by, .. } => (!used_by.is_empty()).then_some(Held::Used),
+            Self::Revision { held, .. } => *held,
         }
     }
 }
@@ -85,6 +90,12 @@ pub struct Pruned<Id> {
     /// What each entry is, for people; the JSON has the IDs.
     #[serde(skip)]
     pub described: Vec<(Id, Described)>,
+    /// Where it ran.
+    #[serde(skip)]
+    pub target: Target,
+    /// The Project, when the command named it.
+    #[serde(skip)]
+    pub project: Option<String>,
 }
 impl<Id: PartialEq> Pruned<Id> {
     pub fn describe(&self, id: &Id) -> Option<&Described> {
@@ -138,11 +149,10 @@ pub async fn release_prune(
     loop {
         let (page, _) = link.ask(ReleaseList { limit, before }).await?;
         for release in &page.releases {
-            let held = (!release.used_by.is_empty()).then_some(Held::Used);
-            let rank = if held.is_some() {
-                Rank::Protected
-            } else {
+            let rank = if release.used_by.is_empty() {
                 Rank::Other
+            } else {
+                Rank::Protected
             };
             entries.push((release.id, rank));
             described.push((
@@ -151,7 +161,7 @@ pub async fn release_prune(
                     sequence: release.sequence,
                     version: release.version.clone(),
                     created_at: release.created_at,
-                    held,
+                    used_by: release.used_by.clone(),
                 },
             ));
         }
@@ -262,6 +272,7 @@ async fn prune<Id: Copy>(
         described,
     } = decision;
     let mut steps = Vec::new();
+    link.begin_chain(Chain::Prune);
     if go {
         for id in &retention.removed {
             // Stop at the first removal that did not succeed; it says why,
@@ -272,15 +283,21 @@ async fn prune<Id: Copy>(
             };
             match answer {
                 Ok(answer) => steps.push(answer),
-                Err(error) => return Err(Chain::Prune.stopped(link.target(), steps, false, error)),
+                Err(error) => {
+                    link.end_chain();
+                    return Err(stopped(Chain::Prune, link.target(), steps, false, error));
+                }
             }
         }
     }
+    link.end_chain();
     let operations = steps.into_iter().map(|step| step.operation).collect();
     Ok(Pruned {
         retention,
         applied: go,
         operations,
         described,
+        target: link.target().clone(),
+        project: None,
     })
 }

@@ -131,6 +131,7 @@ fn scope_for(request: &OperationRequest) -> Scope {
 
 fn new(request: OperationRequest, access: AccessClass) -> NewOperation {
     NewOperation {
+        step_of: None,
         id: OperationId::generate(),
         request_digest: Digest::of(b"request"),
         scope: scope_for(&request),

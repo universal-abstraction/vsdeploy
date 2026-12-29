@@ -91,6 +91,7 @@ fn a_plan_is_compared_with_the_version_that_runs() {
     assert_eq!(old.run_intent, RunIntent::Started);
     assert_eq!(old.published[0].binding.to_string(), "127.0.0.1:8080");
     assert_eq!(view.published[0].binding.to_string(), "127.0.0.1:9090");
+    assert!(view.closed.is_empty());
     assert_eq!((&old.configs, &old.changed_configs), (&configs, &configs));
 
     // A copy names its source; after a stop the old version does not run.
@@ -192,4 +193,17 @@ fn only_the_prepared_plan_is_shown() {
     let second = deploying.planned(id, revision, none());
     refused(&deploying);
     shown(&deploying, second.plan).unwrap();
+}
+
+/// A port the Release declares and the Installation does not publish is
+/// named, so that a first deploy does not hide it.
+#[test]
+fn a_plan_names_the_ports_that_stay_closed() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    let view = deploying.planned(id, revision, none());
+    assert_eq!(view.published, []);
+    assert_eq!(view.closed, [(name("app"), [name("http")].into())].into());
 }

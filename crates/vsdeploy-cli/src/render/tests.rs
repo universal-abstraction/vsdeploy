@@ -29,6 +29,7 @@ fn succeeded(kind: OperationKind, result: OperationResult) -> OperationView {
         scope: Scope::project(fixed_id::<StoreId>(2), fixed_id::<ProjectId>(3)),
         state: OperationState::Succeeded { result },
         cancel: None,
+        notices: Vec::new(),
         server_version: Version::new("0.8.0").unwrap(),
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: Some(Timestamp::from_unix_millis(1)),
@@ -57,6 +58,7 @@ fn plan_view(effects: Effects) -> PlanView {
         copied_from: None,
         effects,
         published: Vec::new(),
+        closed: std::collections::BTreeMap::new(),
         networks: Vec::new(),
         manifest_changes: Vec::new(),
         network_changes: Vec::new(),
@@ -104,6 +106,7 @@ pub(super) fn created_revision(operation: OperationId, revision: RevisionId) -> 
         prepared: false,
         latest: true,
         has_run: false,
+        trouble: None,
         changes: None,
     }
 }
@@ -282,6 +285,7 @@ fn release_page(id: ReleaseId) -> vsdeploy_protocol::ReleasePage {
                 installation: fixed_id::<InstallationId>(11),
                 name: InstallationName::new("staging").unwrap(),
                 how: ReleaseUseKind::Active,
+                revisions: vec![RevisionNumber::new(3)],
             }],
             last_started_at: None,
         }],
@@ -296,15 +300,11 @@ fn a_release_list_is_a_table_whose_wide_form_adds_columns_and_whole_ids() {
     let text = page
         .text(&Style::new(false).at(Timestamp::from_unix_millis(7_200_000)))
         .unwrap();
-    let short = &Style::new(false).id(id);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(
-        lines[0],
-        "SEQ  RELEASE   VERSION  SOURCE     PUBLISHED    IN USE"
-    );
+    assert_eq!(lines[0], "RELEASE    SOURCE     PUBLISHED    IN USE");
     assert_eq!(
         lines[1],
-        format!("5    {short}  1.0.1    directory  2 hours ago  staging (active)")
+        "5 (1.0.1)  directory  2 hours ago  staging (active)"
     );
     assert_eq!(page.hint().unwrap(), "More: --after 4");
     let wide = page.text(&Style::new(true)).unwrap();
@@ -319,12 +319,11 @@ fn a_release_list_is_a_table_whose_wide_form_adds_columns_and_whole_ids() {
     assert_eq!(
         header,
         [
-            "SEQ",
             "RELEASE",
-            "VERSION",
             "SOURCE",
             "PUBLISHED",
             "IN USE",
+            "ID",
             "PACKAGE",
             "CREATED BY",
             "ARTIFACTS"
@@ -430,6 +429,7 @@ fn a_change_of_the_installation_config_shows_the_values_before_and_after() {
         }],
         base: fixed_id::<RevisionId>(9),
         release_changed: false,
+        release_before: ReleaseSequence::new(5),
         added: Vec::new(),
         changed: Vec::new(),
         removed: Vec::new(),
@@ -620,55 +620,163 @@ fn a_network_shows_its_members() {
     );
 }
 
+/// A person chooses here where to go back: which Release came and went, and
+/// which Revision did not start.
 #[test]
-fn a_prune_says_what_it_removed_or_would_remove() {
-    use vsdeploy_domain::retention::Retention;
-    use vsdeploy_workspace::pruning::Pruned;
-    let removed = fixed_id::<ReleaseId>(19);
-    let used = fixed_id::<ReleaseId>(20);
-    let newest = fixed_id::<ReleaseId>(21);
-    let release = |sequence, held| vsdeploy_workspace::pruning::Described::Release {
+fn a_revision_list_says_which_revision_did_not_start() {
+    let entry = |number, sequence, before: Option<u64>| {
+        let mut entry = created_revision(fixed_id(1), fixed_id::<RevisionId>(4));
+        entry.revision.number = RevisionNumber::new(number);
+        entry.release_sequence = ReleaseSequence::new(sequence);
+        entry.changes = before.map(|before| vsdeploy_protocol::ConfigChanges {
+            base: fixed_id::<RevisionId>(9),
+            release_changed: true,
+            release_before: ReleaseSequence::new(before),
+            added: Vec::new(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            settings: Vec::new(),
+        });
+        entry
+    };
+    let mut newest = entry(4, 4, Some(3));
+    newest.trouble = Some(Trouble::DidNotStart);
+    let mut running = entry(3, 3, Some(1));
+    (running.active, running.has_run) = (true, true);
+    let mut earlier = entry(2, 1, Some(1));
+    earlier.has_run = true;
+    let page = vsdeploy_protocol::RevisionPage {
+        revisions: vec![newest, running, earlier, entry(1, 1, None)],
+        next: None,
+    };
+    let style = Style::new(false).at(Timestamp::from_unix_millis(7_200_000));
+    let text = page.text(&style).unwrap();
+    let statuses: Vec<&str> = text
+        .lines()
+        .map(|line| line.rsplit("  ").next().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "STATUS",
+            "did not start",
+            "active",
+            "ran before",
+            "never ran"
+        ]
+    );
+    let first = text.lines().nth(1).unwrap();
+    assert_eq!(
+        first,
+        "#4  4 (1.0.1)  Release 3 → 4  2 hours ago  did not start"
+    );
+}
+
+/// A Release as a prune describes it, and which Revisions of `production` use
+/// it how.
+fn pruned_release(
+    sequence: u64,
+    how: vsdeploy_protocol::ReleaseUseKind,
+    revisions: &[u64],
+) -> vsdeploy_workspace::pruning::Described {
+    let used_by = vsdeploy_protocol::ReleaseUse {
+        installation: fixed_id::<InstallationId>(11),
+        name: InstallationName::new("production").unwrap(),
+        how,
+        revisions: revisions.iter().copied().map(RevisionNumber::new).collect(),
+    };
+    vsdeploy_workspace::pruning::Described::Release {
         sequence: ReleaseSequence::new(sequence),
         version: Version::new("1.0.0").unwrap(),
         created_at: Timestamp::from_unix_millis(0),
-        held,
-    };
-    let mut pruned = Pruned {
-        retention: Retention {
+        used_by: if revisions.is_empty() {
+            Vec::new()
+        } else {
+            vec![used_by]
+        },
+    }
+}
+
+/// The Releases 4, 5 and 6 of a prune that removes the first.
+fn pruned() -> vsdeploy_workspace::pruning::Pruned<ReleaseId> {
+    use vsdeploy_protocol::ReleaseUseKind::Revision;
+    let [removed, used, newest] = [19, 20, 21].map(fixed_id::<ReleaseId>);
+    vsdeploy_workspace::pruning::Pruned {
+        retention: vsdeploy_domain::retention::Retention {
             kept: vec![newest, used],
             removed: vec![removed],
         },
         applied: false,
         operations: Vec::new(),
         described: vec![
-            (removed, release(4, None)),
-            (
-                used,
-                release(5, Some(vsdeploy_workspace::pruning::Held::Used)),
-            ),
-            (newest, release(6, None)),
+            (removed, pruned_release(4, Revision, &[])),
+            (used, pruned_release(5, Revision, &[5, 7])),
+            (newest, pruned_release(6, Revision, &[])),
         ],
-    };
-    let wide = Style::new(true);
-    let kept =
-        format!("  {newest}  6 (1.0.0)  within --keep\n  {used}  5 (1.0.0)  used by a Revision");
+        target: "box/main".parse().unwrap(),
+        project: Some("shop".to_owned()),
+    }
+}
+
+#[test]
+fn a_prune_says_what_it_removed_or_would_remove() {
+    let mut pruned = pruned();
+    let kept = "  6 (1.0.0)  within --keep\n  5 (1.0.0)  production #5, #7";
     assert_eq!(
-        pruned.text(&wide).unwrap(),
-        format!(
-            "Would remove 1 Release, oldest first:\n  {removed}  4 (1.0.0)\nKeeps 2 Releases:\n{kept}"
-        )
+        pruned.text(&Style::new(false)).unwrap(),
+        format!("Would remove 1 Release, oldest first:\n  4 (1.0.0)\nKeeps 2 Releases:\n{kept}")
     );
     pruned.applied = true;
     assert_eq!(
-        pruned.text(&wide).unwrap(),
-        format!(
-            "Removed 1 Release, oldest first:\n  {removed}  4 (1.0.0)\nKept 2 Releases:\n{kept}"
-        )
+        pruned.text(&Style::new(false)).unwrap(),
+        format!("Removed 1 Release, oldest first:\n  4 (1.0.0)\nKept 2 Releases:\n{kept}")
     );
+    let removed = pruned.retention.removed[0];
+    let wide = pruned.text(&Style::new(true)).unwrap();
+    assert!(wide.contains(&format!("  4 (1.0.0)  {removed}\n")));
     pruned.retention.removed.clear();
     assert_eq!(
-        pruned.text(&wide).unwrap(),
+        pruned.text(&Style::new(false)).unwrap(),
         format!("Nothing to remove; keeps 2 Releases:\n{kept}")
+    );
+}
+
+/// Nothing `--keep` could change: what holds the Releases, and the command
+/// that frees one for sure.
+#[test]
+fn a_prune_says_how_to_free_a_release_when_a_command_does() {
+    use vsdeploy_protocol::ReleaseUseKind::{Active, Revision};
+    let mut pruned = pruned();
+    let oldest = pruned.retention.removed.remove(0);
+    pruned.described[2].1 = pruned_release(6, Active, &[8]);
+    // Only Release 5 is not in use, and `--keep 1` could keep it.
+    assert_eq!(
+        pruned.text(&Style::new(false)).unwrap(),
+        "Nothing to remove: Revisions still use all 2 Releases\n\
+         \x20 6 (1.0.0)  production #8\n\
+         \x20 5 (1.0.0)  production #5, #7"
+    );
+    pruned.described[0].1 = pruned_release(4, Revision, &[2]);
+    pruned.retention.kept.push(oldest);
+    // Another Installation could keep the one this command lets go.
+    if let vsdeploy_workspace::pruning::Described::Release { used_by, .. } =
+        &mut pruned.described[0].1
+    {
+        let mut other = used_by[0].clone();
+        other.name = InstallationName::new("staging").unwrap();
+        used_by.push(other);
+    }
+    let shared = pruned.text(&Style::new(false)).unwrap();
+    assert!(!shared.contains("vsd revision prune"), "{shared}");
+    pruned.described[0].1 = pruned_release(4, Revision, &[2]);
+    assert_eq!(
+        pruned.text(&Style::new(false)).unwrap(),
+        "Nothing to remove: Revisions still use all 3 Releases\n\
+         \x20 6 (1.0.0)  production #8\n\
+         \x20 5 (1.0.0)  production #5, #7\n\
+         \x20 4 (1.0.0)  production #2\n\
+         To free some, remove old Revisions first:\n\
+         \x20 vsd revision prune --keep 1 -i box/main/shop/production"
     );
 }
 
@@ -702,13 +810,38 @@ fn an_error_says_what_failed_where_and_then_every_detail() {
     );
 }
 
+/// A restart that killed a service and then failed says both; in a chain the
+/// step said it.
+#[test]
+fn an_error_of_one_command_names_the_service_it_killed() {
+    use vsdeploy_domain::Notice;
+    let mut view = succeeded(OperationKind::Restart, OperationResult::Done);
+    view.state = OperationState::Failed {
+        phase: None,
+        error: vsdeploy_domain::Reason::new("no bus").unwrap(),
+        remedy: None,
+        symptoms: Vec::new(),
+    };
+    view.notices = vec![Notice::Killed {
+        service: "app".parse().unwrap(),
+        grace_seconds: 10,
+    }];
+    let steps = vec![prepared_step(None)];
+    let killed = "  ! app did not stop by itself and was killed after 10s; \
+                  handle SIGTERM or set RunInit";
+    let of = |lines: Vec<String>| lines.iter().filter(|line| *line == killed).count();
+    assert_eq!(of(way_on(view.clone(), Vec::new())), 1);
+    assert_eq!(of(way_on(view, steps)), 0);
+}
+
 #[test]
 fn the_history_marks_what_this_machine_sent_and_lists_unconfirmed_tickets_apart() {
-    use vsdeploy_workspace::history::{HistoryEntry, OperationHistory};
+    use vsdeploy_workspace::history::OperationHistory;
     let here = succeeded(OperationKind::Prepare, OperationResult::Done);
     let elsewhere = succeeded(OperationKind::Stop, OperationResult::Done);
     let submission = vsdeploy_protocol::Submission {
         operation: fixed_id::<OperationId>(22),
+        step_of: None,
         expected_project: Some(fixed_id::<ProjectId>(23)),
         request: vsdeploy_domain::operation::command::Start {
             installation: fixed_id::<InstallationId>(24),
@@ -723,30 +856,126 @@ fn the_history_marks_what_this_machine_sent_and_lists_unconfirmed_tickets_apart(
     )
     .unwrap();
     let history = OperationHistory {
-        operations: vec![
-            HistoryEntry {
-                operation: here,
-                sent_here: true,
-            },
-            HistoryEntry {
-                operation: elsewhere,
-                sent_here: false,
-            },
-        ],
+        operations: vec![single(here, true), single(elsewhere, false)],
         unconfirmed: vec![ticket],
         unreadable: Vec::new(),
         next: None,
     };
-    let (text, _) = both(&history);
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].ends_with("SENT FROM"), "{text}");
+    let (text, wide) = both(&history);
+    assert!(!text.contains("SENT FROM"), "{text}");
+    let lines: Vec<&str> = wide.lines().collect();
+    assert!(lines[0].contains("SENT FROM"), "{wide}");
     assert!(
-        lines[1].ends_with("here") && lines[2].ends_with("elsewhere"),
-        "{text}"
+        lines[1].contains("  here  ") && lines[2].contains("  elsewhere  "),
+        "{wide}"
     );
     assert!(text.contains("Only on this machine"), "{text}");
     assert!(text.contains("not received"), "{text}");
     assert_eq!(history.ids().unwrap().len(), 3);
+}
+
+/// A row that is one operation.
+fn single(operation: OperationView, sent_here: bool) -> vsdeploy_workspace::history::HistoryEntry {
+    vsdeploy_workspace::history::HistoryEntry {
+        operation,
+        command: None,
+        about: None,
+        sent_here,
+    }
+}
+
+/// Revision #7 of Release 3 by a command of `steps` that took 12 seconds.
+fn chain_row(
+    chain: vsdeploy_domain::operation::Chain,
+    steps: Vec<OperationView>,
+    replaces: Option<u64>,
+) -> vsdeploy_workspace::history::HistoryEntry {
+    use vsdeploy_protocol::{CommandView, OperationAbout, selector::ReleaseLabel};
+    vsdeploy_workspace::history::HistoryEntry {
+        operation: steps.last().unwrap().clone(),
+        about: Some(OperationAbout {
+            revision: Some(RevisionNumber::new(7)),
+            replaces: replaces.map(RevisionNumber::new),
+            release: ReleaseLabel {
+                sequence: ReleaseSequence::new(3),
+                version: Version::new("1.2.0").unwrap(),
+            },
+        }),
+        command: Some(CommandView {
+            chain,
+            started_at: Timestamp::from_unix_millis(0),
+            finished_at: Some(Timestamp::from_unix_millis(12_000)),
+            count: u32::try_from(steps.len()).unwrap(),
+            steps,
+        }),
+        sent_here: true,
+    }
+}
+
+/// A command of several operations is one row: what it was about and how it
+/// ended, over all its steps.
+#[test]
+fn the_history_has_one_row_per_command() {
+    use vsdeploy_domain::{
+        operation::Chain,
+        symptom::{Symptom, Trouble},
+    };
+    use vsdeploy_workspace::history::OperationHistory;
+    let done = |kind| succeeded(kind, OperationResult::Done);
+    let failed = |symptoms| OperationView {
+        state: OperationState::Failed {
+            phase: None,
+            error: vsdeploy_domain::Reason::new("the application did not become ready").unwrap(),
+            remedy: None,
+            symptoms,
+        },
+        ..done(OperationKind::Promote)
+    };
+    let symptom = Symptom {
+        subject: "api".parse().unwrap(),
+        trouble: Trouble::DidNotStart,
+        check: None,
+        output: Vec::new(),
+    };
+    let prepared = || vec![done(OperationKind::Prepare), done(OperationKind::Check)];
+    let whole = [prepared(), vec![done(OperationKind::Promote)]].concat();
+    let broken = [prepared(), vec![failed(vec![symptom])]].concat();
+    let removals = vec![done(OperationKind::RevisionRemove); 2];
+    let rows = [
+        (
+            chain_row(Chain::Deploy, whole, Some(6)),
+            "deploy",
+            "#6 → #7, Release 3 (1.2.0)  done",
+        ),
+        (
+            chain_row(Chain::Rollback, broken, None),
+            "rollback",
+            "#7, Release 3 (1.2.0)  failed: api did not start",
+        ),
+        (
+            chain_row(Chain::Deploy, prepared(), None),
+            "deploy",
+            "#7, Release 3 (1.2.0)  not promoted",
+        ),
+        (
+            chain_row(Chain::Prune, removals, None),
+            "revision prune",
+            "2 Revisions  done",
+        ),
+    ];
+    for (entry, command, rest) in rows {
+        let history = OperationHistory {
+            operations: vec![entry],
+            unconfirmed: Vec::new(),
+            unreadable: Vec::new(),
+            next: None,
+        };
+        let (text, _) = both(&history);
+        let line = text.lines().nth(1).unwrap();
+        assert!(line.contains(&format!("  {command}  ")), "{text}");
+        assert!(line.contains(rest) && line.contains("  12s"), "{text}");
+        assert_eq!(history.ids().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -1004,6 +1233,47 @@ fn deploying_an_earlier_revision_says_how_to_continue_from_what_runs() {
         effects: BTreeMap::new(),
     }));
     assert_eq!(operations::continuation(&view, &target, &text), None);
+}
+
+/// A start says what ran before instead of "started", and a service that had
+/// to be killed is named with what to do about it.
+#[test]
+fn what_an_operation_came_across_is_told() {
+    use vsdeploy_domain::{
+        Notice,
+        effect::{Action, Cause, ServiceEffect},
+    };
+    let service = |name: &str| LogicalName::new(name).unwrap();
+    let effect = ServiceEffect {
+        action: Action::Start,
+        cause: Cause::Requested,
+    };
+    let done: Effects = [(service("api"), effect), (service("db"), effect)].into();
+    let mut view = succeeded(OperationKind::Start, OperationResult::Done);
+    assert_eq!(operations::went(&view, &done, false), "started api, db");
+    assert_eq!(operations::notice_lines(&view), Vec::<String>::new());
+    view.notices = vec![Notice::AlreadyRan {
+        services: [service("db")].into(),
+    }];
+    assert_eq!(
+        operations::went(&view, &done, false),
+        "started api · already running: db"
+    );
+    view.notices = vec![Notice::AlreadyRan {
+        services: done.keys().cloned().collect(),
+    }];
+    assert_eq!(
+        operations::went(&view, &done, false),
+        "already running: api, db"
+    );
+    view.notices = vec![Notice::Killed {
+        service: service("worker"),
+        grace_seconds: 10,
+    }];
+    assert_eq!(
+        operations::notice_lines(&view),
+        ["! worker did not stop by itself and was killed after 10s; handle SIGTERM or set RunInit"]
+    );
 }
 
 /// The lines under the head of an error about `view` that tell what is

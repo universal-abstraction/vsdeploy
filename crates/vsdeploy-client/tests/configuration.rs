@@ -248,6 +248,7 @@ schema = 2
         let mut session = Session::start(connection, store).await.unwrap();
         let submission = Submission {
             operation: OperationId::generate(),
+            step_of: None,
             expected_project: Some(project),
             request,
         };

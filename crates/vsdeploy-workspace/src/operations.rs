@@ -174,8 +174,10 @@ impl Link {
         if self.interrupt.raised() {
             return Err(self.interrupted());
         }
+        let operation = OperationId::generate();
         let submission = Submission {
-            operation: OperationId::generate(),
+            operation,
+            step_of: self.step_of(operation),
             expected_project: self.project,
             request: mutation.request,
         };

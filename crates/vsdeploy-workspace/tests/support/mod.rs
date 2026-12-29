@@ -19,7 +19,7 @@ use vsdeploy_backend::{
     StoredImage, VolumeRef, Work,
 };
 use vsdeploy_domain::{
-    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, OperationId, ProjectId,
+    Digest, ExecId, InstallationId, InstanceIndex, LogicalName, Notice, OperationId, ProjectId,
     RelativePath, StoreId, StoreName, Timestamp, Version,
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun, CheckRunOutcome},
@@ -439,13 +439,20 @@ impl Lifecycle for FakeDeploy {
         }
         Ok(())
     }
-    fn start(&self, _: &Plan, _: &[ConfigFile<'_>], _: &mut dyn Work) -> Result<(), BackendError> {
+    fn start(
+        &self,
+        _: &Plan,
+        _: &[ConfigFile<'_>],
+        _: &mut Vec<Notice>,
+        _: &mut dyn Work,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
     fn stop(
         &self,
         _: &Plan,
         _: &BTreeSet<LogicalName>,
+        _: &mut Vec<Notice>,
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
         Ok(())

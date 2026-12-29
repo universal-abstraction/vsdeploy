@@ -18,7 +18,7 @@ use crate::{
 };
 use clap::Subcommand;
 use vsdeploy_domain::{IdPrefix, OperationId};
-use vsdeploy_protocol::{PageLimit, selector::Lookup};
+use vsdeploy_protocol::{OperationList, PageLimit, selector::Lookup};
 use vsdeploy_workspace::{
     history,
     home::Home,
@@ -58,9 +58,13 @@ pub(crate) enum OperationCommand {
         /// shown
         #[arg(long, value_name = "OPERATION")]
         after: Option<IdPrefix>,
+        /// A row for every operation: the steps of a deploy, rollback or
+        /// prune by themselves
+        #[arg(long)]
+        steps: bool,
         /// List the tickets of operations this machine started, in any
         /// Project and on any Target, all of them
-        #[arg(long, conflicts_with_all = ["installation", "after", "target", "project", "limit"])]
+        #[arg(long, conflicts_with_all = ["installation", "after", "steps", "target", "project", "limit"])]
         local: bool,
         /// Also list tickets the server refused before recording them
         #[arg(long)]
@@ -125,6 +129,7 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
             installation,
             limit,
             after,
+            steps,
             local: false,
             all,
         } => {
@@ -133,7 +138,7 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
                 installation,
             };
             let scope = Scope::filter(&named, on.project.as_ref());
-            list(scope, (limit, after), all, ui).await
+            list(scope, (limit, after), (steps, all), ui).await
         }
         OperationCommand::Log {
             operation,
@@ -167,7 +172,7 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
 async fn list(
     scope: Scope<'_>,
     (limit, after): (u16, Option<IdPrefix>),
-    refused: bool,
+    (steps, refused): (bool, bool),
     ui: &Ui,
 ) -> Result<()> {
     let limit = PageLimit::new(limit)?;
@@ -201,8 +206,14 @@ async fn list(
         }
         (None, None) => (None, None),
     };
+    let query = OperationList {
+        installation,
+        limit,
+        before,
+        steps,
+    };
     let link = &mut stage.link;
-    let history = history::operation_history(link, installation, limit, before, refused).await?;
+    let history = history::operation_history(link, query, refused).await?;
     stage.finish(history).await
 }
 

@@ -17,6 +17,7 @@ fn view(kind: OperationKind) -> OperationView {
         ),
         state: OperationState::Accepted,
         cancel: None,
+        notices: Vec::new(),
         server_version: Version::new("0.8.0").unwrap(),
         accepted_at: Timestamp::from_unix_millis(0),
         finished_at: None,
@@ -206,6 +207,7 @@ fn a_finished_deploy_step_is_one_readable_line() {
     })
     .collect();
     op.detail = Some(Box::new(OperationDetail::Prepared(Box::new(PlanView {
+        closed: std::collections::BTreeMap::new(),
         plan: crate::render::fixed_id::<PlanId>(36),
         revision: crate::render::fixed_id::<RevisionId>(37),
         revision_number: vsdeploy_domain::RevisionNumber::FIRST,
@@ -261,7 +263,7 @@ fn local_notes_are_told_unless_the_answer_says_them() {
     };
     assert_eq!(
         note_line(id, &followed).unwrap(),
-        "The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`"
+        "The local files of web go with Release 6 (1.1.0) now"
     );
     let open = LocalNote::Placeholders {
         copy: web.clone(),

@@ -1,6 +1,6 @@
 # Store format
 
-The Store format, schema 16 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
+The Store format, schema 17 (14 in 0.9.0, 11 in 0.8.0). The tables, durability and repositories below
 are implemented in `crates/vsdeploy-server-core/src/store`. Background: [decision 10](../decisions.md#d10-sqlite-for-store-metadata)
 (SQLite through `rusqlite`, bundled), [decision 1](../decisions.md#d1-compatibility-stores-migrate-forward-from-080) (forward migrations from 0.8.0), the
 invariants in [architecture](../architecture.md#failure-model-and-safety-invariants),
@@ -94,7 +94,10 @@ the recovery of a later session, after what the operation left running has ended
   (0.8.0) gets the tables `check_runs`, `networks` and `plan_networks`, and `project_id` of
   `operations` and `changes` may be NULL from then on; `installations` gets the columns
   `settings` and `rolled_back`. Schema 15 changes indexes: those of `operations` by
-  Installation and by Project, and the one of the Revision each start made run. Schema 16 adds the table `execs`. A
+  Installation and by Project, and the one of the Revision each start made run. Schema 16 adds the table `execs`.
+  Schema 17 adds the columns `chain`, `chain_first` and `notices` to `operations`, and indexes by
+  the first step of a command, for the Promotes that failed, for the Plan each Prepare made and
+  for what each removal removed. A
   migration is one write transaction, and `store restore` of a backup of an older schema does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
@@ -104,10 +107,12 @@ the recovery of a later session, after what the operation left running has ended
 - Every write transaction checks the schema number again after it has the
   lock, so a process of an earlier server that is still running fails instead
   of writing into a Store a newer one migrated (servers from 0.9.0 on; one of
-  0.8.0 does not check, and the changes up to schema 16 leave every row it knows as it
+  0.8.0 does not check, and the changes up to schema 17 leave every row it knows as it
   is).
 - A migration that changes existing rows, and does not only add tables or
   columns, must refuse a Store with unfinished operations.
+- A step that is on `main` is never edited, also not before a release: a Store that a build of
+  `main` moved would keep its number and lack the change. Another change takes the next number.
 
 ## Private data
 
@@ -201,8 +206,14 @@ CREATE TABLE operations (
   cancel TEXT,                     -- JSON CancelRequest, set by a Cancel
   server_version TEXT NOT NULL,
   accepted_at INTEGER NOT NULL,
-  finished_at INTEGER
+  finished_at INTEGER,
+  chain TEXT,                      -- the command it is a step of: Deploy, Configure,
+                                   -- Rollback or Prune; NULL for one by itself and
+                                   -- in rows of schema 16 and older
+  chain_first TEXT,                -- that command's first operation, as its client says
+  notices TEXT                     -- JSON array of Notice; NULL when there is none
 ) STRICT;
+CREATE INDEX operations_chain ON operations(chain_first) WHERE chain_first IS NOT NULL;
 -- One running operation per Installation (invariant 3); Cancel must reach it.
 CREATE UNIQUE INDEX operations_busy ON operations(installation_id)
   WHERE finished_at IS NULL AND installation_id IS NOT NULL AND kind <> 'Cancel';
@@ -215,6 +226,17 @@ CREATE INDEX operations_ran ON operations(installation_id,
   coalesce(json_extract(state, '$.Succeeded.result.Promoted.selection.revision'),
            json_extract(state, '$.Succeeded.result.Selection.revision')))
   WHERE finished_at IS NOT NULL AND kind IN ('Promote', 'Start', 'Restart');
+-- The failed Promotes: which Revision did not come up.
+CREATE INDEX operations_failed_promote ON operations(installation_id)
+  WHERE kind = 'Promote' AND json_extract(state, '$.Failed') IS NOT NULL;
+-- The Prepare that made each Plan: the history names the Revision of a Plan that is gone.
+CREATE INDEX operations_prepared ON operations(json_extract(state, '$.Succeeded.result.Prepared.plan'))
+  WHERE finished_at IS NOT NULL AND kind = 'Prepare';
+-- What each removal removed: the history names Revisions and Releases that are gone.
+CREATE INDEX operations_removed ON operations(
+  coalesce(json_extract(state, '$.Succeeded.result.RevisionRemoved.revision'),
+           json_extract(state, '$.Succeeded.result.ReleaseRemoved.release')))
+  WHERE finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove');
 CREATE TABLE releases (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),

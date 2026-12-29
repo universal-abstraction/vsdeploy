@@ -42,9 +42,11 @@ pub(in crate::operations) fn restart(
     let startable = startable(&steps, id, ports)?;
     let plan = &startable.active.plan;
     steps.enter(ControlPhase::Stopping)?;
-    deploy(ports)?
-        .lifecycle
-        .stop(plan, &every_service(plan), ports.work)?;
+    let mut killed = Vec::new();
+    let lifecycle = deploy(ports)?.lifecycle;
+    let stopped = lifecycle.stop(plan, &every_service(plan), &mut killed, ports.work);
+    steps.notice(killed)?;
+    stopped?;
     start_and_wait(&startable, steps, ports)
 }
 
@@ -86,7 +88,10 @@ fn start_and_wait<C: Command<Phase = ControlPhase, Output = Selection>>(
     let id = active.installation.id();
     steps.enter(ControlPhase::Starting)?;
     let lifecycle = deploy.lifecycle;
-    lifecycle.start(&active.plan, &files.refs(), ports.work)?;
+    let mut ran = Vec::new();
+    let started = lifecycle.start(&active.plan, &files.refs(), &mut ran, ports.work);
+    steps.notice(ran)?;
+    started?;
     steps.enter(ControlPhase::WaitingForReadiness)?;
     lifecycle.ready(&active.plan, ports.work)?;
     lifecycle.autostart(id, active.plan.instance(), true, ports.work)?;
@@ -114,7 +119,11 @@ pub(in crate::operations) fn stop(
         active.installation.ensure_active()?;
         let lifecycle = deploy.lifecycle;
         lifecycle.autostart(id, active.plan.instance(), false, ports.work)?;
-        lifecycle.stop(&active.plan, &every_service(&active.plan), ports.work)?;
+        let plan = &active.plan;
+        let mut killed = Vec::new();
+        let stopped = lifecycle.stop(plan, &every_service(plan), &mut killed, ports.work);
+        steps.notice(killed)?;
+        stopped?;
     }
     let by = steps.operation();
     steps.record(|tx| {

@@ -2,18 +2,23 @@
 //! that operation (docs/contracts/store.md, "Changes").
 use super::{
     StoreError, Tx, encoding,
-    schema::{RAN, STARTED},
+    schema::{FAILED_PROMOTE, PREPARE, PREPARED, RAN, REMOVAL, REMOVED, STARTED},
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 use vsdeploy_domain::{
     OperationId, ProjectId, StoreId, Timestamp,
     change::ChangedObject,
-    operation::{AccessClass, Operation, OperationKind, OperationRecord, Scope},
+    operation::{
+        AccessClass, Operation, OperationKind, OperationRecord, OperationResult, OperationState,
+        Scope, StepOf,
+    },
+    symptom::Trouble,
 };
 
 const RECORD: &str = "operation";
 const COLUMNS: &str = "id, project_id, installation_id, kind, access, request_digest, request, \
-                       state, cancel, server_version, accepted_at, finished_at";
+                       state, cancel, server_version, accepted_at, finished_at, \
+                       chain, chain_first, notices";
 
 /// Store a newly accepted operation. A second unfinished operation of the
 /// same Installation is refused by the `operations_busy` index (invariant 3).
@@ -23,7 +28,7 @@ pub(crate) fn insert(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), Store
         return Err(encoding::invalid(RECORD, "scope names another Store"));
     }
     tx.execute(
-        &format!("INSERT INTO operations ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
+        &format!("INSERT INTO operations ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"),
         rusqlite::params![
             operation.id().to_string(),
             scope.project_id().map(|id| id.to_string()),
@@ -37,6 +42,9 @@ pub(crate) fn insert(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), Store
             operation.server_version().as_str(),
             encoding::time(RECORD, operation.accepted_at())?,
             operation.finished_at().map(|at| encoding::time(RECORD, at)).transpose()?,
+            operation.step_of().map(|step| encoding::variant(RECORD, &step.chain)).transpose()?,
+            operation.step_of().map(|step| step.first.to_string()),
+            notices_json(operation)?,
         ],
     )
     .map_err(|error| constraint(error, operation))?;
@@ -48,7 +56,7 @@ pub(crate) fn insert(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), Store
 /// another process finished meanwhile, so an outcome is never overwritten.
 pub(crate) fn save_state(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), StoreError> {
     let updated = tx.execute(
-        "UPDATE operations SET state = ?2, cancel = ?3, finished_at = ?4 \
+        "UPDATE operations SET state = ?2, cancel = ?3, finished_at = ?4, notices = ?5 \
          WHERE id = ?1 AND finished_at IS NULL",
         (
             operation.id().to_string(),
@@ -58,6 +66,7 @@ pub(crate) fn save_state(tx: &mut Tx<'_>, operation: &Operation) -> Result<(), S
                 .finished_at()
                 .map(|at| encoding::time(RECORD, at))
                 .transpose()?,
+            notices_json(operation)?,
         ),
     )?;
     if updated != 1 {
@@ -120,6 +129,8 @@ pub(crate) struct Page {
     pub(crate) installation: Option<vsdeploy_domain::InstallationId>,
     pub(crate) before: Option<OperationId>,
     pub(crate) limit: u16,
+    /// Every step of a command by itself.
+    pub(crate) steps: bool,
 }
 
 /// Operations of a Project, or of one of its Installations, newest first
@@ -132,7 +143,7 @@ pub(crate) fn page(
     project: ProjectId,
     page: &Page,
 ) -> Result<Vec<Operation>, StoreError> {
-    let mut statement = db.prepare_cached(&page_query(page.installation.is_some()))?;
+    let mut statement = db.prepare_cached(&page_query(page.installation.is_some(), page.steps))?;
     let rows = statement.query_map(
         (
             project.to_string(),
@@ -146,18 +157,98 @@ pub(crate) fn page(
 }
 
 /// One text for an Installation and one for a whole Project, so that each reads
-/// its own index in the order of the rows.
-pub(super) fn page_query(of_installation: bool) -> String {
+/// its own index in the order of the rows. A command of several operations is
+/// the row of its newest one, unless every step is asked for. The place to go
+/// on from is that row and stays there when the command gets another step.
+pub(super) fn page_query(of_installation: bool, steps: bool) -> String {
     let of = if of_installation {
         "installation_id = ?2 AND +project_id = ?1"
     } else {
         "project_id = ?1 AND ?2 IS NULL"
     };
+    let newest = if steps {
+        ""
+    } else {
+        "AND NOT EXISTS (SELECT 1 FROM operations AS newer \
+         WHERE newer.chain_first = operations.chain_first \
+         AND newer.rowid > operations.rowid \
+         AND newer.project_id IS operations.project_id \
+         AND newer.installation_id IS operations.installation_id)"
+    };
     format!(
-        "SELECT {COLUMNS} FROM operations WHERE {of} \
+        "SELECT {COLUMNS} FROM operations WHERE {of} {newest} \
          AND (?3 IS NULL OR rowid < (SELECT rowid FROM operations WHERE id = ?3)) \
          ORDER BY rowid DESC LIMIT ?4"
     )
+}
+
+/// The operations of the command `operation` is a step of, the first one
+/// first; none when it is a command by itself. What another client says is a
+/// step of the same command but acts elsewhere does not count.
+pub(crate) fn steps(db: &Connection, operation: &Operation) -> Result<Vec<Operation>, StoreError> {
+    let Some(step) = operation.step_of() else {
+        return Ok(Vec::new());
+    };
+    let scope = operation.scope();
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM operations WHERE chain_first = ?1 \
+         AND project_id IS ?2 AND installation_id IS ?3 ORDER BY rowid"
+    ))?;
+    let of = (
+        step.first.to_string(),
+        scope.project_id().map(|id| id.to_string()),
+        scope.installation_id().map(|id| id.to_string()),
+    );
+    let rows = statement.query_map(of, StoredOperation::read)?;
+    rows.map(|row| row?.restore(scope.store_id())).collect()
+}
+
+/// What the operation that removed a Revision or Release, by its ID, recorded
+/// of it.
+pub(crate) fn removed(
+    db: &Connection,
+    id: &impl std::fmt::Display,
+) -> Result<Option<OperationResult>, StoreError> {
+    let state: Option<String> = db
+        .prepare_cached(&removed_query())?
+        .query_row([id.to_string()], |row| row.get(0))
+        .optional()?;
+    let state = state.map(|state| encoding::from_json(RECORD, &state));
+    Ok(match state.transpose()? {
+        Some(OperationState::Succeeded { result }) => Some(result),
+        Some(
+            OperationState::Accepted
+            | OperationState::Running { .. }
+            | OperationState::Failed { .. }
+            | OperationState::Interrupted { .. }
+            | OperationState::Unknown { .. },
+        )
+        | None => None,
+    })
+}
+/// The Revision a Prepare made a Plan of, also of a Plan that was removed
+/// with its Revision since.
+pub(crate) fn prepared_revision(
+    db: &Connection,
+    plan: vsdeploy_domain::PlanId,
+) -> Result<Option<vsdeploy_domain::RevisionId>, StoreError> {
+    use vsdeploy_domain::operation::OperationRequest;
+    let request: Option<String> = db
+        .prepare_cached(&prepared_query())?
+        .query_row([plan.to_string()], |row| row.get(0))
+        .optional()?;
+    let request = request.map(|request| encoding::from_json(RECORD, &request));
+    Ok(match request.transpose()? {
+        Some(OperationRequest::Prepare(prepare)) => Some(prepare.revision),
+        Some(_) | None => None,
+    })
+}
+pub(super) fn prepared_query() -> String {
+    format!("SELECT request FROM operations WHERE {PREPARE} AND {PREPARED} = ?1")
+}
+
+pub(super) fn removed_query() -> String {
+    format!("SELECT state FROM operations WHERE {REMOVAL} AND {REMOVED} = ?1")
 }
 
 /// Whether a Revision of an Installation has run: whether a Promote, start
@@ -198,6 +289,57 @@ pub(super) fn runs_query() -> String {
     format!(
         "SELECT {RAN} FROM operations WHERE installation_id = ?1 AND {STARTED} \
          AND {RAN} IS NOT NULL GROUP BY 1 ORDER BY max(rowid) DESC"
+    )
+}
+
+/// What went wrong in the newest failed Promote of each Revision, unless it
+/// ran since.
+pub(crate) fn troubles(
+    db: &Connection,
+    installation: vsdeploy_domain::InstallationId,
+) -> Result<std::collections::BTreeMap<vsdeploy_domain::RevisionId, Trouble>, StoreError> {
+    use vsdeploy_domain::operation::{OperationRequest, OperationState};
+    let mut statement = db.prepare_cached(&troubles_query())?;
+    let rows = statement.query_map([installation.to_string()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut ran_since = db.prepare_cached(&ran_since_query())?;
+    let mut troubles = std::collections::BTreeMap::new();
+    for row in rows {
+        let (request, state, position) = row?;
+        let OperationState::Failed { symptoms, .. } = encoding::from_json(RECORD, &state)? else {
+            continue;
+        };
+        if let Some(symptom) = symptoms.first()
+            && let OperationRequest::Promote(promote) = encoding::from_json(RECORD, &request)?
+            && let Some(plan) = super::plans::get(db, promote.plan)?
+        {
+            let revision = plan.revision_id();
+            let of = (installation.to_string(), revision.to_string(), position);
+            if ran_since.query_row(of, |row| row.get(0))? {
+                troubles.remove(&revision);
+            } else {
+                troubles.insert(revision, symptom.trouble);
+            }
+        }
+    }
+    Ok(troubles)
+}
+pub(super) fn troubles_query() -> String {
+    format!(
+        "SELECT request, state, rowid FROM operations \
+         WHERE installation_id = ?1 AND {FAILED_PROMOTE} ORDER BY rowid"
+    )
+}
+
+pub(super) fn ran_since_query() -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM operations WHERE installation_id = ?1 AND {STARTED} \
+         AND {RAN} = ?2 AND rowid > ?3)"
     )
 }
 
@@ -256,6 +398,13 @@ fn cancel_json(operation: &Operation) -> Result<Option<String>, StoreError> {
         .transpose()
 }
 
+fn notices_json(operation: &Operation) -> Result<Option<String>, StoreError> {
+    let notices = operation.notices();
+    (!notices.is_empty())
+        .then(|| encoding::to_json(RECORD, &notices))
+        .transpose()
+}
+
 fn register(tx: &mut Tx<'_>, operation: &Operation) {
     tx.changed(
         operation.scope().project_id(),
@@ -294,6 +443,9 @@ struct StoredOperation {
     server_version: String,
     accepted_at: i64,
     finished_at: Option<i64>,
+    chain: Option<String>,
+    chain_first: Option<String>,
+    notices: Option<String>,
 }
 impl StoredOperation {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -310,6 +462,9 @@ impl StoredOperation {
             server_version: row.get(9)?,
             accepted_at: row.get(10)?,
             finished_at: row.get(11)?,
+            chain: row.get(12)?,
+            chain_first: row.get(13)?,
+            notices: row.get(14)?,
         })
     }
 
@@ -331,7 +486,18 @@ impl StoredOperation {
                 ));
             }
         };
+        let step_of = match (self.chain.as_deref(), self.chain_first.as_deref()) {
+            (Some(chain), Some(first)) => Some(StepOf {
+                chain: encoding::from_variant(RECORD, chain)?,
+                first: encoding::parse(RECORD, first)?,
+            }),
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(encoding::invalid(RECORD, "half of a command"));
+            }
+        };
         let record = OperationRecord {
+            step_of,
             id: encoding::parse(RECORD, &self.id)?,
             request_digest: encoding::parse(RECORD, &self.request_digest)?,
             request: encoding::from_json(RECORD, &self.request)?,
@@ -343,6 +509,12 @@ impl StoredOperation {
                 .as_deref()
                 .map(|cancel| encoding::from_json(RECORD, cancel))
                 .transpose()?,
+            notices: self
+                .notices
+                .as_deref()
+                .map(|notices| encoding::from_json(RECORD, notices))
+                .transpose()?
+                .unwrap_or_default(),
             server_version: encoding::parse(RECORD, &self.server_version)?,
             accepted_at: encoding::from_time(RECORD, self.accepted_at)?,
             finished_at: encoding::from_optional_time(RECORD, self.finished_at)?,

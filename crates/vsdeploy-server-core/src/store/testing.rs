@@ -144,6 +144,7 @@ pub(crate) fn name() -> StoreName {
 
 fn accept(store: &StoreInfo, request: OperationRequest, scope: Scope) -> Operation {
     Operation::accept(NewOperation {
+        step_of: None,
         id: OperationId::generate(),
         request_digest: Digest::of(store.id.to_string().as_bytes()),
         request,

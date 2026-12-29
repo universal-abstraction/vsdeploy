@@ -92,10 +92,10 @@ fn open_refuses_a_store_directory_others_can_read() {
 fn open_refuses_another_schema_with_both_numbers() {
     let fixture = Fixture::new();
     for (found, after) in [
-        (10, "Store schema 10, this server needs 16"),
+        (10, "Store schema 10, this server needs 17"),
         (
-            17,
-            "Store schema 17, this server needs 16: a newer vsd-server updated it, \
+            18,
+            "Store schema 18, this server needs 17: a newer vsd-server updated it, \
              install that version or a later one",
         ),
     ] {
@@ -112,15 +112,27 @@ fn open_refuses_another_schema_with_both_numbers() {
 /// A Store of a build between two releases gets what came after it: each
 /// change has a number of its own.
 #[test]
-fn a_store_of_an_unreleased_schema_gets_the_later_tables() {
+fn a_store_of_an_unreleased_schema_gets_the_later_changes() {
     let fixture = Fixture::new();
     fixture
         .store
         .db
-        .execute_batch("DROP TABLE execs; PRAGMA user_version = 15")
+        .execute_batch(
+            "DROP TABLE execs;
+             DROP INDEX operations_chain;
+             DROP INDEX operations_failed_promote;
+             DROP INDEX operations_prepared;
+             DROP INDEX operations_removed;
+             ALTER TABLE operations DROP COLUMN chain;
+             ALTER TABLE operations DROP COLUMN chain_first;
+             ALTER TABLE operations DROP COLUMN notices;
+             PRAGMA user_version = 15",
+        )
         .unwrap();
     let store = Store::open(&fixture.stores(), &name()).unwrap();
     store.db.prepare("SELECT id FROM execs").unwrap();
+    let columns = "SELECT chain, chain_first, notices FROM operations";
+    store.db.prepare(columns).unwrap();
 }
 
 /// A process of this server that still runs when a newer one migrates the
@@ -130,19 +142,21 @@ fn a_write_after_a_newer_server_migrated_the_store_is_refused() {
     let mut fixture = Fixture::new();
     let operation = publish(&fixture.info());
     let newer = Connection::open(fixture.store.root().database()).unwrap();
-    newer.pragma_update(None, "user_version", 17).unwrap();
+    newer
+        .pragma_update(None, "user_version", SCHEMA + 1)
+        .unwrap();
     let error = fixture.store.write().err().unwrap();
     assert!(
         matches!(
             error,
             StoreError::Schema {
-                found: 17,
-                needed: 16
+                found: 18,
+                needed: 17
             }
         ),
         "{error}"
     );
-    newer.pragma_update(None, "user_version", 16).unwrap();
+    newer.pragma_update(None, "user_version", SCHEMA).unwrap();
     commit_new(&mut fixture.store, &operation);
 }
 
@@ -936,13 +950,30 @@ fn a_long_history_is_read_through_its_indexes() {
     let one = plan(&operations::has_run_query());
     let seek = "INDEX operations_ran (installation_id=? AND <expr>=?)";
     assert!(one.contains(seek), "{one}");
+    let removed = plan(&operations::removed_query());
+    let seek = "INDEX operations_removed (<expr>=?)";
+    assert!(removed.contains(seek), "{removed}");
+    let prepared = plan(&operations::prepared_query());
+    let seek = "INDEX operations_prepared (<expr>=?)";
+    assert!(prepared.contains(seek), "{prepared}");
+    let since = plan(&operations::ran_since_query());
+    assert!(
+        since.contains("INDEX operations_ran (installation_id=? AND <expr>=? AND rowid>?)"),
+        "{since}"
+    );
+    let troubles = plan(&operations::troubles_query());
+    let seek = "INDEX operations_failed_promote (installation_id=?)";
+    assert!(troubles.contains(seek), "{troubles}");
     for (of, index) in [
         (true, "operations_installation"),
         (false, "operations_project"),
     ] {
-        let page = plan(&operations::page_query(of));
-        let wanted = format!("SEARCH operations USING INDEX {index}");
-        assert!(page.contains(&wanted), "{page}");
-        assert!(!page.contains("TEMP B-TREE"), "{page}");
+        for steps in [true, false] {
+            let page = plan(&operations::page_query(of, steps));
+            let wanted = format!("SEARCH operations USING INDEX {index}");
+            assert!(page.contains(&wanted), "{page}");
+            assert!(!page.contains("TEMP B-TREE"), "{page}");
+            assert!(!page.contains("SCAN"), "{page}");
+        }
     }
 }

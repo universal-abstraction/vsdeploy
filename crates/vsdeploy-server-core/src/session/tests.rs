@@ -168,6 +168,7 @@ fn archive(archive: &[u8]) -> Content {
 fn publish(archive: &[u8]) -> Submission {
     Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(PROJECT),
         request: ReleasePublish {
             project_name: "fixture".parse().unwrap(),
@@ -260,7 +261,7 @@ fn only_an_accepted_session_migrates_the_store() {
     )
     .unwrap();
     assert_eq!(replies(&output.0.lock().unwrap()).0.refused, None);
-    assert_eq!(schema(), 16);
+    assert_eq!(schema(), 17);
 }
 
 /// The client hears why there is no session, and never a path of the host.
@@ -288,10 +289,10 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
     let fixture = Fixture::new();
     let root = fixture.store.root().path().to_path_buf();
     let database = rusqlite::Connection::open(root.join("store.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 17).unwrap();
+    database.pragma_update(None, "user_version", 18).unwrap();
     let newer = refused(&fixture.stores());
     assert!(
-        newer.starts_with("Store schema 17, this server needs 16"),
+        newer.starts_with("Store schema 18, this server needs 17"),
         "{newer}"
     );
     let open = std::os::unix::fs::PermissionsExt::from_mode(0o750);
@@ -646,6 +647,7 @@ fn a_refused_submission_is_not_accepted_and_leaves_no_trace() {
     let before = change_count(&host);
     let unknown_revision = Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(PROJECT),
         request: Prepare {
             installation,
@@ -684,6 +686,7 @@ fn a_busy_installation_refuses_without_recording() {
     let (mut host, installation) = host_with_installation();
     let start = || Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(PROJECT),
         request: Start { installation }.into(),
     };
@@ -716,6 +719,7 @@ fn a_busy_installation_refuses_without_recording() {
 fn start(installation: InstallationId) -> Submission {
     Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(PROJECT),
         request: vsdeploy_domain::operation::command::Start { installation }.into(),
     }

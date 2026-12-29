@@ -72,10 +72,9 @@ fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
             release,
             version,
         } => format!(
-            "The configuration copy of {} now follows {}; send it with `vsd config push {}`",
+            "The local files of {} go with {} now",
             copy.name,
             crate::render::operations::release_name(*release, version),
-            crate::render::advice::scope(copy)
         ),
         LocalNote::OverOwnCopy { copy, number } => format!(
             "The push has the files of the configuration copy of {}, not those of Revision \
@@ -347,6 +346,9 @@ impl Screen {
                 let _ = writeln!(out, "{line}");
             }
             let _ = writeln!(out, "{}", step_line(view, width, self.redraw));
+        }
+        for line in crate::render::operations::notice_lines(view) {
+            let _ = writeln!(out, "{:indent$}{line}", "");
         }
         if self.verbose {
             Self::passed_output(view, out);
@@ -629,7 +631,7 @@ fn summary(view: &OperationView) -> String {
             crate::render::operations::effects(&plan.effects, false, false)
         }
         Some(OperationDetail::Started { effects, .. }) => {
-            crate::render::operations::effects(effects, true, false)
+            crate::render::operations::went(view, effects, false)
         }
         Some(OperationDetail::RevisionCreated(entry)) => match entry.revision.copied_from {
             Some(source) => format!(

@@ -51,6 +51,7 @@ impl Publish {
             archive,
         );
         let submission = Submission {
+            step_of: None,
             operation,
             expected_project: Some(PROJECT),
             request: ReleasePublish {

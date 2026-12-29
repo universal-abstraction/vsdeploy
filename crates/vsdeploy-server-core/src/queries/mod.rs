@@ -31,8 +31,8 @@ use vsdeploy_protocol::{
     InstallationEntry, InstallationLogs, LogsDownload, RuntimeView, ServiceView,
 };
 use vsdeploy_protocol::{
-    OPERATION_LOG_PART_MAX, OperationList, OperationLog, OperationLogDownload, OperationPage,
-    PlanShow, PlanView, RevisionEntry, RevisionList, RevisionPage, RevisionShow, StoreDescribe,
+    OPERATION_LOG_PART_MAX, OperationLog, OperationLogDownload, PlanShow, PlanView, RevisionEntry,
+    RevisionList, RevisionPage, RevisionShow, StoreDescribe,
 };
 
 /// What reads of the running system need: the backend's observation and logs,
@@ -122,8 +122,10 @@ pub fn answer(
             .map(|entry| QueryResult::from(Box::new(entry)).into()),
         QueryRequest::PlanShow(query) => plan_show(&db, store, named(project)?, query)
             .map(|plan| QueryResult::from(Box::new(plan)).into()),
-        QueryRequest::OperationList(query) => operation_list(&db, store, named(project)?, query)
-            .map(|page| QueryResult::from(page).into()),
+        QueryRequest::OperationList(query) => {
+            history::operation_list(&db, store, named(project)?, query)
+                .map(|page| QueryResult::from(page).into())
+        }
         QueryRequest::OperationLog(query) => operation_log(&db, store, project, query),
         QueryRequest::Resolve(query) => {
             resolve::resolve(&db, project, query).map(|resolved| QueryResult::from(resolved).into())
@@ -594,11 +596,12 @@ fn revision_list(
         query.before,
         query.limit.get().saturating_add(1),
     )?;
+    let troubles = views::Troubles::of(db, installation.id())?;
     let (revisions, next) = bounded_page(
         &found,
         limit,
         vsdeploy_domain::revision::Revision::number,
-        |revision| views::revision_entry(db, &installation, revision.id()),
+        |revision| views::revision_entry(db, &installation, &troubles, revision.id()),
     )?;
     Ok(RevisionPage { revisions, next })
 }
@@ -612,7 +615,8 @@ fn revision_show(
         resolve::installation(db, project, &InstallationSelector::Id(query.installation))?;
     scoped::revision(db, installation.id(), query.revision)?
         .ok_or(PipelineError::NotFound(Missing::Revision(query.revision)))?;
-    views::revision_entry(db, &installation, query.revision)
+    let troubles = views::Troubles::of(db, installation.id())?;
+    views::revision_entry(db, &installation, &troubles, query.revision)
 }
 
 /// The Installation's prepared Plan, with the volumes its Prepare recorded.
@@ -663,32 +667,6 @@ fn network_show(db: &Connection, query: &NetworkShow) -> Result<NetworkDetail, P
     views::network_detail(db, &network)
 }
 
-fn operation_list(
-    db: &Connection,
-    store: &Store,
-    project: ProjectId,
-    query: &OperationList,
-) -> Result<OperationPage, PipelineError> {
-    if let Some(id) = query.installation {
-        resolve::installation(db, project, &InstallationSelector::Id(id))?;
-    }
-    let limit = usize::from(query.limit.get());
-    let page = operations::Page {
-        installation: query.installation,
-        before: query.before,
-        limit: query.limit.get().saturating_add(1),
-    };
-    let found = operations::page(db, store.info().id, project, &page)?;
-    let store = store.info().id;
-    let (operations, next) = bounded_page(
-        &found,
-        limit,
-        vsdeploy_domain::operation::Operation::id,
-        |operation| detail::operation_view(db, store, operation, false),
-    )?;
-    Ok(OperationPage { operations, next })
-}
-
 /// A part of an operation log after a byte offset, with the operation's state
 /// read first: when that state is final, nothing is written after it, so a
 /// part that reaches the end of the log completes it.
@@ -723,6 +701,7 @@ fn operation_log(
 }
 
 mod detail;
+mod history;
 mod overview;
 mod resolve;
 mod views;

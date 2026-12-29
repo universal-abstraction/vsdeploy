@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 16;
+pub(crate) const SCHEMA: i64 = 17;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -19,6 +19,34 @@ macro_rules! ran {
 macro_rules! started {
     () => {
         "finished_at IS NOT NULL AND kind IN ('Promote', 'Start', 'Restart')"
+    };
+}
+
+macro_rules! failed_promote {
+    () => {
+        "kind = 'Promote' AND json_extract(state, '$.Failed') IS NOT NULL"
+    };
+}
+
+macro_rules! removed {
+    () => {
+        "coalesce(json_extract(state, '$.Succeeded.result.RevisionRemoved.revision'), \
+         json_extract(state, '$.Succeeded.result.ReleaseRemoved.release'))"
+    };
+}
+macro_rules! prepared {
+    () => {
+        "json_extract(state, '$.Succeeded.result.Prepared.plan')"
+    };
+}
+macro_rules! prepare {
+    () => {
+        "finished_at IS NOT NULL AND kind = 'Prepare'"
+    };
+}
+macro_rules! removal {
+    () => {
+        "finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove')"
     };
 }
 
@@ -292,6 +320,32 @@ CREATE INDEX execs_installation ON execs(installation_id, position);
 CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
 ";
 
+/// The command each step belongs to (`StepOf`) and what a step has to say
+/// beside its outcome; indexes for the Promotes that failed
+/// ([`FAILED_PROMOTE`]), for the Plan each Prepare made ([`PREPARED`]) and for
+/// what each removal removed ([`REMOVED`]). Schema 17.
+const COMMANDS: &str = concat!(
+    "
+ALTER TABLE operations ADD COLUMN chain TEXT;
+ALTER TABLE operations ADD COLUMN chain_first TEXT;
+ALTER TABLE operations ADD COLUMN notices TEXT;
+CREATE INDEX operations_chain ON operations(chain_first) WHERE chain_first IS NOT NULL;
+CREATE INDEX operations_failed_promote ON operations(installation_id) WHERE ",
+    failed_promote!(),
+    ";
+CREATE INDEX operations_prepared ON operations(",
+    prepared!(),
+    ") WHERE ",
+    prepare!(),
+    ";
+CREATE INDEX operations_removed ON operations(",
+    removed!(),
+    ") WHERE ",
+    removal!(),
+    ";
+"
+);
+
 /// The Revision a finished start made run, as an expression on a row of
 /// `operations`; NULL when it did not succeed. A query uses the index
 /// `operations_ran` only with the same text.
@@ -299,6 +353,15 @@ pub(super) const RAN: &str = ran!();
 /// The operations that make a Revision run, once they finished
 /// (`OperationKind::run_change`).
 pub(super) const STARTED: &str = started!();
+/// The Promotes that failed.
+pub(super) const FAILED_PROMOTE: &str = failed_promote!();
+/// The Plan a [`PREPARE`] made; NULL when it did not succeed.
+pub(super) const PREPARED: &str = prepared!();
+pub(super) const PREPARE: &str = prepare!();
+/// The Revision or Release a [`REMOVAL`] removed; NULL when it did not
+/// succeed.
+pub(super) const REMOVED: &str = removed!();
+pub(super) const REMOVAL: &str = removal!();
 
 /// What moves a Store of schema N to N + 1, from [`OLDEST`] on.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -307,6 +370,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (13, SETTINGS),
     (14, HISTORY),
     (15, EXECS),
+    (16, COMMANDS),
 ];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.

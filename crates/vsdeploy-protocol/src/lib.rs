@@ -36,15 +36,16 @@ pub use overview::{
     OverviewPage, OverviewRow, ProjectLabel, StoreDescribe, StoreDescription,
 };
 pub use query::{
-    ActiveView, Answer, ArtifactView, Condition, ConfigChanges, ConfigDownload, ConfigView,
-    Download, ExamplesDownload, InstallationDetail, InstallationEntry, InstallationList,
-    InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
+    ActiveView, Answer, ArtifactView, COMMAND_STEPS_MAX, CommandView, Condition, ConfigChanges,
+    ConfigDownload, ConfigView, Download, ExamplesDownload, InstallationDetail, InstallationEntry,
+    InstallationList, InstallationLogs, InstallationPage, InstallationSelector, InstallationShow,
     InstallationSummary, LogLines, LogsDownload, NetworkDetail, NetworkList, NetworkPage,
-    NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationList, OperationLog,
-    OperationLogDownload, OperationPage, PlanShow, Query, QueryInfo, QueryRequest, QueryResult,
-    ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
-    ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet, RevisionEntry, RevisionList,
-    RevisionPage, RevisionShow, RevisionSummary, RuntimeView, ServiceView, SettingsView,
+    NetworkShow, NetworkSummary, OPERATION_LOG_PART_MAX, OperationAbout, OperationEntry,
+    OperationList, OperationLog, OperationLogDownload, OperationPage, PlanShow, Query, QueryInfo,
+    QueryRequest, QueryResult, ReleaseDetail, ReleaseExamples, ReleaseList, ReleasePage,
+    ReleaseShow, ReleaseSummary, ReleaseUse, ReleaseUseKind, ResourceView, RevisionConfigGet,
+    RevisionEntry, RevisionList, RevisionPage, RevisionShow, RevisionSummary, RuntimeView,
+    ServiceView, SettingsView,
 };
 pub use session::{IDLE, PING_EVERY, SessionEnd};
 pub use submission::Submission;

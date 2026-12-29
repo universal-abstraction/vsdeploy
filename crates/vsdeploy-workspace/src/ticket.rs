@@ -457,6 +457,7 @@ mod tests {
     fn ticket(at: u64) -> Ticket {
         let submission = vsdeploy_protocol::Submission {
             operation: OperationId::generate(),
+            step_of: None,
             expected_project: Some(vsdeploy_domain::ProjectId::generate()),
             request: vsdeploy_domain::operation::command::Start {
                 installation: vsdeploy_domain::InstallationId::generate(),

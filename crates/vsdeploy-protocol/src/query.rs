@@ -16,7 +16,7 @@ use vsdeploy_domain::{
     installation::{Attention, Lifecycle, RunIntent, Selection},
     manifest::{OnChange, Storage},
     network::NetworkMember,
-    operation::{AccessClass, Subject},
+    operation::{AccessClass, Chain, Subject},
     payload::Payload,
     plan::PublishedPort,
     release::GitCommit,
@@ -244,6 +244,8 @@ pub struct ReleaseUse {
     pub installation: InstallationId,
     pub name: InstallationName,
     pub how: ReleaseUseKind,
+    /// Its Revisions of the Release, oldest first.
+    pub revisions: Vec<RevisionNumber>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +520,8 @@ pub struct RevisionEntry {
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
+    /// Why its newest Promote did not bring it up, unless it ran since.
+    pub trouble: Option<vsdeploy_domain::symptom::Trouble>,
     /// What it changed against the Revision that was newest when it was
     /// pushed; `None` without one or when that Revision was removed.
     pub changes: Option<ConfigChanges>,
@@ -529,6 +533,8 @@ pub struct RevisionEntry {
 pub struct ConfigChanges {
     pub base: RevisionId,
     pub release_changed: bool,
+    /// The Release of the base.
+    pub release_before: ReleaseSequence,
     pub added: Vec<ConfigName>,
     pub changed: Vec<ConfigName>,
     pub removed: Vec<ConfigName>,
@@ -822,8 +828,11 @@ impl Download for ConfigDownload {
 pub struct OperationList {
     pub installation: Option<InstallationId>,
     pub limit: PageLimit,
-    /// Only operations accepted before this one; `None` starts at the newest.
+    /// Only what was accepted before this operation: a command is where its
+    /// newest step is. `None` starts at the newest.
     pub before: Option<OperationId>,
+    /// Every operation by itself, also the steps of one command.
+    pub steps: bool,
 }
 impl Query for OperationList {
     fn subject(&self) -> Subject {
@@ -832,11 +841,48 @@ impl Query for OperationList {
     }
 }
 
-/// One page of operations; `next` is the `before` of the following page.
+/// One page of the history; `next` is the `before` of the following page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationPage {
-    pub operations: Vec<crate::OperationView>,
+    pub operations: Vec<OperationEntry>,
     pub next: Option<OperationId>,
+}
+
+/// One command of the history: an operation, or the several operations a
+/// client ran as one command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationEntry {
+    /// The operation. Of several, the one that says how the command ended:
+    /// the newest while it runs, else the newest that did not succeed, else
+    /// the newest.
+    pub operation: crate::OperationView,
+    pub command: Option<CommandView>,
+    pub about: Option<OperationAbout>,
+}
+
+/// A command that is several operations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandView {
+    pub chain: Chain,
+    pub started_at: Timestamp,
+    /// When its newest operation finished, if that has.
+    pub finished_at: Option<Timestamp>,
+    /// How many operations it has.
+    pub count: u32,
+    /// Its operations, the first one first: of more than
+    /// [`COMMAND_STEPS_MAX`] the newest.
+    pub steps: Vec<crate::OperationView>,
+}
+/// The operations of one command a row of the history carries.
+pub const COMMAND_STEPS_MAX: u32 = 100;
+
+/// Which version a command was about, also one that was removed since.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationAbout {
+    pub revision: Option<RevisionNumber>,
+    /// The Revision a deploy or rollback was to replace.
+    pub replaces: Option<RevisionNumber>,
+    pub release: crate::selector::ReleaseLabel,
 }
 
 /// The networks of the Store that are not removed, by name.

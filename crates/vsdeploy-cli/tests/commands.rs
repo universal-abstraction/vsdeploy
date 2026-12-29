@@ -304,7 +304,8 @@ mod tests {
             "{stdout}"
         );
         assert!(
-            stderr.contains("The configuration copy of web now follows Release 2 (1.0.0); send it"),
+            stderr.contains("The local files of web go with Release 2 (1.0.0) now\n")
+                && stderr.ends_with("Next: vsd deploy --release 2 -t box/main -i web\n"),
             "{stderr}"
         );
         let stderr = bench.refused(&["deploy", "--yes"]);
@@ -897,6 +898,30 @@ mod tests {
         );
     }
 
+    /// The deploy is one row that its failed Check stands for; its steps are
+    /// there when they are asked for.
+    fn history_of_the_refused_deploy(bench: &Bench, failed: &str) {
+        let (list, _) = bench.ok(&["operation", "list"]);
+        let row = list.lines().nth(1).unwrap();
+        assert!(
+            row.contains("  deploy  ") && row.contains("  check failed  "),
+            "{list}"
+        );
+        assert!(row.starts_with(&failed[..8]), "{list}");
+        // The next page goes on before the whole command.
+        let (_, stderr) = bench.ok(&["operation", "list", "--limit", "1"]);
+        let row = stderr.trim().strip_prefix("More: --after ").expect(&stderr);
+        let (list, _) = bench.ok(&["operation", "list", "--after", row]);
+        assert!(!list.contains("check failed"), "{list}");
+        let (list, _) = bench.ok(&["operation", "list", "--steps"]);
+        let kinds: Vec<&str> = list
+            .lines()
+            .skip(1)
+            .filter_map(|row| row.split_whitespace().nth(1))
+            .collect();
+        assert_eq!(&kinds[..3], ["check", "prepare", "revision"], "{list}");
+    }
+
     /// The second of two checks fails: `deploy` and `rollback` end at Check
     /// with exit 3, and what ran before keeps running. Returns the ID of the
     /// failed Check of the deploy.
@@ -933,13 +958,7 @@ mod tests {
         assert!(!stderr.contains("  reason  "), "{stderr}");
         let failed = newest_operation(bench);
         // The Promote was never submitted: Revision #1 still runs.
-        let (list, _) = bench.ok(&["operation", "list"]);
-        let kinds: Vec<&str> = list
-            .lines()
-            .skip(1)
-            .filter_map(|row| row.split_whitespace().nth(1))
-            .collect();
-        assert_eq!(&kinds[..3], ["check", "prepare", "revision"], "{list}");
+        history_of_the_refused_deploy(bench, &failed);
         let (stdout, _) = bench.ok(&["installation", "show"]);
         assert!(stdout.contains("Revision #1"), "{stdout}");
 

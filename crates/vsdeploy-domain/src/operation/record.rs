@@ -1,8 +1,10 @@
 //! The operation journal record and its state transitions.
 use super::{
     Access, AccessClass, CancelRequest, Command, OperationRequest, OperationState, Phase, Scope,
+    StepOf,
 };
 use crate::{
+    Notice,
     id::OperationId,
     rule::RuleError,
     value::{Digest, Reason, Timestamp, Version},
@@ -16,6 +18,8 @@ pub struct NewOperation {
     pub id: OperationId,
     pub request_digest: Digest,
     pub request: OperationRequest,
+    /// The command it is a step of, if that is several operations.
+    pub step_of: Option<StepOf>,
     pub scope: Scope,
     pub access: AccessClass,
     pub server_version: Version,
@@ -28,12 +32,16 @@ pub struct OperationRecord {
     pub id: OperationId,
     pub request_digest: Digest,
     pub request: OperationRequest,
+    /// The command it is a step of, if that is several operations.
+    pub step_of: Option<StepOf>,
     pub scope: Scope,
     pub access: AccessClass,
     pub state: OperationState,
     /// Set by a Cancel while the operation was unfinished; the handler stops
     /// at its next step.
     pub cancel: Option<CancelRequest>,
+    /// What it came across that is no failure, in the order it happened.
+    pub notices: Vec<Notice>,
     pub server_version: Version,
     pub accepted_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -48,10 +56,12 @@ impl Operation {
             id: new.id,
             request_digest: new.request_digest,
             request: new.request,
+            step_of: new.step_of,
             scope: new.scope,
             access: new.access,
             state: OperationState::Accepted,
             cancel: None,
+            notices: Vec::new(),
             server_version: new.server_version,
             accepted_at: new.accepted_at,
             finished_at: None,
@@ -100,6 +110,9 @@ impl Operation {
     pub fn request(&self) -> &OperationRequest {
         &self.0.request
     }
+    pub fn step_of(&self) -> Option<StepOf> {
+        self.0.step_of
+    }
     pub fn scope(&self) -> Scope {
         self.0.scope
     }
@@ -123,6 +136,17 @@ impl Operation {
     }
     pub fn cancel_request(&self) -> Option<CancelRequest> {
         self.0.cancel
+    }
+
+    pub fn notices(&self) -> &[Notice] {
+        &self.0.notices
+    }
+
+    /// Keep what the unfinished operation came across.
+    pub fn notice(&mut self, notices: Vec<Notice>) -> Result<(), RuleError> {
+        self.current_phase()?;
+        self.0.notices.extend(notices);
+        Ok(())
     }
 
     /// Record that operation `by` asked to cancel this one. Only an unfinished

@@ -6,10 +6,12 @@
 //! the kind enum and the request envelope from it. A command holds only what
 //! the client decides; facts derived from stored state (scope, access class of
 //! a subject) are computed at acceptance and kept in the [`Operation`] record.
+mod chain;
 pub mod command;
 mod phase;
 mod record;
 
+pub use chain::{Chain, StepOf};
 pub use phase::{
     CheckPhase, ControlPhase, NoPhase, Phase, PhaseFamily, PreparePhase, PromotePhase,
     PublishPhase, RemovalPhase, RunPhase, StepKind,

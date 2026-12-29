@@ -225,7 +225,7 @@ def web_postgres(vsd, booted, directory, report):
     require(freed["removed"] == [release], f"the update's Release goes: {freed}")
     require(http(booted, 18103)[0] == 200, "the active version keeps answering")
     # The history and the build output, as any client sees them.
-    operations = vsd("operation", "list", project=root, check=True)["operations"]
+    operations = vsd("operation", "list", "--steps", project=root, check=True)["operations"]
     kinds = [operation["kind"] for operation in operations]
     case["operation_kinds"] = kinds
     require(

@@ -1,7 +1,7 @@
 //! Read views a server sends: operation state and change records.
 use serde::{Deserialize, Serialize};
 use vsdeploy_domain::{
-    InstallationName, OperationId, ProjectName, Timestamp, ValueError, Version,
+    InstallationName, Notice, OperationId, ProjectName, Timestamp, ValueError, Version,
     change::ChangedObject,
     operation::{AccessClass, CancelRequest, Operation, OperationKind, OperationState, Scope},
 };
@@ -16,6 +16,8 @@ pub struct OperationView {
     pub state: OperationState,
     /// A recorded cancel request; the operation stops at its next step.
     pub cancel: Option<CancelRequest>,
+    /// What it came across that is no failure.
+    pub notices: Vec<Notice>,
     pub server_version: Version,
     pub accepted_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -37,6 +39,7 @@ impl From<&Operation> for OperationView {
             scope: operation.scope(),
             state: operation.state().clone(),
             cancel: operation.cancel_request(),
+            notices: operation.notices().to_vec(),
             server_version: operation.server_version().clone(),
             accepted_at: operation.accepted_at(),
             finished_at: operation.finished_at(),

@@ -170,7 +170,8 @@ fn created(db: &Connection, id: RevisionId) -> Result<OperationDetail, PipelineE
     let Some(installation) = installations::get(db, revision.installation_id())? else {
         return Ok(OperationDetail::Gone);
     };
-    let entry = views::revision_entry(db, &installation, id)?;
+    let troubles = views::Troubles::of(db, installation.id())?;
+    let entry = views::revision_entry(db, &installation, &troubles, id)?;
     Ok(OperationDetail::RevisionCreated(entry))
 }
 

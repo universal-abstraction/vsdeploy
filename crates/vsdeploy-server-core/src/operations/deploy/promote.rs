@@ -188,7 +188,10 @@ fn replace(
         }
     ));
     if let Some(old) = &promoting.old {
-        lifecycle.stop(old, &stopped, ports.work)?;
+        let mut killed = Vec::new();
+        let done = lifecycle.stop(old, &stopped, &mut killed, ports.work);
+        steps.notice(killed)?;
+        done?;
     }
     let by = steps.operation();
     let release = &promoting.context.release;
@@ -199,7 +202,14 @@ fn replace(
         installations::update(tx, &current)?;
         Ok(())
     })?;
-    lifecycle.start(&promoting.plan, &promoting.files.refs(), ports.work)?;
+    // What a deploy keeps running is no news: its Plan says so.
+    let mut kept = Vec::new();
+    lifecycle.start(
+        &promoting.plan,
+        &promoting.files.refs(),
+        &mut kept,
+        ports.work,
+    )?;
     steps.enter(PromotePhase::WaitingForReadiness)?;
     lifecycle.ready(&promoting.plan, ports.work)?;
     steps.enter(PromotePhase::EnablingAutostart)?;

@@ -922,6 +922,7 @@ mod tests {
             let installation = InstallationId::generate();
             let submission = Submission {
                 operation: OperationId::generate(),
+                step_of: None,
                 expected_project: Some(project),
                 request: Start { installation }.into(),
             };
@@ -932,6 +933,7 @@ mod tests {
                 scope: Scope::installation(store, project, installation),
                 state: OperationState::Accepted,
                 cancel: None,
+                notices: Vec::new(),
                 server_version: Version::new(VERSION).unwrap(),
                 accepted_at: Timestamp::from_unix_millis(1),
                 finished_at: None,
@@ -1006,6 +1008,7 @@ mod tests {
         let (store, project, installation) = (a.store, a.project, a.installation);
         let cancel = Submission {
             operation: OperationId::generate(),
+            step_of: None,
             expected_project: Some(project),
             request: Cancel {
                 operation: OperationId::generate(),

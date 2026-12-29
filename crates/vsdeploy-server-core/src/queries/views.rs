@@ -9,7 +9,8 @@ use crate::{
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber, attachment,
+    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber,
+    attachment::{self, NetworkChange},
     check::Check,
     installation::{Installation, RunIntent, Selection},
     manifest::{Artifact, ArtifactSource, Service},
@@ -19,6 +20,7 @@ use vsdeploy_domain::{
     release::Release,
     revision::Revision,
     settings::DeclaredSettings,
+    symptom::Trouble,
 };
 use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
@@ -60,10 +62,16 @@ fn uses(db: &Connection, release: ReleaseId) -> Result<Vec<ReleaseUse>, Pipeline
         } else {
             ReleaseUseKind::Revision
         };
+        let mut numbers = Vec::new();
+        for revision in &used {
+            numbers.extend(revisions::get(db, *revision)?.map(|it| it.number()));
+        }
+        numbers.sort_unstable();
         uses.push(ReleaseUse {
             installation: id,
             name: installation.name().clone(),
             how,
+            revisions: numbers,
         });
     }
     Ok(uses)
@@ -223,15 +231,29 @@ pub(super) fn revision_summary(revision: &Revision) -> RevisionSummary {
     }
 }
 
+/// What kept the newest Promote of each Revision that did not run since from
+/// success, of an Installation whose Revisions are listed.
+pub(super) struct Troubles(BTreeMap<RevisionId, Trouble>);
+impl Troubles {
+    pub(super) fn of(
+        db: &Connection,
+        installation: vsdeploy_domain::InstallationId,
+    ) -> Result<Self, PipelineError> {
+        Ok(Self(operations::troubles(db, installation)?))
+    }
+}
+
 /// A Revision with its Release, its place in the Installation and what it
 /// changed against its base.
 pub(super) fn revision_entry(
     db: &Connection,
     installation: &Installation,
+    troubles: &Troubles,
     id: RevisionId,
 ) -> Result<RevisionEntry, PipelineError> {
     let revision = revisions::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Revision(id)))?;
     let release = release(db, revision.release_id())?;
+    let has_run = operations::has_run(db, installation.id(), id)?;
     let selected = |selection: Option<Selection>| {
         selection.is_some_and(|selection| selection.revision() == id)
     };
@@ -241,7 +263,8 @@ pub(super) fn revision_entry(
         active: selected(installation.active()),
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
-        has_run: operations::has_run(db, installation.id(), id)?,
+        has_run,
+        trouble: troubles.0.get(&id).copied(),
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })
@@ -290,6 +313,7 @@ fn changes(db: &Connection, revision: &Revision) -> Result<Option<ConfigChanges>
     Ok(Some(ConfigChanges {
         base,
         release_changed: before.release_id() != revision.release_id(),
+        release_before: release(db, before.release_id())?.sequence(),
         added: configs.added.into_iter().collect(),
         changed: configs.changed.into_iter().collect(),
         removed: configs.removed.into_iter().collect(),
@@ -306,7 +330,7 @@ struct PlanOf<'a> {
 
 /// The Plan `plan` was prepared against with what it was made of. It goes
 /// with its Revision; nothing is claimed without it.
-fn prepared_against(
+pub(super) fn prepared_against(
     db: &Connection,
     plan: &Plan,
 ) -> Result<Option<(Plan, Revision, Release)>, PipelineError> {
@@ -469,6 +493,33 @@ fn ran_with_other_code(
     Ok(None)
 }
 
+/// What `plan` changes in the networks its services join; empty when the Plan
+/// it was prepared against was removed since.
+fn network_changes(before: Option<&PlanOf<'_>>, plan: &Plan) -> Vec<NetworkChange> {
+    match (before, plan.prepared_against()) {
+        (Some(before), _) => attachment::changes(before.plan.networks(), plan.networks()),
+        (None, Some(_)) => Vec::new(),
+        (None, None) => attachment::changes(&[], plan.networks()),
+    }
+}
+
+/// The declared ports of a Release that `plan` publishes nowhere.
+fn closed(release: &Release, plan: &Plan) -> BTreeMap<LogicalName, BTreeSet<LogicalName>> {
+    let mut closed = BTreeMap::new();
+    for (service, ports) in DeclaredSettings::of(release.definition()).ports {
+        let mut names: BTreeSet<LogicalName> = ports.into_keys().collect();
+        for published in plan.published() {
+            if published.service == service {
+                names.remove(&published.port);
+            }
+        }
+        if !names.is_empty() {
+            closed.insert(service, names);
+        }
+    }
+    closed
+}
+
 /// A Plan with what its Promote does to each service, as it recorded when
 /// it was prepared (D37); `created` are the volumes its Prepare created.
 pub(super) fn plan_view(
@@ -496,17 +547,11 @@ pub(super) fn plan_view(
         release: &release,
     };
     let installation = load_installation(db, plan.installation_id())?;
-    let baseline = installation.baseline();
     let reasons = plan
         .effects()
         .keys()
         .map(|name| (name.clone(), reasons(name, &after, compared)))
         .collect();
-    let network_changes = match (&before, plan.prepared_against()) {
-        (Some(before), _) => attachment::changes(before.plan.networks(), plan.networks()),
-        (None, Some(_)) => Vec::new(),
-        (None, None) => attachment::changes(&[], plan.networks()),
-    };
     Ok(PlanView {
         plan: plan.id(),
         revision: revision.id(),
@@ -516,7 +561,9 @@ pub(super) fn plan_view(
         release_sequence: release.sequence(),
         release_version: release.definition().version().clone(),
         source: release.source().clone(),
-        baseline: baseline.filter(|baseline| *baseline > release.sequence()),
+        baseline: installation
+            .baseline()
+            .filter(|it| *it > release.sequence()),
         other_code: ran_with_other_code(db, &installation, &after, before.as_ref())?,
         configs: revision.config().keys().cloned().collect(),
         volumes: revision.bindings().keys().cloned().collect(),
@@ -529,8 +576,9 @@ pub(super) fn plan_view(
             .as_ref()
             .map_or_default(|before| manifest_changes(before.release, &release)),
         published: plan.published().to_vec(),
+        closed: closed(&release, plan),
         networks: plan.networks().to_vec(),
-        network_changes,
+        network_changes: network_changes(before.as_ref(), plan),
         neighbours: neighbours(db, plan)?,
         restart: plan.strategy().restart().clone(),
         created,

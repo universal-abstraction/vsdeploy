@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "6f57db1acbd9cc3a2ef3512d7d09a377cf9aaa0a1ed37fcb2f63105736a5d8bb";
+const MESSAGES_SCHEMA: &str = "6b94336d97de36039d0f2cf7309a5b489e639ec5affc96c376b1aa1dca21dd3e";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -108,6 +108,7 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::status::Health,
         vsdeploy_domain::status::LastExit,
         vsdeploy_domain::symptom::Trouble,
+        vsdeploy_domain::Notice,
         crate::OperationDetail,
         vsdeploy_domain::effect::Action,
         vsdeploy_domain::effect::Cause,
@@ -120,6 +121,7 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         samples,
         Connection,
         LastDelivered,
+        vsdeploy_domain::operation::Chain,
         Setting,
         vsdeploy_domain::settings::SettingKey
     );
@@ -387,6 +389,7 @@ fn every_request_survives_encoding_and_names_its_kind() {
             id: RequestId::new(u32::try_from(index).unwrap()),
             body: ClientRequest::Submit(Box::new(Submission {
                 operation: OperationId::generate(),
+                step_of: None,
                 expected_project: Some(ProjectId::generate()),
                 request,
             })),
@@ -410,6 +413,7 @@ fn content_is_declared_only_by_requests_that_consume_bytes() {
 fn the_request_digest_covers_the_request_and_the_expected_project() {
     let submission = Submission {
         operation: OperationId::generate(),
+        step_of: None,
         expected_project: Some(ProjectId::generate()),
         request: Start {
             installation: installation(),
@@ -518,6 +522,7 @@ fn release_detail() -> ReleaseDetail {
                 installation: installation(),
                 name: InstallationName::new("main").unwrap(),
                 how: ReleaseUseKind::Active,
+                revisions: vec![vsdeploy_domain::RevisionNumber::new(3)],
             }],
             last_started_at: Some(vsdeploy_domain::Timestamp::from_unix_millis(9)),
         },

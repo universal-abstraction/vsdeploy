@@ -2,15 +2,16 @@
 //! (docs/contracts/cli-output.md, "Lists").
 use super::{
     Style,
-    operations::{command_name, release_name},
+    operations::{command_name, release_name, release_number},
     state::State,
     table::{Column, NONE, table, text, time, took, wide},
 };
 use crate::error::Result;
 use vsdeploy_domain::{
+    Timestamp,
     exec::{Exec, ExecEnd},
     installation::{Lifecycle, RunIntent},
-    operation::{AccessClass, OperationState},
+    operation::{AccessClass, Chain, OperationKind, OperationState},
     release::SourceProvenance,
 };
 use vsdeploy_protocol::{
@@ -32,9 +33,9 @@ fn joined<T: ToString>(items: &[T]) -> String {
 }
 
 const RELEASES: &[Column<ReleaseSummary>] = &[
-    text("SEQ", |row, _| row.sequence.to_string()),
-    text("RELEASE", |row, style| style.id(row.id)),
-    text("VERSION", |row, _| row.version.to_string()),
+    text("RELEASE", |row, _| {
+        release_number(row.sequence, &row.version)
+    }),
     text("SOURCE", |row, style| match &row.source {
         SourceProvenance::Directory => "directory".to_owned(),
         SourceProvenance::Git { commit } if style.wide => format!("git {commit}"),
@@ -57,6 +58,7 @@ const RELEASES: &[Column<ReleaseSummary>] = &[
             .collect();
         joined(&uses)
     }),
+    wide("ID", |row, style| style.id(row.id)),
     wide("PACKAGE", |row, _| row.package.to_string()),
     wide("CREATED BY", |row, style| style.id(row.created_by)),
     wide("ARTIFACTS", |row, _| joined(&row.artifacts)),
@@ -210,7 +212,10 @@ fn changes(row: &RevisionEntry) -> String {
         }
     }
     if changes.release_changed {
-        parts.push("another Release".to_owned());
+        parts.push(format!(
+            "Release {} → {}",
+            changes.release_before, row.release_sequence
+        ));
     }
     parts.extend(changes.settings.iter().map(super::operations::difference));
     if parts.is_empty() {
@@ -220,26 +225,39 @@ fn changes(row: &RevisionEntry) -> String {
     }
 }
 
+/// What a person choosing where to go back needs to know of a Revision.
+pub(super) fn standing(row: &RevisionEntry) -> String {
+    let mut marks: Vec<String> = Vec::new();
+    if row.active {
+        marks.push("active".to_owned());
+    }
+    if row.prepared {
+        marks.push("prepared".to_owned());
+    }
+    if let Some(trouble) = row.trouble {
+        marks.push(trouble.to_string());
+    } else if !row.active {
+        marks.push(
+            if row.has_run {
+                "ran before"
+            } else {
+                "never ran"
+            }
+            .to_owned(),
+        );
+    }
+    marks.join(", ")
+}
+
 const REVISIONS: &[Column<RevisionEntry>] = &[
     text("#", |row, _| row.revision.number.to_string()),
-    text("REVISION", |row, style| style.id(row.revision.id)),
     text("RELEASE", |row, _| {
-        release_name(row.release_sequence, &row.release_version)
+        release_number(row.release_sequence, &row.release_version)
     }),
-    text("CREATED", |row, style| time(row.revision.created_at, style)),
     text("CHANGES", |row, _| changes(row)),
-    text("STATUS", |row, _| {
-        let marks: Vec<&str> = [
-            (row.active, "active"),
-            (row.prepared, "prepared"),
-            (row.latest, "latest"),
-            (row.has_run, "ran before"),
-        ]
-        .into_iter()
-        .filter_map(|(set, mark)| set.then_some(mark))
-        .collect();
-        joined(&marks)
-    }),
+    text("CREATED", |row, style| time(row.revision.created_at, style)),
+    text("STATUS", |row, _| standing(row)),
+    wide("ID", |row, style| style.id(row.revision.id)),
     wide("CONFIGS", |row, _| joined(&row.revision.configs)),
     wide("PORTS", |row, _| {
         let ports: Vec<String> = row
@@ -286,23 +304,101 @@ pub(super) fn state(state: &OperationState) -> String {
     }
 }
 
+/// When a command of the history started and finished.
+fn span(row: &HistoryEntry) -> (Timestamp, Option<Timestamp>) {
+    row.command.as_ref().map_or(
+        (row.operation.accepted_at, row.operation.finished_at),
+        |command| (command.started_at, command.finished_at),
+    )
+}
+
+/// What a person typed for a command of the history.
+fn command(row: &HistoryEntry) -> &'static str {
+    match row.command.as_ref().map(|command| command.chain) {
+        None => command_name(row.operation.kind),
+        Some(Chain::Deploy) => "deploy",
+        Some(Chain::Configure) => "installation set",
+        Some(Chain::Rollback) => "rollback",
+        Some(Chain::Prune) if of_releases(row) => "release prune",
+        Some(Chain::Prune) => "revision prune",
+    }
+}
+
+fn of_releases(row: &HistoryEntry) -> bool {
+    row.operation.kind == OperationKind::ReleaseRemove
+}
+
+/// `#6 → #7, Release 3 (1.2.0)`, or how many a prune removed.
+fn what(row: &HistoryEntry) -> String {
+    if let Some(command) = &row.command
+        && command.chain == Chain::Prune
+    {
+        let word = if of_releases(row) {
+            "Release"
+        } else {
+            "Revision"
+        };
+        return super::operations::count(command.count, word);
+    }
+    let Some(about) = &row.about else {
+        return NONE.to_owned();
+    };
+    let release = release_name(about.release.sequence, &about.release.version);
+    match (about.replaces, about.revision) {
+        (Some(before), Some(after)) => format!("{before} → {after}, {release}"),
+        (None, Some(after)) => format!("{after}, {release}"),
+        (_, None) => release,
+    }
+}
+
+/// How a command of the history ended.
+fn outcome(row: &HistoryEntry) -> String {
+    if let Some(ran) = failed_command(&row.operation.state) {
+        return format!("command failed: {}", ran.end);
+    }
+    match &row.operation.state {
+        OperationState::Succeeded { .. } if negative_check(&row.operation.state) => {
+            "check failed".to_owned()
+        }
+        OperationState::Succeeded { .. } if not_promoted(row) => "not promoted".to_owned(),
+        OperationState::Succeeded { .. } => "done".to_owned(),
+        OperationState::Failed { symptoms, .. } => symptoms.first().map_or_else(
+            || "failed".to_owned(),
+            |symptom| format!("failed: {} {}", symptom.subject, symptom.trouble),
+        ),
+        OperationState::Accepted
+        | OperationState::Running { .. }
+        | OperationState::Interrupted { .. }
+        | OperationState::Unknown { .. } => state(&row.operation.state),
+    }
+}
+
+/// Whether a chain prepared a version and went no further: a person said no,
+/// or the question still waits for the answer.
+fn not_promoted(row: &HistoryEntry) -> bool {
+    row.command.as_ref().is_some_and(|command| {
+        let has = |kind| command.steps.iter().any(|step| step.kind == kind);
+        has(OperationKind::Prepare) && !has(OperationKind::Promote)
+    })
+}
+
 const OPERATIONS: &[Column<HistoryEntry>] = &[
     text("OPERATION", |row, style| style.id(row.operation.operation)),
-    text("KIND", |row, _| command_name(row.operation.kind).to_owned()),
+    text("COMMAND", |row, _| command(row).to_owned()),
     text("INSTALLATION", |row, _| {
         row.operation
             .installation_name
             .as_ref()
             .map_or_else(|| NONE.to_owned(), ToString::to_string)
     }),
-    text("STATE", |row, _| state(&row.operation.state)),
-    text("STARTED", |row, style| {
-        time(row.operation.accepted_at, style)
-    }),
+    text("WHAT", |row, _| what(row)),
+    text("RESULT", |row, _| outcome(row)),
+    text("STARTED", |row, style| time(span(row).0, style)),
     text("TOOK", |row, _| {
-        took(row.operation.accepted_at, row.operation.finished_at)
+        let (started, finished) = span(row);
+        took(started, finished)
     }),
-    text("SENT FROM", |row, _| {
+    wide("SENT FROM", |row, _| {
         if row.sent_here { "here" } else { "elsewhere" }.to_owned()
     }),
     wide("ERROR", |row, _| match &row.operation.state {

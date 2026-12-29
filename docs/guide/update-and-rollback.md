@@ -43,10 +43,12 @@ vsd deploy
 
 A local copy records the Release its files are for, and `config push` sends
 that Release. `release publish` moves the copy of the context's Installation
-to the new Release and says so:
+to the new Release and says so, and ends with the command for a change of code alone:
 
 ```text
-The configuration copy of web now follows Release 6 (1.1.0); send it with `vsd config push -t box/main -i web`
+The local files of web go with Release 6 (1.1.0) now
+…
+Next: vsd deploy --release 6 -t box/main -i web
 ```
 
 Until that push, the copy has a change that was not pushed, so `vsd deploy`
@@ -121,8 +123,9 @@ the one you just left. To go further back, name the number.
 
 The list comes newest first. Each row has the Revision's number, its Release,
 what it changed against the Revision before it, and whether it is `active`
-(runs now), `prepared`, `latest` (the newest, what a plain `deploy` takes) or
-`ran before`. `vsd revision show 4` prints one entry.
+(runs now), `prepared`, `ran before`, `never ran`, or what went wrong when it was
+deployed last (`did not start`), which is no version to go back to. The top one is
+the newest, what a plain `deploy` takes. `vsd revision show 4` prints one entry.
 
 A rollback does not move the Installation back in its history. It creates a
 new Revision that is a **copy** of the one you chose (the same Release,
@@ -224,7 +227,9 @@ vsd release prune --keep 3               # then the Releases nothing uses any mo
 ```
 
 In this order: a Release goes only when no Revision uses it, so `release prune`
-alone often finds nothing to remove.
+alone often finds nothing to remove. Then it names the Revisions that hold the
+Releases. When Revisions hold every Release, and two or more of them only through old Revisions of
+one Installation, it also prints the command that removes those Revisions.
 
 `revision prune` keeps the active and the prepared Revision, then five more:
 the newest that have run first (a deploy, start or restart of them

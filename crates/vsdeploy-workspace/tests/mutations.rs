@@ -27,7 +27,8 @@ mod tests {
         settings::{Setting, SettingsChange, SettingsInput},
     };
     use vsdeploy_protocol::{
-        ClientRequest, ErrorCode, InstallationSelector, InstallationSummary, selector::Lookup,
+        ClientRequest, ErrorCode, InstallationSelector, InstallationSummary, OperationList,
+        PageLimit, selector::Lookup,
     };
     use vsdeploy_workspace::{
         WorkspaceError,
@@ -47,6 +48,16 @@ mod tests {
             copy::{CopyError, LocalCopy},
         },
     };
+
+    /// The newest commands of the Project.
+    fn first_page() -> OperationList {
+        OperationList {
+            installation: None,
+            limit: PageLimit::new(10).unwrap(),
+            before: None,
+            steps: false,
+        }
+    }
 
     /// A machine with a server and a working copy on it: a Store in `home`,
     /// its profile, tickets and one Project directory.
@@ -607,8 +618,7 @@ mod tests {
 
         // Another command, another session: the history learns the outcome.
         let (mut link, thread) = machine.link().await;
-        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
-        let listed = history::operation_history(&mut link, None, limit, None, false)
+        let listed = history::operation_history(&mut link, first_page(), false)
             .await
             .unwrap();
         assert!(listed.operations.iter().any(|entry| entry.sent_here));
@@ -650,7 +660,6 @@ mod tests {
         let mut lost = sending.ticket().clone();
         lost.attempts = 1;
         machine.tickets().save(&lost).unwrap();
-        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
         for (age, absent) in [(0, false), (2 * 60 * 60 * 1000, true), (0, true)] {
             machine
                 .tickets()
@@ -660,7 +669,7 @@ mod tests {
                     true
                 })
                 .unwrap();
-            let listed = history::operation_history(&mut link, None, limit, None, false)
+            let listed = history::operation_history(&mut link, first_page(), false)
                 .await
                 .unwrap();
             let told: Vec<_> = listed.unconfirmed.iter().map(|t| t.operation).collect();
@@ -669,7 +678,7 @@ mod tests {
         }
         // The server has it after all.
         assert!(!machine.tickets().confirm(id).unwrap().absent);
-        let listed = history::operation_history(&mut link, None, limit, None, false)
+        let listed = history::operation_history(&mut link, first_page(), false)
             .await
             .unwrap();
         assert_eq!(listed.unconfirmed.len(), 0);
@@ -1013,8 +1022,7 @@ mod tests {
         machine.workers_done();
         let top = || journal.read().unwrap().unwrap().top().unwrap().clone();
         assert_eq!((top().revision, top().learned), (None, false));
-        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
-        history::operation_history(&mut link, None, limit, None, false)
+        history::operation_history(&mut link, first_page(), false)
             .await
             .unwrap();
         assert_eq!(top().revision.unwrap().number, RevisionNumber::FIRST);
@@ -1316,8 +1324,7 @@ mod tests {
         // Nothing was sent and nothing recorded, on either side.
         assert_eq!(sending.ticket().attempts, 0);
         assert!(!production.tickets().holds(sending.operation()));
-        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
-        let history = history::operation_history(&mut other, None, limit, None, true)
+        let history = history::operation_history(&mut other, first_page(), true)
             .await
             .unwrap();
         assert!(history.operations.is_empty() && history.unconfirmed.is_empty());
@@ -1451,8 +1458,7 @@ mod tests {
         // Once it can be written, the next command that learns it applies it.
         std::fs::write(&state, intact).unwrap();
         assert_eq!(copy.state().unwrap().base, None);
-        let limit = vsdeploy_protocol::PageLimit::new(10).unwrap();
-        history::operation_history(&mut link, None, limit, None, false)
+        history::operation_history(&mut link, first_page(), false)
             .await
             .unwrap();
         let base = copy.state().unwrap().base.unwrap();

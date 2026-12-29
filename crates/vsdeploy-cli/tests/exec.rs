@@ -481,7 +481,7 @@ mod tests {
         assert!(stderr.contains("exited with 7"), "{stderr}");
         let output = bench.vsd(&["-C", "app", "operation", "list"]).output();
         let (_, stdout, _) = parts(&output.unwrap());
-        assert!(stdout.contains("command failed"), "{stdout}");
+        assert!(stdout.contains("command failed: exited with 7"), "{stdout}");
         // A line longer than a line of the log is still one line, and binary
         // data cannot make another.
         let script = "head -c 200000 /dev/zero | tr '\\0' x; echo";

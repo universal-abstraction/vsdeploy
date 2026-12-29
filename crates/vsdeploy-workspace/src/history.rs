@@ -11,8 +11,8 @@ use serde::Serialize;
 use std::time::Duration;
 use vsdeploy_domain::{InstallationId, OperationId, RevisionId, RevisionNumber};
 use vsdeploy_protocol::{
-    OperationList, OperationLog, OperationView, PageLimit, RevisionEntry, RevisionList,
-    RevisionPage, RevisionShow,
+    CommandView, OperationAbout, OperationList, OperationLog, OperationView, PageLimit,
+    RevisionEntry, RevisionList, RevisionPage, RevisionShow,
 };
 
 /// How soon a followed log is read again: at once after something new, then
@@ -48,11 +48,16 @@ pub async fn revision_show(
     Ok(*entry)
 }
 
-/// One operation the server recorded, and whether this machine sent it.
+/// One command the server recorded, and whether this machine sent it.
 #[derive(Debug, Serialize)]
 pub struct HistoryEntry {
+    /// The operation, or the one of several that says how the command ended.
     #[serde(flatten)]
     pub operation: OperationView,
+    /// The several operations the command was.
+    pub command: Option<CommandView>,
+    /// The version it was about.
+    pub about: Option<OperationAbout>,
     /// This machine holds its ticket.
     pub sent_here: bool,
 }
@@ -71,6 +76,13 @@ pub struct OperationHistory {
     pub next: Option<OperationId>,
 }
 
+/// The operations of a row: the steps of a command, else the one it is.
+fn operations_of(entry: &HistoryEntry) -> impl Iterator<Item = &OperationView> {
+    let steps = entry.command.iter().flat_map(|command| &command.steps);
+    let alone = entry.command.is_none().then_some(&entry.operation);
+    steps.chain(alone)
+}
+
 /// The tickets the server has no record of. Asking about a pending ticket
 /// the server knows settles it, so it is not asked about again (D30) and
 /// what its operation changed here is applied (D33). One that never arrived
@@ -85,7 +97,7 @@ async fn unconfirmed(
     for mut ticket in mine {
         let on_page = listed
             .iter()
-            .any(|entry| entry.operation.operation == ticket.operation);
+            .any(|entry| operations_of(entry).any(|view| view.operation == ticket.operation));
         if ticket.is_refused() {
             unconfirmed.push(ticket);
             continue;
@@ -104,19 +116,13 @@ async fn unconfirmed(
 }
 
 /// The operations of the Project, or of one Installation, newest first;
-/// `before` is the last operation of the page before.
+/// `refused` also lists the tickets the server refused.
 pub async fn operation_history(
     link: &mut Link,
-    installation: Option<InstallationId>,
-    limit: PageLimit,
-    before: Option<OperationId>,
+    query: OperationList,
     refused: bool,
 ) -> Result<OperationHistory> {
-    let query = OperationList {
-        installation,
-        limit,
-        before,
-    };
+    let (installation, before) = (query.installation, query.before);
     let (page, _) = link.ask(query).await?;
     let listed = link.tickets.list(refused)?;
     let (store, project) = (link.endpoint.store(), link.project);
@@ -133,29 +139,37 @@ pub async fn operation_history(
         .and_then(|recording| recording.awaited().ok())
         .unwrap_or_default();
     let mut operations = Vec::with_capacity(page.operations.len());
-    for operation in page.operations {
-        let ticket = mine
-            .iter()
-            .find(|ticket| ticket.operation == operation.operation);
-        // An outcome learned here counts as much as one waited for. A row
-        // has no detail, so one that something on this machine still waits
-        // for is settled from the operation's full state.
-        let open = ticket.is_some_and(|ticket| ticket.effect.is_some())
-            || awaited.contains(&operation.operation);
-        if open && operation.finished_at.is_some() {
-            // The list stands without it; what waits goes on waiting for
-            // the next command, and the person is told.
-            if let Err(error) = link.status(operation.operation).await {
-                let reason = error.to_string();
-                link.note(operation.operation, &LocalNote::Unapplied { reason });
+    for entry in page.operations {
+        let mut entry = HistoryEntry {
+            operation: entry.operation,
+            command: entry.command,
+            about: entry.about,
+            sent_here: false,
+        };
+        let mut sent_here = false;
+        for operation in operations_of(&entry) {
+            let ticket = mine
+                .iter()
+                .find(|ticket| ticket.operation == operation.operation);
+            sent_here |= ticket.is_some();
+            // An outcome learned here counts as much as one waited for. A row
+            // has no detail, so one that something on this machine still waits
+            // for is settled from the operation's full state.
+            let open = ticket.is_some_and(|ticket| ticket.effect.is_some())
+                || awaited.contains(&operation.operation);
+            if open && operation.finished_at.is_some() {
+                // The list stands without it; what waits goes on waiting for
+                // the next command, and the person is told.
+                if let Err(error) = link.status(operation.operation).await {
+                    let reason = error.to_string();
+                    link.note(operation.operation, &LocalNote::Unapplied { reason });
+                }
+            } else {
+                link.settle(operation);
             }
-        } else {
-            link.settle(&operation);
         }
-        operations.push(HistoryEntry {
-            sent_here: ticket.is_some(),
-            operation,
-        });
+        entry.sent_here = sent_here;
+        operations.push(entry);
     }
     let unconfirmed = if before.is_none() {
         unconfirmed(link, mine, &operations).await?

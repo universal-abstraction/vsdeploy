@@ -4,8 +4,8 @@
 use crate::{BackendError, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, OperationId, PlanId,
-    ResourceId, Version,
+    ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, NetworkId, Notice, OperationId,
+    PlanId, ResourceId, Version,
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun},
     exec::CommandLine,
@@ -195,19 +195,24 @@ pub trait Lifecycle {
     /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Its networks are made if
     /// they are missing. Never stops anything:
-    /// refuses if a service it would change or remove is running.
+    /// refuses if a service it would change or remove is running. Adds a
+    /// [`Notice::AlreadyRan`] for the services that ran before to `notices`,
+    /// also when it fails after that.
     fn start(
         &self,
         plan: &Plan,
         configs: &[ConfigFile<'_>],
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
     ) -> Result<(), BackendError>;
     /// Stop these services of the Plan's instance; the strategy in the core
-    /// decides which (D23).
+    /// decides which (D23). Adds a [`Notice::Killed`] for each that had to be
+    /// killed to `notices`, also when it fails after that.
     fn stop(
         &self,
         plan: &Plan,
         services: &BTreeSet<LogicalName>,
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
     ) -> Result<(), BackendError>;
     /// Wait until the services without a health check have run 10 s without a
