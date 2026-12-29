@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 15;
+pub(crate) const SCHEMA: i64 = 16;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -261,10 +261,8 @@ ALTER TABLE installations ADD COLUMN rolled_back TEXT NOT NULL DEFAULT '[]';
 
 /// Indexes for a long history: the operations of one Installation or Project
 /// in the order they were stored, and the Revision each start made run, which
-/// only the outcome names ([`RAN`], [`STARTED`]).
-/// And who ran a command inside a service, when, and how it ended: a server
-/// of schema 14 does not know them.
-const SCHEMA_15: &str = concat!(
+/// only the outcome names ([`RAN`], [`STARTED`]). Schema 15.
+const HISTORY: &str = concat!(
     "
 DROP INDEX operations_installation;
 CREATE INDEX operations_installation ON operations(installation_id);
@@ -274,6 +272,11 @@ CREATE INDEX operations_ran ON operations(installation_id, ",
     ") WHERE ",
     started!(),
     ";
+"
+);
+
+/// Who ran a command inside a service, when, and how it ended. Schema 16.
+const EXECS: &str = "
 CREATE TABLE execs (
   position INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -286,8 +289,7 @@ CREATE TABLE execs (
 ) STRICT;
 CREATE INDEX execs_installation ON execs(installation_id, position);
 CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
-"
-);
+";
 
 /// The Revision a finished start made run, as an expression on a row of
 /// `operations`; NULL when it did not succeed. A query uses the index
@@ -302,7 +304,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, CHECK_RUNS),
     (12, NETWORKS),
     (13, SETTINGS),
-    (14, SCHEMA_15),
+    (14, HISTORY),
+    (15, EXECS),
 ];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.
