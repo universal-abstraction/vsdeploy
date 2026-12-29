@@ -274,6 +274,20 @@ fn failure(error: &CliError) -> Failure<'_> {
     }
 }
 
+/// The exit code of a `vsd` that stands for a command it runs elsewhere: the
+/// command's own, that of clap for a command line that makes no command, or
+/// one that programs rarely use when `vsd` failed.
+pub(crate) fn exit_code_of_command(error: &CliError) -> std::process::ExitCode {
+    let code = if let CliError::Exited(code) = error {
+        *code
+    } else if let CliError::Usage(_) = error {
+        2
+    } else {
+        125
+    };
+    std::process::ExitCode::from(code)
+}
+
 pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
     use vsdeploy_workspace::operations::negative_check;
     if let CliError::Exited(code) = error {

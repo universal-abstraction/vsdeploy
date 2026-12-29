@@ -361,8 +361,11 @@ no record of the application, and nothing of it is worth following once its pers
   session look silent.
 - **Output waits for its reader.** The server holds at most 512 KiB; then the command's own writes wait.
 - **Output without `Ended` was cut.** The client reports an error then, whatever arrived before.
+- **Answers wait only so far.** A client that sends pings or input and leaves 256 KiB of the answers to
+  them unread breaks the protocol.
 - `Ended` is `Exited(code)` (128 + the signal for a command a signal ended), `ServiceStopped` (the
-  container went away under it) or `Failed`.
+  container went away under it) or `Failed` (among others when its output could not be read to the
+  end). What the command left running in the background is ended before it is sent.
 - **The command does not outlive the session.** When the client closes it, is silent for 60 s or breaks
   the protocol, the server ends the command inside the container and records `ClientGone`. When the
   session's own process dies, the next session of the Store finds the record without an end, ends the

@@ -39,8 +39,9 @@ pub struct Command {
 pub struct Streams<'a> {
     /// What the command reads; it ends when the sender is dropped. Without
     /// one the command reads an empty input. Each piece has 1 to
-    /// [`INPUT_MAX`] bytes.
-    pub input: Option<Receiver<Vec<u8>>>,
+    /// [`INPUT_MAX`] bytes. An error ends the command: what it read so far
+    /// is not all there was.
+    pub input: Option<Receiver<std::io::Result<Vec<u8>>>>,
     /// New sizes of the caller's terminal.
     pub sizes: Option<Receiver<TerminalSize>>,
     pub output: &'a mut (dyn AsyncWrite + Send + Unpin),
@@ -50,7 +51,7 @@ pub struct Streams<'a> {
 /// What happened next.
 enum Event {
     Frame(Frame),
-    Input(Option<Vec<u8>>),
+    Input(Option<std::io::Result<Vec<u8>>>),
     Size(Option<TerminalSize>),
 }
 
@@ -66,7 +67,7 @@ impl Session {
     /// Run `command` to its end and carry its streams; the session is good
     /// for nothing but [`Session::close`] afterwards. `started` is called
     /// once the command runs, before anything it wrote is passed on. An
-    /// error of writing to the caller's streams is a [`ClientError::Io`].
+    /// error of the caller's streams is a [`ClientError::Io`].
     ///
     /// Whoever drops this ends the command: the server ends what a lost
     /// client ran.
@@ -115,6 +116,7 @@ impl Session {
         loop {
             match self.event(streams, room).await? {
                 Event::Input(Some(bytes)) => {
+                    let bytes = bytes?;
                     // The server has room for all of it: see `event`.
                     room = room.saturating_sub(bytes.len());
                     let mut frame = Vec::new();

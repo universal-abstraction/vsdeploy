@@ -154,8 +154,8 @@ async fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             output::error(&error, json);
-            if carries && !matches!(error, error::CliError::Exited(_)) {
-                std::process::ExitCode::from(125)
+            if carries {
+                output::exit_code_of_command(&error)
             } else {
                 output::exit_code(&error)
             }

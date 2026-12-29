@@ -29,6 +29,8 @@ const HELD: Timespec = Timespec {
     tv_nsec: 0,
 };
 
+const EIO: i32 = rustix::io::Errno::IO.raw_os_error();
+
 /// What a command reads and writes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Streams {
@@ -42,27 +44,30 @@ pub(crate) struct Streams {
 /// inherited the stream are gone, or soon after the command itself.
 pub(crate) struct Output {
     stream: File,
+    terminal: bool,
     exited: Arc<AtomicBool>,
 }
 impl Output {
-    /// The next bytes; 0 is the end.
-    pub(crate) fn read(&mut self, buffer: &mut [u8]) -> usize {
+    /// The next bytes; 0 is the end. After an error there may be more that
+    /// nobody will read.
+    pub(crate) fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         loop {
             // Asked before the wait: what a command wrote is there once it
             // has ended, so silence afterwards is the end.
             let exited = self.exited.load(Ordering::Acquire);
             let mut ready = [PollFd::new(&self.stream, PollFlags::IN)];
             match poll(&mut ready, Some(&HELD)) {
-                Ok(0) if exited => return 0,
+                Ok(0) if exited => return Ok(0),
                 Ok(0) | Err(rustix::io::Errno::INTR) => continue,
                 Ok(_) => {}
-                Err(_) => return 0,
+                Err(error) => return Err(error.into()),
             }
             match self.stream.read(buffer) {
-                Ok(read) => return read,
+                Ok(read) => return Ok(read),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                // A terminal nobody holds any more ends with an error (EIO).
-                Err(_) => return 0,
+                // A terminal nobody holds any more ends so.
+                Err(error) if self.terminal && error.raw_os_error() == Some(EIO) => return Ok(0),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -190,6 +195,7 @@ impl ProcessWork<'_> {
         let exited = Arc::new(AtomicBool::new(false));
         let output = |stream: File| Output {
             stream,
+            terminal: streams.terminal.is_some(),
             exited: Arc::clone(&exited),
         };
         let file = |stream: OwnedFd| File::from(stream);

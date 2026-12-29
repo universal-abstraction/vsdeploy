@@ -45,18 +45,20 @@ impl Place {
 
     /// Where `operation` acts.
     pub(super) fn of(target: &Target, operation: &OperationView) -> Self {
-        let place = Self::new(Some(target), None);
-        match InstallationOn::of(operation, target) {
-            Some(on) => Self {
-                installation: format!(" {}", scope(&on)),
-                argument: match on.project {
-                    Some(_) => format!(" {}", shell(&on)),
-                    None => format!(" {}{}", on.name, place.store),
-                },
-                address: Some(on),
-                ..place
+        InstallationOn::of(operation, target)
+            .map_or_else(|| Self::new(Some(target), None), Self::at)
+    }
+
+    pub(super) fn at(on: InstallationOn) -> Self {
+        let place = Self::new(Some(&on.target), None);
+        Self {
+            installation: format!(" {}", scope(&on)),
+            argument: match on.project {
+                Some(_) => format!(" {}", shell(&on)),
+                None => format!(" {}{}", on.name, place.store),
             },
-            None => place,
+            address: Some(on),
+            ..place
         }
     }
 }

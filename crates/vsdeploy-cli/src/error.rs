@@ -8,7 +8,9 @@ use vsdeploy_domain::exec::ExecEnd;
 use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
 use vsdeploy_setup::{ServerBinaryError, SetupError};
-use vsdeploy_workspace::{WorkspaceError, deploy::Chain, operations::OperationAnswer};
+use vsdeploy_workspace::{
+    WorkspaceError, deploy::Chain, operations::OperationAnswer, target::InstallationOn,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -32,6 +34,14 @@ pub(crate) enum CliError {
         #[source]
         source: Box<WorkspaceError>,
         taken: Vec<String>,
+    },
+    /// The server refused something about this Installation that is no
+    /// operation, so its answer does not name the Installation.
+    #[error("{source}")]
+    Refused {
+        on: Box<InstallationOn>,
+        #[source]
+        source: Box<WorkspaceError>,
     },
     /// Arguments that clap accepted and that still make no command.
     #[error("invalid input: {0}")]
@@ -142,7 +152,7 @@ impl CliError {
         match self {
             Self::Project(error) => error.code(),
             Self::Workspace(error) => error.code(),
-            Self::Unresolved { source, .. } => source.code(),
+            Self::Unresolved { source, .. } | Self::Refused { source, .. } => source.code(),
             Self::ServerBinary(_) => "server_binary",
             Self::Scope(error) => error.code(),
             Self::Seek(error) => error.code(),
@@ -161,7 +171,7 @@ impl CliError {
     pub(crate) fn workspace(&self) -> Option<&WorkspaceError> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Unresolved { source, .. } => Some(source),
+            Self::Unresolved { source, .. } | Self::Refused { source, .. } => Some(source),
             Self::Reported(error) => error.workspace(),
             Self::Project(_)
             | Self::ServerBinary(_)
@@ -239,6 +249,7 @@ impl CliError {
             Self::Reported(error) => error.taken(),
             Self::Project(_)
             | Self::Workspace(_)
+            | Self::Refused { .. }
             | Self::ServerBinary(_)
             | Self::Scope(_)
             | Self::Seek(_)

@@ -15,6 +15,7 @@ mod tests {
         os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         process::{Child, Command, Output, Stdio},
+        sync::mpsc::{Receiver, channel},
         time::{Duration, Instant},
     };
     use vsdeploy_domain::exec::{Exec, ExecEnd};
@@ -279,6 +280,29 @@ mod tests {
         });
     }
 
+    /// What a command leaves in the background ends with it, though it holds
+    /// none of its streams.
+    #[test]
+    fn nothing_stays_behind_a_command_that_ended() {
+        let bench = Bench::new();
+        let script = "sleep 40.11 </dev/null >/dev/null 2>&1 & echo done; exit 6";
+        let output = bench.exec(&["app", "sh", "-c", script]).output().unwrap();
+        assert_eq!(parts(&output), (Some(6), "done\n".into(), String::new()));
+        assert!(!runs("40.11"));
+        assert_eq!(how(&bench.history()[0]), Some(ExecEnd::Exited(6)));
+    }
+
+    /// Input that cannot be read is not an input that ended.
+    #[test]
+    fn an_unreadable_input_is_an_error() {
+        let bench = Bench::new();
+        let mut command = bench.exec(&["app", "cat"]);
+        let output = command.stdin(File::open("/").unwrap()).output().unwrap();
+        let (code, _, stderr) = parts(&output);
+        assert_eq!(code, Some(125), "{stderr}");
+        assert!(stderr.contains("Is a directory"), "{stderr}");
+    }
+
     /// A reader that has enough (`| head`) ends the command quietly.
     #[test]
     fn a_closed_output_ends_the_command() {
@@ -328,7 +352,10 @@ mod tests {
         let (code, _, stderr) = parts(&output);
         assert_eq!(code, Some(125));
         assert!(stderr.contains("service app does not run"), "{stderr}");
-        assert!(stderr.contains("vsd start"), "{stderr}");
+        assert!(
+            stderr.contains("vsd start box/main/example-service/web"),
+            "{stderr}"
+        );
         let output = bench.exec(&["db", "true"]).output().unwrap();
         let (_, _, stderr) = parts(&output);
         assert!(stderr.contains("no service db; it has app"), "{stderr}");
@@ -399,7 +426,7 @@ mod tests {
         ] {
             let output = bench.exec(args).output().unwrap();
             let (code, stdout, stderr) = parts(&output);
-            assert!(matches!(code, Some(2 | 125)), "{args:?}: {code:?}");
+            assert_eq!(code, Some(2), "{args:?}");
             let said = format!("{stdout}{stderr}");
             assert!(said.contains(hint), "{args:?}: {said}");
         }
@@ -431,13 +458,34 @@ mod tests {
         rustix::termios::tcsetwinsize(terminal, size).unwrap();
     }
 
+    /// What the person sees, read on a thread of its own: a terminal the test
+    /// itself holds open never ends.
+    fn screen(user: &File) -> Receiver<String> {
+        let mut user = user.try_clone().unwrap();
+        let (sender, screen) = channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = user.read(&mut buffer) {
+                let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                if sender.send(text).is_err() {
+                    break;
+                }
+            }
+        });
+        screen
+    }
+
     /// Read what the person sees until it holds `text`.
-    fn see(user: &mut File, seen: &mut String, text: &str) {
-        let mut buffer = [0; 4096];
+    fn see(screen: &Receiver<String>, child: &mut Child, seen: &mut String, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !seen.contains(text) {
-            let read = user.read(&mut buffer).unwrap_or(0);
-            assert!(read > 0, "{text:?} never came: {seen:?}");
-            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(more) = screen.recv_timeout(left) else {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{text:?} never came: {seen:?}");
+            };
+            seen.push_str(&more);
         }
     }
 
@@ -459,20 +507,20 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut seen = String::new();
-        see(&mut user, &mut seen, "ready");
+        let (mut seen, screen) = (String::new(), screen(&user));
+        see(&screen, &mut child, &mut seen, "ready");
         assert!(seen.contains("33 99"), "{seen}");
         // One key without a line's end is enough: Ctrl-C is a key as well.
         user.write_all(b"q").unwrap();
-        see(&mut user, &mut seen, "key q");
-        see(&mut user, &mut seen, "sized");
+        see(&screen, &mut child, &mut seen, "key q");
+        see(&screen, &mut child, &mut seen, "sized");
         resize(&side, 40, 120);
         rustix::process::kill_process(
             rustix::process::Pid::from_child(&child),
             rustix::process::Signal::WINCH,
         )
         .unwrap();
-        see(&mut user, &mut seen, "40 120");
+        see(&screen, &mut child, &mut seen, "40 120");
         assert_eq!(child.wait().unwrap().code(), Some(5));
         let after = rustix::termios::tcgetattr(&side).unwrap();
         assert_eq!(after.local_modes, before.local_modes);

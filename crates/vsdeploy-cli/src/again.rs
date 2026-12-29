@@ -233,11 +233,11 @@ mod tests {
     #[test]
     fn a_command_to_run_keeps_its_words_behind_the_address() {
         let line = [
-            "vsd", "exec", "-i", "app/web", "-T", "db", "psql", "-U", "a b", "-i",
+            "vsd", "exec", "-i", "app/web", "-T", "db", "psql", "-U", "a b", "", "-i",
         ];
         assert_eq!(
             Again::typed(&line).on("box/main/app/web", true),
-            "vsd exec --no-tty -i box/main/app/web db psql -U 'a b' -i"
+            "vsd exec --no-tty -i box/main/app/web db psql -U 'a b' '' -i"
         );
     }
 
