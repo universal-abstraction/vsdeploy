@@ -210,7 +210,7 @@ stopped by surprise. If the deploy would replace, restart or stop it, Prepare
 refuses:
 
 ```text
-Error [operation_failed]: web runs as before: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
+Error [operation_failed]: nothing changed on web: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
   allow it   vsd deploy --restart db -i box/main/my-app/web
   log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
 ```

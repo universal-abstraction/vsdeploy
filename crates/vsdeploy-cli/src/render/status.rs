@@ -74,10 +74,19 @@ fn trouble(name: &LogicalName, service: &ServiceView, attention: Option<&Attenti
     let facts = &service.facts;
     let failing = keeps_failing(service) || service.state == RunState::Failed;
     let unhealthy = facts.health == Some(Health::Unhealthy);
-    let check = facts.last_check.as_ref().filter(|check| !check.passed());
     if !failing && !unhealthy {
         return Vec::new();
     }
+    let symptom = attention
+        .into_iter()
+        .flat_map(Attention::symptoms)
+        .find(|symptom| symptom.subject == *name);
+    // The deploy recorded the check too: the backend may not tell it now.
+    let check = facts
+        .last_check
+        .as_ref()
+        .or(symptom.and_then(|symptom| symptom.check.as_ref()))
+        .filter(|check| !check.passed());
     let mut said = Vec::new();
     said.extend(facts.last_exit.filter(|_| failing).map(exit_sentence));
     let restarts = facts.restarts.filter(|restarts| *restarts > 0);
@@ -87,11 +96,7 @@ fn trouble(name: &LogicalName, service: &ServiceView, attention: Option<&Attenti
         lines.push(said.join(", "));
     }
     lines.extend(check.map(|check| format!("health check {}", check_words(check))));
-    let printed = attention
-        .into_iter()
-        .flat_map(Attention::symptoms)
-        .find(|symptom| symptom.subject == *name)
-        .map_or(&[][..], |symptom| &symptom.output);
+    let printed = symptom.map_or(&[][..], |symptom| &symptom.output);
     lines.extend_from_slice(&printed[printed.len().saturating_sub(QUOTED)..]);
     if lines.is_empty() {
         return Vec::new();

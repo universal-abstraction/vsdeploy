@@ -77,10 +77,13 @@ fn allow(place: &Place, option: &str, why: &str) -> Lines {
     vec![("allow it", place.allowing(option, why))]
 }
 
-fn wait_for(operation: OperationId) -> Lines {
+fn wait_for(operation: OperationId, store: &str) -> Lines {
     vec![
-        ("wait", format!("vsd operation show {operation} --wait")),
-        ("or", format!("vsd operation cancel {operation}")),
+        (
+            "wait",
+            format!("vsd operation show {operation} --wait{store}"),
+        ),
+        ("or", format!("vsd operation cancel {operation}{store}")),
     ]
 }
 
@@ -144,7 +147,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             format!("vsd config pull{on}"),
             place.allowing("--allow-stale", "which keeps these files"),
         ),
-        Remedy::WaitFor(operation) => wait_for(*operation),
+        Remedy::WaitFor(operation) => wait_for(*operation, store),
         Remedy::LookAtWhatRuns => one(format!("vsd status{on}, which says what runs")),
         Remedy::CreateInstallation(name) => one(format!("vsd installation create {name}{store}")),
         Remedy::PublishRelease => one(format!("vsd release publish{store}")),
@@ -239,6 +242,18 @@ mod tests {
         assert_eq!(
             lines(&Remedy::CreateNetwork("edge".parse().unwrap()), &web),
             one("vsd network create edge -t box/main")
+        );
+        // The Installation is in the operation: only the Store is to be named.
+        let id = crate::render::fixed_id::<OperationId>(63);
+        assert_eq!(
+            lines(&Remedy::WaitFor(id), &web),
+            [
+                (
+                    "wait",
+                    format!("vsd operation show {id} --wait -t box/main")
+                ),
+                ("or", format!("vsd operation cancel {id} -t box/main")),
+            ]
         );
         assert_eq!(
             lines(&Remedy::PushConfig, &Place::new(None, None)),

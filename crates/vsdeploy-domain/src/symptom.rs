@@ -43,7 +43,7 @@ pub struct Symptom {
 }
 impl Symptom {
     pub const LINES_MAX: usize = 12;
-    /// The most characters a line keeps.
+    /// The most characters of a line, with the ellipsis of a shortened one.
     pub const LINE_MAX: usize = 200;
     /// How many services of one failure are described.
     pub const COUNT_MAX: usize = 4;
@@ -85,10 +85,11 @@ impl Symptom {
 }
 
 fn shortened(line: &str) -> String {
-    match line.char_indices().nth(Symptom::LINE_MAX) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line.to_owned(),
+    if line.chars().count() <= Symptom::LINE_MAX {
+        return line.to_owned();
     }
+    let kept = line.chars().take(Symptom::LINE_MAX - 1);
+    kept.chain(['…']).collect()
 }
 
 /// `api did not start`, `db and worker did not start; api did not become
@@ -167,7 +168,7 @@ mod tests {
         ];
         let symptom = of("api", Trouble::DidNotStart).output(&told);
         assert_eq!(symptom.output[..2], ["Traceback:", "  File \"a.py\""]);
-        assert_eq!(symptom.output[2].chars().count(), Symptom::LINE_MAX + 1);
+        assert_eq!(symptom.output[2].chars().count(), Symptom::LINE_MAX);
     }
 
     #[test]
