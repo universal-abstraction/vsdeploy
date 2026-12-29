@@ -987,8 +987,8 @@ def ready(child):
     deadline = time.monotonic() + 60
     line = b""
     while not line.endswith(b"\n"):
-        left = max(deadline - time.monotonic(), 0)
-        if not select.select([child.stdout], [], [], left)[0]:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([child.stdout], [], [], left)[0]:
             break
         byte = os.read(child.stdout.fileno(), 1)
         if not byte:
