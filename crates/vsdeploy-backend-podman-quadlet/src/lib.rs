@@ -185,17 +185,19 @@ impl Lifecycle for PodmanRuntime {
         &self,
         plan: &Plan,
         configs: &[ConfigFile<'_>],
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
-    ) -> Result<BTreeSet<LogicalName>, BackendError> {
-        runtime::start(&self.native, plan, configs, work)
+    ) -> Result<(), BackendError> {
+        runtime::start(&self.native, plan, configs, notices, work)
     }
     fn stop(
         &self,
         plan: &Plan,
         services: &BTreeSet<LogicalName>,
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
-    ) -> Result<Vec<Notice>, BackendError> {
-        runtime::stop(&self.native, plan, services, work)
+    ) -> Result<(), BackendError> {
+        runtime::stop(&self.native, plan, services, notices, work)
     }
     fn ready(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError> {
         runtime::ready(&self.native, plan, work)

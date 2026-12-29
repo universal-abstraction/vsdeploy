@@ -32,6 +32,8 @@ use vsdeploy_domain::{
     },
 };
 
+use vsdeploy_protocol::OperationPage;
+
 mod networks;
 mod plan_view;
 mod settings;
@@ -468,6 +470,15 @@ fn a_promote_that_is_not_ready_keeps_the_new_version_active_with_attention() {
     );
     assert!(deploying.get(id).attention().is_none());
     assert_eq!(deploying.trouble(id, revision), None, "it ran since");
+    // It ran, and then the next Promote of it failed.
+    deploying.backend.not_ready.set(true);
+    let again = prepared(&deploying.prepare(id, revision, none()));
+    let _: CheckOutcome = output(&deploying.check(id, again));
+    refusal(&deploying.promote(id, again, none()));
+    assert_eq!(
+        deploying.trouble(id, revision),
+        Some(vsdeploy_domain::symptom::Trouble::DidNotStart)
+    );
 }
 
 impl Deploying {
@@ -944,11 +955,21 @@ fn an_operation_keeps_what_it_came_across() {
     deploying.backend.not_ready.set(false);
     deploying.backend.already.borrow_mut().insert(app.clone());
     deploying.run(Start { installation: id }, None);
-    let services = [app].into();
-    assert_eq!(
-        deploying.notices(),
-        [vsdeploy_domain::Notice::AlreadyRan { services }]
-    );
+    let ran = vsdeploy_domain::Notice::AlreadyRan {
+        services: [app].into(),
+    };
+    assert_eq!(deploying.notices(), std::slice::from_ref(&ran));
+    // Also when the call that noticed it fails.
+    let broken = || Err(vsdeploy_backend::BackendError::failed("no bus"));
+    deploying.backend.during("start", broken);
+    refusal(&deploying.run(Start { installation: id }, None));
+    assert_eq!(deploying.notices(), [ran]);
+    deploying.backend.during("stop", broken);
+    refusal(&deploying.run(Stop { installation: id }, None));
+    assert!(matches!(
+        deploying.notices()[..],
+        [vsdeploy_domain::Notice::Killed { .. }]
+    ));
 }
 
 #[test]
@@ -1357,7 +1378,6 @@ fn operations_come_newest_first_and_logs_after_an_offset() {
 #[test]
 fn the_history_names_versions_that_were_removed() {
     use vsdeploy_domain::operation::command::RevisionRemove;
-    use vsdeploy_protocol::{OperationList, PageLimit, QueryResult};
     let mut deploying = Deploying::new();
     let release = deploying.publish();
     let id = deploying.installation("main");
@@ -1369,23 +1389,118 @@ fn the_history_names_versions_that_were_removed() {
         prepared: false,
     };
     let _ = deploying.run(remove, None);
-    let list = OperationList {
-        installation: Some(id),
-        limit: PageLimit::new(10).unwrap(),
-        before: None,
-        steps: false,
+    let page = deploying.history(id, 10, None);
+    assert_eq!(abouts(&page), [(1, None), (2, None), (1, None)]);
+}
+
+/// A Plan goes with its Revision: the steps that name only the Plan still say
+/// which Revision it was of, and the next deploy which one it replaced.
+#[test]
+fn the_history_names_the_revisions_of_removed_plans() {
+    use vsdeploy_domain::operation::command::RevisionRemove;
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    let second = deploying.push(id, release, Some("8081"));
+    deploying.deploy(id, second);
+    let before = abouts(&deploying.history(id, 10, None));
+    let remove = RevisionRemove {
+        installation: id,
+        revision: first,
+        prepared: false,
     };
-    let answer =
-        crate::queries::answer(&deploying.fixture.store, Some(PROJECT), &list.into(), None);
-    let QueryResult::Operations(page) = answer.unwrap().result else {
-        panic!("expected operations");
+    let _ = deploying.run(remove, None);
+    let after = abouts(&deploying.history(id, 11, None));
+    assert_eq!(after[0], (1, None), "the removal");
+    assert_eq!(after[1..], before);
+    assert!(before.contains(&(2, Some(1))), "{before:?}");
+}
+
+/// A command that gets another step between two pages moves up; the second
+/// page still goes on where the first ended.
+#[test]
+fn a_page_goes_on_where_the_last_one_ended_when_a_command_grows() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let revision = deploying.push(id, release, None);
+    deploying.deploy(id, revision);
+    let mut accepted = Vec::new();
+    for _ in 0..3 {
+        deploying.run(Start { installation: id }, None);
+        accepted.push(
+            deploying.history(id, 1, None).operations[0]
+                .operation
+                .operation,
+        );
+    }
+    let [old, step, other] = accepted[..] else {
+        panic!("expected three operations");
     };
-    let revisions: Vec<_> = page
-        .operations
-        .iter()
-        .map(|entry| entry.about.as_ref().unwrap().revision.unwrap().get())
-        .collect();
-    assert_eq!(revisions, [1, 2, 1]);
+    deploying.belongs_to(step, step);
+    let ids = |page: &OperationPage| -> Vec<_> {
+        let entries = page.operations.iter();
+        entries.map(|entry| entry.operation.operation).collect()
+    };
+    let first = deploying.history(id, 2, None);
+    assert_eq!(ids(&first), [other, step]);
+    deploying.run(Start { installation: id }, None);
+    let newest = deploying.history(id, 1, None).operations[0]
+        .operation
+        .operation;
+    deploying.belongs_to(newest, step);
+    assert_eq!(ids(&deploying.history(id, 1, first.next)), [old]);
+    assert_eq!(ids(&deploying.history(id, 3, None)), [newest, other, old]);
+}
+
+/// The Revision each entry was about and the one it was to replace.
+fn abouts(page: &OperationPage) -> Vec<(u64, Option<u64>)> {
+    let entries = page.operations.iter();
+    let abouts = entries.map(|entry| entry.about.as_ref().unwrap());
+    abouts
+        .map(|about| {
+            let replaces = about.replaces.map(vsdeploy_domain::RevisionNumber::get);
+            (about.revision.unwrap().get(), replaces)
+        })
+        .collect()
+}
+
+impl Deploying {
+    /// A page of the history of an Installation.
+    fn history(
+        &self,
+        installation: InstallationId,
+        limit: u16,
+        before: Option<vsdeploy_domain::OperationId>,
+    ) -> OperationPage {
+        let list = vsdeploy_protocol::OperationList {
+            installation: Some(installation),
+            limit: vsdeploy_protocol::PageLimit::new(limit).unwrap(),
+            before,
+            steps: false,
+        };
+        let answer = crate::queries::answer(&self.fixture.store, Some(PROJECT), &list.into(), None);
+        let vsdeploy_protocol::QueryResult::Operations(page) = answer.unwrap().result else {
+            panic!("expected operations");
+        };
+        page
+    }
+    /// Make an operation a step of the command that began with `first`.
+    fn belongs_to(
+        &mut self,
+        operation: vsdeploy_domain::OperationId,
+        first: vsdeploy_domain::OperationId,
+    ) {
+        let tx = self.fixture.store.write().unwrap();
+        tx.execute(
+            "UPDATE operations SET chain = 'Deploy', chain_first = ?2 WHERE id = ?1",
+            [operation.to_string(), first.to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
 }
 
 /// An operation's log comes in parts from an offset, completes once the

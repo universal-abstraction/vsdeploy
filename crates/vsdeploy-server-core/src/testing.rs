@@ -579,23 +579,28 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         &self,
         plan: &vsdeploy_domain::plan::Plan,
         _: &[vsdeploy_backend::ConfigFile<'_>],
+        notices: &mut Vec<Notice>,
         _: &mut dyn Work,
-    ) -> Result<std::collections::BTreeSet<LogicalName>, BackendError> {
-        self.act(format!("start {}", plan.id()))?;
-        Ok(self.already.borrow().clone())
+    ) -> Result<(), BackendError> {
+        let services = self.already.borrow().clone();
+        if !services.is_empty() {
+            notices.push(Notice::AlreadyRan { services });
+        }
+        self.act(format!("start {}", plan.id()))
     }
     fn stop(
         &self,
         plan: &vsdeploy_domain::plan::Plan,
         services: &std::collections::BTreeSet<vsdeploy_domain::LogicalName>,
+        notices: &mut Vec<Notice>,
         _: &mut dyn Work,
-    ) -> Result<Vec<Notice>, BackendError> {
+    ) -> Result<(), BackendError> {
         let names: Vec<&str> = services
             .iter()
             .map(vsdeploy_domain::LogicalName::as_str)
             .collect();
-        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))?;
-        Ok(self.killed.borrow().clone())
+        notices.extend(self.killed.borrow().iter().cloned());
+        self.act(format!("stop {} [{}]", plan.id(), names.join(" ")))
     }
     fn ready(
         &self,

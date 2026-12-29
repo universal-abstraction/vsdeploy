@@ -216,16 +216,29 @@ fn of_revision(db: &Connection, id: RevisionId) -> Result<Option<OperationAbout>
     Ok(release.map(|release| version(Some(revision.number()), release)))
 }
 
+/// The Revision of a Plan that was removed with it.
+fn of_removed_plan(db: &Connection, id: PlanId) -> Result<Option<OperationAbout>, PipelineError> {
+    match operations::prepared_revision(db, id)? {
+        Some(revision) => of_revision(db, revision),
+        None => Ok(None),
+    }
+}
+
 /// The Revision of a Plan, and the one it was to replace.
 fn of_plan(db: &Connection, id: PlanId) -> Result<Option<OperationAbout>, PipelineError> {
     let Some(plan) = plans::get(db, id)? else {
-        return Ok(None);
+        return of_removed_plan(db, id);
     };
     let Some(about) = of_revision(db, plan.revision_id())? else {
         return Ok(None);
     };
-    let before = views::prepared_against(db, &plan)?;
-    let before = before.map(|(_, revision, _)| Revision::number(&revision));
+    let before = match views::prepared_against(db, &plan)? {
+        Some((_, revision, _)) => Some(Revision::number(&revision)),
+        None => match plan.prepared_against() {
+            Some(before) => of_removed_plan(db, before)?.and_then(|about| about.revision),
+            None => None,
+        },
+    };
     Ok(Some(OperationAbout {
         replaces: before.filter(|before| Some(*before) != about.revision),
         ..about

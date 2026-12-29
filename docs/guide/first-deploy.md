@@ -158,7 +158,8 @@ vsd logs --lines 50          # the newest lines of every service
 as `running`.
 
 ```sh
-vsd revision list            # every Revision, newest first, marked active / prepared / ran before
+vsd revision list            # every Revision, newest first, with its status: active, prepared, ran before,
+                             # never ran, or what went wrong, such as did not start
 vsd operation list -i web    # what was done to the Installation, by anyone
 ```
 

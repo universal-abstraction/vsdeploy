@@ -434,13 +434,19 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
     let mut first = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut first).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut first)
+        .unwrap();
     assert!(first.commands.iter().any(|c| c.contains("daemon-reload")));
     let started = first.commands.last().unwrap();
     assert!(started.starts_with("systemctl --user start") && started.contains("-web.service"));
     // The same Plan again changes no file: running units are no obstacle.
     let mut again = Script::new(|line: &str| all(line, "active"));
-    fixture.runtime.start(&plan, &[], &mut again).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut again)
+        .unwrap();
     // Another Plan would change the running web unit: refused, nothing started.
     let mut changed = Fixture::new();
     changed.installation = fixture.installation;
@@ -451,7 +457,10 @@ fn start_never_replaces_the_definition_of_a_running_unit() {
         .insert(ConfigName::new("web.env").unwrap(), Digest::of(b"new"));
     let next = changed.plan(changed.render());
     let mut running = Script::new(|line: &str| all(line, "active"));
-    let error = changed.runtime.start(&next, &[], &mut running).unwrap_err();
+    let error = changed
+        .runtime
+        .start(&next, &[], &mut Vec::new(), &mut running)
+        .unwrap_err();
     assert!(error.to_string().contains("stop it first"), "{error}");
     assert!(!running.commands.iter().any(|c| c.contains(" start ")));
     drop(fixture.home);
@@ -470,7 +479,10 @@ fn a_running_service_whose_installed_files_are_not_the_plans_is_altered() {
     assert_eq!(altered("inactive"), BTreeSet::new(), "a first deploy");
     assert_eq!(altered("active").len(), 2, "running without any file");
     let mut work = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap();
     assert_eq!(altered("active"), BTreeSet::new(), "as installed");
     let native = &fixture.runtime.native;
     let directory = native.unit_dir(fixture.installation);
@@ -491,7 +503,10 @@ fn a_running_service_whose_installed_files_are_not_the_plans_is_altered() {
     assert_eq!(names(altered("inactive")), [""; 0], "a start installs it");
     // Once stopped, a start puts back the files of the Plan, drop-in too.
     let mut work = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap();
     assert!(!dropins.exists());
     assert_eq!(altered("active"), BTreeSet::new());
 }
@@ -527,7 +542,10 @@ fn network_commands(
             all(line, state)
         }
     });
-    fixture.runtime.start(plan, &[], &mut work).unwrap();
+    fixture
+        .runtime
+        .start(plan, &[], &mut Vec::new(), &mut work)
+        .unwrap();
     let name = fixture.runtime.native.installation(fixture.installation);
     let commands = work.commands.iter().filter(|line| {
         line.starts_with("podman network") && !line.contains(" ls ")
@@ -873,7 +891,10 @@ fn a_plan_of_080_starts_with_the_network_of_this_version() {
         services: rendered.services,
     });
     let mut work = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut work).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap();
     let directory = fixture.runtime.native.unit_dir(fixture.installation);
     let read = |file: &str| std::fs::read_to_string(directory.join(file)).unwrap();
     for (file, text) in &services {
@@ -921,7 +942,10 @@ fn stop_stops_exactly_the_named_services() {
         }
     });
     let db = [LogicalName::new("db").unwrap()].into();
-    fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    fixture
+        .runtime
+        .stop(&plan, &db, &mut Vec::new(), &mut work)
+        .unwrap();
     assert_eq!(work.commands.len(), 2, "{:?}", work.commands);
     assert!(work.commands[0].starts_with("systemctl --user stop "));
     assert!(work.commands[1].starts_with("systemctl --user show "));
@@ -933,7 +957,12 @@ fn stop_stops_exactly_the_named_services() {
     let mut idle = Script::new(|_: &str| ok(""));
     fixture
         .runtime
-        .stop(&plan, &std::collections::BTreeSet::new(), &mut idle)
+        .stop(
+            &plan,
+            &std::collections::BTreeSet::new(),
+            &mut Vec::new(),
+            &mut idle,
+        )
         .unwrap();
     let left = idle.commands;
     assert!(left.is_empty(), "{left:?}");
@@ -954,7 +983,11 @@ fn a_service_killed_while_stopping_reads_as_stopped() {
         }
     });
     let db = [LogicalName::new("db").unwrap()].into();
-    let notices = fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    let mut notices = Vec::new();
+    fixture
+        .runtime
+        .stop(&plan, &db, &mut notices, &mut work)
+        .unwrap();
     let killed = vsdeploy_domain::Notice::Killed {
         service: LogicalName::new("db").unwrap(),
         grace_seconds: 10,
@@ -984,7 +1017,11 @@ fn a_service_that_ends_on_its_signal_was_not_killed() {
         }
     });
     let db = [LogicalName::new("db").unwrap()].into();
-    let notices = fixture.runtime.stop(&plan, &db, &mut work).unwrap();
+    let mut notices = Vec::new();
+    fixture
+        .runtime
+        .stop(&plan, &db, &mut notices, &mut work)
+        .unwrap();
     assert_eq!(notices, []);
 }
 
@@ -994,11 +1031,35 @@ fn a_start_names_the_services_that_ran_before() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
     let mut down = Script::new(|line: &str| all(line, "inactive"));
-    let ran = fixture.runtime.start(&plan, &[], &mut down).unwrap();
-    assert!(ran.is_empty(), "{ran:?}");
+    let mut notices = Vec::new();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut notices, &mut down)
+        .unwrap();
+    assert_eq!(notices, []);
+    let ran = vsdeploy_domain::Notice::AlreadyRan {
+        services: plan.services().keys().cloned().collect(),
+    };
     let mut up = Script::new(|line: &str| all(line, "active"));
-    let ran = fixture.runtime.start(&plan, &[], &mut up).unwrap();
-    assert!(ran.iter().eq(plan.services().keys()), "{ran:?}");
+    fixture
+        .runtime
+        .start(&plan, &[], &mut notices, &mut up)
+        .unwrap();
+    assert_eq!(notices, std::slice::from_ref(&ran));
+    // Also when the start fails.
+    notices.clear();
+    let mut failing = Script::new(|line: &str| {
+        if line.contains(" start ") {
+            exit(1)
+        } else {
+            all(line, "active")
+        }
+    });
+    let failed = fixture
+        .runtime
+        .start(&plan, &[], &mut notices, &mut failing);
+    assert!(failed.is_err());
+    assert_eq!(notices, [ran]);
 }
 
 /// systemd fails a stop that names a unit it does not know and stops the rest:
@@ -1022,19 +1083,25 @@ fn a_unit_systemd_does_not_know_is_already_stopped() {
         }
     };
     let mut start = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut start).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut start)
+        .unwrap();
 
     let mut running = Script::new(answer("active"));
     let error = fixture
         .runtime
-        .stop(&plan, &both, &mut running)
+        .stop(&plan, &both, &mut Vec::new(), &mut running)
         .unwrap_err();
     assert!(error.to_string().contains("-db.service"), "{error}");
     let error = Lifecycle::remove(&fixture.runtime, fixture.installation, &mut running);
     assert!(error.unwrap_err().to_string().contains("still runs"));
 
     let mut gone = Script::new(answer("inactive"));
-    fixture.runtime.stop(&plan, &both, &mut gone).unwrap();
+    fixture
+        .runtime
+        .stop(&plan, &both, &mut Vec::new(), &mut gone)
+        .unwrap();
     Lifecycle::remove(&fixture.runtime, fixture.installation, &mut gone).unwrap();
     drop(fixture.home);
 }
@@ -1046,10 +1113,16 @@ fn a_start_forgets_earlier_failed_starts() {
     let fixture = Fixture::new();
     let plan = fixture.plan(fixture.render());
     let mut first = Script::new(|line: &str| all(line, "inactive"));
-    fixture.runtime.start(&plan, &[], &mut first).unwrap();
+    fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut first)
+        .unwrap();
     for (state, reset) in [("failed", true), ("activating", true), ("active", false)] {
         let mut work = Script::new(|line: &str| all(line, state));
-        fixture.runtime.start(&plan, &[], &mut work).unwrap();
+        fixture
+            .runtime
+            .start(&plan, &[], &mut Vec::new(), &mut work)
+            .unwrap();
         let commands = &work.commands;
         assert_eq!(
             commands.iter().any(|c| c.contains(" reset-failed ")),
@@ -1075,7 +1148,12 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     let plan = fixture.plan(first.clone());
     fixture
         .runtime
-        .start(&plan, &[], &mut Script::new(|line| all(line, "inactive")))
+        .start(
+            &plan,
+            &[],
+            &mut Vec::new(),
+            &mut Script::new(|line| all(line, "inactive")),
+        )
         .unwrap();
     let web = LogicalName::new("web").unwrap();
     let new_web = ArtifactIdentity::new(Digest::of(b"new web"), Digest::of(b"new web content"));
@@ -1089,7 +1167,10 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
         let running = line.contains("-db.service");
         all(line, if running { "active" } else { "inactive" })
     });
-    fixture.runtime.start(&next, &[], &mut work).unwrap();
+    fixture
+        .runtime
+        .start(&next, &[], &mut Vec::new(), &mut work)
+        .unwrap();
     let asked = work.commands.iter().find(|c| c.contains(" show ")).unwrap();
     assert!(asked.contains("-web.service") && !asked.contains("-db.service"));
     let postgres = LogicalName::new("postgres").unwrap();
@@ -1110,7 +1191,7 @@ fn a_dependency_shared_by_two_releases_keeps_its_unit_and_keeps_running() {
     let mut running = Script::new(|line: &str| all(line, "active"));
     let error = fixture
         .runtime
-        .start(&changed, &[], &mut running)
+        .start(&changed, &[], &mut Vec::new(), &mut running)
         .unwrap_err();
     assert!(error.to_string().contains("-db.service runs"), "{error}");
 }
@@ -1388,7 +1469,10 @@ fn a_failed_start_names_the_services_that_did_not_start() {
             ok("")
         }
     });
-    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    let error = fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap_err();
     assert_eq!(
         error,
         BackendError::not_ready(vec![symptom("web", Trouble::DidNotStart)])
@@ -1443,7 +1527,8 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
             ok("")
         }
     });
-    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    let started = (fixture.runtime).start(&plan, &[], &mut Vec::new(), &mut work);
+    let error = started.unwrap_err();
     assert_eq!(
         error,
         BackendError::not_ready(vec![symptom("web", Trouble::DidNotStart).output(&[
@@ -1481,7 +1566,10 @@ fn a_service_that_ended_during_a_failed_start_is_named() {
                 ok("")
             }
         });
-        fixture.runtime.start(&plan, &[], &mut work).unwrap_err()
+        fixture
+            .runtime
+            .start(&plan, &[], &mut Vec::new(), &mut work)
+            .unwrap_err()
     };
     let web = symptom("web", Trouble::DidNotStart);
     assert_eq!(named("5"), BackendError::not_ready(vec![web.clone()]));
@@ -1499,13 +1587,7 @@ fn a_readiness_error_carries_what_the_failed_health_check_said() {
     let native = crate::render::NativePlan::of(&plan).unwrap();
     let mut services = native.services.iter();
     let (name, service) = services.find(|(_, it)| it.healthcheck).unwrap();
-    let state = |each| {
-        if each == name {
-            "activating"
-        } else {
-            "inactive"
-        }
-    };
+    let state = |each| ["inactive", "activating"][usize::from(each == name)];
     let states = native.services.keys().map(state);
     let states: Vec<String> = states.map(|it| format!("ActiveState={it}\n")).collect();
     let states = states.join("\n");
@@ -1542,7 +1624,10 @@ fn a_readiness_error_carries_what_the_failed_health_check_said() {
             ok("")
         }
     });
-    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    let error = fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap_err();
     let at = vsdeploy_domain::Timestamp::parse_rfc3339("2026-12-28T13:00:00.000Z").unwrap();
     let check = HealthCheck::new(at, 1, "connection refused");
     assert_eq!(
@@ -2408,7 +2493,10 @@ fn a_start_has_time_for_every_service_and_names_those_that_did_not_make_it() {
     let plan = fixture.plan(fixture.render());
     let native = crate::render::NativePlan::of(&plan).unwrap();
     let mut work = Limited(None);
-    let error = fixture.runtime.start(&plan, &[], &mut work).unwrap_err();
+    let error = fixture
+        .runtime
+        .start(&plan, &[], &mut Vec::new(), &mut work)
+        .unwrap_err();
     assert_eq!(
         error,
         BackendError::not_ready(vec![

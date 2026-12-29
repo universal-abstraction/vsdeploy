@@ -34,6 +34,16 @@ macro_rules! removed {
          json_extract(state, '$.Succeeded.result.ReleaseRemoved.release'))"
     };
 }
+macro_rules! prepared {
+    () => {
+        "json_extract(state, '$.Succeeded.result.Prepared.plan')"
+    };
+}
+macro_rules! prepare {
+    () => {
+        "finished_at IS NOT NULL AND kind = 'Prepare'"
+    };
+}
 macro_rules! removal {
     () => {
         "finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove')"
@@ -312,8 +322,8 @@ CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
 
 /// The command each step belongs to (`StepOf`) and what a step has to say
 /// beside its outcome; indexes for the Promotes that failed
-/// ([`FAILED_PROMOTE`]) and for what each removal removed ([`REMOVED`]).
-/// Schema 17.
+/// ([`FAILED_PROMOTE`]), for the Plan each Prepare made ([`PREPARED`]) and for
+/// what each removal removed ([`REMOVED`]). Schema 17.
 const COMMANDS: &str = concat!(
     "
 ALTER TABLE operations ADD COLUMN chain TEXT;
@@ -322,6 +332,11 @@ ALTER TABLE operations ADD COLUMN notices TEXT;
 CREATE INDEX operations_chain ON operations(chain_first) WHERE chain_first IS NOT NULL;
 CREATE INDEX operations_failed_promote ON operations(installation_id) WHERE ",
     failed_promote!(),
+    ";
+CREATE INDEX operations_prepared ON operations(",
+    prepared!(),
+    ") WHERE ",
+    prepare!(),
     ";
 CREATE INDEX operations_removed ON operations(",
     removed!(),
@@ -340,6 +355,9 @@ pub(super) const RAN: &str = ran!();
 pub(super) const STARTED: &str = started!();
 /// The Promotes that failed.
 pub(super) const FAILED_PROMOTE: &str = failed_promote!();
+/// The Plan a [`PREPARE`] made; NULL when it did not succeed.
+pub(super) const PREPARED: &str = prepared!();
+pub(super) const PREPARE: &str = prepare!();
 /// The Revision or Release a [`REMOVAL`] removed; NULL when it did not
 /// succeed.
 pub(super) const REMOVED: &str = removed!();

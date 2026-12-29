@@ -195,22 +195,26 @@ pub trait Lifecycle {
     /// Make the instance's installed services exactly the Plan's and start every
     /// service of it; one that runs keeps running. Its networks are made if
     /// they are missing. Never stops anything:
-    /// refuses if a service it would change or remove is running. Returns the services that ran before.
+    /// refuses if a service it would change or remove is running. Adds a
+    /// [`Notice::AlreadyRan`] for the services that ran before to `notices`,
+    /// also when it fails after that.
     fn start(
         &self,
         plan: &Plan,
         configs: &[ConfigFile<'_>],
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
-    ) -> Result<BTreeSet<LogicalName>, BackendError>;
+    ) -> Result<(), BackendError>;
     /// Stop these services of the Plan's instance; the strategy in the core
-    /// decides which (D23). Returns a [`Notice::Killed`] for each that had to
-    /// be killed.
+    /// decides which (D23). Adds a [`Notice::Killed`] for each that had to be
+    /// killed to `notices`, also when it fails after that.
     fn stop(
         &self,
         plan: &Plan,
         services: &BTreeSet<LogicalName>,
+        notices: &mut Vec<Notice>,
         work: &mut dyn Work,
-    ) -> Result<Vec<Notice>, BackendError>;
+    ) -> Result<(), BackendError>;
     /// Wait until the services without a health check have run 10 s without a
     /// restart (those with one were healthy when `start` returned).
     fn ready(&self, plan: &Plan, work: &mut dyn Work) -> Result<(), BackendError>;

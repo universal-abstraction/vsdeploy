@@ -672,65 +672,98 @@ fn a_revision_list_says_which_revision_did_not_start() {
     );
 }
 
-#[test]
-fn a_prune_says_what_it_removed_or_would_remove() {
-    use vsdeploy_domain::retention::Retention;
-    use vsdeploy_protocol::{ReleaseUse, ReleaseUseKind};
-    use vsdeploy_workspace::pruning::{Described, Pruned};
-    let [removed, used, newest] = [19, 20, 21].map(fixed_id::<ReleaseId>);
-    let holders = |numbers: &[u64]| {
-        vec![ReleaseUse {
-            installation: fixed_id::<InstallationId>(11),
-            name: InstallationName::new("production").unwrap(),
-            how: ReleaseUseKind::Revision,
-            revisions: numbers.iter().copied().map(RevisionNumber::new).collect(),
-        }]
+/// A Release as a prune describes it, and which Revisions of `production` use
+/// it how.
+fn pruned_release(
+    sequence: u64,
+    how: vsdeploy_protocol::ReleaseUseKind,
+    revisions: &[u64],
+) -> vsdeploy_workspace::pruning::Described {
+    let used_by = vsdeploy_protocol::ReleaseUse {
+        installation: fixed_id::<InstallationId>(11),
+        name: InstallationName::new("production").unwrap(),
+        how,
+        revisions: revisions.iter().copied().map(RevisionNumber::new).collect(),
     };
-    let release = |sequence, used_by| Described::Release {
+    vsdeploy_workspace::pruning::Described::Release {
         sequence: ReleaseSequence::new(sequence),
         version: Version::new("1.0.0").unwrap(),
         created_at: Timestamp::from_unix_millis(0),
-        used_by,
-    };
-    let mut pruned = Pruned {
-        retention: Retention {
+        used_by: if revisions.is_empty() {
+            Vec::new()
+        } else {
+            vec![used_by]
+        },
+    }
+}
+
+/// The Releases 4, 5 and 6 of a prune that removes the first.
+fn pruned() -> vsdeploy_workspace::pruning::Pruned<ReleaseId> {
+    use vsdeploy_protocol::ReleaseUseKind::Revision;
+    let [removed, used, newest] = [19, 20, 21].map(fixed_id::<ReleaseId>);
+    vsdeploy_workspace::pruning::Pruned {
+        retention: vsdeploy_domain::retention::Retention {
             kept: vec![newest, used],
             removed: vec![removed],
         },
         applied: false,
         operations: Vec::new(),
         described: vec![
-            (removed, release(4, Vec::new())),
-            (used, release(5, holders(&[5, 7]))),
-            (newest, release(6, Vec::new())),
+            (removed, pruned_release(4, Revision, &[])),
+            (used, pruned_release(5, Revision, &[5, 7])),
+            (newest, pruned_release(6, Revision, &[])),
         ],
         target: "box/main".parse().unwrap(),
         project: Some("shop".to_owned()),
-    };
-    let text = |pruned: &Pruned<ReleaseId>, wide| pruned.text(&Style::new(wide)).unwrap();
+    }
+}
+
+#[test]
+fn a_prune_says_what_it_removed_or_would_remove() {
+    let mut pruned = pruned();
     let kept = "  6 (1.0.0)  within --keep\n  5 (1.0.0)  production #5, #7";
     assert_eq!(
-        text(&pruned, false),
+        pruned.text(&Style::new(false)).unwrap(),
         format!("Would remove 1 Release, oldest first:\n  4 (1.0.0)\nKeeps 2 Releases:\n{kept}")
     );
     pruned.applied = true;
     assert_eq!(
-        text(&pruned, false),
+        pruned.text(&Style::new(false)).unwrap(),
         format!("Removed 1 Release, oldest first:\n  4 (1.0.0)\nKept 2 Releases:\n{kept}")
     );
-    assert!(text(&pruned, true).contains(&format!("  4 (1.0.0)  {removed}\n")));
+    let removed = pruned.retention.removed[0];
+    let wide = pruned.text(&Style::new(true)).unwrap();
+    assert!(wide.contains(&format!("  4 (1.0.0)  {removed}\n")));
     pruned.retention.removed.clear();
     assert_eq!(
-        text(&pruned, false),
+        pruned.text(&Style::new(false)).unwrap(),
         format!("Nothing to remove; keeps 2 Releases:\n{kept}")
     );
-    // Nothing `--keep` could change: what holds them, and how to free some.
-    pruned.described[2].1 = release(6, holders(&[8]));
+}
+
+/// Nothing `--keep` could change: what holds the Releases, and the command
+/// that frees one for sure.
+#[test]
+fn a_prune_says_how_to_free_a_release_when_a_command_does() {
+    use vsdeploy_protocol::ReleaseUseKind::{Active, Revision};
+    let mut pruned = pruned();
+    let oldest = pruned.retention.removed.remove(0);
+    pruned.described[2].1 = pruned_release(6, Active, &[8]);
+    // Only Release 5 is not in use, and `--keep 1` could keep it.
     assert_eq!(
-        text(&pruned, false),
+        pruned.text(&Style::new(false)).unwrap(),
         "Nothing to remove: Revisions still use all 2 Releases\n\
          \x20 6 (1.0.0)  production #8\n\
+         \x20 5 (1.0.0)  production #5, #7"
+    );
+    pruned.described[0].1 = pruned_release(4, Revision, &[2]);
+    pruned.retention.kept.push(oldest);
+    assert_eq!(
+        pruned.text(&Style::new(false)).unwrap(),
+        "Nothing to remove: Revisions still use all 3 Releases\n\
+         \x20 6 (1.0.0)  production #8\n\
          \x20 5 (1.0.0)  production #5, #7\n\
+         \x20 4 (1.0.0)  production #2\n\
          To free some, remove old Revisions first:\n\
          \x20 vsd revision prune --keep 1 -i box/main/shop/production"
     );
@@ -764,6 +797,30 @@ fn an_error_says_what_failed_where_and_then_every_detail() {
         error.to_string(),
         "prepare of staging on box/main failed while rendering the plan: service db would be replaced"
     );
+}
+
+/// A restart that killed a service and then failed says both; in a chain the
+/// step said it.
+#[test]
+fn an_error_of_one_command_names_the_service_it_killed() {
+    use vsdeploy_domain::Notice;
+    let mut view = succeeded(OperationKind::Restart, OperationResult::Done);
+    view.state = OperationState::Failed {
+        phase: None,
+        error: vsdeploy_domain::Reason::new("no bus").unwrap(),
+        remedy: None,
+        symptoms: Vec::new(),
+    };
+    view.notices = vec![Notice::Killed {
+        service: "app".parse().unwrap(),
+        grace_seconds: 10,
+    }];
+    let steps = vec![prepared_step(None)];
+    let killed = "  ! app did not stop by itself and was killed after 10s; \
+                  handle SIGTERM or set RunInit";
+    let of = |lines: Vec<String>| lines.iter().filter(|line| *line == killed).count();
+    assert_eq!(of(way_on(view.clone(), Vec::new())), 1);
+    assert_eq!(of(way_on(view, steps)), 0);
 }
 
 #[test]

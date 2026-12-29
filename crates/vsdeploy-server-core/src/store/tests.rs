@@ -121,6 +121,7 @@ fn a_store_of_an_unreleased_schema_gets_the_later_changes() {
             "DROP TABLE execs;
              DROP INDEX operations_chain;
              DROP INDEX operations_failed_promote;
+             DROP INDEX operations_prepared;
              DROP INDEX operations_removed;
              ALTER TABLE operations DROP COLUMN chain;
              ALTER TABLE operations DROP COLUMN chain_first;
@@ -952,6 +953,14 @@ fn a_long_history_is_read_through_its_indexes() {
     let removed = plan(&operations::removed_query());
     let seek = "INDEX operations_removed (<expr>=?)";
     assert!(removed.contains(seek), "{removed}");
+    let prepared = plan(&operations::prepared_query());
+    let seek = "INDEX operations_prepared (<expr>=?)";
+    assert!(prepared.contains(seek), "{prepared}");
+    let since = plan(&operations::ran_since_query());
+    assert!(
+        since.contains("INDEX operations_ran (installation_id=? AND <expr>=? AND rowid>?)"),
+        "{since}"
+    );
     let troubles = plan(&operations::troubles_query());
     let seek = "INDEX operations_failed_promote (installation_id=?)";
     assert!(troubles.contains(seek), "{troubles}");

@@ -252,8 +252,9 @@ pub(crate) fn start(
     native: &Native,
     plan: &Plan,
     configs: &[ConfigFile<'_>],
+    notices: &mut Vec<Notice>,
     work: &mut dyn Work,
-) -> Result<BTreeSet<LogicalName>, BackendError> {
+) -> Result<(), BackendError> {
     let units = NativePlan::of(plan)?;
     write_configs(native, plan.installation_id(), configs, work)?;
     let networks = networks::of_plan(native, plan, &units);
@@ -261,6 +262,15 @@ pub(crate) fn start(
     install(native, plan, &units, &networks, work)?;
     let names = units.units();
     let before = forget_failures(native, &names, work)?;
+    let ran: BTreeSet<LogicalName> = units
+        .services
+        .iter()
+        .filter(|(_, service)| was(&before, &service.unit, "ActiveState") == "active")
+        .map(|(name, _)| name.clone())
+        .collect();
+    if !ran.is_empty() {
+        notices.push(Notice::AlreadyRan { services: ran });
+    }
     // `After=` starts the services one after another, so their times add up.
     let services: u64 = units.services.values().map(|s| s.start_timeout).sum();
     let command = native
@@ -269,12 +279,7 @@ pub(crate) fn start(
         .args(names)
         .timeout(NETWORK_WAIT + Duration::from_secs(services + 60));
     match work.run(&command) {
-        Ok(completed) if completed.success() => Ok(units
-            .services
-            .iter()
-            .filter(|(_, service)| was(&before, &service.unit, "ActiveState") == "active")
-            .map(|(name, _)| name.clone())
-            .collect()),
+        Ok(completed) if completed.success() => Ok(()),
         Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, &before, work)),
         Err(error) => Err(BackendError::unfinished("systemctl start", &error)),
     }
@@ -555,12 +560,13 @@ pub(crate) fn stop(
     native: &Native,
     plan: &Plan,
     services: &BTreeSet<LogicalName>,
+    notices: &mut Vec<Notice>,
     work: &mut dyn Work,
-) -> Result<Vec<Notice>, BackendError> {
+) -> Result<(), BackendError> {
     let units = NativePlan::of(plan)?;
     let names = units.units_of(services);
     if names.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let timeout = units
         .services
@@ -570,15 +576,25 @@ pub(crate) fn stop(
         .unwrap_or(40)
         + 30;
     stop_units(native, &names, Duration::from_secs(timeout), work)?;
-    let killed = clear_failed(native, &names, work)?;
+    let ended = ended_failed(native, &names, work)?;
     let services = units.services.iter();
-    Ok(services
-        .filter(|(_, service)| killed.contains(&service.unit))
-        .map(|(name, service)| Notice::Killed {
-            service: name.clone(),
-            grace_seconds: service.stop_timeout.saturating_sub(STOP_MARGIN),
-        })
-        .collect())
+    notices.extend(
+        services
+            .filter(|(_, service)| ended.get(&service.unit) == Some(&true))
+            .map(|(name, service)| Notice::Killed {
+                service: name.clone(),
+                grace_seconds: service.stop_timeout.saturating_sub(STOP_MARGIN),
+            }),
+    );
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let command = native
+        .systemctl()
+        .arg("reset-failed")
+        .args(ended.into_keys());
+    succeed(work, &command, "systemctl reset-failed")?;
+    Ok(())
 }
 
 /// Stop `names`. systemd answers with an error for a unit it does not know,
@@ -620,21 +636,20 @@ const KILLED: &str = "137";
 
 /// A service that did not end on its stop signal within its grace period
 /// was killed, and systemd marks its unit failed; it was stopped as asked,
-/// so the mark is cleared and the operation log keeps how it ended.
-/// Returns the units that were killed.
-fn clear_failed(
+/// so [`stop`] clears the mark and the operation log keeps how it ended.
+/// Returns the units with the mark and whether each was killed.
+fn ended_failed(
     native: &Native,
     names: &[String],
     work: &mut dyn Work,
-) -> Result<BTreeSet<String>, BackendError> {
+) -> Result<BTreeMap<String, bool>, BackendError> {
     let shown = show(
         native,
         names,
         &["ActiveState", "Result", "ExecMainStatus"],
         work,
     )?;
-    let mut killed = BTreeSet::new();
-    let failed: Vec<String> = names
+    Ok(names
         .iter()
         .zip(&shown)
         .filter(|(_, unit)| unit.get("ActiveState") == "failed")
@@ -644,18 +659,9 @@ fn clear_failed(
                 unit.get("Result"),
                 unit.get("ExecMainStatus")
             ));
-            if unit.get("ExecMainStatus") == KILLED {
-                killed.insert(name.clone());
-            }
-            name.clone()
+            (name.clone(), unit.get("ExecMainStatus") == KILLED)
         })
-        .collect();
-    if failed.is_empty() {
-        return Ok(killed);
-    }
-    let command = native.systemctl().arg("reset-failed").args(failed);
-    succeed(work, &command, "systemctl reset-failed")?;
-    Ok(killed)
+        .collect())
 }
 
 /// Healthy services were healthy when `start` returned; the others must keep

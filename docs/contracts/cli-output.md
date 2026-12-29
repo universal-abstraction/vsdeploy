@@ -580,7 +580,7 @@ reason.
 
 A service that did not end on its stop signal and was killed after its stop
 grace period (the operation's `notices`) has a line of its own, under the step
-of a chain, under the result of one command and in `operation show`:
+of a chain, under the result of one command, also of one that failed, and in `operation show`:
 
 ```text
 ! worker did not stop by itself and was killed after 10s; handle SIGTERM or set RunInit
@@ -626,12 +626,14 @@ Kept 2 Releases:
   5 (1.1.0)  production #5, #7
 ```
 
-When Revisions use every Release, `--keep` decides nothing, and the answer says how to free some:
+When Revisions use every Release, `--keep` decides nothing. If only old Revisions of an Installation
+use two Releases or more, the answer says how to free some:
 
 ```text
-Nothing to remove: Revisions still use all 2 Releases
+Nothing to remove: Revisions still use all 3 Releases
   6 (1.2.0)  production #8
   5 (1.1.0)  production #5, #7
+  4 (1.0.0)  production #2
 To free some, remove old Revisions first:
   vsd revision prune --keep 1 -t box/main -i production
 ```

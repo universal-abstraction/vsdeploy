@@ -443,17 +443,19 @@ impl Lifecycle for FakeDeploy {
         &self,
         _: &Plan,
         _: &[ConfigFile<'_>],
+        _: &mut Vec<Notice>,
         _: &mut dyn Work,
-    ) -> Result<BTreeSet<LogicalName>, BackendError> {
-        Ok(BTreeSet::new())
+    ) -> Result<(), BackendError> {
+        Ok(())
     }
     fn stop(
         &self,
         _: &Plan,
         _: &BTreeSet<LogicalName>,
+        _: &mut Vec<Notice>,
         _: &mut dyn Work,
-    ) -> Result<Vec<Notice>, BackendError> {
-        Ok(Vec::new())
+    ) -> Result<(), BackendError> {
+        Ok(())
     }
     fn ready(&self, _: &Plan, _: &mut dyn Work) -> Result<(), BackendError> {
         Ok(())

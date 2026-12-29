@@ -828,8 +828,8 @@ impl Download for ConfigDownload {
 pub struct OperationList {
     pub installation: Option<InstallationId>,
     pub limit: PageLimit,
-    /// Only what was accepted before this operation, and before the command it
-    /// is a step of; `None` starts at the newest.
+    /// Only what was accepted before this operation: a command is where its
+    /// newest step is. `None` starts at the newest.
     pub before: Option<OperationId>,
     /// Every operation by itself, also the steps of one command.
     pub steps: bool,

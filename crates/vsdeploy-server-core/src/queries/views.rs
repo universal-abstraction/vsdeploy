@@ -231,8 +231,8 @@ pub(super) fn revision_summary(revision: &Revision) -> RevisionSummary {
     }
 }
 
-/// What kept the newest Promote of each Revision from success, of an
-/// Installation whose Revisions are listed.
+/// What kept the newest Promote of each Revision that did not run since from
+/// success, of an Installation whose Revisions are listed.
 pub(super) struct Troubles(BTreeMap<RevisionId, Trouble>);
 impl Troubles {
     pub(super) fn of(
@@ -264,7 +264,7 @@ pub(super) fn revision_entry(
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
         has_run,
-        trouble: troubles.0.get(&id).copied().filter(|_| !has_run),
+        trouble: troubles.0.get(&id).copied(),
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })

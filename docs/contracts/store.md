@@ -96,7 +96,8 @@ the recovery of a later session, after what the operation left running has ended
   `settings` and `rolled_back`. Schema 15 changes indexes: those of `operations` by
   Installation and by Project, and the one of the Revision each start made run. Schema 16 adds the table `execs`.
   Schema 17 adds the columns `chain`, `chain_first` and `notices` to `operations`, and indexes by
-  the first step of a command, for the Promotes that failed and for what each removal removed. A
+  the first step of a command, for the Promotes that failed, for the Plan each Prepare made and
+  for what each removal removed. A
   migration is one write transaction, and `store restore` of a backup of an older schema does the same to
   the restored database. A migrated Store keeps its Checks; their runs
   are read from `checks.result`, named after their services.
@@ -228,6 +229,9 @@ CREATE INDEX operations_ran ON operations(installation_id,
 -- The failed Promotes: which Revision did not come up.
 CREATE INDEX operations_failed_promote ON operations(installation_id)
   WHERE kind = 'Promote' AND json_extract(state, '$.Failed') IS NOT NULL;
+-- The Prepare that made each Plan: the history names the Revision of a Plan that is gone.
+CREATE INDEX operations_prepared ON operations(json_extract(state, '$.Succeeded.result.Prepared.plan'))
+  WHERE finished_at IS NOT NULL AND kind = 'Prepare';
 -- What each removal removed: the history names Revisions and Releases that are gone.
 CREATE INDEX operations_removed ON operations(
   coalesce(json_extract(state, '$.Succeeded.result.RevisionRemoved.revision'),

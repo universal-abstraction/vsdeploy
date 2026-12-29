@@ -708,9 +708,13 @@ pub(super) fn pruned<Id: std::fmt::Display + Copy + PartialEq>(
         lines.push(kept_head);
         lines.extend(retention.kept.iter().map(|id| line(id, true)));
     }
-    if retention.removed.is_empty() && all_used(pruned) {
+    if retention.removed.is_empty()
+        && all_used(pruned)
+        && let commands = old_revisions(pruned)
+        && !commands.is_empty()
+    {
         lines.push("To free some, remove old Revisions first:".to_owned());
-        lines.extend(old_revisions(pruned));
+        lines.extend(commands);
     }
     lines.join("\n")
 }
@@ -731,18 +735,23 @@ fn all_used<Id: PartialEq>(pruned: &Pruned<Id>) -> bool {
         && kept.all(|id| pruned.describe(id).and_then(Described::held) == Some(Held::Used))
 }
 
-/// The command that removes the old Revisions of each Installation with more
-/// than one.
+/// The command that removes the old Revisions of each Installation with two
+/// Releases or more that only old Revisions use: it keeps one of them, so at
+/// least one Release gets free.
 fn old_revisions<Id: PartialEq>(pruned: &Pruned<Id>) -> Vec<String> {
-    let mut revisions: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
+    let mut releases: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
     for (_, described) in &pruned.described {
-        if let Described::Release { used_by, .. } = described {
+        if let Described::Release { used_by, .. } = described
+            && used_by
+                .iter()
+                .all(|used| used.how == ReleaseUseKind::Revision)
+        {
             for used in used_by {
-                *revisions.entry(&used.name).or_default() += used.revisions.len();
+                *releases.entry(&used.name).or_default() += 1;
             }
         }
     }
-    let many = revisions.into_iter().filter(|(_, count)| *count > 1);
+    let many = releases.into_iter().filter(|(_, count)| *count > 1);
     many.map(|(name, _)| {
         let on = super::advice::scope(&InstallationOn {
             target: pruned.target.clone(),

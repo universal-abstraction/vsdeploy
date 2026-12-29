@@ -2,7 +2,7 @@
 //! that operation (docs/contracts/store.md, "Changes").
 use super::{
     StoreError, Tx, encoding,
-    schema::{FAILED_PROMOTE, RAN, REMOVAL, REMOVED, STARTED},
+    schema::{FAILED_PROMOTE, PREPARE, PREPARED, RAN, REMOVAL, REMOVED, STARTED},
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 use vsdeploy_domain::{
@@ -158,30 +158,26 @@ pub(crate) fn page(
 
 /// One text for an Installation and one for a whole Project, so that each reads
 /// its own index in the order of the rows. A command of several operations is
-/// the row of its newest one, unless every step is asked for.
+/// the row of its newest one, unless every step is asked for. The place to go
+/// on from is that row and stays there when the command gets another step.
 pub(super) fn page_query(of_installation: bool, steps: bool) -> String {
     let of = if of_installation {
         "installation_id = ?2 AND +project_id = ?1"
     } else {
         "project_id = ?1 AND ?2 IS NULL"
     };
-    let (newest, before) = if steps {
-        ("", "SELECT rowid FROM operations WHERE id = ?3")
+    let newest = if steps {
+        ""
     } else {
-        (
-            "AND NOT EXISTS (SELECT 1 FROM operations AS newer \
-             WHERE newer.chain_first = operations.chain_first \
-             AND newer.rowid > operations.rowid \
-             AND newer.project_id IS operations.project_id \
-             AND newer.installation_id IS operations.installation_id)",
-            "SELECT max(step.rowid) FROM operations AS named JOIN operations AS step \
-             ON step.id = named.id OR step.chain_first = named.chain_first \
-             WHERE named.id = ?3",
-        )
+        "AND NOT EXISTS (SELECT 1 FROM operations AS newer \
+         WHERE newer.chain_first = operations.chain_first \
+         AND newer.rowid > operations.rowid \
+         AND newer.project_id IS operations.project_id \
+         AND newer.installation_id IS operations.installation_id)"
     };
     format!(
         "SELECT {COLUMNS} FROM operations WHERE {of} {newest} \
-         AND (?3 IS NULL OR rowid < ({before})) \
+         AND (?3 IS NULL OR rowid < (SELECT rowid FROM operations WHERE id = ?3)) \
          ORDER BY rowid DESC LIMIT ?4"
     )
 }
@@ -230,6 +226,27 @@ pub(crate) fn removed(
         | None => None,
     })
 }
+/// The Revision a Prepare made a Plan of, also of a Plan that was removed
+/// with its Revision since.
+pub(crate) fn prepared_revision(
+    db: &Connection,
+    plan: vsdeploy_domain::PlanId,
+) -> Result<Option<vsdeploy_domain::RevisionId>, StoreError> {
+    use vsdeploy_domain::operation::OperationRequest;
+    let request: Option<String> = db
+        .prepare_cached(&prepared_query())?
+        .query_row([plan.to_string()], |row| row.get(0))
+        .optional()?;
+    let request = request.map(|request| encoding::from_json(RECORD, &request));
+    Ok(match request.transpose()? {
+        Some(OperationRequest::Prepare(prepare)) => Some(prepare.revision),
+        Some(_) | None => None,
+    })
+}
+pub(super) fn prepared_query() -> String {
+    format!("SELECT request FROM operations WHERE {PREPARE} AND {PREPARED} = ?1")
+}
+
 pub(super) fn removed_query() -> String {
     format!("SELECT state FROM operations WHERE {REMOVAL} AND {REMOVED} = ?1")
 }
@@ -275,8 +292,8 @@ pub(super) fn runs_query() -> String {
     )
 }
 
-/// What went wrong in the newest failed Promote of each Revision, also of one
-/// that ran at another time.
+/// What went wrong in the newest failed Promote of each Revision, unless it
+/// ran since.
 pub(crate) fn troubles(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
@@ -284,11 +301,16 @@ pub(crate) fn troubles(
     use vsdeploy_domain::operation::{OperationRequest, OperationState};
     let mut statement = db.prepare_cached(&troubles_query())?;
     let rows = statement.query_map([installation.to_string()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
     })?;
+    let mut ran_since = db.prepare_cached(&ran_since_query())?;
     let mut troubles = std::collections::BTreeMap::new();
     for row in rows {
-        let (request, state) = row?;
+        let (request, state, position) = row?;
         let OperationState::Failed { symptoms, .. } = encoding::from_json(RECORD, &state)? else {
             continue;
         };
@@ -296,15 +318,28 @@ pub(crate) fn troubles(
             && let OperationRequest::Promote(promote) = encoding::from_json(RECORD, &request)?
             && let Some(plan) = super::plans::get(db, promote.plan)?
         {
-            troubles.insert(plan.revision_id(), symptom.trouble);
+            let revision = plan.revision_id();
+            let of = (installation.to_string(), revision.to_string(), position);
+            if ran_since.query_row(of, |row| row.get(0))? {
+                troubles.remove(&revision);
+            } else {
+                troubles.insert(revision, symptom.trouble);
+            }
         }
     }
     Ok(troubles)
 }
 pub(super) fn troubles_query() -> String {
     format!(
-        "SELECT request, state FROM operations \
+        "SELECT request, state, rowid FROM operations \
          WHERE installation_id = ?1 AND {FAILED_PROMOTE} ORDER BY rowid"
+    )
+}
+
+pub(super) fn ran_since_query() -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM operations WHERE installation_id = ?1 AND {STARTED} \
+         AND {RAN} = ?2 AND rowid > ?3)"
     )
 }
 

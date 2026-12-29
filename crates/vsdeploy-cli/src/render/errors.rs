@@ -61,6 +61,13 @@ pub(crate) fn human(error: &CliError) -> String {
         lines.extend(quoted);
         lines.push(String::new());
     }
+    // A chain said it under the step.
+    if error.chain().is_none()
+        && let Some((WorkspaceError::OperationFailed { operation, .. }, _)) = error.cause()
+    {
+        let notices = super::operations::notice_lines(operation);
+        lines.extend(notices.iter().map(|line| format!("  {line}")));
+    }
     lines.extend(
         error
             .candidates()
