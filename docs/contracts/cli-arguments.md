@@ -133,7 +133,7 @@ the Target's profile names now is not used.
 | `check`, `promote` | context | context | `--plan`: never (the prepared) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
 | `status`, `start`, `stop`, `restart`, `logs` | context | context; also their argument | |
-| `exec SERVICE COMMAND…` | context | context; never their argument | the service: required; `--history` takes none |
+| `exec SERVICE COMMAND…`, `run SERVICE COMMAND…` | context | context; never their argument | the service: required; `exec --history` takes none |
 | `config init` | context | context | `--release`: for a new copy the context's, else the newest; an existing copy keeps its own |
 | `config edit [CONFIG]`, `config push` | context | context | `--release` of `push`: never (the copy's) |
 | `config pull` | context | context | `--revision`: never (the newest) |
@@ -222,7 +222,7 @@ before it asks; `--dry-run` only shows.
 ```text
 Set up               remote  server  store  project  context
 Ship                 release  installation  network  config  deploy  rollback
-Run                  status  start  stop  restart  logs  exec
+Run                  status  start  stop  restart  logs  exec  run
 History              revision  operation
 Deploy step by step  prepare  check  promote
 Diagnose             doctor  version
@@ -233,23 +233,23 @@ Diagnose             doctor  version
 Target's server. A new command is one variant of the command tree with its
 handler, and one name in the section list of `crates/vsdeploy-cli/src/help.rs`;
 the interface tests refuse a command that is in neither or takes a second
-positional argument, `exec` apart.
+positional argument, `exec` and `run` apart.
 
-### A command that carries another command
+### Commands that carry another command
 
-`exec` is the only command with an open end, and the only one whose first argument is a
+`exec` and `run` are the only commands with an open end, and the only ones whose first argument is a
 service and not an Installation: `vsd exec db psql -U app`.
 
 - Options of vsd stand before `SERVICE` or between it and `COMMAND`. From `COMMAND` on every word is the
   command's, as it is written; no `--` is needed, and one is accepted.
 - A command that begins with `-` is refused (exit 2): it is a mistyped option, or one of another tool.
   A typed `-it` gets a hint.
-- There is no option for an input or a terminal, since `-i` and `-t` name the Installation
+- `exec` has no option for an input or a terminal, since `-i` and `-t` name the Installation
   and the Target in every command. Input always passes (`--no-stdin` gives an empty one). The command gets a terminal when standard
   input and standard output of vsd are one (`-T, --no-tty` refuses it).
-- `COMMAND` may be left out on a terminal, where it is `sh`.
-- It takes no `-o` except with `--history`; its answer is what the command prints.
-- It asks only on a protected Target.
+- `COMMAND` may be left out only for `exec` on a terminal, where it is `sh`.
+- `exec` takes no `-o` except with `--history`; its answer is what the command prints.
+- Both ask only on a protected Target.
 
 ## Shell completion
 

@@ -143,7 +143,7 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             allow(place, &format!("--restart {service}"), "which allows it")
         }
         Remedy::Restart => restart(on),
-        Remedy::Start => one(format!("vsd start{}", place.argument)),
+        Remedy::StartOrRunOnce(service) => start_or_run(service, place),
         Remedy::AddConfig(config) => add_config(config, on),
         Remedy::PullFirst => two(
             format!("vsd config pull{on}"),
@@ -162,6 +162,14 @@ fn disconnect(store: &str) -> Lines {
     two(
         format!("vsd installation set NAME --network NETWORK=false{store}, for each of them"),
         format!("vsd installation rm NAME{store}"),
+    )
+}
+
+fn start_or_run(service: &LogicalName, place: &Place) -> Lines {
+    let (on, argument) = (&place.installation, &place.argument);
+    two(
+        format!("vsd start{argument}"),
+        format!("vsd run{on} {service} COMMAND, which gives it a container of its own"),
     )
 }
 

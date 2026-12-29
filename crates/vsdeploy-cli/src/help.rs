@@ -26,7 +26,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "Run",
-        &["status", "start", "stop", "restart", "logs", "exec"],
+        &["status", "start", "stop", "restart", "logs", "exec", "run"],
     ),
     ("History", &["revision", "operation"]),
     ("Deploy step by step", &["prepare", "check", "promote"]),

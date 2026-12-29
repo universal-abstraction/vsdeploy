@@ -4,7 +4,7 @@
 use crate::{
     deploy::Chain,
     home::HomeError,
-    operations::{OperationAnswer, command_name, description, negative_check},
+    operations::{OperationAnswer, command_name, description, failed_command, negative_check},
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
     target::{InstallationOn, InvalidTarget, Target},
     user::UserConfigError,
@@ -449,6 +449,11 @@ impl WorkspaceError {
             Self::Detached { .. } | Self::Interrupted { .. } => "wait_interrupted",
             Self::OperationFailed { operation, .. } if negative_check(&operation.state) => {
                 "check_failed"
+            }
+            Self::OperationFailed { operation, .. }
+                if failed_command(&operation.state).is_some() =>
+            {
+                "command_failed"
             }
             Self::OperationFailed { .. } => "operation_failed",
             Self::Server { code, .. } | Self::NotAccepted { code, .. } => server_code(*code),

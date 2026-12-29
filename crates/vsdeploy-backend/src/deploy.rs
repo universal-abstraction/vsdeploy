@@ -8,8 +8,10 @@ use vsdeploy_domain::{
     ResourceId, Version,
     attachment::Attachment,
     check::{CheckName, CheckResult, CheckRun},
+    exec::CommandLine,
     logs::{LogCursor, LogFilter},
     manifest::ProjectDefinition,
+    once::{OnceEnd, TimeLimit},
     plan::{BackendPlan, DigestParts, Plan, PublishedPort},
     release::ArtifactIdentity,
     resource::NativeIdentity,
@@ -65,6 +67,22 @@ pub struct CheckRequest<'a> {
     pub configs: &'a [ConfigFile<'a>],
 }
 
+/// A command to run once, by `operation`, in a new container of a service of
+/// the active Plan.
+#[derive(Clone, Copy, Debug)]
+pub struct RunRequest<'a> {
+    pub operation: OperationId,
+    /// The active Plan, whose networks the container joins.
+    pub plan: &'a Plan,
+    /// What that Plan was rendered from.
+    pub input: &'a PlanInput<'a>,
+    pub configs: &'a [ConfigFile<'a>],
+    /// One of the Plan's services.
+    pub service: &'a LogicalName,
+    pub command: &'a CommandLine,
+    pub limit: TimeLimit,
+}
+
 pub trait Plans {
     /// Render the native files of a Plan and check them; creates nothing on
     /// the host.
@@ -80,6 +98,20 @@ pub trait Plans {
         work: &mut dyn Work,
         progress: &mut dyn CheckProgress,
     ) -> Result<CheckResult, BackendError>;
+    /// Run a command to its end in a new container that has what the service
+    /// has: image, user, environment, configs, volumes, networks, native
+    /// options and limits. It takes nothing from the service, which may run
+    /// meanwhile: no published port and no name on a network. What the
+    /// command prints goes to the operation log marked as the command's
+    /// ([`NativeCommand::mark_output`]). A command that fails is an answer; a native failure is
+    /// an error. One ended at its time limit has ended when this returns.
+    ///
+    /// [`NativeCommand::mark_output`]: crate::NativeCommand::mark_output
+    fn run_once(
+        &self,
+        request: &RunRequest<'_>,
+        work: &mut dyn Work,
+    ) -> Result<OnceEnd, BackendError>;
 }
 
 /// What the core records of a Check while it runs (D40): the check that

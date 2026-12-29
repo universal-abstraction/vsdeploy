@@ -273,6 +273,29 @@ pub(crate) fn values(
     values
 }
 
+/// The names of the networks a container of a service joins to run a command
+/// once. It gets no alias there: the service has those.
+pub(crate) fn names(
+    native: &Native,
+    installation: InstallationId,
+    within: Within,
+    attachments: &[&Attachment],
+) -> Vec<String> {
+    let open = Network::of_installation(native, installation).name;
+    let closed = Network::closed(native, installation).name;
+    let mut names = match within {
+        Within::Open => vec![open],
+        Within::Both => vec![open, closed],
+        Within::Closed => vec![closed],
+    };
+    names.extend(
+        attachments
+            .iter()
+            .map(|joined| native.network(joined.network)),
+    );
+    names
+}
+
 /// Refuse a Plan one of whose networks is not vsd's; a missing one is made
 /// by the start.
 pub(crate) fn usable(

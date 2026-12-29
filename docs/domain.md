@@ -477,6 +477,7 @@ submitting the operation again after an interruption is safe.
 | `release prune`, `revision prune` | client shortcuts: the shared retention rule (`retention`), then one ordinary remove per dropped entry, oldest first, stopping at the first that fails ([decision 11](decisions.md#d11-only-the-client-chains-operations)) | | | |
 | `revision list`, `show` | R | Installation | views, with the Release and whether active, prepared or newest | — |
 | `revision config get` (`config pull`) | P | Installation | file bodies | — |
+| `run` (`Run { service, command, limit }`, [decision 65](decisions.md#d65-a-one-off-command-is-an-operation-in-a-container-of-its-own)) | M | Installation | how the command ended | the command runs again: that is for the person to judge |
 | `prepare` | M | Installation | PlanId | yes |
 | `check` | M | Installation | CheckId, result | yes |
 | `promote` | M (`--allow-downgrade` or `--restart SERVICE`: D) | Installation | active Selection | yes; interruption after stopping sets attention |

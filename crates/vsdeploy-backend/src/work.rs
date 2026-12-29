@@ -20,6 +20,7 @@ pub struct NativeCommand {
     log_tail: usize,
     complete_on_timeout: bool,
     despite_cancel: bool,
+    mark_output: bool,
 }
 
 /// What happens to a command's standard output.
@@ -47,6 +48,7 @@ impl NativeCommand {
             log_tail: 0,
             complete_on_timeout: false,
             despite_cancel: false,
+            mark_output: false,
         }
     }
     #[must_use]
@@ -132,6 +134,17 @@ impl NativeCommand {
     }
     pub fn runs_despite_cancel(&self) -> bool {
         self.despite_cancel
+    }
+    /// What the command prints is what the operation was asked for: the log
+    /// marks it as [`vsdeploy_domain::once::Printed`], so that a client can
+    /// give it to a person as it was printed.
+    #[must_use]
+    pub fn mark_output(mut self) -> Self {
+        self.mark_output = true;
+        self
+    }
+    pub fn marks_output(&self) -> bool {
+        self.mark_output
     }
     pub fn program(&self) -> &str {
         &self.program

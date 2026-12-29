@@ -123,6 +123,7 @@ src/
       prepare.rs          Prepare and Check
       promote.rs          Promote: the replace strategy
       control.rs          start, restart, stop
+      run.rs              a one-off command
   queries/            answers to queries over one read snapshot
     views.rs            one view builder per object (Release, Installation,
                         Revision, Plan, Check), used by queries and details
@@ -273,7 +274,7 @@ the operation's log.
 
   | Trait | Methods | Used by |
   | --- | --- | --- |
-  | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan, for one operation; a check stopped at its time limit has ended when it returns) | Prepare, Check |
+  | `Plans` | `render` (the `BackendPlan` and the service digests of [decision 15](decisions.md#d15-per-service-definition-digests), each by part), `check` (the declared configuration checks against a Plan, for one operation; a check stopped at its time limit has ended when it returns), `run_once` (a command in a new container of a service, below) | Prepare, Check, run |
   | `Resources` | `create` (a volume, or adopting one with this Store's, Installation's and Resource's labels), `verify` (recorded volumes exist and are owned, invariant 6), `remove(installation, resources)` | Prepare; Check, Promote, start; removal |
   | `Lifecycle` | `publishable(bindings)` and `networks_usable(plan)`, `altered(plan)` (before anything stops), `start(plan)`, `stop(plan, services)`, `ready(plan)`, `autostart(installation, instance, on)`, `remove(installation)`, `remove_network(network)`, `retain_configs(installation, keyed names)` | Check, Promote, start, stop, restart, removal; Revision removal; `network remove` |
   | `Execution` | `inside(plan, service)` (the container that runs now), `still_runs`, `enter(request)` (the native command that runs a command in it), `end(exec)` (end whatever it started) | `vsd exec` |
@@ -396,6 +397,10 @@ the operation's log.
     pseudo-terminal it makes (`process/interactive.rs`), never through the operation log. `podman exec` leaves its command
     running when it is killed, so `end` looks for the variable in the processes of the runtime account's
     containers, sends TERM and soon after KILL.
+  - A one-off command ([decision 65](decisions.md#d65-a-one-off-command-is-an-operation-in-a-container-of-its-own)): `run_once` is the `podman run --rm` of a
+    check with the volumes and networks of the service, without a port, an alias or a health check. It has the label of a check
+    too, so `Quiescence::settle` ends it. `NativeCommand::mark_output` makes the core mark the lines of the command in the log
+    (`domain/src/once.rs`). Exit 125 of Podman fails the operation; the other codes are the answer.
   - Observation takes each service's state from the user manager (`systemctl
     --user show`), which answers even while Podman's storage is locked by a
     build, and its running digest from the container's label with a short time

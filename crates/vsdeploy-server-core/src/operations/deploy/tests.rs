@@ -14,6 +14,7 @@ use vsdeploy_domain::{
     config_set::ConfigSet,
     effect::{Action, Cause, Difference, ServiceEffect},
     installation::{Lifecycle, RunIntent},
+    once::{OnceEnd, Ran},
     operation::{
         OperationRequest, OperationResult, OperationState,
         command::{InstallationCreate, InstallationRemove, ReleasePublish, RevisionCreate},
@@ -27,7 +28,7 @@ use vsdeploy_domain::{
     installation::{Installation, Selection},
     operation::{
         CheckOutcome, Phase, PromotePhase,
-        command::{Check as CheckCommand, Prepare, Promote, Restart, Start, Stop},
+        command::{Check as CheckCommand, Prepare, Promote, Restart, Run, Start, Stop},
     },
 };
 
@@ -722,6 +723,47 @@ fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
     assert_eq!(names, ["config"]);
     let declared: Vec<String> = checking.declared.iter().map(ToString::to_string).collect();
     assert_eq!(declared, ["config"], "only the checks that ran are known");
+}
+
+/// A command that runs once needs an active version, not a running one, and
+/// verifies what the container joins; how it ended is the result.
+#[test]
+fn a_command_runs_once_with_the_active_version() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let run = |service: &str, words: &[&str]| Run {
+        installation: id,
+        service: service.parse().unwrap(),
+        command: vsdeploy_domain::exec::CommandLine::new(
+            words.iter().map(|word| (*word).to_owned()).collect(),
+        )
+        .unwrap(),
+        limit: "1m".parse().unwrap(),
+    };
+    assert!(refusal(&deploying.run(run("app", &["true"]), None)).contains("no active"));
+    let revision = deploying.push(id, release, None);
+    let plan = deploying.deploy(id, revision);
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    deploying.calls();
+    let ran: Ran = output(&deploying.run(run("app", &["exit", "4"]), None));
+    assert_eq!(ran.end, OnceEnd::Exited(4));
+    assert_eq!(
+        deploying.calls(),
+        [
+            "verify 1".to_owned(),
+            format!("networks of {plan}"),
+            "run exit 4 in app".to_owned(),
+        ]
+    );
+    assert!(deploying.view().detail.is_none());
+    assert_eq!(deploying.get(id).run_intent(), RunIntent::Stopped);
+    let refused = refusal(&deploying.run(run("cache", &["true"]), None));
+    assert!(refused.contains("no service cache"), "{refused}");
+    deploying.backend.missing_volumes.set(true);
+    deploying.calls();
+    deploying.run(run("app", &["true"]), None);
+    assert_eq!(deploying.calls(), ["verify 1"], "nothing ran");
 }
 
 #[test]

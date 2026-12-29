@@ -81,16 +81,22 @@ fn unknown_command(error: clap::Error) -> clap::Error {
 fn habit(line: &[std::ffi::OsString]) -> Option<String> {
     const HABITS: [&str; 5] = ["-it", "-ti", "--interactive", "--tty", "-itd"];
     let words: Vec<_> = line.iter().map(|word| word.to_string_lossy()).collect();
-    let command = words.iter().position(|word| word == "exec")?;
+    let command = words
+        .iter()
+        .position(|word| word == "exec" || word == "run")?;
     let options = words.get(command + 1..)?;
     let habit = options
         .iter()
         .take_while(|word| word.starts_with('-') && *word != "--")
         .position(|word| HABITS.contains(&word.as_ref()))?;
     let (option, rest) = (options.get(habit)?, options.get(habit + 1..)?);
+    let why = if words.get(command)? == "run" {
+        "vsd run gives a command no terminal and no input; vsd exec does, in the running service"
+    } else {
+        "a command gets a terminal and its input by itself, and -i and -t say where it runs"
+    };
     Some(format!(
-        "vsd takes no {option}: a command gets a terminal and its input by itself, and -i and -t \
-         say where it runs\n\n  tip: vsd exec {}",
+        "vsd takes no {option}: {why}\n\n  tip: vsd exec {}",
         rest.join(" ")
     ))
 }
@@ -139,7 +145,8 @@ async fn main() -> std::process::ExitCode {
     }
     // The exit status of a command inside a service is its own, so a failure
     // of `vsd` has one that programs rarely use.
-    let carries = matches!(&cli.command, cli::Command::Exec(args) if !args.history);
+    let carries = matches!(&cli.command, cli::Command::Run(_))
+        || matches!(&cli.command, cli::Command::Exec(args) if !args.history);
     let json = cli.format() == output::Format::Json;
     output::present(output::Presentation {
         columns: cli.shared.columns.clone(),

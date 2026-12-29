@@ -19,8 +19,8 @@ use vsdeploy_workspace::{
     WorkspaceError,
     deploy::Chain,
     operations::{
-        OperationAnswer, description, failed_run, failed_text, failure, negative_check,
-        outcome_text,
+        OperationAnswer, description, failed_command, failed_run, failed_text, failure,
+        negative_check, outcome_text,
     },
     target::{InstallationOn, Target},
 };
@@ -148,7 +148,11 @@ fn of_operation(
             };
             format!("{stopped}{what} {}: {reason}", failed_text(*phase))
         }
-        OperationState::Succeeded { .. } if failed_run(view).is_some() => failure(view, target),
+        OperationState::Succeeded { .. }
+            if failed_run(view).is_some() || failed_command(&view.state).is_some() =>
+        {
+            failure(view, target)
+        }
         OperationState::Accepted
         | OperationState::Running { .. }
         | OperationState::Succeeded { .. }

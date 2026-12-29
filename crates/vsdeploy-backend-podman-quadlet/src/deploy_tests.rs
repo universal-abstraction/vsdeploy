@@ -2451,6 +2451,130 @@ fn a_check_gets_the_native_options_of_its_service() {
     assert!(!arguments.iter().any(|a| a.contains("SIGINT")));
 }
 
+/// Run `words` once in a container of `service`, on a host without networks
+/// whose `podman run` ends with `answer`.
+fn run_once(
+    fixture: &Fixture,
+    (service, words): (&str, &[&str]),
+    mut answer: impl FnMut() -> Result<Completed, RunError>,
+) -> (Result<OnceEnd, BackendError>, Vec<String>) {
+    let plan = fixture.plan(fixture.render());
+    let words = words.iter().map(|word| (*word).to_owned()).collect();
+    let request = vsdeploy_backend::RunRequest {
+        operation: operation(),
+        plan: &plan,
+        input: &fixture.input(),
+        configs: &[],
+        service: &LogicalName::new(service).unwrap(),
+        command: &CommandLine::new(words).unwrap(),
+        limit: "10m".parse().unwrap(),
+    };
+    let mut work = Script::new(|line: &str| {
+        if line.starts_with("podman run") {
+            answer()
+        } else if line.starts_with("podman network ls") {
+            ok("[]")
+        } else {
+            host(line)
+        }
+    });
+    let end = fixture.runtime.run_once(&request, &mut work);
+    (end, work.commands)
+}
+
+fn only_run(commands: &[String]) -> Vec<&str> {
+    let mut runs = commands.iter().filter(|c| c.starts_with("podman run"));
+    let run = runs.next().unwrap();
+    assert!(runs.next().is_none(), "{commands:#?}");
+    run.split(' ').collect()
+}
+
+/// The container has what the service has, and takes nothing of it: no
+/// published port, no name on a network, no entrypoint of the image.
+#[test]
+fn a_command_runs_once_with_the_volumes_and_networks_of_its_service() {
+    let manifest = MANIFEST.replace("[services.db]\n", "[services.db]\ninternet = false\n");
+    let mut fixture = Fixture::with_manifest(&manifest);
+    let edge = NetworkId::generate();
+    fixture.networks = vec![
+        attached("web", edge, &["shop"]),
+        attached("db", NetworkId::generate(), &["store"]),
+    ];
+    let native = &fixture.runtime.native;
+    let private = native.installation(fixture.installation);
+    let (end, commands) = run_once(&fixture, ("web", &["./migrate", "--all"]), || exit(4));
+    assert_eq!(end.unwrap(), OnceEnd::Exited(4));
+    let run = only_run(&commands);
+    let networks: Vec<_> = run.iter().filter(|a| a.starts_with("--network")).collect();
+    let open = format!("--network={private}");
+    let closed = format!("--network={private}-closed");
+    let shared = format!("--network={}", native.network(edge));
+    assert_eq!(networks, [&open, &closed, &shared]);
+    for option in [
+        "--rm",
+        "--pull=never",
+        "--no-healthcheck",
+        "--log-driver=none",
+    ] {
+        assert!(run.contains(&option), "{option}: {run:?}");
+    }
+    for option in ["--publish", "--name", "--network-alias"] {
+        assert!(!run.iter().any(|a| a.starts_with(option)), "{run:?}");
+    }
+    let program = run
+        .iter()
+        .position(|a| a.starts_with("--entrypoint"))
+        .unwrap();
+    assert_eq!(run[program], r#"--entrypoint=["./migrate"]"#);
+    assert_eq!(run[program + 2..], ["--all"]);
+    // Every network is there before the container that joins it.
+    let created = |line: &&String| line.starts_with("podman network create");
+    assert_eq!(commands.iter().filter(created).count(), 4);
+
+    let (_, commands) = run_once(&fixture, ("db", &["pg_dump"]), || exit(0));
+    let run = only_run(&commands);
+    assert!(run.contains(&closed.as_str()) && !run.contains(&open.as_str()));
+    let volume = native.volume(
+        fixture.installation,
+        fixture.volumes[&LogicalName::new("pgdata").unwrap()],
+    );
+    let mounted = format!("--volume={volume}:/var/lib/postgresql/data");
+    assert!(run.contains(&mounted.as_str()), "{run:?}");
+}
+
+/// What Podman says of itself is no exit code of the command, and a command
+/// at its limit is gone before anything else goes on.
+#[test]
+fn a_command_that_could_not_run_or_ran_too_long_is_told_apart() {
+    let fixture = Fixture::new();
+    let asked = ("web", &["true"][..]);
+    let failed = || {
+        Ok(Completed {
+            log_tail: "Error: no space left\n".to_owned(),
+            ..Completed::new(Some(125), Vec::new())
+        })
+    };
+    let error = run_once(&fixture, asked, failed).0.unwrap_err();
+    assert!(error.to_string().contains("no space left"), "{error}");
+    assert!(
+        run_once(&fixture, asked, || Ok(Completed::new(None, Vec::new())))
+            .0
+            .is_err()
+    );
+    let cancelled = run_once(&fixture, asked, || Err(RunError::Cancelled)).0;
+    assert_eq!(cancelled, Err(BackendError::Cancelled));
+    let late = || {
+        Ok(Completed {
+            timed_out: true,
+            ..Completed::new(None, Vec::new())
+        })
+    };
+    let (end, commands) = run_once(&fixture, asked, late);
+    assert_eq!(end.unwrap(), OnceEnd::TimedOut);
+    let label = format!("--filter=label=io.vsdeploy.check={}", operation());
+    assert!(commands.last().unwrap().contains(&label), "{commands:#?}");
+}
+
 /// A command inside a service is found again by its mark, gets no key taken
 /// away, and only the streams it was given.
 #[test]

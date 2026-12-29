@@ -18,6 +18,7 @@ use crate::{
         exec::ExecArgs,
         installation::InstallationCommand,
         network::NetworkCommand,
+        once::RunArgs,
         operation::OperationCommand,
         project::ProjectCommand,
         release::ReleaseCommand,
@@ -315,6 +316,29 @@ Then, once per server and Store:
                             vsd exec --history")]
     Exec(ExecArgs),
 
+    /// Run a command once in a new container of a service
+    ///
+    /// For a migration or another task that needs the application's image and
+    /// data, also while the application is stopped. The container has what the
+    /// service of the active version has (image, user, environment, configs,
+    /// volumes, networks, limits), but publishes no port, and is removed when
+    /// the command ends. The service itself is not touched: if it runs, both
+    /// use the volumes at once.
+    ///
+    /// It is an operation: other changes of the Installation wait until it
+    /// ends, its log keeps the output (up to 16 MiB of text), and it goes on
+    /// when the connection is lost. Ctrl-C ends the wait, not the command:
+    /// `vsd operation cancel` does that. The command has no input; `vsd exec`
+    /// gives one.
+    ///
+    /// The exit status is the command's own; 124 says that it was ended at
+    /// --timeout, 125 that vsd failed, 130 that the wait was interrupted.
+    #[command(after_help = "Examples:\n  vsd run app ./manage.py migrate\n  \
+                            vsd run -i shop/staging app rake db:seed\n  \
+                            vsd run --timeout 6h --no-wait app ./reindex\n  \
+                            vsd run db sh -c 'du -sh /var/lib/postgresql/data'")]
+    Run(RunArgs),
+
     /// List, show, copy, remove and prune Revisions
     #[command(
         after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
@@ -372,6 +396,7 @@ impl Command {
             | Self::Restart(_)
             | Self::Logs(_)
             | Self::Exec(_)
+            | Self::Run(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -411,6 +436,7 @@ impl Command {
             | Self::Restart(_)
             | Self::Logs(_)
             | Self::Exec(_)
+            | Self::Run(_)
             | Self::Status(_)
             | Self::Release { .. }
             | Self::Installation { .. }
@@ -439,6 +465,7 @@ impl Command {
             | Self::Start(_)
             | Self::Stop(_)
             | Self::Restart(_)
+            | Self::Run(_)
             | Self::Release { .. }
             | Self::Installation { .. }
             | Self::Revision { .. }

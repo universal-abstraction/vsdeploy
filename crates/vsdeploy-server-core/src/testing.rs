@@ -499,6 +499,17 @@ impl vsdeploy_backend::Plans for FakeDeploy {
         }
         Ok(CheckResult::new(names, runs))
     }
+    /// Exits with the code its only argument names.
+    fn run_once(
+        &self,
+        request: &vsdeploy_backend::RunRequest<'_>,
+        _: &mut dyn Work,
+    ) -> Result<vsdeploy_domain::once::OnceEnd, BackendError> {
+        let words = request.command.words();
+        self.act(format!("run {} in {}", words.join(" "), request.service))?;
+        let code = words.get(1).and_then(|code| code.parse().ok());
+        Ok(vsdeploy_domain::once::OnceEnd::Exited(code.unwrap_or(0)))
+    }
 }
 impl vsdeploy_backend::Resources for FakeDeploy {
     fn create(

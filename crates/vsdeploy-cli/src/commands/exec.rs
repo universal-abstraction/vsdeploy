@@ -169,12 +169,7 @@ fn words(written: Vec<String>, tty: bool) -> Result<(CommandLine, bool)> {
                 .into(),
         ));
     }
-    if let Some(option) = written.first().filter(|word| word.starts_with('-')) {
-        return Err(CliError::Usage(format!(
-            "{option} is no option of vsd exec, and those go before the command; a command that \
-             begins so is given to sh: sh -c '{option} …'"
-        )));
-    }
+    no_option("exec", &written)?;
     let words = if default {
         vec![SHELL.to_owned()]
     } else {
@@ -182,6 +177,18 @@ fn words(written: Vec<String>, tty: bool) -> Result<(CommandLine, bool)> {
     };
     let command = CommandLine::new(words).map_err(|error| CliError::Usage(error.to_string()))?;
     Ok((command, default))
+}
+
+/// Refuse a command that begins like an option: one of `vsd` with a typing
+/// error, or of another tool.
+pub(super) fn no_option(command: &str, written: &[String]) -> Result<()> {
+    match written.first().filter(|word| word.starts_with('-')) {
+        Some(option) => Err(CliError::Usage(format!(
+            "{option} is no option of vsd {command}, and those go before the command; a command \
+             that begins so is given to sh: sh -c '{option} …'"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// `user@machine`, for the record on the server.

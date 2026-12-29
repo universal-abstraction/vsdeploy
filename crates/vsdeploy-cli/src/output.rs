@@ -1,12 +1,13 @@
 //! Human output and the versioned JSON presentation contract (schema 17).
 use crate::again::Again;
+use crate::commands::once;
 use crate::error::{CliError, Result};
 use crate::render::{Render, Style, paint, plan::Canvas};
 use serde::Serialize;
 use std::{borrow::Cow, io::IsTerminal as _};
 use vsdeploy_domain::check::clean_output;
 use vsdeploy_project::{ConfigurationReport, ProjectError};
-use vsdeploy_workspace::{WorkspaceError, error::Sent};
+use vsdeploy_workspace::{WorkspaceError, error::Sent, operations::failed_command};
 
 const SCHEMA: u32 = 17;
 
@@ -278,18 +279,29 @@ fn failure(error: &CliError) -> Failure<'_> {
 /// command's own, that of clap for a command line that makes no command, or
 /// one that programs rarely use when `vsd` failed.
 pub(crate) fn exit_code_of_command(error: &CliError) -> std::process::ExitCode {
-    let code = if let CliError::Exited(code) = error {
-        *code
-    } else if let CliError::Usage(_) = error {
-        2
-    } else {
-        125
+    const FAILED: u8 = 125;
+    let code = match (error, error.cause()) {
+        (CliError::Exited(code), _) => *code,
+        (CliError::Usage(_), _) => 2,
+        (_, Some((WorkspaceError::OperationFailed { operation, .. }, _))) => {
+            failed_command(&operation.state).map_or(FAILED, |ran| once::exit_code(ran.end))
+        }
+        (
+            _,
+            Some((
+                WorkspaceError::Detached { .. }
+                | WorkspaceError::SubmissionInterrupted(_)
+                | WorkspaceError::Interrupted { .. },
+                _,
+            )),
+        ) => crate::progress::INTERRUPTED,
+        _ => FAILED,
     };
     std::process::ExitCode::from(code)
 }
 
 pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
-    use vsdeploy_workspace::operations::negative_check;
+    use vsdeploy_workspace::operations::negative;
     if let CliError::Exited(code) = error {
         return std::process::ExitCode::from(*code);
     }
@@ -302,7 +314,7 @@ pub(crate) fn exit_code(error: &CliError) -> std::process::ExitCode {
             _,
         )) => crate::progress::INTERRUPTED,
         Some((WorkspaceError::OperationFailed { operation, .. }, _))
-            if negative_check(&operation.state) =>
+            if negative(&operation.state) =>
         {
             3
         }

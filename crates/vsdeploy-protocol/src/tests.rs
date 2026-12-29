@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "a3158d0c3d5b5b5fca6a6d789a103d7c6394bffbc2f8ab289267b3af6f16dbcc";
+const MESSAGES_SCHEMA: &str = "6f57db1acbd9cc3a2ef3512d7d09a377cf9aaa0a1ed37fcb2f63105736a5d8bb";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -52,6 +52,7 @@ fn tracer() -> (Tracer, Samples) {
         Reason::new("reason").unwrap(),
         ConfigName::new("settings.json").unwrap(),
         LogicalName::new("app").unwrap(),
+        command_line(),
         vsdeploy_domain::check::CheckName::new("files").unwrap(),
         vsdeploy_domain::logs::LogPattern::new("error").unwrap(),
         vsdeploy_domain::logs::LogCursor::new("s=1;i=2").unwrap(),
@@ -139,7 +140,8 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
         vsdeploy_domain::logs::LogTime,
         crate::ExecControl,
         crate::ExecEvent,
-        vsdeploy_domain::exec::ExecEnd
+        vsdeploy_domain::exec::ExecEnd,
+        vsdeploy_domain::once::OnceEnd
     );
 }
 
@@ -147,7 +149,7 @@ fn trace_queries(tracer: &mut Tracer, samples: &Samples) {
 fn message_layout_matches_the_protocol_number() {
     use vsdeploy_domain::operation::{
         AccessClass, CheckPhase, ControlPhase, OperationKind, OperationResult, OperationState,
-        Phase, PreparePhase, PromotePhase, PublishPhase, RemovalPhase,
+        Phase, PreparePhase, PromotePhase, PublishPhase, RemovalPhase, RunPhase,
     };
     let digest = schema_digest(|tracer, samples| {
         trace!(
@@ -171,7 +173,7 @@ fn message_layout_matches_the_protocol_number() {
         );
         trace!(
             tracer,
-            samples, PreparePhase, CheckPhase, PromotePhase, ControlPhase, RemovalPhase
+            samples, PreparePhase, CheckPhase, PromotePhase, ControlPhase, RemovalPhase, RunPhase
         );
         trace_queries(tracer, samples);
     });
@@ -347,7 +349,18 @@ fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
         Start { installation }.into(),
         Stop { installation }.into(),
         Restart { installation }.into(),
+        Run {
+            installation,
+            service: LogicalName::new("app").unwrap(),
+            command: command_line(),
+            limit: "10m".parse().unwrap(),
+        }
+        .into(),
     ]
+}
+
+fn command_line() -> vsdeploy_domain::exec::CommandLine {
+    vsdeploy_domain::exec::CommandLine::new(vec!["migrate".to_owned(), String::new()]).unwrap()
 }
 
 fn round_trip<M>(message: &M) -> M
@@ -381,7 +394,7 @@ fn every_request_survives_encoding_and_names_its_kind() {
         assert_eq!(round_trip(&message), message);
     }
     kinds.dedup();
-    assert_eq!(kinds.len(), 17, "one sample per operation kind");
+    assert_eq!(kinds.len(), 18, "one sample per operation kind");
 }
 
 #[test]

@@ -9,8 +9,14 @@ use serde::{Deserialize, Serialize};
 
 /// The words of a command, the program first. A word is any text without a
 /// NUL byte, which no program can be given.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Words", into = "Words")]
 pub struct CommandLine(Vec<String>);
+
+/// The form a [`CommandLine`] is written in, not checked yet.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "CommandLine")]
+struct Words(Vec<String>);
 impl CommandLine {
     /// Bytes of all words together: well below what a kernel accepts for
     /// one of them, and below a message of the protocol.
@@ -39,6 +45,17 @@ impl CommandLine {
     }
     pub fn program(&self) -> &str {
         self.0.first().map_or("", String::as_str)
+    }
+}
+impl TryFrom<Words> for CommandLine {
+    type Error = CommandLineError;
+    fn try_from(words: Words) -> Result<Self, CommandLineError> {
+        Self::new(words.0)
+    }
+}
+impl From<CommandLine> for Words {
+    fn from(command: CommandLine) -> Self {
+        Self(command.0)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

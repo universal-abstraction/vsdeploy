@@ -19,6 +19,7 @@ use vsdeploy_backend::{BackendError, PlanInput, Rendered, Work};
 use vsdeploy_domain::{
     Argv, ConfigName, Digest, InstallationId, InstanceIndex, LogicalName, MountPath,
     attachment::Attachment,
+    exec::CommandLine,
     manifest::Service,
     plan::{BackendPlan, DigestParts, Plan, PublishedPort, ServicePlan},
 };
@@ -196,6 +197,35 @@ pub(crate) fn render(
     })
 }
 
+/// What `podman run` takes to run a command once in a container of a service
+/// of `input`.
+pub(crate) fn command_arguments(
+    native: &Native,
+    input: &PlanInput<'_>,
+    (name, command): (&LogicalName, &CommandLine),
+    work: &mut dyn Work,
+) -> Result<Vec<String>, BackendError> {
+    let sections = input.definition.sections();
+    let unknown = || BackendError::refused(format!("the active Plan has no service {name}"));
+    let service = sections.services().get(name).ok_or_else(unknown)?;
+    let artifact = service.artifact();
+    let identity = input.artifacts.get(artifact).ok_or_else(|| {
+        BackendError::refused(format!("services.{name}: its artifact has no image"))
+    })?;
+    let extras = PodmanQuadletDeployment::parse(input.definition.deployment(), sections)
+        .map_err(BackendError::refused)?;
+    let image = inspect(native, identity, work)?;
+    let context = Context {
+        native,
+        installation: input.installation,
+        instance: input.instance,
+        input,
+        extras,
+        images: BTreeMap::from([(artifact.clone(), image)]),
+    };
+    context.command(name, service, command)
+}
+
 impl Context<'_> {
     /// Whether some service must not reach the internet.
     fn closed(&self) -> bool {
@@ -227,18 +257,40 @@ impl Context<'_> {
         let name = check.service();
         let service = &self.input.definition.sections().services()[name];
         let image = &self.images[service.artifact()];
-        let user = image.user_for(name, service)?;
-        let mut arguments: Vec<String> = [
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let mut arguments = vec!["run".to_owned()];
+        self.once(
+            name,
+            service,
+            vec!["--network=none".to_owned()],
+            &mut arguments,
+        )?;
+        arguments.push(format!("--entrypoint={}", check.command().program()));
+        arguments.push(image.id.to_string());
+        arguments.extend(check.command().args().iter().cloned());
+        Ok(NativeCheck {
+            name: Some(check.name()),
+            service: name.clone(),
+            command: check.command().words().to_vec(),
+            arguments,
+            timeout: check.timeout().as_secs(),
+        })
+    }
+
+    /// The options of `podman run` that a one-off container of a service has
+    /// in common, whatever it runs and whatever `networks` it joins: the
+    /// service's user, environment, configs, memory and process limits and
+    /// native options.
+    fn once(
+        &self,
+        name: &LogicalName,
+        service: &Service,
+        networks: Vec<String>,
+        arguments: &mut Vec<String>,
+    ) -> Result<(), BackendError> {
+        let user = self.images[service.artifact()].user_for(name, service)?;
+        arguments.extend(["--rm", "--pull=never"].map(str::to_owned));
+        arguments.extend(networks);
+        arguments.extend(["--cap-drop=ALL", "--security-opt=no-new-privileges"].map(str::to_owned));
         for (label, value) in [
             (STORE_LABEL, self.native.store.to_string()),
             (INSTALLATION_LABEL, self.installation.to_string()),
@@ -266,17 +318,53 @@ impl Context<'_> {
                 .extras(name)
                 .filter_map(|(key, value)| key.check_argument(value)),
         );
-        self.check_files(service, &mut arguments);
-        arguments.push(format!("--entrypoint={}", check.command().program()));
-        arguments.push(image.id.to_string());
-        arguments.extend(check.command().args().iter().cloned());
-        Ok(NativeCheck {
-            name: Some(check.name()),
-            service: name.clone(),
-            command: check.command().words().to_vec(),
-            arguments,
-            timeout: check.timeout().as_secs(),
-        })
+        self.check_files(service, arguments);
+        Ok(())
+    }
+
+    /// The arguments of the `podman` that runs a command once for a person
+    /// or a script: [`Context::once`] with the volumes and networks of the
+    /// service. Its output is the operation's, so Podman logs none of it.
+    fn command(
+        &self,
+        name: &LogicalName,
+        service: &Service,
+        command: &CommandLine,
+    ) -> Result<Vec<String>, BackendError> {
+        let joined = networks::names(
+            self.native,
+            self.installation,
+            self.within(service),
+            &self.shared(name),
+        );
+        let joined = joined.iter().map(|network| format!("--network={network}"));
+        let mut arguments = Vec::new();
+        self.once(name, service, joined.collect(), &mut arguments)?;
+        for (resource, path) in service.volumes() {
+            arguments.push(format!("--volume={}:{path}", self.volume(resource)));
+        }
+        arguments.extend(["--no-healthcheck", "--log-driver=none"].map(str::to_owned));
+        // As a list: Podman would read a word that looks like one as one.
+        let program = serde_json::to_string(&[command.program()])
+            .map_err(|error| BackendError::refused(format!("cannot name the program: {error}")))?;
+        arguments.push(format!("--entrypoint={program}"));
+        arguments.push(self.images[service.artifact()].id.to_string());
+        arguments.extend(command.words().iter().skip(1).cloned());
+        Ok(arguments)
+    }
+
+    fn within(&self, service: &Service) -> Within {
+        match (self.closed(), service.internet()) {
+            (false, _) => Within::Open,
+            (true, true) => Within::Both,
+            (true, false) => Within::Closed,
+        }
+    }
+
+    /// The networks of the Store a service joins.
+    fn shared(&self, name: &LogicalName) -> Vec<&Attachment> {
+        let joined = self.input.networks.iter();
+        joined.filter(|joined| &joined.service == name).collect()
     }
 
     fn check_files(&self, service: &Service, arguments: &mut Vec<String>) {
@@ -423,17 +511,8 @@ impl Context<'_> {
         unit.push("Container", "ContainerName", container);
         unit.push("Container", "Image", values.image());
         unit.push("Container", "Pull", "never");
-        let shared: Vec<&Attachment> = self
-            .input
-            .networks
-            .iter()
-            .filter(|joined| &joined.service == name)
-            .collect();
-        let within = match (self.closed(), service.internet()) {
-            (false, _) => Within::Open,
-            (true, true) => Within::Both,
-            (true, false) => Within::Closed,
-        };
+        let shared = self.shared(name);
+        let within = self.within(service);
         if shared.is_empty() && within == Within::Open {
             // Byte for byte what 0.8.0 renders: an update restarts nothing.
             unit.push("Container", "Network", format!("{network}.network"));

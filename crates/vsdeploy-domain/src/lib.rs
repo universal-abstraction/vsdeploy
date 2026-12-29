@@ -18,6 +18,7 @@ pub mod installation;
 pub mod logs;
 pub mod manifest;
 pub mod network;
+pub mod once;
 pub mod operation;
 pub mod payload;
 pub mod plan;

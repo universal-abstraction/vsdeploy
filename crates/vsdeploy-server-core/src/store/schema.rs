@@ -275,7 +275,8 @@ CREATE INDEX operations_ran ON operations(installation_id, ",
 "
 );
 
-/// Who ran a command inside a service, when, and how it ended. Schema 16.
+/// Who ran a command inside a service, when, and how it ended. Schema 16; a
+/// server of an earlier one does not know operations of the kind `Run` either.
 const EXECS: &str = "
 CREATE TABLE execs (
   position INTEGER PRIMARY KEY AUTOINCREMENT,

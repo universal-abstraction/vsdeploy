@@ -108,6 +108,13 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
         Start { installation }.into(),
         Stop { installation }.into(),
         Restart { installation }.into(),
+        Run {
+            installation,
+            service: "app".parse().unwrap(),
+            command: crate::exec::CommandLine::new(vec!["migrate".to_owned()]).unwrap(),
+            limit: crate::once::TimeLimit::from_seconds(60).unwrap(),
+        }
+        .into(),
     ]
 }
 
@@ -149,7 +156,7 @@ fn every_command_declares_its_kind_target_and_access() {
     let requests = commands(target);
     let mut kinds: Vec<_> = requests.iter().map(|r| r.info().kind()).collect();
     kinds.dedup();
-    assert_eq!(kinds.len(), 17, "one sample per kind");
+    assert_eq!(kinds.len(), 18, "one sample per kind");
     for request in &requests {
         let info = request.info();
         match info.kind() {
@@ -176,7 +183,8 @@ fn every_command_declares_its_kind_target_and_access() {
             | OperationKind::Promote
             | OperationKind::Start
             | OperationKind::Stop
-            | OperationKind::Restart => {
+            | OperationKind::Restart
+            | OperationKind::Run => {
                 assert_eq!(info.subject(), Subject::Installation(target));
                 assert_eq!(info.access(), Access::Class(AccessClass::Mutation));
             }

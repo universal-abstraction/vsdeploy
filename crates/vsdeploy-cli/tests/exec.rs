@@ -1,4 +1,4 @@
-//! `vsd exec` end to end without SSH and without containers: the real `vsd`
+//! `vsd exec` and `vsd run` end to end without SSH and without containers: the real `vsd`
 //! over a stand-in for `ssh` that runs the server core, whose commands run on
 //! this host.
 
@@ -122,6 +122,10 @@ mod tests {
 
         fn exec(&self, args: &[&str]) -> Command {
             self.vsd(&[&["-C", "app", "exec"], args].concat())
+        }
+
+        fn run(&self, args: &[&str]) -> Command {
+            self.vsd(&[&["-C", "app", "run"], args].concat())
         }
 
         /// A command with pipes for all its streams.
@@ -429,6 +433,199 @@ mod tests {
             assert_eq!(code, Some(2), "{args:?}");
             let said = format!("{stdout}{stderr}");
             assert!(said.contains(hint), "{args:?}: {said}");
+        }
+        let output = bench.run(&["app", "--rm", "ls"]).output().unwrap();
+        let (_, _, stderr) = parts(&output);
+        assert!(stderr.contains("no option of vsd run"), "{stderr}");
+        // `run` has no terminal to offer: `exec` has.
+        let output = bench.run(&["-it", "app", "sh"]).output().unwrap();
+        let (code, _, stderr) = parts(&output);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains("no terminal and no input"), "{stderr}");
+        assert!(stderr.contains("tip: vsd exec app sh"), "{stderr}");
+    }
+
+    /// The operation's ID in a line of `vsd`.
+    fn operation(text: &str) -> String {
+        let word = |word: &&str| word.len() == 36 && word.matches('-').count() == 4;
+        let mut words = text.split_whitespace();
+        let id = words.find(word);
+        id.unwrap_or_else(|| panic!("no operation in {text:?}"))
+            .to_owned()
+    }
+
+    /// The streams stay apart, a last line without its end is one, and the
+    /// exit code is the command's; what fails is told with the way to its
+    /// log.
+    #[test]
+    fn a_command_that_runs_once_prints_and_exits_as_here() {
+        let bench = Bench::new();
+        let script = "echo one; echo no >&2; printf 'ж\\ttwo'";
+        let output = bench.run(&["app", "sh", "-c", script]).output().unwrap();
+        let expected = (Some(0), "one\nж\ttwo".to_owned(), "no\n".to_owned());
+        assert_eq!(parts(&output), expected);
+        let output = bench.run(&["app", "sh", "-c", "exit 7"]).output().unwrap();
+        let (code, stdout, stderr) = parts(&output);
+        assert_eq!((code, stdout.as_str()), (Some(7), ""));
+        let told = "vsd: the command in app exited with 7; its log: vsd operation log ";
+        assert!(stderr.starts_with(told), "{stderr}");
+        let id = operation(&stderr);
+        // Later, the operation tells the same.
+        let output = bench.vsd(&["operation", "show", &id, "--wait"]).output();
+        let (code, _, stderr) = parts(&output.unwrap());
+        assert_eq!(code, Some(3), "{stderr}");
+        assert!(
+            stderr.starts_with("Error [command_failed]: the command in app"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("exited with 7"), "{stderr}");
+        let output = bench.vsd(&["-C", "app", "operation", "list"]).output();
+        let (_, stdout, _) = parts(&output.unwrap());
+        assert!(stdout.contains("command failed"), "{stdout}");
+        // A line longer than a line of the log is still one line, and binary
+        // data cannot make another.
+        let script = "head -c 200000 /dev/zero | tr '\\0' x; echo";
+        let output = bench.run(&["app", "sh", "-c", script]).output().unwrap();
+        assert_eq!(parts(&output).1, format!("{}\n", "x".repeat(200_000)));
+        let output = bench.run(&["db", "true"]).output().unwrap();
+        let (code, _, stderr) = parts(&output);
+        assert_eq!(code, Some(125));
+        assert!(stderr.contains("no service db; it has app"), "{stderr}");
+    }
+
+    /// As one document for a script: the outcome alone, with the same exit
+    /// code.
+    #[test]
+    fn a_script_gets_the_outcome_as_a_document() {
+        let bench = Bench::new();
+        let args = ["--json", "app", "sh", "-c", "echo out"];
+        let (code, stdout, _) = parts(&bench.run(&args).output().unwrap());
+        assert_eq!(code, Some(0));
+        assert!(
+            stdout.starts_with('{') && !stdout.contains("out\n"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\"Exited\": 0"), "{stdout}");
+        let args = ["--json", "app", "sh", "-c", "exit 9"];
+        let (code, stdout, _) = parts(&bench.run(&args).output().unwrap());
+        assert_eq!(code, Some(9));
+        assert!(stdout.contains("\"code\": \"command_failed\""), "{stdout}");
+        let output = bench.run(&["--no-wait", "app", "sleep", "0.1"]).output();
+        let (code, stdout, stderr) = parts(&output.unwrap());
+        assert_eq!(code, Some(0), "{stderr}");
+        let args = ["-C", "app", "operation", "show", stdout.trim(), "--wait"];
+        let output = bench.vsd(&args).output();
+        assert_eq!(output.unwrap().status.code(), Some(0));
+    }
+
+    /// The time limit ends the command and has an exit code of its own.
+    #[test]
+    fn a_command_that_runs_too_long_is_ended() {
+        let bench = Bench::new();
+        let args = [
+            "--timeout",
+            "1s",
+            "app",
+            "sh",
+            "-c",
+            "echo begun; exec sleep 60",
+        ];
+        let (code, stdout, stderr) = parts(&bench.run(&args).output().unwrap());
+        assert_eq!((code, stdout.as_str()), (Some(124), "begun\n"), "{stderr}");
+        assert!(stderr.contains("was ended at its time limit"), "{stderr}");
+        let output = bench.run(&["--timeout", "0s", "app", "true"]).output();
+        assert_eq!(output.unwrap().status.code(), Some(2));
+    }
+
+    /// The output comes while the command runs. Ctrl-C ends the wait and
+    /// says how to go on; the command ends by itself.
+    #[test]
+    fn an_interrupted_wait_leaves_the_command_to_its_end() {
+        let bench = Bench::new();
+        let done = bench.directory.path().join("done");
+        let script = format!("echo ready; sleep 2; touch '{}'", done.display());
+        let mut command = bench.run(&["app", "sh", "-c", &script]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut ready = [0; 6];
+        let stdout = child.stdout.as_mut().unwrap();
+        stdout.read_exact(&mut ready).unwrap();
+        assert!(!done.exists());
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::INT,
+        )
+        .unwrap();
+        let (code, _, stderr) = parts(&child.wait_with_output().unwrap());
+        assert_eq!(code, Some(130), "{stderr}");
+        assert!(stderr.contains("--wait"), "{stderr}");
+        assert!(!done.exists(), "the wait did not end");
+        until("the command did not go on", || done.exists());
+    }
+
+    /// A reader that has enough does not change how the command ends.
+    #[test]
+    fn a_closed_output_does_not_end_a_command_that_runs_once() {
+        let bench = Bench::new();
+        let script = "for i in 1 2 3; do echo $i; sleep 0.3; done; exit 6";
+        let mut command = bench.run(&["app", "sh", "-c", script]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        drop(child.stdout.take());
+        let (code, _, stderr) = parts(&child.wait_with_output().unwrap());
+        assert_eq!(code, Some(6), "{stderr}");
+        assert!(!stderr.contains("not complete"), "{stderr}");
+    }
+
+    /// Output that cannot be written is an error, though the command
+    /// succeeded, and the way to the whole of it is told.
+    #[test]
+    fn an_output_that_cannot_be_written_is_an_error() {
+        let bench = Bench::new();
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let mut command = bench.run(&["app", "echo", "lost"]);
+        let (code, _, stderr) = parts(&command.stdout(full).output().unwrap());
+        assert_eq!(code, Some(125), "{stderr}");
+        assert!(stderr.contains("not complete here"), "{stderr}");
+        assert!(stderr.contains("vsd operation log "), "{stderr}");
+    }
+
+    /// A reader that stays and reads nothing does not hold Ctrl-C, neither
+    /// while the command runs nor when it has ended.
+    #[test]
+    fn a_reader_that_stops_reading_does_not_hold_ctrl_c() {
+        for (name, to, then) in [
+            ("runs", 1, "sleep 3"),
+            ("ended", 1, "true"),
+            ("errors", 2, "sleep 3"),
+            ("both", 1, "echo no >&2; sleep 3"),
+        ] {
+            // The command of the case before may still run.
+            let bench = Bench::new();
+            let printed = bench.directory.path().join(name);
+            let script = format!(
+                "head -c 300000 /dev/zero | tr '\\0' x >&{to}; touch '{}'; {then}",
+                printed.display()
+            );
+            let mut command = bench.run(&["app", "sh", "-c", &script]);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            // The pipe is full long before all of it is written.
+            until("the command did not print", || printed.exists());
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(child.try_wait().unwrap(), None, "{name}");
+            let pid = rustix::process::Pid::from_child(&child);
+            rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{name}: the wait did not end");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(child.wait().unwrap().code(), Some(130), "{name}");
         }
     }
 

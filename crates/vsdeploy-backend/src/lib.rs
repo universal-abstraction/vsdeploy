@@ -7,7 +7,8 @@ mod work;
 
 pub use deploy::{
     CheckProgress, CheckRequest, ConfigFile, InstanceStatus, Lifecycle, LogRequest, LogText, Logs,
-    Observation, Observed, PlanInput, Plans, Rendered, Resources, Unobserved, VolumeRef,
+    Observation, Observed, PlanInput, Plans, Rendered, Resources, RunRequest, Unobserved,
+    VolumeRef,
 };
 pub use exec::{EnterRequest, Execution, Inside};
 pub use work::{
