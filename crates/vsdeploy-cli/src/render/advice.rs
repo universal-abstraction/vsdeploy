@@ -487,6 +487,39 @@ mod tests {
         }
     }
 
+    /// The operation that keeps an Installation busy may be of another
+    /// machine, so its commands name the Store, also inside a chain.
+    #[test]
+    fn a_busy_installation_is_waited_for_where_it_is() {
+        let id = crate::render::fixed_id::<OperationId>(63);
+        let refused = || WorkspaceError::NotAccepted {
+            target: on().target,
+            code: ErrorCode::Busy,
+            message: "web is busy".to_owned(),
+            remedy: Some(Box::new(vsdeploy_domain::Remedy::WaitFor(id))),
+        };
+        let stopped = WorkspaceError::ChainStopped {
+            chain: Chain::Deploy,
+            target: on().target,
+            steps: Vec::new(),
+            withdrawn: false,
+            source: Box::new(refused()),
+        };
+        for error in [refused(), stopped] {
+            let lines = of(&CliError::from(error));
+            assert_eq!(
+                lines[..2],
+                [
+                    (
+                        "wait",
+                        format!("vsd operation show {id} --wait -t box/main")
+                    ),
+                    ("or", format!("vsd operation cancel {id} -t box/main")),
+                ]
+            );
+        }
+    }
+
     /// Advice names Target and Installation: run as printed, it acts on
     /// what the error is about and not on the context's.
     #[test]
