@@ -10,8 +10,6 @@ mod release;
 mod revise;
 mod sharing;
 
-pub(crate) use release::PUBLISH_MIN_FREE_BYTES;
-
 #[cfg(test)]
 mod tests;
 

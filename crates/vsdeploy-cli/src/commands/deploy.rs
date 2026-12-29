@@ -32,7 +32,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_workspace::{
     config::{self, AfterRollback},
-    deploy::{self, Basis, CopyOf, Deployable, NextRevision, PromoteOptions, Then},
+    deploy::{self, Basis, CopyOf, Deployable, NextRevision, PromoteOptions, Standing, Then},
     references::{self, BoundInstallation, BoundPlan},
     releases,
     target::InstallationOn,
@@ -324,7 +324,7 @@ async fn agreed_on(
     asking: &Asking,
     ui: &Ui,
     (command, on): (&str, &InstallationOn),
-    plan: &PlanView,
+    (plan, now): (&PlanView, &Standing),
     declined: &str,
 ) -> vsdeploy_workspace::Result<()> {
     if matches!(ui.format, Format::Text | Format::Wide) || asking.question != Question::None {
@@ -332,7 +332,8 @@ async fn agreed_on(
         let earlier = root.is_some_and(|root| {
             deploy::of_earlier_commit(plan, |new, old| project::came_before(root, new, old))
         });
-        let table = render::plan::table((command, on), plan, earlier, output::canvas());
+        let table =
+            render::plan::table((command, on), plan, (&now.down, earlier), output::canvas());
         ui.progress.plan(&table);
     }
     asking.ask_after(declined).await?;
@@ -349,7 +350,7 @@ pub(super) async fn consent(
     ui: &Ui,
     on: &InstallationOn,
     making: Making,
-    plan: &PlanView,
+    (plan, now): (&PlanView, &Standing),
 ) -> vsdeploy_workspace::Result<()> {
     let command = match making {
         Making::Nothing | Making::Next => "Deploy",
@@ -360,7 +361,7 @@ pub(super) async fn consent(
         Making::Nothing => render::unfinished::not_promoted(plan, on),
         Making::Next | Making::Copy | Making::Change => render::unfinished::REMOVED.to_owned(),
     };
-    agreed_on(asking, ui, (command, on), plan, &declined).await
+    agreed_on(asking, ui, (command, on), (plan, now), &declined).await
 }
 
 /// A deploy of the newest Revision runs the code of its Release. When the
@@ -451,10 +452,11 @@ pub(crate) async fn deploy(args: DeployArgs, ui: &Ui) -> Result<()> {
         .record(with_revision(context, revision.id, &revision.label));
     let on = stage.on(&installation);
     let ui = stage.ui;
-    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Nothing, plan).await;
-    let options = args.promote_options();
+    let consent = async |plan: &PlanView, now: &Standing| {
+        consent(&asking, ui, &on, Making::Nothing, (plan, now)).await
+    };
     let link = &mut stage.link;
-    let view = deploy::deploy(link, &deployable, options, consent).await?;
+    let view = deploy::deploy(link, &deployable, args.promote_options(), consent).await?;
     ui.progress.outcome();
     if let Some(promote) = view.steps.last() {
         continue_hint(&promote.operation, &stage);
@@ -509,7 +511,9 @@ async fn deploy_next(
         options: args.promote_options(),
     };
     let (ui, on) = (stage.ui, stage.on(&installation));
-    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Next, plan).await;
+    let consent = async |plan: &PlanView, now: &Standing| {
+        consent(&asking, ui, &on, Making::Next, (plan, now)).await
+    };
     let link = &mut stage.link;
     let of = (&installation, copy.as_ref());
     let view = deploy::configure(link, of, next, consent).await?;
@@ -546,7 +550,9 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     stage.link.record(context);
     let on = stage.on(&installation);
     let ui = stage.ui;
-    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Copy, plan).await;
+    let consent = async |plan: &PlanView, now: &Standing| {
+        consent(&asking, ui, &on, Making::Copy, (plan, now)).await
+    };
     let restart = named(args.restart);
     let link = &mut stage.link;
     let view = deploy::rollback(link, installation.id, source.0, restart, consent).await?;
@@ -723,8 +729,9 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     asking.possible()?;
     let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
     deploy::no_downgrade(&view, args.allow_downgrade)?;
+    let now = Standing::before(&mut stage.link, installation.id, &view).await;
     let on = stage.on(&installation);
-    agreed_on(&asking, ui, ("Promote", &on), &view, UNCHANGED).await?;
+    agreed_on(&asking, ui, ("Promote", &on), (&view, &now), UNCHANGED).await?;
     let context = stage.context(Some(&installation));
     let context = with_revision(context, plan.revision, &plan.of);
     stage.link.record(context);

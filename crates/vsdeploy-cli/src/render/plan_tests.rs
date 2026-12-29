@@ -141,7 +141,7 @@ fn drawn_on(command: &str, plan: &PlanView, canvas: Canvas) -> String {
         project: None,
         name: "web".parse().unwrap(),
     };
-    table((command, &on), plan, false, canvas)
+    table((command, &on), plan, (&BTreeSet::new(), false), canvas)
 }
 
 fn deploy(plan: &PlanView) -> String {
@@ -286,7 +286,7 @@ fn older_code_over_newer_is_said() {
             project: None,
             name: "web".parse().unwrap(),
         };
-        table(("Deploy", &on), plan, earlier, WIDE)
+        table(("Deploy", &on), plan, (&BTreeSet::new(), earlier), WIDE)
     };
     let mut plan = next_plan();
     assert!(!shown(&plan, false).contains("Older code"));
@@ -324,6 +324,24 @@ Deploy of web on box/main: first start, Revision #6
   SERVICE             ACTION  WHY
   app                 starts  first start
   db                  starts  first start"
+    );
+}
+
+/// A Plan keeps what did not change; that it runs is another question, and
+/// people read this table when the site is down.
+#[test]
+fn a_service_that_is_down_is_not_said_to_keep_running() {
+    let mut plan = next_plan();
+    effects(&mut plan, &[("app", KEPT), ("db", KEPT)]);
+    let on = InstallationOn {
+        target: "box/main".parse().unwrap(),
+        project: None,
+        name: "web".parse().unwrap(),
+    };
+    let shown = table(("Deploy", &on), &plan, (&names(&["app"]), false), WIDE);
+    assert!(
+        shown.ends_with("\n\n  Not running now, and this starts it: app\n  Keeps running: db"),
+        "{shown}"
     );
 }
 

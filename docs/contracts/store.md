@@ -476,6 +476,8 @@ CREATE INDEX changes_project ON changes(project_id, cursor);
   every Release removal removes the Store's labelled native images that no
   `images` row names and that no unfinished operation built; it reads the
   native list before the records, so an image recorded meanwhile is kept.
+  It also has the backend protect the images that are recorded from cleanups other than vsd's
+  (`Artifacts::protect`).
 
 ### What operations record
 

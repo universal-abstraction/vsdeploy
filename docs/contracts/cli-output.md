@@ -230,7 +230,7 @@ shows a complete manifest names its advice `warning`. In JSON they are
 | `X is not ready: api of Release 4 (1.3.0) did not start` | the new version is installed and does not run as it should |
 | `X runs as before: …` | the deploy ended before it stopped anything |
 | `X was not deployed: …`, `X stays stopped: …` | the same, when no version was installed or it was stopped |
-| `nothing changed on X: …` | the same, when the deploy ended before it was known what runs (Prepare refused it), or a refused change of the installation config |
+| `nothing changed on X: …` | the same, when a service of X did not run before either, when the deploy ended before it was known what runs (Prepare refused it), or a refused change of the installation config |
 | `DESCRIPTION failed while PHASE: …` | any other operation, named by its command, Installation and Target; a refusal before any phase, such as a taken host port, has none |
 
 An interrupted operation or one with an unknown outcome says what that means. A quoted block is
@@ -304,7 +304,7 @@ Error [wait_lost]: deploy stopped: the wait for check of box/main/app/web was cu
 | `transport` | 1 | the server was not reached, or the connection ended during a request that changes nothing |
 | `submission_not_sent` | 1 | the operation was not sent and did not start |
 | `submission_unknown` | 1 | the operation was sent and no answer came |
-| `wait_lost` | 1 | the operation was accepted and goes on |
+| `wait_lost` | 1 | the operation was accepted and goes on; or its worker is gone and the server cannot record that, which the message says |
 | `submission_interrupted` | 130 | Ctrl-C while the operation was sent: as `submission_unknown` |
 | `wait_interrupted` | 130 | Ctrl-C while waiting: as `wait_lost`; between two steps or at a question nothing was running |
 
@@ -459,7 +459,8 @@ Continue? [y/N]
   Revision that ran last with other code.
 - **Last, next to the question, what goes down.** Services that keep running
   are one line, and a number when there are more than six. After `vsd stop`
-  every service starts, and the table says that.
+  every service starts, and the table says that. A service the Plan keeps but that does not run now
+  is not among those: `Not running now, and this starts it: app`.
 - Networks that are joined also name who is there already: all members
   reach each other.
 - On a narrow terminal the last column breaks into lines; when that is not
@@ -782,8 +783,8 @@ lab     ssh root@lab.example.net:2222 · vsd-server 0.9.0 is older: vsd server u
   version of `vsd-server` or the reason why it did not answer. `wide` adds the
   account it runs as.
 - **A Store** has its backend with the version of the software it drives, the free
-  space of its file system, and `protected` when the profile says so. `wide` adds
-  its ID.
+  space of its file system (`only 300 MiB free: too little to publish` below the limit of a
+  publish), and `protected` when the profile says so. `wide` adds its ID.
 - **An Installation** has the state as the server observes it, the Release that is
   active and the addresses its ports are published at. What is wrong comes at the end
   (`api keeps failing`); `vsd status` with the address of the row, such as

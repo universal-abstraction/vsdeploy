@@ -487,7 +487,7 @@ mod tests {
                 .await
                 .unwrap();
             let next = next(basis, "127.0.0.1:8000", Then::Keep);
-            deploy::configure(&mut link, (&installation, None), next, async |_| Ok(()))
+            deploy::configure(&mut link, (&installation, None), next, async |_, _| Ok(()))
                 .await
                 .unwrap();
             let installation = bound(&mut link).await;
@@ -875,7 +875,7 @@ mod tests {
         answered: Answered<'_>,
     ) -> vsdeploy_workspace::Result<deploy::DeployView> {
         let installation = bound(link).await;
-        let answer = async |_: &vsdeploy_protocol::PlanView| match &answered {
+        let answer = async |_: &vsdeploy_protocol::PlanView, _: &deploy::Standing| match &answered {
             Answered::Yes => Ok(()),
             Answered::No => Err(WorkspaceError::NotConfirmed("no".into())),
             Answered::CtrlC(interrupt) => {
@@ -971,7 +971,7 @@ mod tests {
         let interrupt = Interrupt::default();
         let mut link = link.interruptible(interrupt.clone());
         let deployable = newest(&mut link, &copy).await.unwrap();
-        let unanswered = async |_: &vsdeploy_protocol::PlanView| {
+        let unanswered = async |_: &vsdeploy_protocol::PlanView, _: &deploy::Standing| {
             interrupt.raise();
             std::future::pending().await
         };

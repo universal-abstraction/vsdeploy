@@ -6,7 +6,10 @@ use crate::{
     runtime::{run, succeed},
 };
 use std::time::Duration;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use vsdeploy_backend::{
     BackendError, BuildRequest, Built, Completed, NativeCommand, RuntimeAccount, StoredImage, Work,
 };
@@ -62,6 +65,13 @@ impl Podman {
             ))
             .arg(format!("--iidfile={iidfile}"))
             .arg(format!("--file={recipe}"))
+    }
+    /// The name an image of this Store carries. `podman image prune` removes
+    /// every unused image without one, and an image of an earlier or a stopped
+    /// Release is unused. It follows from the ID, so an image has one name
+    /// however often it is given.
+    fn name_of(&self, id: Digest) -> String {
+        format!("localhost/vsdeploy/{}:{id}", self.store)
     }
 }
 
@@ -326,6 +336,7 @@ pub(crate) fn build(
         .ok_or_else(|| failure(work, "image build", &"no image ID file"))?;
     let info = inspect::read(podman.command(), id, work)?
         .ok_or_else(|| failure(work, "image build", &format!("image {id} is missing")))?;
+    give_name(podman, id, work)?;
     Ok(Built {
         identity: ArtifactIdentity::new(id, info.content),
         key,
@@ -352,6 +363,46 @@ fn not_built(artifact: &LogicalName, completed: &Completed) -> BackendError {
         Symptom::new(artifact.clone(), Trouble::WasNotBuilt).output(lines),
         detail,
     )
+}
+
+/// Give an image its name. One that gets none works as well as before names
+/// were given, so that is noted and fails nothing.
+fn give_name(podman: &Podman, id: Digest, work: &mut dyn Work) -> Result<(), BackendError> {
+    let command = podman
+        .command()
+        .args(["tag", &id.to_string(), &podman.name_of(id)]);
+    if !run(work, &command, "image naming")?.success() {
+        work.note(&format!(
+            "image {id} has no name: `podman image prune` can remove it"
+        ));
+    }
+    Ok(())
+}
+
+/// Name those of `images` that have no name of this Store.
+pub(crate) fn protect(
+    podman: &Podman,
+    images: &[Digest],
+    work: &mut dyn Work,
+) -> Result<(), BackendError> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    let list = podman
+        .command()
+        .args(["image", "ls", "--all", "--no-trunc"])
+        .arg(format!("--filter=label={STORE_LABEL}={}", podman.store))
+        .arg("--format={{.Repository}}:{{.Tag}}")
+        .capture_output();
+    let output = succeed(work, &list, "image name listing")?.output;
+    let output = String::from_utf8_lossy(&output);
+    let named: BTreeSet<&str> = output.lines().map(str::trim).collect();
+    for &id in images {
+        if !named.contains(podman.name_of(id).as_str()) {
+            give_name(podman, id, work)?;
+        }
+    }
+    Ok(())
 }
 
 /// The images Podman lists with this Store's label and the operation label
@@ -658,7 +709,7 @@ mod tests {
             expected.unwrap().unwrap().content,
             "the content ignores vsd's labels"
         );
-        assert_eq!(work.steps(), ["image", "pull", "image", "build", "image"]);
+        assert_eq!(work.steps().join(" "), "image pull image build image tag");
         assert_eq!(
             work.notes,
             [format!("base image {BASE_IMAGE} resolved to {base}")]
@@ -684,7 +735,7 @@ mod tests {
             .map(NativeCommand::time_limit)
             .collect();
         let (short, long) = (vsdeploy_backend::DEFAULT_TIMEOUT, LONG_STEP);
-        assert_eq!(limits, [short, long, short, long, short]);
+        assert_eq!(limits, [short, long, short, long, short, short]);
         assert!(
             !command
                 .iter()
@@ -713,11 +764,11 @@ mod tests {
             }
         });
         build(&podman(), &pinned.request(), &mut work).unwrap();
-        assert_eq!(work.steps(), ["image", "image", "build", "image"]);
+        assert_eq!(work.steps(), ["image", "image", "build", "image", "tag"]);
         let refresh = Workspace::new("refresh", "FROM registry.example/python:3\n");
         let mut work = FakeWork::new(podman_like(Digest::of(b"b"), Digest::of(b"i")));
         build(&podman(), &refresh.request(), &mut work).unwrap();
-        assert_eq!(work.steps(), ["pull", "image", "build", "image"]);
+        assert_eq!(work.steps(), ["pull", "image", "build", "image", "tag"]);
     }
 
     #[test]
@@ -769,7 +820,10 @@ mod tests {
             .unwrap()
             .identity;
         assert_eq!(identity.image_digest(), built);
-        assert_eq!(work.steps(), ["image", "pull", "image", "build", "image"]);
+        assert_eq!(
+            work.steps(),
+            ["image", "pull", "image", "build", "image", "tag"]
+        );
         assert_eq!(work.commands[1].last().unwrap(), &reference);
         let recipe = std::fs::read_to_string(workspace.scratch.path().join("Containerfile"));
         assert_eq!(recipe.unwrap(), format!("FROM {pulled}\n"));
@@ -892,6 +946,44 @@ mod tests {
             Err(BackendError::failed("image listing")),
             "a list that failed is not an empty one"
         );
+    }
+
+    /// `podman image prune` leaves an image that has a name.
+    #[test]
+    fn a_built_image_gets_a_name() {
+        let workspace = Workspace::new("pinned", &format!("FROM {BASE_IMAGE}\n"));
+        let built = Digest::of(b"built");
+        let mut work = FakeWork::new(podman_like(Digest::of(b"base"), built));
+        build(&podman(), &workspace.request(), &mut work).unwrap();
+        let name = format!("localhost/vsdeploy/{}:{built}", store());
+        let last = work.commands.last().unwrap();
+        assert_eq!(*last, ["podman", "tag", &built.to_string(), &name]);
+    }
+
+    /// Images of an earlier version have no name; one that cannot get it is
+    /// noted and stops nothing.
+    #[test]
+    fn only_images_without_a_name_are_given_one() {
+        let (old, named) = (Digest::of(b"old"), Digest::of(b"named"));
+        let listed = format!(
+            "<none>:<none>\n{}\ndocker.io/library/x:1\n",
+            podman().name_of(named)
+        );
+        let mut work = FakeWork::new(|command: &NativeCommand| {
+            if command.arguments()[0] == "tag" {
+                exited(125, "")
+            } else {
+                exited(0, &listed)
+            }
+        });
+        protect(&podman(), &[old, named], &mut work).unwrap();
+        let tagged: Vec<_> = work.commands.iter().filter(|c| c[1] == "tag").collect();
+        assert_eq!(tagged.len(), 1, "{tagged:?}");
+        assert_eq!(tagged[0][2], old.to_string());
+        assert_eq!(work.notes.len(), 1, "{:?}", work.notes);
+        let mut nothing = FakeWork::new(|_: &NativeCommand| exited(125, ""));
+        protect(&podman(), &[], &mut nothing).unwrap();
+        assert_eq!(nothing.commands, Vec::<Vec<String>>::new());
     }
 
     #[test]

@@ -288,6 +288,11 @@ Releases reference it; Releases reference images, they do not own them.
   the existing image and discards the new one. A registry image
   (`image = "REF@sha256:…"` in the manifest) is pulled and recorded without a
   build.
+- Every native image the Store records has a name, `localhost/vsdeploy/STORE_ID:IMAGE_ID`, so that
+  `podman image prune` does not take the image of an earlier or stopped Release for an unused
+  one. The name follows from the ID, so an image never gets a second one. It is only a
+  protection: vsd finds its images by label and ID. A publish names the images it builds, and the collection
+  names those of older versions.
 - Native images carry the Store's label and the building operation's, no
   Release label. An image goes when no Release references it any more: the
   transaction that deletes a Release decides that from the records, and the

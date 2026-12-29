@@ -152,6 +152,9 @@ overlap.
   A `Put` is not an operation: no ticket, no journal entry, harmless to
   repeat.
 - Progress is observed by polling `Status` and `Changes`; there is no push.
+- A session that is asked for an unfinished operation looks every 10 s whether its worker is gone,
+  and then records it as interrupted. When it cannot (a full disk), the answer after a second look is
+  an `Error` with the reason, so that a client does not wait without end.
   An operation's log is polled after a byte offset (`OperationLog`, [decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor));
   `logs --follow` polls application logs after a cursor (`InstallationLogs`
   with `after`).

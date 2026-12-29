@@ -9,7 +9,10 @@ use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationView, selector::Candidate};
 use vsdeploy_setup::{ServerBinaryError, SetupError};
 use vsdeploy_workspace::{
-    WorkspaceError, deploy::Chain, operations::OperationAnswer, target::InstallationOn,
+    WorkspaceError,
+    deploy::{Chain, Standing},
+    operations::OperationAnswer,
+    target::InstallationOn,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -202,6 +205,11 @@ impl CliError {
     /// Whether that chain removed the Revision it had made.
     pub(crate) fn withdrawn(&self) -> bool {
         self.workspace().is_some_and(WorkspaceError::withdrawn)
+    }
+
+    /// How the Installation stood after that chain, when the server said.
+    pub(crate) fn standing(&self) -> Option<&Standing> {
+        self.workspace().and_then(WorkspaceError::standing)
     }
 
     /// The step before the rule that ended a chain on this machine, and where

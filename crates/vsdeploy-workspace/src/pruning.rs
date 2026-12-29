@@ -285,7 +285,13 @@ async fn prune<Id: Copy>(
                 Ok(answer) => steps.push(answer),
                 Err(error) => {
                     link.end_chain();
-                    return Err(stopped(Chain::Prune, link.target(), steps, false, error));
+                    return Err(stopped(
+                        Chain::Prune,
+                        link.target(),
+                        steps,
+                        false,
+                        (error, None),
+                    ));
                 }
             }
         }

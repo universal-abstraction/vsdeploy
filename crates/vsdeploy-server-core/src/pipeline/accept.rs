@@ -94,9 +94,10 @@ fn decided(error: PipelineError) -> NotAccepted {
         | PipelineError::Invalid(_)
         | PipelineError::Refused(_)
         | PipelineError::Store(StoreError::Busy(_)) => NotAccepted::Refused(Refusal(error)),
-        PipelineError::Store(_) | PipelineError::Launcher(_) | PipelineError::Unsettled(_) => {
-            NotAccepted::Failed(error)
-        }
+        PipelineError::Store(_)
+        | PipelineError::Launcher(_)
+        | PipelineError::Unsettled(_)
+        | PipelineError::Abandoned(_) => NotAccepted::Failed(error),
     }
 }
 

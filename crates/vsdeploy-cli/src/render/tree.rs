@@ -14,7 +14,9 @@ use crate::{
     commands::tree::{Depth, ProjectBranch, ServerBranch, StoreBranch, Tree},
     error::Result,
 };
-use vsdeploy_protocol::{Condition, InstallationEntry, RuntimeView, ServiceView};
+use vsdeploy_protocol::{
+    Condition, InstallationEntry, PUBLISH_MIN_FREE_BYTES, RuntimeView, ServiceView,
+};
 
 /// A line: its place in the tree, then what is said of it.
 struct Line {
@@ -217,14 +219,17 @@ impl Drawing<'_> {
     }
 }
 
-/// "41 GiB free"
+/// "41 GiB free", and that it is little while a publish is still the only
+/// thing it stops: with none left the Store does not open.
 fn free(bytes: u64) -> String {
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
     if bytes >= 10 * GIB {
         format!("{} GiB free", bytes / GIB)
-    } else {
+    } else if bytes >= PUBLISH_MIN_FREE_BYTES {
         format!("{} MiB free", bytes / MIB)
+    } else {
+        format!("only {} MiB free: too little to publish", bytes / MIB)
     }
 }
 
