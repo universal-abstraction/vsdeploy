@@ -114,6 +114,7 @@ pub enum WorkspaceError {
     /// The server refused a submission before recording anything (D27b).
     #[error("{message}")]
     NotAccepted {
+        target: Target,
         code: ErrorCode,
         message: String,
         remedy: Option<Box<vsdeploy_domain::Remedy>>,
@@ -331,6 +332,7 @@ impl WorkspaceError {
         if let Self::OperationFailed { target, .. }
         | Self::WaitLost { target, .. }
         | Self::Detached { target, .. }
+        | Self::NotAccepted { target, .. }
         | Self::Interrupted { target } = cause
         {
             Some(target)
@@ -346,9 +348,10 @@ impl WorkspaceError {
         }
     }
 
-    /// A submission the server refused with `reply`.
-    pub(crate) fn not_accepted(reply: vsdeploy_protocol::ErrorReply) -> Self {
+    /// A submission the server of `target` refused with `reply`.
+    pub(crate) fn not_accepted(target: Target, reply: vsdeploy_protocol::ErrorReply) -> Self {
         Self::NotAccepted {
+            target,
             code: reply.code,
             message: reply.message,
             remedy: reply.remedy,

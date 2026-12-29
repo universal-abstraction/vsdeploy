@@ -168,7 +168,8 @@ mod tests {
         ];
         let symptom = of("api", Trouble::DidNotStart).output(&told);
         assert_eq!(symptom.output[..2], ["Traceback:", "  File \"a.py\""]);
-        assert_eq!(symptom.output[2].chars().count(), Symptom::LINE_MAX);
+        let kept = "é".repeat(Symptom::LINE_MAX - 1);
+        assert_eq!(symptom.output[2], format!("{kept}…"));
     }
 
     #[test]

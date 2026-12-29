@@ -263,7 +263,7 @@ impl Link {
                 self.write_ticket(ticket, |stored| {
                     stored.refuse(refusal.code, &refusal.message, at)
                 });
-                Err(WorkspaceError::not_accepted(*refusal))
+                Err(WorkspaceError::not_accepted(sent.target, *refusal))
             }
             Err(SubmitError::NotSent(error)) => Err(WorkspaceError::SubmissionNotSent {
                 sent,

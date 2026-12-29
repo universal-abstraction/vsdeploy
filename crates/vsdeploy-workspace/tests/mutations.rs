@@ -1256,6 +1256,7 @@ mod tests {
         let refused = pruning::release_remove(&mut link, ReleaseId::generate(), false)
             .await
             .unwrap_err();
+        assert_eq!(refused.target(), Some(link.target()));
         let WorkspaceError::NotAccepted { code, message, .. } = &refused else {
             panic!("expected a refusal, got {refused}");
         };
