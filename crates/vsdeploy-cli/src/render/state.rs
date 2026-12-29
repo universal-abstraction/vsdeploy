@@ -32,7 +32,7 @@ pub(crate) struct State {
     pub(crate) mood: Mood,
     /// It should run and does not, and nothing tries: `vsd start` is the way.
     pub(crate) to_start: bool,
-    /// The last deploy put a version there that does not run as it should.
+    /// The last deploy put a version there that did not become ready.
     pub(crate) not_ready: bool,
 }
 impl State {
@@ -46,13 +46,24 @@ impl State {
         }
     }
 
+    /// Nothing runs, and nothing should: only a deploy that did not end well
+    /// is worth a look.
+    fn idle(word: &str, unfinished: Option<String>) -> Self {
+        let mood = if unfinished.is_some() {
+            Mood::Warning
+        } else {
+            Mood::Fine
+        };
+        Self::new(word, unfinished, mood)
+    }
+
     pub(crate) fn of(summary: &InstallationSummary, runtime: &RuntimeView) -> Self {
         let failed_deploy = summary.attention.as_ref().is_some_and(Attention::not_ready);
         let wanted = summary.run_intent == RunIntent::Started;
         let condition = runtime.condition();
         let wrong = wrong(runtime, wanted);
         match condition {
-            Condition::NotDeployed => Self::new("not deployed", None, Mood::Fine),
+            Condition::NotDeployed => Self::idle("not deployed", unfinished(summary)),
             Condition::Unknown => {
                 let reason = if let RuntimeView::Unavailable { reason } = runtime {
                     Some(reason.to_string())
@@ -62,24 +73,23 @@ impl State {
                 Self::new("unknown", reason, Mood::Warning)
             }
             Condition::Running { unhealthy, .. } => {
-                let unfinished = summary.attention.as_ref().map(|attention| {
-                    if attention.not_ready() {
-                        "its last deploy failed".to_owned()
-                    } else {
-                        attention.reason().to_string()
-                    }
-                });
-                let mood = if unhealthy > 0 || unfinished.is_some() {
-                    Mood::Warning
+                let unfinished = unfinished(summary);
+                let (word, mood) = if unhealthy > 0 && failed_deploy {
+                    (NOT_READY.to_owned(), Mood::Failure)
+                } else if unhealthy > 0 || unfinished.is_some() {
+                    (condition.to_string(), Mood::Warning)
                 } else {
-                    Mood::Fine
+                    (condition.to_string(), Mood::Fine)
                 };
-                Self::new(condition.to_string(), wrong.or(unfinished), mood)
+                Self {
+                    not_ready: failed_deploy,
+                    ..Self::new(word, wrong.or(unfinished), mood)
+                }
             }
             Condition::Starting if wrong.is_none() && !failed_deploy => {
                 Self::new("starting", None, Mood::Warning)
             }
-            Condition::Stopped if !wanted => Self::new("stopped", None, Mood::Fine),
+            Condition::Stopped if !wanted => Self::idle("stopped", unfinished(summary)),
             Condition::Starting
             | Condition::Degraded { .. }
             | Condition::Stopped
@@ -92,15 +102,15 @@ impl State {
                 };
                 // Every service is stopped: their names add nothing.
                 let detail = if condition == Condition::Stopped {
-                    "should run".to_owned()
+                    Some("should run".to_owned())
                 } else {
-                    wrong.unwrap_or_else(|| "starts again".to_owned())
+                    wrong.or_else(|| undecided(runtime))
                 };
                 let mood = if wanted { Mood::Failure } else { Mood::Warning };
                 Self {
                     to_start: wanted && !failed_deploy && condition != Condition::Starting,
                     not_ready: failed_deploy,
-                    ..Self::new(word, Some(detail), mood)
+                    ..Self::new(word, detail, mood)
                 }
             }
         }
@@ -129,6 +139,16 @@ impl State {
     }
 }
 
+/// What a deploy that runs or did not end well left to know.
+fn unfinished(summary: &InstallationSummary) -> Option<String> {
+    let attention = summary.attention.as_ref()?;
+    Some(if attention.not_ready() {
+        "its last deploy failed".to_owned()
+    } else {
+        attention.reason().to_string()
+    })
+}
+
 /// Whether the backend starts a service again and again.
 pub(super) fn keeps_failing(service: &ServiceView) -> bool {
     let facts = &service.facts;
@@ -138,6 +158,25 @@ pub(super) fn keeps_failing(service: &ServiceView) -> bool {
 
 /// Which services, and the words for one and for several of them.
 type Kind<'a> = (&'a dyn Fn(&ServiceView) -> bool, &'a str, &'a str);
+
+/// The services of which nothing is known to be wrong and that do not run:
+/// "api is starting, the state of db is unknown".
+fn undecided(runtime: &RuntimeView) -> Option<String> {
+    let RuntimeView::Observed { services, .. } = runtime else {
+        return None;
+    };
+    let starting = named(services, |it| it.state == RunState::Starting);
+    let unknown = named(services, |it| it.state == RunState::Unknown);
+    let mut parts = Vec::new();
+    if !starting.is_empty() {
+        let verb = if starting.len() == 1 { "is" } else { "are" };
+        parts.push(format!("{} {verb} starting", listed(&starting)));
+    }
+    if !unknown.is_empty() {
+        parts.push(format!("the state of {} is unknown", listed(&unknown)));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
 
 /// The services that are not as they should be, by what is wrong with them:
 /// "api keeps failing, worker stopped but should run".

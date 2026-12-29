@@ -799,26 +799,104 @@ fn a_cancel_prints_one_line() {
     assert!(card.starts_with("Operation "), "{card}");
 }
 
+/// The first line of a status, whether its deploy did not get ready, and how
+/// much to mind.
+fn said(
+    summary: &vsdeploy_protocol::InstallationSummary,
+    runtime: &vsdeploy_protocol::RuntimeView,
+) -> (String, bool, super::state::Mood) {
+    let state = super::state::State::of(summary, runtime);
+    (state.line(false), state.not_ready, state.mood)
+}
+
+/// A deploy that did not end well is told whatever runs, and one that left an
+/// unhealthy version there is not ready.
 #[test]
-fn the_observed_state_is_told_from_what_was_wanted() {
-    use vsdeploy_domain::status::{Health, RunState, ServiceFacts};
-    use vsdeploy_protocol::{RuntimeView, ServiceView};
-    use {Health::Healthy, Health::Unhealthy, RunState::*};
-    let service = |state, health, restarts| {
-        let facts = ServiceFacts {
-            health,
-            restarts,
-            ..ServiceFacts::default()
+fn a_deploy_that_did_not_end_well_shows_in_the_state() {
+    use vsdeploy_domain::status::{Health, RunState};
+    use vsdeploy_protocol::RuntimeView;
+    let mut summary = staging().summary;
+    let observed = |state, health| {
+        let Some(RuntimeView::Observed { mut services, .. }) = staging().runtime else {
+            panic!("not observed");
         };
-        ServiceView {
-            on_change: vsdeploy_domain::manifest::OnChange::Restart,
-            state,
-            current: None,
-            facts,
-            ports: Vec::new(),
-            networks: Vec::new(),
+        for service in services.values_mut() {
+            service.state = state;
+            service.facts.health = health;
+        }
+        RuntimeView::Observed {
+            autostart: true,
+            isolated: Some(true),
+            unread: None,
+            services,
         }
     };
+    let attention = |phase: PromotePhase, reason: &str| {
+        let reason = vsdeploy_domain::Reason::new(reason).unwrap();
+        vsdeploy_domain::installation::Attention::new(fixed_id(19), phase.into(), reason)
+    };
+    summary.attention = Some(attention(
+        PromotePhase::WaitingForReadiness,
+        "api did not become healthy",
+    ));
+    let (line, not_ready, mood) = said(
+        &summary,
+        &observed(RunState::Running, Some(Health::Unhealthy)),
+    );
+    assert!(line.starts_with("not ready: "), "{line}");
+    assert!(line.contains("health check"), "{line}");
+    assert!(not_ready && mood == super::state::Mood::Failure);
+    let (line, not_ready, _) = said(&summary, &observed(RunState::Running, None));
+    assert_eq!(line, "running: its last deploy failed");
+    assert!(not_ready, "the time of the last start is another version's");
+    summary.attention = Some(attention(
+        PromotePhase::StoppingApplication,
+        "the backend did not answer",
+    ));
+    let warning = super::state::Mood::Warning;
+    assert_eq!(
+        said(&summary, &RuntimeView::NothingActive),
+        (
+            "not deployed: the backend did not answer".to_owned(),
+            false,
+            warning
+        )
+    );
+    summary.run_intent = vsdeploy_domain::installation::RunIntent::Stopped;
+    assert_eq!(
+        said(&summary, &observed(RunState::Stopped, None)),
+        (
+            "stopped: the backend did not answer".to_owned(),
+            false,
+            warning
+        )
+    );
+}
+
+fn observed(
+    state: vsdeploy_domain::status::RunState,
+    health: Option<vsdeploy_domain::status::Health>,
+    restarts: Option<u32>,
+) -> vsdeploy_protocol::ServiceView {
+    vsdeploy_protocol::ServiceView {
+        on_change: vsdeploy_domain::manifest::OnChange::Restart,
+        state,
+        current: None,
+        facts: vsdeploy_domain::status::ServiceFacts {
+            health,
+            restarts,
+            ..Default::default()
+        },
+        ports: Vec::new(),
+        networks: Vec::new(),
+    }
+}
+
+#[test]
+fn the_observed_state_is_told_from_what_was_wanted() {
+    use vsdeploy_domain::status::{Health, RunState};
+    use vsdeploy_protocol::RuntimeView;
+    use {Health::Healthy, Health::Unhealthy, RunState::*};
     let (web, db) = ("web", "db");
     for (services, said) in [
         (vec![(web, Running, Some(Healthy), None)], "running"),
@@ -841,12 +919,16 @@ fn the_observed_state_is_told_from_what_was_wanted() {
             vec![(web, Running, Some(Unhealthy), None)],
             "running, 1 unhealthy: web fails its health check",
         ),
+        (
+            vec![(web, Running, None, None), (db, Unknown, None, None)],
+            "degraded 1/2: the state of db is unknown",
+        ),
     ] {
         let services = services
             .into_iter()
             .map(|(name, state, health, restarts)| {
                 let name = LogicalName::new(name).unwrap();
-                (name, service(state, health, restarts))
+                (name, observed(state, health, restarts))
             })
             .collect();
         let runtime = RuntimeView::Observed {
@@ -1069,7 +1151,11 @@ Error [operation_failed]: staging is not ready: api of Release 5 (1.0.1) did not
 "
         )
     );
+    // One that came up and ended may run again by now.
     let api = LogicalName::new("api").unwrap();
+    let text = told(Symptom::new(api.clone(), Trouble::DidNotKeepRunning));
+    let now = "  now        api did not keep running, db runs; ";
+    assert!(text.contains(now), "{text}");
     let printed = "Traceback (most recent call last):\n  File \"x\"\nconnection refused\n";
     let check = HealthCheck::new(Timestamp::from_unix_millis(5), 7, printed);
     let unhealthy = told(Symptom::new(api, Trouble::DidNotBecomeHealthy).check(Some(check)));

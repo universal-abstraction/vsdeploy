@@ -1416,6 +1416,41 @@ fn a_readiness_error_carries_the_last_lines_of_the_services_log() {
     drop(fixture.home);
 }
 
+/// A service that ended cleanly while another failed is down too; one that
+/// never began, also when it ran at another time, only waited.
+#[test]
+fn a_service_that_ended_during_a_failed_start_is_named() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(fixture.render());
+    let named = |db_started: &'static str| {
+        let mut started = false;
+        let mut work = Script::new(move |line: &str| {
+            if line.starts_with("systemctl --user start ") {
+                started = true;
+                exit(1)
+            } else if started && line.contains(" show ") {
+                ok(&format!(
+                    "ActiveState=inactive\nExecMainStartTimestampMonotonic={db_started}\n\n\
+                     ActiveState=failed\nExecMainStartTimestampMonotonic=9\n"
+                ))
+            } else if line.contains(" show ") {
+                let units = line.split(' ').filter(|word| word.contains(".service"));
+                let unit = "ActiveState=inactive\nExecMainStartTimestampMonotonic=5\n\n";
+                ok(&unit.repeat(units.count() + line.matches(".target").count()))
+            } else if line.contains("network ls") {
+                all(line, "inactive")
+            } else {
+                ok("")
+            }
+        });
+        fixture.runtime.start(&plan, &[], &mut work).unwrap_err()
+    };
+    let web = symptom("web", Trouble::DidNotStart);
+    assert_eq!(named("5"), BackendError::not_ready(vec![web.clone()]));
+    let db = symptom("db", Trouble::DidNotKeepRunning);
+    assert_eq!(named("8"), BackendError::not_ready(vec![db, web]));
+}
+
 /// A service that waits for another one is not what failed, and one whose
 /// health check failed carries what the check said, read once systemd has
 /// started it again.

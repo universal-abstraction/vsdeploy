@@ -10,7 +10,6 @@ use super::{
 };
 use crate::error::CliError;
 use vsdeploy_domain::{
-    Remedy,
     operation::OperationState,
     symptom::{Symptom, told},
 };
@@ -46,7 +45,7 @@ pub(crate) fn human(error: &CliError) -> String {
         }
         (_, Some((cause, steps))) => match error.ruled_out() {
             Some((target, last)) if let Some(on) = InstallationOn::of(last, target) => {
-                format!("{}: {cause}", untouched(last, steps, on.name))
+                format!("{}: {cause}", untouched(steps, on.name))
             }
             Some(_) | None => format!("{stopped}{cause}"),
         },
@@ -125,7 +124,7 @@ fn of_operation(
             && chain != Chain::Prune
             && view.state.left_what_runs(view.kind)
         {
-            return format!("{}: {}", untouched(view, steps, name), refusal(view));
+            return format!("{}: {}", untouched(steps, name), refusal(view));
         }
         let symptoms = symptoms(&view.state);
         if !symptoms.is_empty() {
@@ -161,22 +160,10 @@ fn of_operation(
 }
 
 /// What a chain that stopped nothing leaves, as far as its steps tell.
-fn untouched(
-    view: &OperationView,
-    steps: &[OperationAnswer],
-    name: impl std::fmt::Display,
-) -> String {
-    let protects_what_runs = matches!(
-        view.state,
-        OperationState::Failed {
-            remedy: Some(Remedy::AllowRestart(_)),
-            ..
-        }
-    );
+fn untouched(steps: &[OperationAnswer], name: impl std::fmt::Display) -> String {
     match Before::of(steps) {
         Before::Nothing => format!("{name} was not deployed"),
         Before::AVersion => format!("{name} runs as before"),
-        Before::Unknown if protects_what_runs => format!("{name} runs as before"),
         Before::Stopped => format!("{name} stays stopped"),
         Before::Unknown => format!("nothing changed on {name}"),
     }
