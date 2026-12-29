@@ -21,7 +21,7 @@ fn mark(exec: ExecId) -> String {
 /// can be read and signalled. A process that emptied its environment is found
 /// through its parent, and remembered: its parent may end first. It is
 /// remembered with the time it started, so another one that gets its number is
-/// never taken for it.
+/// never taken for it, and each signal is sent right after that is checked.
 const END: &str = r#"
 # `PID:START` of a process that lives.
 alive() {
@@ -58,16 +58,21 @@ look() {
     for one in $all; do left="$left ${one%:*}"; done
     [ -n "$left" ] || exit 0
 }
+send() {
+    for one in $all; do
+        [ "$(alive "${one%:*}")" != "$one" ] || kill -"$1" "${one%:*}" 2>/dev/null
+    done
+}
 all=
 look "$1"
-kill -HUP $left 2>/dev/null
-kill -TERM $left 2>/dev/null
+send HUP
+send TERM
 for wait in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.2
     look "$1"
 done
 for again in 1 2 3 4 5; do
-    kill -KILL $left 2>/dev/null
+    send KILL
     sleep 0.1
     look "$1"
 done

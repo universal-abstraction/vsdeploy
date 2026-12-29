@@ -9,6 +9,7 @@ failure. The report is .out/vm-runs/features-*/features-report.json.
 """
 
 import json
+import os
 import re
 import select
 import shlex
@@ -983,11 +984,19 @@ def processes(c, word, count):
 
 def ready(child, says="ready"):
     """Wait until the command of `child` says that it runs."""
-    answers, _, _ = select.select([child.stdout], [], [], 60)
-    line = child.stdout.readline() if answers else b""
+    deadline = time.monotonic() + 60
+    line = b""
+    while not line.endswith(b"\n"):
+        left = max(deadline - time.monotonic(), 0)
+        if not select.select([child.stdout], [], [], left)[0]:
+            break
+        byte = os.read(child.stdout.fileno(), 1)
+        if not byte:
+            break
+        line += byte
     if line != f"{says}\n".encode():
         child.kill()
-        _, err = child.communicate()
+        _, err = child.communicate(timeout=60)
         require(False, f"the command did not start: {line!r} {err!r}")
 
 
