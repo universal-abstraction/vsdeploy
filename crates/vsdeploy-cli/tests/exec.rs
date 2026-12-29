@@ -479,8 +479,8 @@ mod tests {
     fn see(screen: &Receiver<String>, child: &mut Child, seen: &mut String, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !seen.contains(text) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(more) = screen.recv_timeout(left) else {
+            let left = deadline.checked_duration_since(Instant::now());
+            let Some(more) = left.and_then(|left| screen.recv_timeout(left).ok()) else {
                 child.kill().unwrap();
                 child.wait().unwrap();
                 panic!("{text:?} never came: {seen:?}");
