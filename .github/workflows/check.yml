@@ -242,6 +242,8 @@ jobs:
           server=$RUNNER_TEMP/prefix/libexec/vsdeploy/vsd-server
           "$server" store init first
           "$server" store backup first "$RUNNER_TEMP/first.tar.gz"
+          # Restore refuses a copy next to its original, so the original goes first.
+          mv "$HOME/.local/share/vsdeploy/stores/first" "$RUNNER_TEMP/first"
           "$server" store restore second "$RUNNER_TEMP/first.tar.gz"
           "$server" store show second
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
