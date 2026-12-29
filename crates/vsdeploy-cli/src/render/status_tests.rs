@@ -141,6 +141,37 @@ box/main/shop/staging  not ready: api keeps failing
     );
 }
 
+/// The deploy recorded why the health check failed; it is told while the backend
+/// does not tell it.
+#[test]
+fn the_recorded_health_check_stands_in_for_an_unread_one() {
+    use vsdeploy_domain::status::HealthCheck;
+    let mut status = running();
+    let installation = &mut status.server.as_mut().unwrap().installation;
+    let check = HealthCheck {
+        at: Timestamp::from_unix_millis(0),
+        exit_code: 1,
+        output: "connection refused".to_owned(),
+    };
+    let api = Symptom::new("api".parse().unwrap(), Trouble::DidNotBecomeHealthy);
+    installation.summary.attention = Some(
+        Attention::new(
+            fixed_id::<OperationId>(19),
+            PromotePhase::StartingApplication.into(),
+            "api did not become healthy".parse().unwrap(),
+        )
+        .with_symptoms(vec![api.check(Some(check))]),
+    );
+    if let Some(RuntimeView::Observed { services, .. }) = &mut installation.runtime {
+        services.values_mut().next().unwrap().state = RunState::Failed;
+    }
+    let text = shown(&status);
+    assert!(
+        text.contains("health check exited with 1: connection refused\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_stopped_application_that_should_run_names_the_command() {
     let mut status = running();

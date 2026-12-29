@@ -260,7 +260,7 @@ pub(crate) fn start(
     networks::ensure(native, plan, &networks, work)?;
     install(native, plan, &units, &networks, work)?;
     let names = units.units();
-    forget_failures(native, &names, work)?;
+    let before = forget_failures(native, &names, work)?;
     // `After=` starts the services one after another, so their times add up.
     let services: u64 = units.services.values().map(|s| s.start_timeout).sum();
     let command = native
@@ -270,19 +270,28 @@ pub(crate) fn start(
         .timeout(NETWORK_WAIT + Duration::from_secs(services + 60));
     match work.run(&command) {
         Ok(completed) if completed.success() => Ok(()),
-        Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, work)),
+        Ok(_) | Err(RunError::TimedOut) => Err(not_started(native, &units, &before, work)),
         Err(error) => Err(BackendError::unfinished("systemctl start", &error)),
     }
 }
 
+/// When systemd last started the main process of a unit.
+const STARTED_AT: &str = "ExecMainStartTimestampMonotonic";
+
 /// Let `start` try again units that failed or that systemd is restarting: it
-/// counts their earlier starts and refuses one more soon after them.
+/// counts their earlier starts and refuses one more soon after them. Returns
+/// when the main process of each unit started last.
 fn forget_failures(
     native: &Native,
     names: &[String],
     work: &mut dyn Work,
-) -> Result<(), BackendError> {
-    let shown = show(native, names, &["ActiveState"], work)?;
+) -> Result<BTreeMap<String, String>, BackendError> {
+    let shown = show(native, names, &["ActiveState", STARTED_AT], work)?;
+    let before = names
+        .iter()
+        .zip(&shown)
+        .map(|(name, unit)| (name.clone(), unit.get(STARTED_AT).to_owned()))
+        .collect();
     let failing: Vec<String> = names
         .iter()
         .zip(&shown)
@@ -290,40 +299,45 @@ fn forget_failures(
         .map(|(name, _)| name.clone())
         .collect();
     if failing.is_empty() {
-        return Ok(());
+        return Ok(before);
     }
     let command = native.systemctl().arg("reset-failed").args(failing);
     succeed(work, &command, "systemctl reset-failed")?;
-    Ok(())
+    Ok(before)
 }
 
 /// Why `systemctl start` failed: each service that is not up, with what it
 /// said. One that never began to start only waits for another, so it is named
-/// when there is no other.
-fn not_started(native: &Native, units: &NativePlan, work: &mut dyn Work) -> BackendError {
+/// when there is no other; one that started since `before` and ended cleanly
+/// is inactive too, and named.
+fn not_started(
+    native: &Native,
+    units: &NativePlan,
+    before: &BTreeMap<String, String>,
+    work: &mut dyn Work,
+) -> BackendError {
     let names: Vec<String> = units.services.values().map(|s| s.unit.clone()).collect();
-    let down: Vec<(&LogicalName, String)> = show(native, &names, &["ActiveState"], work)
-        .map_or_default(|shown| {
-            units
-                .services
-                .keys()
-                .zip(&shown)
-                .filter(|(_, unit)| unit.get("ActiveState") != "active")
-                .map(|(name, unit)| (name, unit.get("ActiveState").to_owned()))
-                .collect()
-        });
-    let described: Vec<String> = down
-        .iter()
-        .map(|(name, state)| format!("{name} ({state})"))
-        .collect();
+    let shown = show(native, &names, &["ActiveState", STARTED_AT], work).unwrap_or_default();
+    let mut described = Vec::new();
+    let mut waiting = Vec::new();
+    let mut tried = Vec::new();
+    for ((name, unit), shown) in units.services.keys().zip(&names).zip(&shown) {
+        let state = shown.get("ActiveState");
+        if state == "active" {
+            continue;
+        }
+        described.push(format!("{name} ({state})"));
+        if state != "inactive" {
+            tried.push((name, Trouble::DidNotStart));
+        } else if before.get(unit).map(String::as_str) != Some(shown.get(STARTED_AT)) {
+            tried.push((name, Trouble::DidNotKeepRunning));
+        } else {
+            waiting.push((name, Trouble::DidNotStart));
+        }
+    }
     work.note(&format!("not started: {}", described.join(", ")));
-    let tried = down.iter().any(|(_, state)| state != "inactive");
-    let failed: Vec<&LogicalName> = down
-        .iter()
-        .filter(|(_, state)| !tried || state != "inactive")
-        .map(|(name, _)| *name)
-        .collect();
-    BackendError::not_ready(symptoms(native, units, &failed, Trouble::DidNotStart, work))
+    let failed = if tried.is_empty() { waiting } else { tried };
+    BackendError::not_ready(symptoms(native, units, &failed, work))
 }
 
 /// How many of a service's newest journal entries are read to say why it
@@ -337,24 +351,23 @@ const CHECK_TRIES: u32 = 9;
 
 /// What the services `failed` said about their failure
 /// ([`journal::explanation`]) and the health check of those that did not
-/// become healthy. A journal or a container that cannot be read leaves a
+/// become healthy, of those the error keeps. A journal or a container that cannot be read leaves a
 /// symptom without them: the error itself must never be lost to it.
 fn symptoms(
     native: &Native,
     units: &NativePlan,
-    failed: &[&LogicalName],
-    trouble: Trouble,
+    failed: &[(&LogicalName, Trouble)],
     work: &mut dyn Work,
 ) -> Vec<Symptom> {
     let mut found: Vec<Symptom> = failed
         .iter()
-        .map(|name| {
+        .map(|(name, trouble)| {
             let service = &units.services[*name];
             let told = explained(native, name, service, work);
             let trouble = if told.unhealthy && service.healthcheck {
                 Trouble::DidNotBecomeHealthy
             } else {
-                trouble
+                *trouble
             };
             Symptom::new((*name).clone(), trouble).output(&told.lines)
         })
@@ -362,6 +375,7 @@ fn symptoms(
     let unhealthy: Vec<(usize, &str)> = found
         .iter()
         .enumerate()
+        .take(Symptom::COUNT_MAX)
         .filter(|(_, symptom)| symptom.trouble == Trouble::DidNotBecomeHealthy)
         .map(|(at, symptom)| (at, units.services[&symptom.subject].container.as_str()))
         .collect();
@@ -639,8 +653,8 @@ pub(crate) fn ready(native: &Native, plan: &Plan, work: &mut dyn Work) -> Result
     for ((name, earlier), later) in units.services.keys().zip(&before).zip(&after) {
         let active = later.get("ActiveState");
         if active != "active" || later.get("NRestarts") != earlier.get("NRestarts") {
-            let trouble = Trouble::DidNotKeepRunning;
-            let found = symptoms(native, &units, &[name], trouble, work);
+            let failed = [(name, Trouble::DidNotKeepRunning)];
+            let found = symptoms(native, &units, &failed, work);
             return Err(BackendError::not_ready(found));
         }
     }

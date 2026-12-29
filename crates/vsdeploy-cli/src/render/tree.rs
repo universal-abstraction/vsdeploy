@@ -289,8 +289,9 @@ fn trouble(entry: &InstallationEntry) -> Option<(usize, &'static str)> {
         Condition::Stopped => (6, "stopped"),
         Condition::Running { outdated: 1.., .. } => (7, "outdated"),
         Condition::NotDeployed => (9, "not deployed"),
-        // It runs, but its last deploy did not end well.
-        Condition::Running { .. } if state.mood != Mood::Fine => (8, "after a failed deploy"),
+        // It runs, but its last deploy did not end well, or runs now.
+        Condition::Running { .. } if state.not_ready => (8, "after a failed deploy"),
+        Condition::Running { .. } if state.mood != Mood::Fine => (8, "with an unfinished deploy"),
         Condition::Running { .. } => return None,
     })
 }

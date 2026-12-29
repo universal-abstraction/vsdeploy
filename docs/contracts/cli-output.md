@@ -195,7 +195,7 @@ Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did 
   or         fix the code, publish it and deploy again
   now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/app/production`
   log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
-Error [operation_failed]: web runs as before: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
+Error [operation_failed]: nothing changed on web: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
   allow it   vsd deploy --restart db -i box/main/app/web
   log        vsd operation log 3f9c2a1b-4c71-4d2e-8a10-55c3e0f1b2a7
 Error [project_configuration]: the Project's manifest is incomplete
@@ -205,8 +205,8 @@ Error [project_source]: the Project cannot be published as it is
   problem    config/.env cannot be published: an .env file is private unless it ends with .example; list it in [sources] allow if it is meant to be published; exclude it in [sources] of deploy/project.toml
   problem    web is a directory; to publish its files, write "web/**" in [sources].include
 Error [busy]: staging is busy with another operation, started 12s ago
-  wait       vsd operation show 0a83a184-e57a-4f7c-9380-0a2a7179f550 --wait
-  or         vsd operation cancel 0a83a184-e57a-4f7c-9380-0a2a7179f550
+  wait       vsd operation show 0a83a184-e57a-4f7c-9380-0a2a7179f550 --wait -t box/main
+  or         vsd operation cancel 0a83a184-e57a-4f7c-9380-0a2a7179f550 -t box/main
 Error [unpushed_changes]: the local copy of web on box/main has changes that were not pushed (app.env); the newest Revision does not have them
   try        vsd config push -t box/main -i web
   or         --allow-unpushed, which takes the newest Revision without them
@@ -224,7 +224,7 @@ shows a complete manifest names its advice `warning`. In JSON they are
 | `X is not ready: api of Release 4 (1.3.0) did not start` | the new version is installed and does not run as it should |
 | `X runs as before: …` | the deploy ended before it stopped anything |
 | `X was not deployed: …`, `X stays stopped: …` | the same, when no version was installed or it was stopped |
-| `nothing changed on X: …` | a refused change of the installation config |
+| `nothing changed on X: …` | the same, when the deploy ended before it was known what runs (Prepare refused it), or a refused change of the installation config |
 | `DESCRIPTION failed while PHASE: …` | any other operation, named by its command, Installation and Target; a refusal before any phase, such as a taken host port, has none |
 
 An interrupted operation or one with an unknown outcome says what that means. A quoted block is
@@ -695,12 +695,12 @@ somebody is red, one to watch yellow.
 
 | Line | JSON | Shown |
 | --- | --- | --- |
-| `version` | `server.installation.summary` (`active`, `since`) | when a version is installed; the time is left out for one that is not ready |
+| `version` | `server.installation.summary` (`active`, `since`) | when a version is installed; the time is left out for one that did not become ready |
 | a service's name | `server.installation.runtime` and `summary.attention.symptoms` | for a service that fails: how it ended, its restarts, its health check, the last 3 lines it printed when its deploy failed |
 | `address` | `server.installation.runtime` | the addresses its ports are open on |
 | `not deployed` | `server.newest_revision`, `server.newest_release` | what is newer than the active version |
 | `check` | `server.installation.failed_check` | the Check that keeps the prepared Revision from being deployed |
-| `go back` | `server.installation.fallback` | a version that is not ready, when an earlier one ran |
+| `go back` | `server.installation.fallback` | a version that did not become ready, when an earlier one ran |
 | `start it` | | what should run, does not, and nothing tries |
 | `reboot` | `server.installation.runtime` (`autostart`) | what should run and would not start after a reboot |
 | `server` | `server.version`, or `server_error` | when it is not this vsd's version; always in `wide` |

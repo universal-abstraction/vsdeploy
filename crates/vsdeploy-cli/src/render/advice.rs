@@ -5,11 +5,11 @@
 use super::{remedy::Place, unfinished::Unfinished};
 use crate::{address::shell, error::CliError};
 use vsdeploy_domain::{
-    OperationId,
+    OperationId, Symptom,
     effect::Action,
     installation::RunIntent,
     operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
-    symptom::listed,
+    symptom::{Trouble, listed},
 };
 use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, PlanView, ReplacedPlan};
 use vsdeploy_workspace::{
@@ -387,33 +387,40 @@ fn after_the_switch(
     lines
 }
 
-/// "api is down, db and worker run": the services that did not come up, and
-/// those the deploy did not touch.
+/// "api is down, db and worker run": the services that did not come up, those
+/// that came up and did not stay, and those the deploy did not touch.
 fn down_and_up(state: &OperationState, steps: &[OperationAnswer]) -> Vec<String> {
     let OperationState::Failed { symptoms, .. } = state else {
         return Vec::new();
     };
-    let down: Vec<&str> = symptoms.iter().map(|it| it.subject.as_str()).collect();
+    // One that ended may have been started again.
+    let unsteady = |it: &&Symptom| it.trouble == Trouble::DidNotKeepRunning;
+    let (ended, down): (Vec<&Symptom>, Vec<&Symptom>) = symptoms.iter().partition(unsteady);
+    let ended: Vec<&str> = ended.iter().map(|it| it.subject.as_str()).collect();
+    let down: Vec<&str> = down.iter().map(|it| it.subject.as_str()).collect();
     let kept: Vec<&str> = prepared(steps)
         .into_iter()
         .flat_map(|plan| &plan.effects)
         .filter(|(_, effect)| effect.action == Action::Keep)
         .map(|(name, _)| name.as_str())
-        .filter(|name| !down.contains(name))
+        .filter(|name| !symptoms.iter().any(|it| it.subject.as_str() == *name))
         .collect();
-    let are = |names: &[&str], one: &str, many: &str| {
+    let said: Vec<String> = [
+        (down, "is down", "are down"),
+        (ended, "did not keep running", "did not keep running"),
+        (kept, "runs", "run"),
+    ]
+    .into_iter()
+    .filter(|(names, ..)| !names.is_empty())
+    .map(|(names, one, many)| {
         let verb = if names.len() == 1 { one } else { many };
-        format!("{} {verb}", listed(names))
-    };
-    match (down.is_empty(), kept.is_empty()) {
-        (true, true) => Vec::new(),
-        (true, false) => vec![are(&kept, "runs", "run")],
-        (false, true) => vec![are(&down, "is down", "are down")],
-        (false, false) => vec![format!(
-            "{}, {}",
-            are(&down, "is down", "are down"),
-            are(&kept, "runs", "run")
-        )],
+        format!("{} {verb}", listed(&names))
+    })
+    .collect();
+    if said.is_empty() {
+        said
+    } else {
+        vec![said.join(", ")]
     }
 }
 
