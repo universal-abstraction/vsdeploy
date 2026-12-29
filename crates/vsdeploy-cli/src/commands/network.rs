@@ -9,14 +9,13 @@
 use crate::{
     confirm::Weight,
     error::Result,
-    options::{Agreed, OnTarget, Waiting},
+    options::{Agreed, OnTarget, Rows, Waiting},
     progress::Ui,
     run::{Action, Stage, on_target},
     scope::{Chosen, Origin, Scope},
 };
 use clap::Subcommand;
 use vsdeploy_domain::NetworkName;
-use vsdeploy_protocol::PageLimit;
 use vsdeploy_workspace::networks;
 
 #[derive(Subcommand)]
@@ -38,9 +37,8 @@ pub(crate) enum NetworkCommand {
     List {
         #[command(flatten)]
         on: OnTarget,
-        /// Rows per page (1 to 500)
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        limit: u16,
+        #[command(flatten)]
+        page: Rows,
         /// Only networks after this row: the name of the last one shown
         #[arg(long, value_name = "NAME")]
         after: Option<NetworkName>,
@@ -85,11 +83,10 @@ pub(crate) async fn run(command: NetworkCommand, ui: &Ui) -> Result<()> {
             let answer = networks::create(&mut stage.link, name, wait).await?;
             stage.sent(answer, wait).await
         }
-        NetworkCommand::List { on, limit, after } => {
+        NetworkCommand::List { on, page, after } => {
             let on = on_target(&on);
             let mut stage = Stage::on_store(ui, Scope::target(&on)).await?;
-            let limit = PageLimit::new(limit)?;
-            let page = networks::list(&mut stage.link, limit, after).await?;
+            let page = networks::list(&mut stage.link, page.limit, after).await?;
             stage.finish(page).await
         }
         NetworkCommand::Show { name, on } => {

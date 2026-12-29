@@ -160,9 +160,10 @@ pub(crate) fn canvas() -> Canvas {
     }
 }
 
-/// Whether a terminal gets color.
+/// Whether a terminal gets color and redrawn lines: a dumb one shows their
+/// control sequences as text.
 fn colors() -> bool {
-    std::env::var_os("NO_COLOR").is_none()
+    std::env::var_os("NO_COLOR").is_none() && std::env::var_os("TERM").is_none_or(|it| it != "dumb")
 }
 
 /// An error on standard error, for a person.
@@ -229,6 +230,29 @@ pub(crate) fn error(error: &CliError, json: bool) {
     }
     if let Err(fallback) = print(&failure(error)) {
         eprintln!("Error [{}]: {error} ({fallback})", error.code());
+    }
+}
+
+/// The one JSON document of a command line that makes no command.
+pub(crate) fn refused(message: &str) {
+    let failure = Failure {
+        schema: SCHEMA,
+        error: ErrorView {
+            code: "invalid_input",
+            message: message.to_owned(),
+            configuration: None,
+            target: None,
+            operation: None,
+            operation_id: None,
+            steps: &[],
+            remedy: None,
+            candidates: &[],
+            addresses: Vec::new(),
+            taken: &[],
+        },
+    };
+    if print(&failure).is_err() {
+        eprintln!("Error [invalid_input]: {message}");
     }
 }
 

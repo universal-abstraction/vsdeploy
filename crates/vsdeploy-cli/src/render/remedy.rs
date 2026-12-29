@@ -38,7 +38,6 @@ impl Place {
         let typed = &crate::output::presentation().typed;
         self.address
             .as_ref()
-            .filter(|on| on.project.is_some())
             .and_then(|on| typed.allowing(option, on))
             .unwrap_or_else(|| format!("{option}, {why}"))
     }
@@ -62,8 +61,6 @@ impl Place {
         }
     }
 }
-
-const OVERWRITE: &str = "--overwrite, which sends the values of the file anyway";
 
 type Lines = Vec<(&'static str, String)>;
 
@@ -96,6 +93,10 @@ fn settle(revision: RevisionNumber, on: &str) -> Lines {
     )
 }
 
+fn overwrite(place: &Place) -> String {
+    place.allowing("--overwrite", "which sends the values of the file anyway")
+}
+
 /// The `try` and `or` lines of `remedy`.
 pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
     let Place {
@@ -125,12 +126,12 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             format!(
                 "vsd installation export{argument} --file FILE, which writes the server's into the file"
             ),
-            OVERWRITE,
+            overwrite(place),
         ),
-        Remedy::SendNewestFile => two("deploy the newest commit", OVERWRITE),
+        Remedy::SendNewestFile => two("deploy the newest commit", overwrite(place)),
         Remedy::FetchHistory => two(
             "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
-            OVERWRITE,
+            overwrite(place),
         ),
         Remedy::SettleRevision(revision) => settle(*revision, on),
         Remedy::AllowRolledBack => two(

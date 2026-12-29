@@ -4,6 +4,7 @@
 use crate::address::shell;
 use clap::{Arg, ArgAction, ArgMatches, Command, parser::ValueSource};
 use std::fmt;
+use vsdeploy_workspace::target::InstallationOn;
 
 /// The arguments that say where a command acts; the address replaces them.
 const WHERE: [&str; 4] = ["target", "project", "installation", "address"];
@@ -90,7 +91,7 @@ impl Again {
     /// asked for; a person who agreed to it once is not asked again. `None`
     /// when the command does not take it, such as one that only shows a
     /// refused operation.
-    pub(crate) fn allowing(&self, option: &str, address: impl fmt::Display) -> Option<String> {
+    pub(crate) fn allowing(&self, option: &str, on: &InstallationOn) -> Option<String> {
         let name = option.split_whitespace().next()?.strip_prefix("--")?;
         if !self.options.iter().any(|own| own == name) {
             return None;
@@ -99,7 +100,17 @@ impl Again {
             rest: format!("{}{} {option}", self.rest, self.agreed),
             ..self.clone()
         };
-        Some(more.on(address, true))
+        Some(match on.project {
+            Some(_) => more.on(on, true),
+            // Only the Project's own directory knows its name.
+            None if more.argument => {
+                format!("{} {}{} -t {}", more.command, on.name, more.rest, on.target)
+            }
+            None => format!(
+                "{}{} -t {} -i {}",
+                more.command, more.rest, on.target, on.name
+            ),
+        })
     }
 
     /// The command for this address, of an Installation or of a Project.
@@ -175,14 +186,29 @@ mod tests {
     /// the command takes it; `--yes` stays with a person who gave it.
     #[test]
     fn a_command_is_printed_with_the_option_that_allows_it() {
-        let on = "box/main/shop/web";
+        let mut on = InstallationOn {
+            target: "box/main".parse().unwrap(),
+            project: Some("shop".to_owned()),
+            name: "web".parse().unwrap(),
+        };
         let deploy = Again::typed(&["vsd", "deploy", "--release", "3", "--yes", "-i", "web"]);
         assert_eq!(
-            deploy.allowing("--restart db", on).unwrap(),
+            deploy.allowing("--restart db", &on).unwrap(),
             "vsd deploy --release 3 --yes --restart db -i box/main/shop/web"
         );
         let shown = Again::typed(&["vsd", "operation", "show", "5970"]);
-        assert_eq!(shown.allowing("--restart db", on), None);
+        assert_eq!(shown.allowing("--restart db", &on), None);
+        // The error does not know the Project's name.
+        on.project = None;
+        assert_eq!(
+            deploy.allowing("--allow-unpushed", &on).unwrap(),
+            "vsd deploy --release 3 --yes --allow-unpushed -t box/main -i web"
+        );
+        let set = Again::typed(&["vsd", "installation", "set", "web", "--port", "app.http=1"]);
+        assert_eq!(
+            set.allowing("--restart db", &on).unwrap(),
+            "vsd installation set web --port app.http=1 --restart db -t box/main"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::{
     confirm::{Asking, Policy, Weight},
     elsewhere::Effect,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, OnProject, OnTarget, Written},
+    options::{Agreed, OnInstallation, OnProject, OnTarget, Rows, Written},
     output::{self, Format},
     progress::Ui,
     render::{self, Render},
@@ -46,14 +46,8 @@ pub(crate) enum OperationCommand {
             display_order = 910
         )]
         installation: Option<Written<Address>>,
-        /// Rows per page (1 to 500)
-        #[arg(
-            long,
-            value_name = "COUNT",
-            default_value_t = 20,
-            value_parser = clap::value_parser!(u16).range(1..=500)
-        )]
-        limit: u16,
+        #[command(flatten)]
+        page: Rows,
         /// Only operations after this row: the ID of the last operation
         /// shown
         #[arg(long, value_name = "OPERATION")]
@@ -107,6 +101,11 @@ pub(crate) enum OperationCommand {
 }
 
 impl OperationCommand {
+    /// Whether it prints a log until its operation ends.
+    pub(crate) fn follows(&self) -> bool {
+        matches!(self, Self::Log { follow: true, .. })
+    }
+
     /// A log is text; every other operation command names operations.
     pub(crate) fn prints_id(&self) -> bool {
         match self {
@@ -127,7 +126,7 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
         OperationCommand::List {
             on,
             installation,
-            limit,
+            page,
             after,
             steps,
             local: false,
@@ -138,7 +137,7 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
                 installation,
             };
             let scope = Scope::filter(&named, on.project.as_ref());
-            list(scope, (limit, after), (steps, all), ui).await
+            list(scope, (page.limit, after), (steps, all), ui).await
         }
         OperationCommand::Log {
             operation,
@@ -171,11 +170,10 @@ pub(crate) async fn run(command: OperationCommand, ui: &Ui) -> Result<()> {
 /// that is asked for, never taken from the context.
 async fn list(
     scope: Scope<'_>,
-    (limit, after): (u16, Option<IdPrefix>),
+    (limit, after): (PageLimit, Option<IdPrefix>),
     (steps, refused): (bool, bool),
     ui: &Ui,
 ) -> Result<()> {
-    let limit = PageLimit::new(limit)?;
     let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
     let filter = stage.place.installation.clone().map(|chosen| chosen.value);
     // The filter and the row a page continues after are found together.
@@ -223,6 +221,8 @@ struct Located {
     operation: OperationId,
     /// This machine holds its ticket.
     sent_here: bool,
+    /// Where the Target came from that the command did not say: " (context)".
+    origin: String,
 }
 
 /// Find the operation a command names and reach the server that has it. A
@@ -258,9 +258,10 @@ async fn locate(ui: &Ui, on: &OnTarget, operation: Option<&Written<IdPrefix>>) -
         Err(error) => return Err(stage.unresolved(error, chosen.origin)),
     };
     Ok(Located {
-        link: stage.link,
         operation,
         sent_here,
+        origin: stage.site.origin(stage.place.target.origin),
+        link: stage.link,
     })
 }
 
@@ -300,6 +301,7 @@ async fn by_ticket(ui: &Ui, ticket: &Ticket, site: Option<Site>) -> Result<Locat
         },
         operation: ticket.operation,
         sent_here: true,
+        origin: " (its ticket)".to_owned(),
     })
 }
 
@@ -329,7 +331,10 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
     let asking = Asking {
         question: policy.question(false),
         address: None,
-        what: format!("operation cancel on {target} · {}", located.operation),
+        what: format!(
+            "operation cancel on {target}{} · {}",
+            located.origin, located.operation
+        ),
         target,
         root: None,
     };

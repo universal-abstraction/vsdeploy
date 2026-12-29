@@ -4,7 +4,7 @@ use crate::{
     confirm::Weight,
     elsewhere::Effect,
     error::Result,
-    options::{Agreed, OnProject, OnTarget, Waiting, Written},
+    options::{Agreed, OnProject, OnTarget, Rows, Waiting, Written},
     output::Format,
     progress::Ui,
     render::advice,
@@ -15,7 +15,7 @@ use clap::Subcommand;
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{InstallationName, ReleaseId, ReleaseRef, ReleaseSequence, payload::Payload};
 use vsdeploy_project as project;
-use vsdeploy_protocol::{OperationDetail, PageLimit, selector::Lookup};
+use vsdeploy_protocol::{OperationDetail, selector::Lookup};
 use vsdeploy_workspace::{
     pruning,
     references::{self, BoundRelease},
@@ -54,9 +54,8 @@ pub(crate) enum ReleaseCommand {
     List {
         #[command(flatten)]
         on: OnProject,
-        /// Rows per page (1 to 500)
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        limit: u16,
+        #[command(flatten)]
+        page: Rows,
         /// Only Releases after this row: the number of the last Release
         /// shown
         #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
@@ -119,13 +118,12 @@ pub(crate) async fn run(command: ReleaseCommand, ui: &Ui) -> Result<()> {
             };
             Box::pin(publish(&on, publishing, ui)).await
         }
-        ReleaseCommand::List { on, limit, after } => {
+        ReleaseCommand::List { on, page, after } => {
             let target = on_target(&on.on);
             let scope = Scope::project(&target, on.project.as_ref());
             let mut stage = Stage::reach(ui, scope, Effect::Reads).await?;
-            let limit = PageLimit::new(limit)?;
             let before = after.map(ReleaseSequence::new);
-            let page = releases::list(&mut stage.link, limit, before).await?;
+            let page = releases::list(&mut stage.link, page.limit, before).await?;
             stage.finish(page).await
         }
         ReleaseCommand::Show { release, on } => show(release.as_ref(), &on, ui).await,

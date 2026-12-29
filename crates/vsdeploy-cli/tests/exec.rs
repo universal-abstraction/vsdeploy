@@ -537,30 +537,30 @@ mod tests {
         assert_eq!(output.unwrap().status.code(), Some(2));
     }
 
-    /// The output comes while the command runs. Ctrl-C ends the wait and
-    /// says how to go on; the command ends by itself.
+    /// The output comes while the command runs. Ctrl-C and
+    /// SIGTERM end the wait and say how to go on; the command ends by itself.
     #[test]
     fn an_interrupted_wait_leaves_the_command_to_its_end() {
-        let bench = Bench::new();
-        let done = bench.directory.path().join("done");
-        let script = format!("echo ready; sleep 2; touch '{}'", done.display());
-        let mut command = bench.run(&["app", "sh", "-c", &script]);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap();
-        let mut ready = [0; 6];
-        let stdout = child.stdout.as_mut().unwrap();
-        stdout.read_exact(&mut ready).unwrap();
-        assert!(!done.exists());
-        rustix::process::kill_process(
-            rustix::process::Pid::from_child(&child),
-            rustix::process::Signal::INT,
-        )
-        .unwrap();
-        let (code, _, stderr) = parts(&child.wait_with_output().unwrap());
-        assert_eq!(code, Some(130), "{stderr}");
-        assert!(stderr.contains("--wait"), "{stderr}");
-        assert!(!done.exists(), "the wait did not end");
-        until("the command did not go on", || done.exists());
+        use rustix::process::Signal;
+        for signal in [Signal::INT, Signal::TERM] {
+            let bench = Bench::new();
+            let done = bench.directory.path().join("done");
+            let script = format!("echo ready; sleep 2; touch '{}'", done.display());
+            let mut command = bench.run(&["app", "sh", "-c", &script]);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            let mut ready = [0; 6];
+            let stdout = child.stdout.as_mut().unwrap();
+            stdout.read_exact(&mut ready).unwrap();
+            assert!(!done.exists());
+            rustix::process::kill_process(rustix::process::Pid::from_child(&child), signal)
+                .unwrap();
+            let (code, _, stderr) = parts(&child.wait_with_output().unwrap());
+            assert_eq!(code, Some(130), "{stderr}");
+            assert!(stderr.contains("--wait"), "{stderr}");
+            assert!(!done.exists(), "the wait did not end");
+            until("the command did not go on", || done.exists());
+        }
     }
 
     /// A reader that has enough does not change how the command ends.

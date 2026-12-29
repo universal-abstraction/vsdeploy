@@ -6,7 +6,8 @@ mod context;
 mod details;
 pub(crate) use context::version;
 pub(crate) use details::{described, kept_because};
-pub(crate) use table::span;
+pub(crate) use lists::List;
+pub(crate) use table::{span, unknown_column};
 pub(crate) mod checks;
 pub(crate) mod errors;
 mod lists;
@@ -158,7 +159,7 @@ pub(crate) trait Render: Serialize {
     /// chose, the rows of a list, the objects a prune removes, or the
     /// operation of a command that creates nothing. `None` for a command
     /// without one, which the CLI refuses before it runs
-    /// ([`crate::cli::Cli::check_format`]).
+    /// ([`crate::cli::Cli::check`]).
     fn ids(&self) -> Option<Vec<String>> {
         None
     }

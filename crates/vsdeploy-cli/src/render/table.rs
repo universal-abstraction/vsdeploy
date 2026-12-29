@@ -38,16 +38,11 @@ pub(crate) fn table<R>(rows: &[R], columns: &[Column<R>], style: &Style<'_>) -> 
         Some(names) => names
             .iter()
             .map(|name| {
+                let mut columns = columns.iter();
                 columns
-                    .iter()
                     .find(|column| spelled(column.name) == spelled(name))
-                    .ok_or_else(|| {
-                        let known: Vec<&str> = columns.iter().map(|column| column.name).collect();
-                        CliError::Usage(format!(
-                            "no column {name}; this list has {}",
-                            known.join(", ")
-                        ))
-                    })
+                    // The command line was refused for it (`Cli::check`).
+                    .ok_or_else(|| CliError::Usage(format!("no column {name}")))
             })
             .collect::<Result<_>>()?,
         None => columns
@@ -83,6 +78,17 @@ pub(crate) fn table<R>(rows: &[R], columns: &[Column<R>], style: &Style<'_>) -> 
         })
         .collect();
     Ok(text.join("\n"))
+}
+
+/// The names of the columns, as `wide` shows them.
+pub(super) fn names<R>(columns: &[Column<R>]) -> Vec<&'static str> {
+    columns.iter().map(|column| column.name).collect()
+}
+
+/// The first of the `asked` columns a list with the `known` ones lacks.
+pub(crate) fn unknown_column<'a>(asked: &'a [String], known: &[&str]) -> Option<&'a str> {
+    let has = |name: &str| known.iter().any(|known| spelled(known) == spelled(name));
+    asked.iter().map(String::as_str).find(|name| !has(name))
 }
 
 /// A column name as `--columns` takes it: case and the separator of its

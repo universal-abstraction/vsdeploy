@@ -29,11 +29,12 @@ use crate::{
     },
     options::Shared,
     output::Format,
+    render::unknown_column,
 };
 use clap::{ArgMatches, FromArgMatches, Parser, Subcommand};
 use vsdeploy_workspace::deploy::Chain;
 
-/// Deploy and manage applications on a server over SSH
+/// Deploys you can see, check and undo, on your own server over SSH
 #[derive(Parser)]
 #[command(name = "vsd", version)]
 pub(crate) struct Cli {
@@ -64,14 +65,46 @@ impl Cli {
         self.shared.format()
     }
 
-    /// `-o id` only for a command that creates, chooses or lists objects
-    /// (docs/contracts/cli-output.md), refused before anything runs.
-    pub(crate) fn check_format(&self) -> Result<(), String> {
-        if let Command::Logs(logs) = &self.command
-            && logs.follows()
+    /// What clap cannot tell: `-o id` only for a command that creates,
+    /// chooses or lists objects, and only the columns a list has
+    /// (docs/contracts/cli-output.md). Refused before anything runs.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        self.check_format()?;
+        let (Some(asked), Some(list)) = (&self.shared.columns, self.shared.list) else {
+            return Ok(());
+        };
+        let known = list.columns();
+        match unknown_column(asked, &known) {
+            Some(name) => Err(format!(
+                "no column {name}; this list has {}",
+                known.join(", ")
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn check_format(&self) -> Result<(), String> {
+        let followed = if let Command::Logs(logs) = &self.command {
+            logs.follows().then_some("logs")
+        } else if let Command::Operation { command } = &self.command {
+            command.follows().then_some("operation log")
+        } else {
+            None
+        };
+        if let Some(command) = followed
             && self.format() != Format::Text
         {
-            return Err("logs --follow prints the lines as they come; it takes no -o".to_owned());
+            return Err(format!(
+                "{command} --follow prints the lines as they come; it takes no -o"
+            ));
+        }
+        if let Command::Exec(args) = &self.command
+            && !args.history
+            && self.format() != Format::Text
+        {
+            return Err(
+                "vsd exec prints what the command prints; -o goes with --history".to_owned(),
+            );
         }
         if self.format() != Format::Id || self.command.prints_id() {
             return Ok(());

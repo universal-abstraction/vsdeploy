@@ -215,9 +215,13 @@ fn a_reader_that_is_gone_ends_the_command_quietly() {
         assert_eq!(stderr, "", "{args:?}");
     }
     // A command that failed for another reason keeps its own exit code.
-    let failed = ["operation", "show", "0123abcd", "--json"];
-    let output = without_reader(&failed, Closed::Stdout).unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    for (failed, code) in [
+        (["operation", "show", "0123abcd", "--json"], 1),
+        (["operation", "show", "--unknown", "--json"], 2),
+    ] {
+        let output = without_reader(&failed, Closed::Stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{failed:?}");
+    }
 }
 
 /// Notes and progress go to standard error; nobody reading them is no

@@ -341,7 +341,7 @@ fn an_id_is_refused_by_a_command_without_one() {
     let check = |args: &[&str]| {
         Cli::from_matches(&crate::help::command(), &parse(args).unwrap())
             .unwrap()
-            .check_format()
+            .check()
     };
     assert!(
         check(&["vsd", "config", "edit", "-q"]).is_err(),
@@ -499,7 +499,7 @@ fn the_help_shows_quiet_exactly_where_the_command_accepts_it() {
             .is_ok_and(|matches| {
                 Cli::from_matches(&crate::help::command(), &matches)
                     .unwrap()
-                    .check_format()
+                    .check()
                     .is_ok()
             });
         assert_eq!(accepted, crate::options::prints_ids(&path), "{path}");
@@ -519,7 +519,7 @@ fn common_unknown_commands_point_at_what_does_it() {
             .try_get_matches_from(["vsd", word])
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
-        let error = crate::unknown_command(error).to_string();
+        let error = crate::line::told_better(error, &[]).to_string();
         let hint = help::instead_of(word).unwrap();
         assert!(error.contains(hint), "{word}: {error}");
         for mutation in ["'start'", "'promote'", "'stop'"] {
@@ -530,7 +530,7 @@ fn common_unknown_commands_point_at_what_does_it() {
         .try_get_matches_from(["vsd", "deplyo"])
         .unwrap_err();
     assert!(
-        crate::unknown_command(typo)
+        crate::line::told_better(typo, &[])
             .to_string()
             .contains("'deploy'")
     );

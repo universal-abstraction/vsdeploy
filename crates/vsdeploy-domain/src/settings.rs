@@ -39,12 +39,12 @@ impl HostBinding {
     pub const DEFAULT_ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     pub fn new(address: IpAddr, port: u16) -> Result<Self, ValueError> {
         if port == 0 {
-            return Err(ValueError::new(
-                "host binding",
-                "expected a port from 1 to 65535",
-            ));
+            return Err(Self::out_of_range());
         }
         Ok(Self { address, port })
+    }
+    fn out_of_range() -> ValueError {
+        ValueError::new("host binding", "expected a port from 1 to 65535")
     }
     pub fn address(&self) -> IpAddr {
         self.address
@@ -72,8 +72,15 @@ impl FromStr for HostBinding {
     /// `PORT`, `IPV4:PORT` or `[IPV6]:PORT`.
     fn from_str(text: &str) -> Result<Self, ValueError> {
         let error = ValueError::new("host binding", "expected PORT, IPV4:PORT or [IPV6]:PORT");
-        if let Ok(port) = text.parse::<u16>() {
-            return Self::new(Self::DEFAULT_ADDRESS, port);
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|it| it.is_ascii_digit());
+        // Digits that are no port are a port out of its range, not another form.
+        let port_of = |text: &str| match text.parse::<u16>() {
+            Ok(port) => Ok(port),
+            Err(_) if digits(text) => Err(Self::out_of_range()),
+            Err(_) => Err(error.clone()),
+        };
+        if digits(text) || text.parse::<u16>().is_ok() {
+            return Self::new(Self::DEFAULT_ADDRESS, port_of(text)?);
         }
         let (address, port) = if let Some(rest) = text.strip_prefix('[') {
             let (address, port) = rest.split_once("]:").ok_or(error.clone())?;
@@ -88,8 +95,8 @@ impl FromStr for HostBinding {
                 port,
             )
         };
-        let port = port.parse::<u16>().map_err(|_| error.clone())?;
-        Self::new(address.ok_or(error)?, port)
+        let port = port_of(port)?;
+        Self::new(address.ok_or(error.clone())?, port)
     }
 }
 impl fmt::Display for HostBinding {
@@ -423,5 +430,25 @@ mod tests {
             assert_eq!(other.conflicts_with(&one), conflict, "{other} and {one}");
         }
         assert!(binding("8080").is_local() && !binding("0.0.0.0:8080").is_local());
+    }
+
+    #[test]
+    fn a_port_out_of_range_is_told_from_another_form() {
+        let read = |text: &str| text.parse::<HostBinding>().map(|it| it.to_string());
+        assert_eq!(read("8080").unwrap(), "127.0.0.1:8080");
+        // As Rust reads a number, and as 0.9.0 did.
+        assert_eq!(read("+8080").unwrap(), "127.0.0.1:8080");
+        assert_eq!(read("0.0.0.0:80").unwrap(), "0.0.0.0:80");
+        for text in ["0", "65536", "127.0.0.1:65536", "[::1]:99999"] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(
+                error.ends_with("expected a port from 1 to 65535"),
+                "{error}"
+            );
+        }
+        for text in ["", "http", "+", "1.2.3:80"] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(error.contains("expected PORT,"), "{text}: {error}");
+        }
     }
 }

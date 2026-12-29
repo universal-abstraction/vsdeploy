@@ -242,7 +242,7 @@ impl Site {
     }
 
     /// [`Site::source`] after a value: " (context)".
-    fn origin(&self, origin: Origin) -> String {
+    pub(crate) fn origin(&self, origin: Origin) -> String {
         let source = self.source(origin);
         source.map_or_else(String::new, |source| format!(" ({source})"))
     }

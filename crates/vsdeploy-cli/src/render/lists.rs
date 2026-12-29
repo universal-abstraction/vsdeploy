@@ -4,7 +4,7 @@ use super::{
     Style,
     operations::{command_name, release_name, release_number},
     state::State,
-    table::{Column, NONE, table, text, time, took, wide},
+    table::{Column, NONE, names, table, text, time, took, wide},
 };
 use crate::error::Result;
 use vsdeploy_domain::{
@@ -23,6 +23,49 @@ use vsdeploy_workspace::{
     operations::{failed_command, negative_check},
     ticket::{Ticket, TicketState},
 };
+
+/// The lists that take `--columns`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum List {
+    Releases,
+    Installations,
+    Networks,
+    Revisions,
+    Operations,
+    /// `operation list --local`.
+    Tickets,
+    Contexts,
+    Remotes,
+}
+impl List {
+    /// The list `path` prints ("release list"), if it prints one.
+    pub(crate) fn at(path: &str) -> Option<Self> {
+        Some(match path {
+            "release list" => Self::Releases,
+            "installation list" => Self::Installations,
+            "network list" => Self::Networks,
+            "revision list" => Self::Revisions,
+            "operation list" => Self::Operations,
+            "context list" => Self::Contexts,
+            "remote list" => Self::Remotes,
+            _ => return None,
+        })
+    }
+
+    /// The names `--columns` takes, known before a server is asked.
+    pub(crate) fn columns(self) -> Vec<&'static str> {
+        match self {
+            Self::Releases => names(RELEASES),
+            Self::Installations => names(INSTALLATIONS),
+            Self::Networks => names(NETWORKS),
+            Self::Revisions => names(REVISIONS),
+            Self::Operations => names(OPERATIONS),
+            Self::Tickets => names(TICKETS),
+            Self::Contexts => names(super::context::ENTRIES),
+            Self::Remotes => names(super::remote::REMOTES),
+        }
+    }
+}
 
 fn joined<T: ToString>(items: &[T]) -> String {
     if items.is_empty() {

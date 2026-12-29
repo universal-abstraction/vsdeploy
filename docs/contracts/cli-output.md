@@ -21,7 +21,7 @@ used by its widest form. A terminal `Accepted` and a terminal `Status` use
 the same server view builder, including the recorded outcome, applicable
 detail or removal summary. Either finishes a waiting command immediately.
 
-Lists also take `--columns NAME,…` (the column names of `wide`, in that order; case and the separator of words do not matter: `in-use` is `IN USE`)
+Lists also take `--columns NAME,…` (the column names of `wide`, in that order; case and the separator of words do not matter: `in-use` is `IN USE`; a name the list does not have is a usage error that names those it has)
 and `--no-trunc` (full IDs in `text`). `vsd project bundle` writes its archive
 with `--file FILE`.
 
@@ -101,8 +101,10 @@ everywhere, `--version` on `vsd` itself.
   when the log is full (16 MiB) the output stops and standard error says so. The line that says where they act is
   printed only when standard error is a terminal, because a program that reads it wants the
   command's. With `-o json`, `run` prints the outcome alone; the output stays in the log.
-- Color and redrawn lines only when the stream is a terminal and `NO_COLOR` is
-  unset. Without a terminal every line is final when printed.
+- Color and redrawn lines only when the stream is a terminal, `NO_COLOR` is
+  unset and `TERM` is not `dumb`. Otherwise every line is final when printed. Redrawn lines fit
+  the width the terminal has at that moment.
+- `logs --follow` and `operation log --follow` print lines as they come and refuse `-o`.
 
 ## IDs and times
 
@@ -145,9 +147,9 @@ everywhere, `--version` on `vsd` itself.
 | --- | --- |
 | 0 | the command did what it was asked |
 | 1 | it did not: an error, a refusal, a failed operation, an unreachable server |
-| 2 | the command line is invalid (clap's usage errors) |
+| 2 | the command line is invalid: nothing was read, asked or changed. With `-o json` in it the answer is an error document with the code `invalid_input` |
 | 3 | a Check ran successfully and reported a failed check, including as a step of `deploy` or `rollback`, or when waiting for that Check by ID |
-| 130 | Ctrl-C ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted but the removal of a Revision the command made, as after a "no". A second Ctrl-C ends vsd at once |
+| 130 | Ctrl-C or SIGTERM ended the local wait. Report the current operation ID and how to follow it; while the submission was being sent, say that the server may not have received it (`submission_interrupted`); while the command's content was being put, say that nothing was submitted (`upload_interrupted`); while the sources were captured or `[prepare]` ran, say that nothing was published (`interrupted`). Between two operations of a command, or at its question, say what ran before; nothing else is submitted but the removal of a Revision the command made, as after a "no". A second one ends vsd at once. While an editor that vsd started runs, Ctrl-C is the editor's |
 | 141 | nobody reads the output any more (`vsd … \| head`); nothing is printed about it |
 
 `vsd exec` and `vsd run` exit with the code of the command they ran. What they say themselves stays out of the
@@ -211,7 +213,7 @@ Error [busy]: staging is busy with another operation, started 12s ago
   or         vsd operation cancel 0a83a184-e57a-4f7c-9380-0a2a7179f550 -t box/main
 Error [unpushed_changes]: the local copy of web on box/main has changes that were not pushed (app.env); the newest Revision does not have them
   try        vsd config push -t box/main -i web
-  or         --allow-unpushed, which takes the newest Revision without them
+  or         vsd deploy --allow-unpushed -t box/main -i web, which takes the newest Revision without them
 Error [not_found]: no Revision 3f9c2a1b in this Installation
   taken      the Installation from the context (@7)
 ```
