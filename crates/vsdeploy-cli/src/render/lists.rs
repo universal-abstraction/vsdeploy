@@ -279,10 +279,12 @@ pub(super) fn standing(row: &RevisionEntry) -> String {
     }
     if let Some(trouble) = row.trouble {
         marks.push(trouble.to_string());
-    } else if !row.active {
+    } else if !row.active && (row.has_run || row.switched || !row.prepared) {
         marks.push(
             if row.has_run {
                 "ran before"
+            } else if row.switched {
+                "did not start"
             } else {
                 "never ran"
             }

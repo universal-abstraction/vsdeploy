@@ -1141,8 +1141,8 @@ D9. The local copy after a rollback: [D60](#d60-the-local-copy-goes-back-with-a-
   removed.
 - **`vsd rollback [REVISION]`** is the chain copy, Prepare, Check, Promote
   (D11), by default to the Revision that ran before the active one.
-  Revisions only grow and the newest is what runs. `vsd revision copy` is the
-  first step alone; after it the local copy keeps its files, and the command says so.
+  Revisions only grow and the newest is what runs. `vsd prepare --revision N` is the
+  first two steps alone (D69).
 - **The downgrade guard follows a deliberate downgrade.** A Promote refuses
   a Release older than the Installation's baseline unless it says so
   (`--allow-downgrade`; `rollback` says so by its name and asks as D31
@@ -1153,8 +1153,8 @@ D9. The local copy after a rollback: [D60](#d60-the-local-copy-goes-back-with-a-
 - **`deploy --revision` stays** as the exact form. It copies an earlier Revision too
   ([D68](#d68-deploy-takes-the-code-in-the-directory)), refuses a downgrade and names `vsd rollback`.
 
-A rollback that is declined, or refused before anything stops, removes its
-copy again (D58). A downgrade sets the
+A rollback that is declined removes its copy again (D58); one that is refused after its Prepare
+waits (D69). A downgrade sets the
 baseline only once it is ready. One whose readiness fails leaves the
 baseline where it was, so a Release between them still needs the flag; a
 second try of the same downgrade needs it again (`vsd rollback` says so by
@@ -1684,9 +1684,10 @@ which ports and networks there are to set.
   deploy stays where it is: the change is made over what is installed.
 - **A change that does not happen leaves nothing.** The Revision that
   `rollback`, `deploy --release`, `installation set` or `edit` made for itself is
-  removed again when a person says no, or when the server refuses it before
-  anything stopped, also one with edited config files (D67). It stays when the server may still be
-  working on it; the error then says how to remove it. A Check asks the host for the ports and
+  removed again when a person says no, or when the server refuses to make or prepare
+  it, also one with edited config files (D67). One that was prepared and then refused waits
+  ([D69](#d69-what-was-refused-waits-as-the-prepared-version)), and so does one the server may still be
+  working on; the error says how to go on and how to drop it. A Check asks the host for the ports and
   networks before the question, so nobody agrees to what cannot happen.
 - **A rollback is whole.** It repeats one earlier Revision: Release, config
   files, ports and networks. The table before the question says what goes back.
@@ -1978,7 +1979,7 @@ else's deploy.
   must not reach production from a script, and must not be left out in silence. `--revision N` takes no files
   from here, so it stops for none.
 - **What does not happen leaves the edits here.** After a "no" or a failed check the
-  Revision is removed, and the files here are still edits, because only what is installed counts.
+  files here are still edits, because only what is installed counts.
 - **An outcome changes no local file.** Tickets have no effects on the files; the next command compares again.
   So a wait that was cut off, a rollback from another machine and a restored Store need no repair here.
 - **`config push` and `config init` are refused with the new command.** They are not aliases: a `config push`
@@ -2028,3 +2029,36 @@ have made, the next deploy of the same code finds it, and `release prune` remove
 
 Rejected: a warning only, as before; a refusal that asks for `--publish` in a terminal too, since the question already
 shows the code; a new command `ship` beside `deploy`; matching code by commit alone, which misses uncommitted files.
+
+## D69. What was refused waits as the prepared version
+
+**Accepted**. Changes D36, D58 and D66.
+
+A version that did not pass its Check used to be removed with its Revision. The person who had a reason outside of it
+(a port another program held, a registry that was away) built and uploaded the same thing again, and could not say
+that it was the same. And a version that waited was hard to see: `status` spoke of the newest Revision, which was not
+always the prepared one, and the command that took its place said so only afterwards.
+
+- **A refusal after the Prepare leaves the version prepared,** with the reason: a failed Check, a Promote refused
+  before anything stopped, a step the server did not accept. `vsd check --plan ID`, then `vsd promote --plan ID` go on
+  with the very same bytes, files and settings. This holds for `deploy`, `rollback`, `config apply` and
+  `installation set`. A Plan whose newest Check failed still cannot be promoted.
+- **A person who says no leaves nothing,** and so does Ctrl-C at the question or a Prepare that failed: nobody wants
+  to go on with that.
+- **It is still one version, in one place** (D66), so there is no deadline: `status` says since when it waits and
+  what its Check found, `revision list` has it as `prepared`. It goes when it is switched to, when another one is
+  prepared, or with `vsd prepare --drop`, which removes its Revision too. The number is not given again.
+- **Whoever takes its place is told first.** A command that will prepare another version names the one that waits, its
+  age and its Check, before it makes anything.
+- **A port it keeps is refused by name.** The refusal of another Installation says that the version does
+  not run, and how to drop it.
+- **`prepare --revision N` copies as `deploy --revision N` does** (D68), so what is promoted later is the newest
+  Revision. `revision copy`, which made a Revision that waited nowhere, is gone and names it.
+- **History begins when a switch begins.** A Revision whose Promote stopped the old version reads `did not start` when
+  it did not come up, also after an interruption; only what nobody switched to reads `never ran`.
+
+After a switch that failed the advice has a third line, `vsd start`: when a database was away, the version is good,
+and neither a rollback nor another deploy is needed.
+
+Rejected: a deadline, since no process of vsd runs that could keep it and a Revision holds passwords anyway; several
+versions that wait, which asks again which one a command means.

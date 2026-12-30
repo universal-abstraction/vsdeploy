@@ -48,14 +48,6 @@ pub struct ServerSide {
     pub newest_release: Option<ReleaseAnswer>,
 }
 impl ServerSide {
-    /// Whether the newest Revision is not the active one.
-    pub fn revision_waits(&self) -> bool {
-        let active = self.installation.summary.active.as_ref();
-        self.newest_revision.as_ref().is_some_and(|newest| {
-            active.is_none_or(|active| active.selection.revision() != newest.id)
-        })
-    }
-
     /// Whether the newest Release is not the active Revision's.
     pub fn release_waits(&self) -> bool {
         let active = self.installation.summary.active.as_ref();

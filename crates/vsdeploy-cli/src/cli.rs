@@ -376,10 +376,10 @@ Then, once per server and Store:
                             vsd run db sh -c 'du -sh /var/lib/postgresql/data'")]
     Run(RunArgs),
 
-    /// List, show, copy, remove and prune Revisions
+    /// List, show, remove and prune Revisions
     #[command(
         after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
-                            vsd revision copy 4\n  vsd revision rm 4\n  \
+                            vsd revision rm 4\n  \
                             vsd revision prune --keep 5 --dry-run"
     )]
     Revision {
@@ -399,7 +399,13 @@ Then, once per server and Store:
     /// Make a new version as `deploy` does, and only prepare it
     ///
     /// Takes the options of `vsd deploy`. The Plan is rendered and nothing
-    /// runs differently; `vsd check` and `vsd promote` go on with it.
+    /// runs differently; `vsd check` and `vsd promote` go on with it. One
+    /// version waits for each Installation: it takes the place of the one
+    /// before, and `--drop` leaves none.
+    #[command(
+        after_help = "Examples:\n  vsd prepare\n  vsd prepare --revision 4\n  \
+                            vsd prepare --drop"
+    )]
     Prepare(PrepareArgs),
 
     /// Run the Release's checks against the prepared Plan

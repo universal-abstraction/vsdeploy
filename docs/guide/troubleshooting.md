@@ -95,7 +95,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | `port S.P was changed meanwhile and is … now` | somebody changed it while your editor was open; nothing of yours was sent. Run `vsd installation edit` again |
 | `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
 | `these files started from Revision #…, but the Installation has Revision #… now` | somebody switched to another version while your command ran: run it again |
-| `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
+| `Revision … is active and cannot be removed` | deploy another version first, or keep it |
+| `nothing is prepared, so there is nothing to drop` / `the Installation has no prepared Plan any more: …` | the version was promoted, dropped or replaced by another one: `vsd status` |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
 | `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |
 | `these files are for Release 6, whose code this Installation went back from; Release 5 is deployed` | you named a Release a rollback left: `--release 5` sends your files with the code that runs ([after a rollback](update-and-rollback.md#roll-back)) |
@@ -109,9 +110,10 @@ about each problem ([install](install.md#5-create-a-store)).
 | Message | Cause and fix |
 | --- | --- |
 | `Installation web has no Revision yet` | nothing was deployed to it: `vsd deploy` |
-| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
+| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced, and the version waits [prepared](deploying.md#the-prepared-version). The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port: `vsd installation set --port S.P=HOST` |
-| `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
+| `127.0.0.1:8080 is kept for the prepared version of Installation …, which does not run` | somebody prepared a version there and did not promote it: choose another host port, or drop it with the command of the message |
+| `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it and go on with the `go on` line, or choose another host port |
 | `the name shop is taken: it means service … on network edge` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
 | `this Installation went back from the code of Release 2, …` | a rollback or a deploy with `--allow-downgrade` left this code. Publish the fix, or say `--allow-rolled-back` to run it again |

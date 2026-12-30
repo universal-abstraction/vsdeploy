@@ -207,6 +207,15 @@ pub enum RuleError {
         project: ProjectName,
     },
     #[error(
+        "{binding} is kept for the prepared version of Installation {by} of Project {project}, \
+         which does not run"
+    )]
+    PortKept {
+        binding: HostBinding,
+        by: InstallationName,
+        project: ProjectName,
+    },
+    #[error(
         "this deploy would {} {service}, which project.toml protects \
          (on_change = \"confirm\"): {}",
         effect.action.verb(),
@@ -261,6 +270,10 @@ impl RuleError {
                 service: service.clone(),
                 port: port.clone(),
                 host: *host,
+            },
+            Self::PortKept { by, project, .. } => Remedy::DropPrepared {
+                project: project.clone(),
+                installation: by.clone(),
             },
             Self::DecidedOnServer(_) => Remedy::ChooseSettings,
             Self::OlderFile(_) => Remedy::SendNewestFile,

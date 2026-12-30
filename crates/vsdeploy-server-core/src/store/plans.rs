@@ -232,18 +232,29 @@ fn binding(address: &str, port: u16) -> Result<HostBinding, StoreError> {
         .map_err(|error| encoding::invalid(RECORD, error))
 }
 
-/// The host bindings that the active or prepared Plans of other Installations
-/// of the Store publish, with the Installation and the Project of each. One
-/// that is being removed holds them until it is gone.
+/// A host binding of another Installation of the Store.
+pub(crate) struct OthersBinding {
+    pub(crate) by: InstallationName,
+    pub(crate) project: ProjectName,
+    pub(crate) binding: HostBinding,
+    /// Of its active Plan, not only of the prepared one.
+    pub(crate) installed: bool,
+}
+
+/// The host bindings of the active and prepared Plans of other Installations
+/// of the Store, those that are installed first. One that is being removed
+/// holds them until it is gone.
 pub(crate) fn bindings_of_others(
     db: &Connection,
     installation: InstallationId,
-) -> Result<Vec<(InstallationName, ProjectName, HostBinding)>, StoreError> {
+) -> Result<Vec<OthersBinding>, StoreError> {
     let mut statement = db.prepare_cached(
-        "SELECT DISTINCT i.name, p.name, pp.address, pp.host_port FROM installations i \
+        "SELECT i.name, p.name, pp.address, pp.host_port, \
+         MAX(pp.plan_id IS i.active_plan) AS installed FROM installations i \
          JOIN projects p ON p.id = i.project_id \
          JOIN plan_ports pp ON pp.plan_id IN (i.active_plan, i.prepared_plan) \
-         WHERE i.id <> ?1 ORDER BY 2, 1, 4, 3",
+         WHERE i.id <> ?1 \
+         GROUP BY i.id, pp.address, pp.host_port ORDER BY 5 DESC, 2, 1, 4, 3",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((
@@ -251,15 +262,17 @@ pub(crate) fn bindings_of_others(
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, u16>(3)?,
+            row.get::<_, bool>(4)?,
         ))
     })?;
     rows.map(|row| {
-        let (name, project, address, port) = row?;
-        Ok((
-            encoding::parse(RECORD, &name)?,
-            encoding::parse(RECORD, &project)?,
-            binding(&address, port)?,
-        ))
+        let (name, project, address, port, installed) = row?;
+        Ok(OthersBinding {
+            by: encoding::parse(RECORD, &name)?,
+            project: encoding::parse(RECORD, &project)?,
+            binding: binding(&address, port)?,
+            installed,
+        })
     })
     .collect()
 }

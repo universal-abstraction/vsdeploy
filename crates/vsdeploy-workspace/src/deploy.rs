@@ -41,6 +41,7 @@ use vsdeploy_protocol::{
     InstallationDetail, InstallationLogs, InstallationSelector, InstallationSummary, LogLines,
     LogsDownload, OperationDetail, PlanShow, PlanView, RevisionSummary, RuntimeView,
     selector::{Lookup, RevisionLookup},
+    selector::{ReleaseLabel, RevisionLabel},
 };
 
 /// Choices of a Promote and of the chains.
@@ -199,6 +200,32 @@ pub fn had(detail: &InstallationDetail, revision: RevisionId) -> bool {
             .is_some_and(|newest| newest.id == revision)
 }
 
+/// The prepared version that can be dropped: nobody switched to it, so its
+/// Revision goes with it.
+pub fn droppable(detail: &InstallationDetail) -> Result<(RevisionId, RevisionLabel)> {
+    let Some(waits) = &detail.waiting else {
+        return Err(WorkspaceError::Input(
+            "nothing is prepared, so there is nothing to drop".into(),
+        ));
+    };
+    if !waits.unswitched {
+        return Err(WorkspaceError::Input(format!(
+            "Revision {} is prepared and has run before, so it stays in the history; the next \
+             deploy replaces the preparation",
+            waits.revision_number
+        )));
+    }
+    let label = RevisionLabel {
+        number: waits.revision_number,
+        release: waits.release,
+        release_label: ReleaseLabel {
+            sequence: waits.release_sequence,
+            version: waits.release_version.clone(),
+        },
+    };
+    Ok((waits.revision, label))
+}
+
 /// What a Promote of the Installation's prepared Plan does.
 pub async fn plan(link: &mut Link, installation: InstallationId, plan: PlanId) -> Result<PlanView> {
     let (view, _) = link.ask(PlanShow { installation, plan }).await?;
@@ -296,17 +323,6 @@ impl CopyOf {
     }
 }
 
-/// Copy a Revision as the Installation's newest without deploying it: the
-/// first step of `rollback` on its own (D36).
-pub async fn revision_copy(
-    link: &mut Link,
-    installation: InstallationId,
-    source: CopyOf,
-    wait: bool,
-) -> Result<OperationAnswer> {
-    link.run(source.request(installation), wait).await
-}
-
 /// Start the active Plan again and wait for readiness.
 pub async fn start(
     link: &mut Link,
@@ -359,6 +375,26 @@ fn nothing_of_it_ran(error: &WorkspaceError) -> bool {
             | WorkspaceError::NotAccepted { .. }
             | WorkspaceError::Rule(_)
     )
+}
+
+/// Whether the chain leaves its version prepared, for a person to check or
+/// promote again: the server refused or ended a step after the Prepare. A
+/// chain that a person ended leaves nothing.
+fn stays_prepared(error: &WorkspaceError, steps: &[OperationAnswer]) -> bool {
+    let prepared = steps.iter().any(|step| {
+        matches!(
+            step.operation.state,
+            OperationState::Succeeded {
+                result: OperationResult::Prepared(_)
+            }
+        )
+    });
+    prepared
+        && nothing_of_it_ran(error)
+        && matches!(
+            error,
+            WorkspaceError::OperationFailed { .. } | WorkspaceError::NotAccepted { .. }
+        )
 }
 
 /// Prepare a Revision, check the Plan and, once `consent` agrees, promote
@@ -576,7 +612,8 @@ pub async fn rollback(
 
 /// Deploy an earlier Revision again: it is copied as the Installation's newest
 /// Revision and the copy is prepared, checked and promoted, so what runs
-/// afterwards is the newest one. A copy of which nothing ran is removed again.
+/// afterwards is the newest one. A copy of which nothing ran is removed again,
+/// unless it stays prepared.
 pub async fn again(
     link: &mut Link,
     installation: InstallationId,
@@ -586,6 +623,24 @@ pub async fn again(
 ) -> Result<DeployView> {
     let command = (Chain::Deploy, options);
     copied(link, (installation, source), command, consent).await
+}
+
+/// Prepare an earlier Revision again, as a copy of it.
+pub async fn prepare_again(
+    link: &mut Link,
+    installation: InstallationId,
+    source: CopyOf,
+    options: &PromoteOptions,
+    wait: bool,
+) -> Result<DeployView> {
+    let mut view = DeployView {
+        installation,
+        steps: Vec::new(),
+        withdrawn: false,
+    };
+    link.begin_chain(Chain::Prepare);
+    let result = view.prepare_copy(link, source, (options, wait)).await;
+    view.finish(link, Chain::Prepare, result).await
 }
 
 async fn copied(
@@ -638,7 +693,8 @@ impl DeployView {
     }
 
     /// A step that did not succeed is the chain's last step and its error.
-    /// One that changed nothing does not make its context the current one.
+    /// One that changed nothing that runs does not make its context the current
+    /// one, also when its version stays prepared.
     async fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
         link.end_chain();
         let Err(error) = result else {
@@ -692,6 +748,23 @@ impl DeployView {
         options: PromoteOptions,
         consent: impl Consent,
     ) -> Result<()> {
+        let revision = self.copy(link, source).await?;
+        let run = self.run(link, revision, options, consent).await;
+        self.unless_it_ran(link, revision, run).await
+    }
+
+    async fn prepare_copy(
+        &mut self,
+        link: &mut Link,
+        source: CopyOf,
+        (options, wait): (&PromoteOptions, bool),
+    ) -> Result<()> {
+        let revision = self.copy(link, source).await?;
+        let run = self.only_prepare(link, revision, options, wait).await;
+        self.unless_it_ran(link, revision, run).await
+    }
+
+    async fn copy(&mut self, link: &mut Link, source: CopyOf) -> Result<RevisionId> {
         let copy = source.request(self.installation);
         let copied = self.step(link, copy).await?;
         let OperationState::Succeeded {
@@ -702,8 +775,7 @@ impl DeployView {
                 "the copy answered without a Revision".into(),
             ));
         };
-        let run = self.run(link, revision, options, consent).await;
-        self.unless_it_ran(link, revision, run).await
+        Ok(revision)
     }
 
     /// The Revision `next` is about and whether it was made for it; `None` when
@@ -871,8 +943,8 @@ impl DeployView {
         Ok(())
     }
 
-    /// Remove the Revision the chain made when nothing of it ran: a change
-    /// that was declined or refused waits for nobody. The removal is none of
+    /// Remove the Revision the chain made when nothing of it ran and it does
+    /// not wait as the prepared version ([`stays_prepared`]). The removal is none of
     /// its reported steps. One that fails is the error of a chain that was
     /// declined or interrupted; a refusal stays the chain's error, and the
     /// Revision stays.
@@ -883,7 +955,7 @@ impl DeployView {
         run: Result<()>,
     ) -> Result<()> {
         let Err(error) = &run else { return run };
-        if !nothing_of_it_ran(error) {
+        if !nothing_of_it_ran(error) || stays_prepared(error, &self.steps) {
             return run;
         }
         let request = RevisionRemove {

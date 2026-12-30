@@ -3,8 +3,8 @@
 use super::advice::scope;
 use crate::address::shell;
 use vsdeploy_domain::{
-    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, ReleaseSequence, Remedy,
-    RevisionNumber, settings::HostBinding,
+    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, ProjectName,
+    ReleaseSequence, Remedy, RevisionNumber, settings::HostBinding,
 };
 use vsdeploy_protocol::OperationView;
 use vsdeploy_workspace::target::{InstallationOn, Target};
@@ -96,6 +96,24 @@ fn settle(revision: RevisionNumber, on: &str) -> Lines {
     )
 }
 
+/// The port is kept by a version of another Installation that does not run.
+fn drop_prepared(project: &ProjectName, installation: &InstallationName, store: &str) -> Lines {
+    let of = shell(format!("{project}/{installation}"));
+    two(
+        "another host port: --port SERVICE.PORT=HOST",
+        format!("vsd prepare --drop -i {of}{store}, which drops that version"),
+    )
+}
+
+fn choose_settings(argument: &str, place: &Place) -> Lines {
+    two(
+        format!(
+            "vsd installation export{argument} --file FILE, which writes the server's into the file"
+        ),
+        overwrite(place),
+    )
+}
+
 fn overwrite(place: &Place) -> String {
     place.allowing("--overwrite", "which sends the values of the file anyway")
 }
@@ -121,16 +139,15 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             port,
             host,
         } => move_port((service, port), *host),
+        Remedy::DropPrepared {
+            project,
+            installation,
+        } => drop_prepared(project, installation, store),
         Remedy::ChooseAlias => one(
             "--alias SERVICE.NETWORK=NAME, for another name (in a settings file: \
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
         ),
-        Remedy::ChooseSettings => two(
-            format!(
-                "vsd installation export{argument} --file FILE, which writes the server's into the file"
-            ),
-            overwrite(place),
-        ),
+        Remedy::ChooseSettings => choose_settings(argument, place),
         Remedy::SendNewestFile => two("deploy the newest commit", overwrite(place)),
         Remedy::FetchHistory => two(
             "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
@@ -272,6 +289,14 @@ mod tests {
         assert_eq!(
             lines(&Remedy::PushConfig, &Place::new(None, None)),
             one("vsd deploy")
+        );
+        let kept = Remedy::DropPrepared {
+            project: "app".parse().unwrap(),
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            "vsd prepare --drop -i app/staging -t box/main, which drops that version"
         );
         let names = ["edge", "mon"].map(|name| name.parse().unwrap());
         let answers = lines(&Remedy::AnswerNetworks(names.into()), &web);

@@ -468,6 +468,52 @@ fn a_prepared_version_that_never_started_goes_with_the_next_one() {
     );
 }
 
+/// The version that waits says what it is, since when, and what its newest
+/// Check found.
+#[test]
+fn a_waiting_version_is_shown_with_its_check() {
+    use vsdeploy_protocol::{InstallationSelector, InstallationShow, QueryResult};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let show = InstallationShow {
+        installation: InstallationSelector::Id(id),
+        observe: false,
+    };
+    let waiting = |deploying: &Deploying| {
+        let store = &deploying.fixture.store;
+        let answer = crate::queries::answer(store, Some(PROJECT), &show.clone().into(), None);
+        let QueryResult::Installation(detail) = answer.unwrap().result else {
+            panic!("expected a detail");
+        };
+        detail.waiting
+    };
+    assert_eq!(waiting(&deploying), None);
+    let next = made(&deploying.set(id, "8081"));
+    let plan = prepared(&deploying.prepare(id, next, none()));
+    let waits = waiting(&deploying).expect("the prepared one");
+    assert_eq!((waits.revision, waits.plan), (next, plan));
+    assert_eq!(waits.revision_number.get(), 2);
+    assert!(waits.unswitched);
+    assert_eq!(waits.checked, None);
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    assert_eq!(waiting(&deploying).unwrap().checked, Some(true));
+    // What is made over a version that did not start is told so.
+    deploying.backend.not_ready.set(true);
+    refusal(&deploying.promote(id, plan, none()));
+    assert_eq!(waiting(&deploying), None);
+    let over = made(&deploying.set(id, "8082"));
+    prepared(&deploying.prepare(id, over, none()));
+    let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+        panic!("expected a Plan");
+    };
+    let replaces = view.replaces.unwrap();
+    assert_eq!(replaces.revision_number.get(), 2);
+    assert!(!replaces.came_up);
+}
+
 /// A version that was started stays, however it went: somebody can look at
 /// it and go back to it.
 #[test]

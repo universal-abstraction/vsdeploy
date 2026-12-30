@@ -505,7 +505,7 @@ impl Query for PlanShow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "four independent facts of one Revision, plain fields for readers and scripts"
+    reason = "independent facts of one Revision, plain fields for readers and scripts"
 )]
 pub struct RevisionEntry {
     pub revision: RevisionSummary,
@@ -520,6 +520,8 @@ pub struct RevisionEntry {
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
+    /// A Promote stopped what ran before for it, whatever came of it.
+    pub switched: bool,
     /// Why its newest Promote did not bring it up, unless it ran since.
     pub trouble: Option<vsdeploy_domain::symptom::Trouble>,
     /// What it changed against the Revision it was made over;
@@ -558,6 +560,8 @@ pub struct InstallationDetail {
     /// What runs now, observed when the Installation was shown; `None` when
     /// it was not asked for.
     pub runtime: Option<RuntimeView>,
+    /// The version that is prepared and does not run.
+    pub waiting: Option<WaitingView>,
     /// The newest Check of the prepared Plan, when it did not pass: a Promote
     /// of that Plan is refused.
     pub failed_check: Option<crate::CheckView>,
@@ -568,6 +572,22 @@ pub struct InstallationDetail {
     pub went_back: bool,
     pub created_by: OperationId,
     pub updated_by: OperationId,
+}
+
+/// The prepared version, when it is not the one that runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingView {
+    pub revision: RevisionId,
+    pub revision_number: RevisionNumber,
+    pub plan: PlanId,
+    pub release: ReleaseId,
+    pub release_sequence: ReleaseSequence,
+    pub release_version: Version,
+    pub prepared_at: Timestamp,
+    /// Whether its newest Check passed; `None` when none ran.
+    pub checked: Option<bool>,
+    /// Nobody switched to it: it goes when another version is prepared.
+    pub unswitched: bool,
 }
 
 /// The settings of an Installation as a person changes them: those of its

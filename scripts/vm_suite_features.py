@@ -755,19 +755,20 @@ def f18(c):
     manifest.write_text(original.replace(SINGLE_CHECK, THREE_CHECKS))
     c.cli("release", "publish", project=root)
     c.installation("checked", 18207, project=root)
-    # Prepared first: a deploy removes a Revision it made itself, and the Check with it.
-    c.cli("prepare", "-i", "checked", "--publish", "--with-edits", project=root)
-    revision = c.data("revision", "ls", "-i", "checked", project=root)["revisions"][0]["revision"]["id"]
-    _, err = c.cli("deploy", "-i", "checked", "--revision", revision, project=root, expected=3)
+    _, err = c.cli("deploy", "-i", "checked", "--publish", "--with-edits", project=root, expected=3)
     matches(
         err,
-        "  · check    runs 3 checks\n",
+        "  · check ",
+        " runs 3 checks\n",
         "├ ✓ config ",
         "├ ✗ files  exited with 2 ",
         "└ ○ token  not run\n",
-        "  ✗ check    files failed · 2 of 3 ran ",
+        "  ✗ check ",
+        " files failed · 2 of 3 ran ",
         'Error [check_failed]: checked was not deployed: check "files" failed (exited with 2)',
         "\n  credential-master: missing\n  create it\n",
+        "stays prepared, and nothing runs differently",
+        "vsd prepare --drop -i ",
     )
     require("\x1b" not in err, f"the check's output is cleaned: {err!r}")
     operations = c.data("operation", "ls", "-i", "checked", project=root)["operations"]
@@ -779,6 +780,13 @@ def f18(c):
         == [("config", "Passed"), ("files", {"Exited": {"code": 2}})],
         f"recorded runs: {checked['runs']}",
     )
+    # What was refused waits: its Check runs again, and it can be dropped.
+    status, _ = c.cli("status", "-i", "checked", project=root)
+    matches(status, "  prepared ", "its check failed", "vsd check ", "vsd prepare --drop ")
+    c.cli("check", "-i", "checked", project=root, expected=3)
+    c.cli("prepare", "--drop", "--yes", "-t", TARGET, "-i", "checked", project=root)
+    left = c.data("revision", "ls", "-i", "checked", project=root)["revisions"]
+    require(left == [], f"the dropped version leaves no Revision: {left}")
     c.cli("installation", "remove", "checked", "--yes", "-t", TARGET, project=root)
 
 

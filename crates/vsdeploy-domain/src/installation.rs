@@ -324,7 +324,11 @@ impl Installation {
     /// switched to it, so nothing but its Plan was ever made of it (D66).
     pub fn displaced_by(&self, next: RevisionId) -> Option<RevisionId> {
         let waits = self.prepared.map(|selection| selection.revision);
-        waits.filter(|waits| *waits != next && self.settings.unswitched(*waits))
+        waits.filter(|waits| *waits != next && self.unswitched(*waits))
+    }
+    /// Whether nobody switched to this Revision of the Installation.
+    pub fn unswitched(&self, revision: RevisionId) -> bool {
+        self.settings.unswitched(revision)
     }
     pub fn created_by(&self) -> OperationId {
         self.created_by

@@ -2,7 +2,7 @@
 //! asks, `installation edit`, `set` and `export`, and the settings file of
 //! `deploy`. The values are the server's; a change is a new Revision that
 //! is deployed at once.
-use super::deploy::{Making, consent, named};
+use super::deploy::{Making, consent, named, say_displaced};
 use crate::{
     confirm::{self, Weight},
     error::{CliError, Result},
@@ -275,6 +275,9 @@ pub(super) async fn change(
     let asking = stage.asking_about(&action, how.files.is_some());
     let on = stage.on(installation);
     let then = Then::after_change(&on, &detail.summary, (how.no_deploy, asking.asks()))?;
+    if then != Then::Keep {
+        say_displaced(detail);
+    }
     match then {
         // The question comes with the table of the Plan.
         Then::Deploy | Then::DeployChange => asking.possible()?,

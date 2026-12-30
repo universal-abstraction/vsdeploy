@@ -1093,7 +1093,8 @@ fn a_port_prepared_meanwhile_is_refused_when_the_plan_is_recorded() {
         Ok(())
     });
     let refused = refusal(&deploying.prepare(production, second, none()));
-    assert!(refused.contains("already published"), "{refused}");
+    let kept = "127.0.0.1:8080 is kept for the prepared version of Installation staging";
+    assert!(refused.starts_with(kept), "{refused}");
     assert!(deploying.get(production).prepared().is_none());
 }
 

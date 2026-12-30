@@ -194,7 +194,8 @@ Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did 
     ModuleNotFoundError: No module named 'nosuch'
 
   go back    vsd rollback -i box/main/app/production
-  or         fix the code, publish it and deploy again
+  or         fix the code and deploy again
+  or         vsd start -i box/main/app/production, if the cause was outside of it and is gone
   now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/app/production`
   log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
 Error [operation_failed]: nothing changed on web: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
@@ -291,7 +292,8 @@ Error [wait_lost]: deploy stopped: the wait for check of box/main/app/web was cu
 | Line | Meaning |
 | --- | --- |
 | `operation` | the operation that was running, with its last known state |
-| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped nothing is left: the Revision the command made is removed again ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)) |
+| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped the version stays prepared ([decision 69](../decisions.md#d69-what-was-refused-waits-as-the-prepared-version)); one that could not be prepared is removed again |
+| `go on`, `drop it` | the commands for a version that was refused and stays prepared: its Check and its Promote, or `vsd prepare --drop` |
 | `try`, `then` | the command that finds out, and the one that goes on |
 | `or` | what to do when the server never got the operation |
 
@@ -335,7 +337,7 @@ jq -r '[.error.operation, .result.operation?, (.result.steps[]?.operation)][]
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
 `rollback`, `start`, `stop`, `restart`, `installation create|edit|set|remove`,
-`config apply`, `release remove`, `revision copy|remove`, `network create|remove`,
+`config apply`, `release remove`, `revision remove`, `network create|remove`,
 `operation cancel`): one line
 per finished
 operation of a chain, then the command result. The client's existing wait
@@ -579,7 +581,7 @@ A standalone operation prints a single result on stdout, for example
 | `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
 | `installation set`, `installation edit` | what a deploy prints; without a deploy `Revision #4 made for staging · Release 5 (1.0.1) · port web.http: 127.0.0.1:8080 → 127.0.0.1:8081` |
 | `config apply` | what a deploy prints; with `--no-deploy` what a prepare prints. In `operation show`: `Revision #3 made for staging · Release 5 (1.0.1) · app.env, db-password` |
-| `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
+| the copy a rollback makes, in `operation show` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
 | check | `Check of Plan 1a2b3c4d passed · 2 checks`; no checks: `Check of Plan 1a2b3c4d passed · no checks declared`; not passed: `Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4 checks ran` |
 | promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db`; a start names the services that ran before: `… · already running: api, db` |
@@ -615,14 +617,12 @@ A removed Revision is named by its ID: the removal's record has no number.
 An operation that has not succeeded (`operation show` without `--wait`)
 prints its command, ID and state. With `--no-wait` an operation prints the
 accepted operation's ID and the recovery hint with the whole ID.
-A Promote (or `deploy --revision`, not `start`, `restart` or `rollback`) that
-leaves an older Revision running than the Installation's newest adds on
-stderr the command that makes what runs the newest (`revision copy`). A
+A
 Promote that failed or was interrupted once it began to stop the application
 adds `installed`, `try` and `or` lines to its error: what is installed now and
 the ways on. Before the switch that is `vsd start`, which runs the earlier
-version again; after it, fixing forward and going back (`vsd rollback`, unless
-the Installation ran nothing before). A restart or stop that ended while it
+version again; after it, going back (`vsd rollback`, unless
+the Installation ran nothing before), fixing forward, and `vsd start` for a cause outside of the version. A restart or stop that ended while it
 stopped the application adds `try`.
 
 **Prune**: on a terminal what goes and what stays, by number and age
@@ -669,7 +669,7 @@ TUI will use the same ordered rows.
 | --- | --- | --- |
 | `release ls` | RELEASE (its number and version, `6 (1.2.0)`), SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | ID, PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, starting, not ready, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (what is wrong: `api keeps failing`, `web is stopped but should run`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with the reason of the failed operation |
-| `revision ls` | #, RELEASE, CHANGES (against the one it was made over: added, changed, removed configs, `Release 3 → 4`, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), CREATED, STATUS (`active`, `prepared`, `ran before`, `never ran`, or what kept its newest Promote from success, such as `did not start`) | ID, CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
+| `revision ls` | #, RELEASE, CHANGES (against the one it was made over: added, changed, removed configs, `Release 3 → 4`, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), CREATED, STATUS (`active`, `prepared`, `ran before`, `did not start` or what else kept its newest Promote from success, `never ran` for one nobody switched to) | ID, CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | one row per command, whose operations are `command.steps` in JSON: OPERATION (the one that says how it ended), COMMAND (what was typed: `deploy`, `rollback`, `run`), INSTALLATION, WHAT (`#6 → #7, Release 3 (1.2.0)`, or how many a prune removed), RESULT (`done`, `failed: app keeps failing`, `check failed`, `not promoted`, `command failed: exited with 7` for a `run`, or the state of an unfinished one), STARTED, TOOK; `--steps` has a row for every operation; then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | SENT FROM (here, elsewhere), ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
@@ -723,6 +723,17 @@ box/main/app/web  not ready: api keeps failing
   local files  no edits
 ```
 
+```text
+$ vsd status
+box/main/app/web  running
+  version       Release 5 (1.0.1) · Revision #3, started 2 days ago
+  address       127.0.0.1:8080
+  prepared      Release 6 (1.1.0) · Revision #4, prepared 3 hours ago, its check passed
+  switch to it  vsd promote -i box/main/app/web
+  drop it       vsd prepare --drop -i box/main/app/web
+  local files   no edits
+```
+
 The first line has the state: `running`, `running, 1 unhealthy`, `starting`, `not ready` (the last
 deploy did not get ready, or a service starts again and again), `degraded 1/2`, `stopped`, `failed`,
 `not deployed` or `unknown`. After a colon comes what is wrong. On a terminal a state that needs
@@ -733,8 +744,10 @@ somebody is red, one to watch yellow.
 | `version` | `server.installation.summary` (`active`, `since`) | when a version is installed; the time is left out for one that did not become ready |
 | a service's name | `server.installation.runtime` and `summary.attention.symptoms` | for a service that fails: how it ended, its restarts, its health check, the last 3 lines it printed when its deploy failed |
 | `address` | `server.installation.runtime` | the addresses its ports are open on |
-| `not deployed` | `server.newest_revision`, `server.newest_release` | what is newer than the active version |
-| `check` | `server.installation.failed_check` | the Check that keeps the prepared Revision from being deployed |
+| `prepared` | `server.installation.waiting` | the version that is prepared and does not run: since when, and whether its Check passed |
+| `not deployed` | `server.newest_release`, `server.newest_revision` | a Release newer than the active version and the prepared one; while nothing is installed also a Revision that was made |
+| `check` | `server.installation.failed_check` | the Check that keeps the prepared version from being promoted |
+| `switch to it`, `check it`, `drop it` | | the commands for the prepared version |
 | `go back` | `server.installation.fallback` | a version that did not become ready, when an earlier one ran |
 | `start it` | | what should run, does not, and nothing tries |
 | `reboot` | `server.installation.runtime` (`autostart`) | what should run and would not start after a reboot |

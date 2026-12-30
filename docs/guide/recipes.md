@@ -387,7 +387,8 @@ if ! vsd deploy --release RELEASE --yes; then
 fi
 ```
 
-A failed check has the exit code 3 and also leaves what runs alone. When the
+A failed check has the exit code 3 and also leaves what runs alone. The version that failed waits as
+the [prepared one](deploying.md#the-prepared-version) until the next deploy. When the
 connection is lost, `installation show` fails too and the job ends there, which is
 right: nobody knows yet how the deploy ends. An automatic rollback is
 [planned](../../ROADMAP.md#011).

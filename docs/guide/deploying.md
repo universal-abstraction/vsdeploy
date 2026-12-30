@@ -70,12 +70,44 @@ You can also run the three one by one, for example to look at a Plan before prom
 vsd prepare [--release RELEASE | --publish | --revision REVISION] [--restart SERVICE]...
 vsd check [--plan PLAN]
 vsd promote [--plan PLAN] [--allow-downgrade] [--restart SERVICE]...
+vsd prepare --drop                      # none of it: remove what is prepared
 ```
 
 `check` and `promote` take the prepared Plan. `deploy` and `promote` change
 what runs, so they ask first when the Installation or the Target came from
 the context ([confirmation](operations.md#confirmation)); `deploy` asks
 between Check and Promote.
+
+## The prepared version
+
+Between Prepare and Promote a version waits on the server: nothing of it runs, and nothing builds on it. There is one
+place for each Installation. A version comes there
+
+- with `vsd prepare`, or `--no-deploy` of `config apply` and `installation set`;
+- when `deploy`, `rollback`, `config apply` or `installation set` was refused after its Prepare: the check failed, or
+  the Promote was refused before anything stopped.
+
+```text
+Error [check_failed]: web runs as before: check "files" failed (exited with 2)
+  credential-master: the file is missing or empty.
+  left       Revision #6 stays prepared, and nothing runs differently; the next deploy replaces it
+  go on      vsd check -i box/main/my-app/web --plan 7d2f4c1e-…, once the cause is gone, then vsd promote -i box/main/my-app/web --plan 7d2f4c1e-…
+  drop it    vsd prepare --drop -i box/main/my-app/web
+```
+
+If the cause was outside of the version, `check` and `promote` run exactly what was refused, with no new build. If it
+is in the code or in a file, fix it and deploy again. When you say no at the question, nothing stays.
+
+`vsd status` says since when a version waits and whether its check passed, so a colleague can finish what you
+prepared. The next version that is prepared takes its place, and that command names it first:
+
+```text
+This replaces the prepared version: Release 6 (1.1.0) · Revision #6, prepared 2 hours ago, its check passed
+```
+
+So two changes with `--no-deploy` do not add up: the second is made over what is installed, without the first.
+Nothing removes a version because it is old. It keeps its host ports, and an Installation that
+wants one of them is told so.
 
 ## Prepare
 
@@ -102,8 +134,8 @@ deploy would replace, read the `replaces`/`keeps` line of Prepare.
 Runs the Release's `[[checks]]` against the prepared Plan: one-off containers
 with each service's user, environment and configuration, without volumes and
 without network. The result (passed or failed) is recorded for that Plan. A
-Plan whose latest check failed cannot be promoted; checking again after a
-fix is a new Check of a new Plan, because the fix is a new Revision.
+Plan whose latest check failed cannot be promoted. `vsd check` checks the same Plan
+again, for a cause outside of it; a fix is a new Revision and gets a new Plan.
 
 The checks run one by one, in the order of the manifest, and the first that
 does not pass ends the Check. The step shows each check by its name as it
@@ -177,7 +209,8 @@ Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did 
     ModuleNotFoundError: No module named 'nosuch'
 
   go back    vsd rollback -i box/main/my-app/production
-  or         fix the code, publish it and deploy again
+  or         fix the code and deploy again
+  or         vsd start -i box/main/my-app/production, if the cause was outside of it and is gone
   now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/my-app/production`
   log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
 ```

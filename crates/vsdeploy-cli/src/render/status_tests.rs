@@ -90,6 +90,37 @@ box/main/shop/staging  running
     assert!(text.contains(": vsd server upgrade box\n"), "{text}");
 }
 
+/// The version that waits says since when, what its Check found, and both ways
+/// on.
+#[test]
+fn a_prepared_version_says_its_age_and_its_check() {
+    let mut status = running();
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    detail.waiting = Some(WaitingView {
+        revision: fixed_id(41),
+        revision_number: RevisionNumber::new(4),
+        plan: fixed_id(42),
+        release: fixed_id(43),
+        release_sequence: ReleaseSequence::new(6),
+        release_version: Version::new("1.1.0").unwrap(),
+        prepared_at: Timestamp::from_unix_millis(2 * MINUTE),
+        checked: Some(true),
+        unswitched: true,
+    });
+    let wanted = "
+  prepared      Release 6 (1.1.0) · Revision #4, prepared 3 minutes ago, its check passed
+  switch to it  vsd promote -i box/main/shop/staging
+  drop it       vsd prepare --drop -i box/main/shop/staging\n";
+    let text = shown(&status);
+    assert!(text.contains(wanted), "{text}");
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    detail.waiting.as_mut().unwrap().checked = Some(false);
+    let text = shown(&status);
+    assert!(text.contains("3 minutes ago, its check failed\n"), "{text}");
+    let check = "vsd check -i box/main/shop/staging, then vsd promote -i box/main/shop/staging";
+    assert!(text.contains(check), "{text}");
+}
+
 #[test]
 fn an_application_that_keeps_failing_says_why_and_the_way_back() {
     let mut status = running();

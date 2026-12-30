@@ -108,6 +108,7 @@ pub(super) fn created_revision(operation: OperationId, revision: RevisionId) -> 
         prepared: false,
         latest: true,
         has_run: false,
+        switched: false,
         trouble: None,
         changes: None,
     }
@@ -479,6 +480,7 @@ pub(super) fn staging() -> InstallationDetail {
             unread: None,
             services: [(LogicalName::new("api").unwrap(), api)].into(),
         }),
+        waiting: None,
         failed_check: None,
         fallback: None,
         went_back: false,
@@ -648,8 +650,20 @@ fn a_revision_list_says_which_revision_did_not_start() {
     (running.active, running.has_run) = (true, true);
     let mut earlier = entry(2, 1, Some(1));
     earlier.has_run = true;
+    // Its Promote was cut off once the old version had stopped.
+    let mut interrupted = entry(6, 1, Some(1));
+    interrupted.switched = true;
+    let mut waits = entry(5, 1, Some(1));
+    waits.prepared = true;
     let page = vsdeploy_protocol::RevisionPage {
-        revisions: vec![newest, running, earlier, entry(1, 1, None)],
+        revisions: vec![
+            newest,
+            running,
+            earlier,
+            interrupted,
+            waits,
+            entry(1, 1, None),
+        ],
         next: None,
     };
     let style = Style::new(false).at(Timestamp::from_unix_millis(7_200_000));
@@ -665,6 +679,8 @@ fn a_revision_list_says_which_revision_did_not_start() {
             "did not start",
             "active",
             "ran before",
+            "did not start",
+            "prepared",
             "never ran"
         ]
     );
@@ -1288,13 +1304,15 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
         )
     };
     let reboot = "nothing starts after a reboot until `vsd start -t box/main -i staging`";
-    let fix = "fix the code, publish it and deploy again";
+    let fix = "fix the code and deploy again";
+    let start = "vsd start -t box/main -i staging, if the cause was outside of it and is gone";
     let back = "vsd rollback -t box/main -i staging";
     assert_eq!(
         way_on(promote(), Vec::new()),
         [
             format!("  go back    {back}, if a version ran before"),
             format!("  or         {fix}"),
+            format!("  or         {start}"),
             format!("  now        {reboot}"),
         ]
     );
@@ -1303,6 +1321,7 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
         [
             format!("  go back    {back}"),
             format!("  or         {fix}"),
+            format!("  or         {start}"),
             format!("  now        db runs; {reboot}"),
         ]
     );
@@ -1361,8 +1380,7 @@ fn a_failed_promote_offers_no_way_back_where_there_is_none() {
 /// it printed, how to go back, and the operation's ID once.
 #[test]
 fn a_service_that_did_not_start_is_told_with_what_it_printed() {
-    use vsdeploy_domain::operation::Phase;
-    use vsdeploy_domain::status::HealthCheck;
+    use vsdeploy_domain::{operation::Phase, status::HealthCheck};
     use vsdeploy_workspace::WorkspaceError;
     let promote = |symptom: Symptom| {
         ended(
@@ -1404,7 +1422,8 @@ Error [operation_failed]: staging is not ready: api of Release 5 (1.0.1) did not
     ModuleNotFoundError: No module named 'nosuch'
 
   go back    vsd rollback -t box/main -i staging
-  or         fix the code, publish it and deploy again
+  or         fix the code and deploy again
+  or         vsd start -t box/main -i staging, if the cause was outside of it and is gone
   now        api is down, db runs; nothing starts after a reboot until `vsd start -t box/main -i staging`
   log        vsd operation log {id}
 "

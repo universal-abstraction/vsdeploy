@@ -242,7 +242,6 @@ fn mutations_take_yes_and_lists_take_after() {
         "network remove",
         "config edit",
         "config apply",
-        "revision copy",
         "revision remove",
         "revision prune",
         "operation cancel",

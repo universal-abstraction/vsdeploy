@@ -344,13 +344,13 @@ fn installation_show(
         .transpose()?
         .flatten()
         .map(|revision| views::revision_summary(&revision));
-    let failed_check = match installation.prepared() {
-        Some(prepared) => checks::of_plan(db, prepared.plan())?
-            .last()
-            .filter(|check| !check.passed())
-            .map(views::check_view),
+    let checked = match installation.prepared() {
+        Some(prepared) => checks::of_plan(db, prepared.plan())?.pop(),
         None => None,
     };
+    let waiting = views::waiting(db, &installation, checked.as_ref())?;
+    let failed_check = checked.filter(|check| !check.passed());
+    let failed_check = failed_check.as_ref().map(views::check_view);
     let fallback = match installation.attention() {
         Some(_) => resolve::previous(db, &installation)?.map(|revision| revision.number()),
         None => None,
@@ -372,6 +372,7 @@ fn installation_show(
         latest_revision,
         settings: views::settings(db, &installation)?,
         runtime,
+        waiting,
         failed_check,
         fallback,
         went_back: installation.went_back(),

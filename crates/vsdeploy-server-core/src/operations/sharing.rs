@@ -34,7 +34,7 @@ pub(super) fn check(
 }
 
 /// Why these ports cannot be published: the active or prepared Plan of another
-/// Installation of the Store publishes one that conflicts.
+/// Installation of the Store has one that conflicts.
 fn port_taken(
     db: &Connection,
     installation: InstallationId,
@@ -47,10 +47,26 @@ fn port_taken(
         .collect();
     let mut others = plans::bindings_of_others(db, installation)?.into_iter();
     Ok(others
-        .find(|(_, _, other)| own.iter().any(|binding| binding.conflicts_with(other)))
-        .map(|(by, project, binding)| RuleError::PortTaken {
-            binding,
-            by,
-            project,
+        .find(|other| own.iter().any(|own| own.conflicts_with(&other.binding)))
+        .map(|other| {
+            let plans::OthersBinding {
+                by,
+                project,
+                binding,
+                installed,
+            } = other;
+            if installed {
+                RuleError::PortTaken {
+                    binding,
+                    by,
+                    project,
+                }
+            } else {
+                RuleError::PortKept {
+                    binding,
+                    by,
+                    project,
+                }
+            }
         }))
 }
