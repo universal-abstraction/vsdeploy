@@ -329,6 +329,62 @@ pub(crate) fn troubles(
     }
     Ok(troubles)
 }
+/// Whether a Promote that ended in `phase` had switched versions.
+fn after_the_switch(phase: vsdeploy_domain::operation::Phase) -> bool {
+    use vsdeploy_domain::operation::{Phase, PromotePhase};
+    match phase {
+        Phase::Promote(phase) => phase != PromotePhase::StoppingApplication,
+        // All of its own phases are done.
+        Phase::Recording => true,
+        Phase::Publish(_)
+        | Phase::Prepare(_)
+        | Phase::Check(_)
+        | Phase::Control(_)
+        | Phase::Removal(_)
+        | Phase::Run(_) => false,
+    }
+}
+
+/// The Revisions a Promote switched to and did not bring up: it failed or was
+/// interrupted once it had stopped what ran before.
+pub(crate) fn switched(
+    db: &Connection,
+    installation: vsdeploy_domain::InstallationId,
+) -> Result<std::collections::BTreeSet<vsdeploy_domain::RevisionId>, StoreError> {
+    use vsdeploy_domain::operation::OperationRequest;
+    let mut statement = db.prepare_cached(&switched_query())?;
+    let rows = statement.query_map([installation.to_string()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut switched = std::collections::BTreeSet::new();
+    for row in rows {
+        let (request, state) = row?;
+        let phase = match encoding::from_json(RECORD, &state)? {
+            OperationState::Failed { phase, .. }
+            | OperationState::Interrupted { phase }
+            | OperationState::Unknown { phase, .. } => phase,
+            OperationState::Accepted
+            | OperationState::Running { .. }
+            | OperationState::Succeeded { .. } => None,
+        };
+        if phase.is_some_and(after_the_switch)
+            && let OperationRequest::Promote(promote) = encoding::from_json(RECORD, &request)?
+            && let Some(plan) = super::plans::get(db, promote.plan)?
+        {
+            switched.insert(plan.revision_id());
+        }
+    }
+    Ok(switched)
+}
+/// Every Promote that did not succeed: one that was interrupted is in no index
+/// of its own, and an Installation has few.
+pub(super) fn switched_query() -> String {
+    "SELECT request, state FROM operations \
+     WHERE installation_id = ?1 AND kind = 'Promote' AND finished_at IS NOT NULL \
+     AND json_extract(state, '$.Succeeded') IS NULL"
+        .to_owned()
+}
+
 pub(super) fn troubles_query() -> String {
     format!(
         "SELECT request, state, rowid FROM operations \

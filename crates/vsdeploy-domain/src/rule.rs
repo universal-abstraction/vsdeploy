@@ -1,6 +1,6 @@
 //! Violations of the documented invariants of the first-release models.
 use crate::{
-    id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
+    id::{InstallationId, OperationId, PlanId, ProjectId, ReleaseId, RevisionId},
     release::GitCommit,
     remedy::Remedy,
     settings::{HostBinding, Setting, SettingKey},
@@ -207,6 +207,16 @@ pub enum RuleError {
         project: ProjectName,
     },
     #[error(
+        "{binding} is kept for the prepared version of Installation {by} of Project {project}, \
+         which does not run"
+    )]
+    PortKept {
+        binding: HostBinding,
+        by: InstallationName,
+        project: ProjectName,
+        id: ProjectId,
+    },
+    #[error(
         "this deploy would {} {service}, which project.toml protects \
          (on_change = \"confirm\"): {}",
         effect.action.verb(),
@@ -261,6 +271,13 @@ impl RuleError {
                 service: service.clone(),
                 port: port.clone(),
                 host: *host,
+            },
+            Self::PortKept {
+                by, project, id, ..
+            } => Remedy::DropPrepared {
+                project: project.clone(),
+                id: *id,
+                installation: by.clone(),
             },
             Self::DecidedOnServer(_) => Remedy::ChooseSettings,
             Self::OlderFile(_) => Remedy::SendNewestFile,

@@ -539,6 +539,12 @@ mod tests {
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
     }
 
+    /// Another version runs: the installed one with other config files.
+    fn another_version(bench: &Bench) {
+        write_settings(bench, "{\"another\": true}\n");
+        bench.ok(&["config", "apply", "--yes"]);
+    }
+
     /// D31: a command that changes what runs or removes asks when a value
     /// came from the context, and never without a terminal; `--yes` on a
     /// removal takes nothing from the journal.
@@ -547,9 +553,8 @@ mod tests {
         let bench = scaffolded();
         first_revision(&bench);
         bench.ok(&["deploy", "--publish", "--yes"]);
-        bench.ok(&["revision", "copy", "1"]);
-        // What runs cannot be removed: the copy takes its place.
-        bench.ok(&["deploy", "--revision", "2", "--yes"]);
+        // What runs cannot be removed: another version takes its place.
+        another_version(&bench);
 
         let stderr = bench.refused(&["stop"]);
         assert!(
@@ -640,11 +645,12 @@ mod tests {
     fn an_outcome_learned_later_moves_the_context_and_lists_continue() {
         let bench = scaffolded();
         first_revision(&bench);
-        let (stdout, stderr) = bench.ok(&["revision", "copy", "1", "--no-wait"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
+        write_settings(&bench, "{\"another\": true}\n");
+        let prepare = ["prepare", "--publish", "--with-edits", "--yes", "--no-wait"];
+        let (stdout, stderr) = bench.ok(&prepare);
         assert!(
-            stderr.starts_with(
-                "revision copy of box/main/example-service/web (context) · Revision #1 · Release 1"
-            ),
+            stderr.starts_with("prepare of box/main/example-service/web (context)\n"),
             "{stderr}"
         );
         assert!(
@@ -658,7 +664,7 @@ mod tests {
             "{stdout}"
         );
         assert!(
-            stdout.contains("Revision #2 created on web as a copy of Revision #1"),
+            stdout.contains("prepared for web · Revision #2 · Release 1"),
             "{stdout}"
         );
         let (stdout, _) = bench.ok(&["context"]);
@@ -970,9 +976,9 @@ mod tests {
     /// with exit 3, and what ran before keeps running. Returns the ID of the
     /// failed Check of the deploy.
     fn a_failed_check_ends_the_chain(bench: &Bench) -> String {
-        bench.ok(&["revision", "copy", "1", "--yes"]);
         // One that waits is deployed as it is, not as a copy.
-        bench.ok(&["prepare", "--revision", "2"]);
+        write_settings(bench, "{\"another\": true}\n");
+        bench.ok(&["config", "apply", "--no-deploy", "--yes"]);
         let deploy = ["deploy", "--revision", "2", "--yes"];
         let (code, stdout, stderr) = outcome(bench, &deploy);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
@@ -991,28 +997,40 @@ mod tests {
             "a line per check under the step: {stderr}"
         );
         assert!(
-            !stderr.contains("promote"),
+            !stderr.contains("✓ promote") && !stderr.contains("· promote"),
             "the chain ends at Check: {stderr}"
         );
         assert!(
             stderr.contains(
                 "Error [check_failed]: web runs as before: check \"app-2\" failed (exited with 1)\n\
                  \x20 the example token is refused\n\
-                 \x20 log        "
+                 \x20 left       "
             ),
             "the output of the failed check follows the error: {stderr}"
         );
         assert!(!stderr.contains("  reason  "), "{stderr}");
+        for line in [
+            "  left       Revision #2 stays prepared, and nothing runs differently; ",
+            "  go on      vsd check -i box/main/example-service/web --plan ",
+            "  drop it    vsd prepare --drop -i box/main/example-service/web\n",
+        ] {
+            assert!(stderr.contains(line), "{line}: {stderr}");
+        }
         let failed = newest_operation(bench);
         // The Promote was never submitted: Revision #1 still runs.
         history_of_the_refused_deploy(bench, &failed);
+        let (list, _) = bench.ok(&["revision", "list"]);
+        assert!(list.contains("  prepared\n"), "{list}");
+        let (status, _) = bench.ok(&["status"]);
+        assert!(status.contains("  prepared "), "{status}");
+        assert!(status.contains(", its check failed\n"), "{status}");
         let (stdout, _) = bench.ok(&["installation", "show"]);
         assert!(stdout.contains("Revision #1"), "{stdout}");
         failed
     }
 
-    /// It takes the place of the version whose Check failed before, says so,
-    /// and is removed itself.
+    /// It takes the place of the version whose Check failed before, says so
+    /// before anything else, and waits itself.
     fn a_failed_check_ends_a_rollback(bench: &Bench) {
         let (code, stdout, stderr) = outcome(bench, &["rollback", "1", "--yes"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
@@ -1022,9 +1040,15 @@ mod tests {
             stderr.contains("removed Revision #2, which never started"),
             "{stderr}"
         );
+        let said = stderr.lines().nth(1).unwrap();
+        assert!(
+            said.starts_with(
+                "This replaces the prepared version: Release 1 (1.0.0) · Revision #2, "
+            ) && said.ends_with(", its check failed"),
+            "{stderr}"
+        );
         let (stdout, _) = bench.ok(&["revision", "list", "-q"]);
-        assert_eq!(stdout.lines().count(), 1, "{stdout}");
-        bench.ok(&["prepare", "--publish"]);
+        assert_eq!(stdout.lines().count(), 2, "{stdout}");
     }
 
     /// Read again, the failed Check says so in text and wide; a plain read
@@ -1047,7 +1071,7 @@ mod tests {
         let (stdout, _) = bench.ok(&["operation", "show", failed, "-o", "json"]);
         assert_eq!(recorded_check(&stdout), (Some(false), None), "{stdout}");
 
-        bench.ok(&["prepare", "--revision", "2"]);
+        // The version of the rollback still waits, and is checked again.
         let (code, stdout, stderr) = outcome(bench, &["check", "-o", "json"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
         let check_failed = Some("check_failed".to_owned());
@@ -1172,14 +1196,12 @@ mod tests {
         assert!(shown.ends_with("s\n\n"), "before the result: {shown}");
         let (_, shown) = bench.ok(&["deploy", "--publish", "--yes", "-o", "json"]);
         assert!(!shown.contains("Deploy of web"), "{shown}");
-        bench.ok(&["revision", "copy", "1", "--yes"]);
-        bench.ok(&["deploy", "--revision", "2", "--yes"]);
-        // #3, a copy of #2, runs; the rollback to #1 makes #4 and is declined
-        // at Promote.
+        // #2 runs; the rollback to #1 makes #3 and is declined at Promote.
+        another_version(&bench);
         let (code, shown) = on_terminal(&bench, &["rollback", "1"], "n");
         assert_eq!(code, Some(1), "{shown}");
         let table =
-            shown.find("Rollback of box/main/example-service/web: Revision #3 → #4 (copy of #1)");
+            shown.find("Rollback of box/main/example-service/web: Revision #2 → #3 (copy of #1)");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(shown.contains("\n\nContinue? [y/N]"), "{shown}");
@@ -1188,7 +1210,7 @@ mod tests {
             "{shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);
-        assert!(!list.contains("\n#4 "), "the copy is gone: {list}");
+        assert!(!list.contains("\n#3 "), "the copy is gone: {list}");
         // Ctrl-C at the question reaches every process of the terminal, `ssh`
         // among them, and leaves as little.
         let ctrl_c = on_terminal_after(&bench, &["rollback", "1"], "Continue? [y/N]", "\x03");
@@ -1200,18 +1222,18 @@ mod tests {
             "{shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);
-        assert!(!list.contains("\n#5 "), "the copy is gone: {list}");
-        bench.ok(&["prepare", "--revision", "3"]);
+        assert!(!list.contains("\n#4 "), "the copy is gone: {list}");
+        bench.ok(&["prepare", "--revision", "2"]);
         // A Promote on its own shows the same table before its question, and
         // declined it leaves everything as it was.
         let (code, shown) = on_terminal(&bench, &["promote"], "n");
         assert_eq!(code, Some(1), "{shown}");
-        let table = shown.find("Promote of box/main/example-service/web: Revision #3 again");
+        let table = shown.find("Promote of box/main/example-service/web: Revision #2 again");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(shown.contains("nothing was changed"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
-        assert!(shown.contains("Revision #3"), "{shown}");
+        assert!(shown.contains("Revision #2"), "{shown}");
     }
 
     /// The Plan of the prepared version, by the document of `installation show`.
@@ -1675,10 +1697,67 @@ mod tests {
                 "vsd config apply",
             ),
             (&["config", "edit", "--push"], "--apply"),
+            (
+                &["revision", "copy", "4", "--yes"],
+                "vsd prepare --revision N",
+            ),
         ] {
             let stderr = bench.refused(old);
             assert!(stderr.contains(new), "{stderr}");
         }
+    }
+
+    /// One version waits at a time: a second says which one goes before it
+    /// makes anything, and `prepare --drop` leaves none.
+    #[test]
+    fn a_prepared_version_is_named_before_it_goes_and_can_be_dropped() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        bench.ok(&["deploy", "--publish", "--yes"]);
+        let stderr = bench.refused(&["prepare", "--drop", "--yes", "-t", "box/main", "-i", "web"]);
+        assert!(stderr.contains("Error ["), "{stderr}");
+        another_version(&bench);
+        // An earlier version is prepared as a copy, so its number is new.
+        let (stdout, stderr) = bench.ok(&["prepare", "--revision", "1"]);
+        assert!(stdout.contains("Revision #3"), "{stdout}");
+        assert!(!stderr.contains("This replaces"), "{stderr}");
+        let (_, stderr) = bench.ok(&["prepare", "--revision", "1"]);
+        let said = stderr.lines().next().unwrap();
+        assert!(
+            said.starts_with(
+                "This replaces the prepared version: Release 1 (1.0.0) · Revision #3, "
+            ) && said.ends_with(", not checked"),
+            "{stderr}"
+        );
+        // Any command that prepares another one says it.
+        write_settings(&bench, "{\"third\": true}\n");
+        let (_, stderr) = bench.ok(&["config", "apply", "--no-deploy", "--yes"]);
+        assert!(
+            stderr.contains("This replaces the prepared version: "),
+            "{stderr}"
+        );
+        let whole = ["prepare", "--drop", "-t", "box/main", "-i", "web"];
+        let (_, stderr) = bench.ok(&[&whole[..], &["--yes"]].concat());
+        assert!(stderr.contains("prepare --drop of "), "{stderr}");
+        let (list, _) = bench.ok(&["revision", "list"]);
+        assert!(
+            !list.contains("prepared") && !list.contains("\n#5 "),
+            "{list}"
+        );
+        let (status, _) = bench.ok(&["status"]);
+        assert!(!status.contains("prepared"), "{status}");
+        // The number stays given.
+        let (stdout, _) = bench.ok(&["prepare", "--revision", "1"]);
+        assert!(stdout.contains("Revision #6"), "{stdout}");
+        // The installed one is prepared itself, and takes the place too.
+        let (stdout, stderr) = bench.ok(&["prepare", "--revision", "2"]);
+        assert!(stdout.contains("Revision #2"), "{stdout}");
+        assert!(
+            stderr.contains("This replaces the prepared version: "),
+            "{stderr}"
+        );
+        let (code, _, stderr) = outcome(&bench, &["prepare", "--drop", "--publish"]);
+        assert_eq!(code, Some(2), "{stderr}");
     }
 
     /// A change of a port does not mean to start what a person stopped.
@@ -1938,8 +2017,9 @@ mod tests {
         name.unwrap_or_default().to_owned()
     }
 
-    /// A command that is refused leaves nothing: the context stays where the
-    /// person works, and no Revision waits for the next deploy.
+    /// A command that is refused before its Prepare leaves nothing: the context
+    /// stays where the person works. One the host refuses at its Check waits as
+    /// the prepared version, and the next one takes its place.
     #[test]
     fn a_refused_change_leaves_nothing_behind() {
         let bench = scaffolded();
@@ -1975,12 +2055,12 @@ mod tests {
         let stderr = bench.refused(&set("app.http=6666"));
         assert!(stderr.contains("6666 is in use"), "{stderr}");
         assert!(
-            stderr.contains("✓ revision remove   Revision #2 "),
+            stderr.contains("Revision #2 stays prepared, and nothing runs differently"),
             "{stderr}"
         );
         assert!(!stderr.contains("Change of web"), "{stderr}");
         assert_eq!(installation_of_context(&bench), "staging");
-        assert_eq!(newest_of_web(), "#1");
+        assert_eq!(newest_of_web(), "#2");
 
         bench.ok(&["release", "publish"]);
         let to = |release| ["deploy", "-i", "web", "--release", release, "--yes"];
@@ -1996,7 +2076,7 @@ mod tests {
         }
         assert!(!stderr.contains("Deploy of web"), "{stderr}");
         assert_eq!(installation_of_context(&bench), "staging");
-        // A number is not given twice: the refused change was #2.
+        // A number is not given twice: the change that waited was #2.
         assert_eq!(newest_of_web(), "#3");
         // Said so, it says what it does, and becomes the context.
         let (_, stderr) = bench.ok(&[&to("1")[..], &["--allow-downgrade"]].concat());
@@ -2311,7 +2391,6 @@ mod tests {
 
     /// Pass, fail: the third does not run; the output follows the error.
     fn one_fails(bench: &Bench, terminal: bool, keep: &dyn Fn(&str, &str)) {
-        bench.ok(&["revision", "copy", "1", "--yes"]);
         let (code, stdout, stderr) = outcome(bench, &["deploy", "--publish", "--yes"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
         keep(

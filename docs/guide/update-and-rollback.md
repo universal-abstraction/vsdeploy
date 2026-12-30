@@ -110,8 +110,8 @@ the one you just left. To go further back, name the number.
 
 The list comes newest first. Each row has the Revision's number, its Release,
 what it changed against the Revision before it, and whether it is `active`
-(runs now), `prepared`, `ran before`, `never ran`, or what went wrong when it was
-deployed last (`did not start`), which is no version to go back to. `vsd revision show 4` prints one entry.
+(runs now), `prepared`, `ran before`, what went wrong when it was
+deployed last (`did not start`), which is no version to go back to, or `never ran` when nobody switched to it. `vsd revision show 4` prints one entry.
 
 A rollback does not move the Installation back in its history. It creates a
 new Revision that is a **copy** of the one you chose (the same Release,
@@ -136,9 +136,9 @@ since. The line under the table then names the command for the code before it:
   Same code as now. For the code before it: vsd rollback 3 -t box/main -i web
 ```
 
-If you say no to the question, or the server refuses the rollback before it stops
-anything (a port that is taken now), what runs keeps running and the copy is
-removed again.
+If you say no to the question, what runs keeps running and the copy is removed again. If its
+check fails or the server refuses the Promote, what runs keeps running too, and the copy waits as the
+[prepared version](deploying.md#the-prepared-version).
 
 The code you went back from does not come back by accident, although it is still in your directory. The
 table of the next `vsd deploy` warns `A rollback went back from this code`; where nobody is asked the
@@ -166,8 +166,9 @@ A file you had edited is kept instead, and the command says so:
 Edited here and not installed: app.env; `vsd config apply -i box/main/my-app/web` sends that, `vsd config pull -i box/main/my-app/web` takes the installed files
 ```
 
-`vsd revision copy 4` makes the copy without deploying it, for example to
-look at its Plan with `vsd prepare` first.
+`vsd prepare --revision 4` makes the copy and prepares it without running it. Then `vsd check` tries it, and
+`vsd promote` shows the table and asks. For a Release that is older than the installed one it is
+`vsd promote --allow-downgrade`; `vsd status` prints the command that fits.
 
 ### Roll back the code and keep the configuration
 
@@ -189,7 +190,7 @@ A version you will never deploy can go:
 vsd revision rm 7
 ```
 
-Only the active and the prepared Revision are refused. Its Plans and Checks go with it, and so do its
+The active Revision is refused; `vsd prepare --drop` removes the prepared one without its number. Its Plans and Checks go with it, and so do its
 configuration files on the server, unless another Revision has the same
 content. The files here are not touched, and numbers are not given again.
 

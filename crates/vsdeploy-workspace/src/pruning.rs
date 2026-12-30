@@ -120,6 +120,23 @@ pub async fn release_remove(
     link.run(ReleaseRemove { release }, wait).await
 }
 
+/// Remove the prepared version nobody switched to, unless somebody did since
+/// the command looked.
+pub async fn drop_prepared(
+    link: &mut Link,
+    installation: InstallationId,
+    revision: RevisionId,
+    wait: bool,
+) -> Result<OperationAnswer> {
+    let request = RevisionRemove {
+        installation,
+        revision,
+        prepared: true,
+        unswitched: true,
+    };
+    link.run(request, wait).await
+}
+
 /// Remove a Revision that is not active. One a person names goes also when it
 /// is prepared; a prune leaves that one.
 pub async fn revision_remove(
@@ -132,6 +149,7 @@ pub async fn revision_remove(
         installation,
         revision,
         prepared: true,
+        unswitched: false,
     };
     link.run(request, wait).await
 }
@@ -219,14 +237,7 @@ pub async fn revision_prune(
         retention: retain(&entries, keep),
         described,
     };
-    let request = |revision| {
-        RevisionRemove {
-            installation,
-            revision,
-            prepared: false,
-        }
-        .into()
-    };
+    let request = |revision| RevisionRemove::of(installation, revision).into();
     prune(link, decision, request, confirm).await
 }
 

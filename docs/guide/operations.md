@@ -22,7 +22,9 @@ box/main/my-app/web  running
 
 The first line is the answer: what runs, and what is wrong with it if something is. Then
 come the version, its address, and what waits for a deploy. Here `app.env` was edited and
-Release 6 published: `vsd config apply` sends the file alone, and `vsd deploy --release 6` both. When all
+Release 6 published: `vsd config apply` sends the file alone, and `vsd deploy --release 6` both. A version that is
+[prepared](deploying.md#the-prepared-version) and not installed has its own line, with its age, its check and the
+commands for it. When all
 is well there is nothing more. When it is not, the page has the reason and the command:
 
 ```text
@@ -213,9 +215,9 @@ variable is named. When all of it came from one place, that is said once. Then:
 | Command | Asks |
 | --- | --- |
 | `deploy`, `config apply`, `installation set`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment, and when it takes config files you edited; `deploy` also when it takes the code in the directory, and `promote` when it does not name the Plan |
-| `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
+| `release remove`, `revision remove`, `prepare --drop`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
-| `release publish`, `installation create`, `revision copy`, `prepare`, `check`, `exec`, `run` | never; `prepare` when it takes the code in the directory or config files you edited |
+| `release publish`, `installation create`, `prepare`, `check`, `exec`, `run` | never, but `prepare` when it takes the code in the directory or config files you edited |
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says

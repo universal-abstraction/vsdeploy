@@ -2,7 +2,7 @@
 //! refuses. How it is done (a command, an option, a button) belongs to the
 //! front end, so the core never says it.
 use crate::{
-    OperationId, ReleaseSequence,
+    OperationId, ProjectId, ProjectName, ReleaseSequence,
     settings::HostBinding,
     value::{ConfigName, InstallationName, LogicalName, NetworkName, RevisionNumber},
 };
@@ -25,6 +25,13 @@ pub enum Remedy {
         service: LogicalName,
         port: LogicalName,
         host: HostBinding,
+    },
+    /// Take another port, or drop the prepared version of this other
+    /// Installation, which keeps it.
+    DropPrepared {
+        project: ProjectName,
+        id: ProjectId,
+        installation: InstallationName,
     },
     /// Give a service another name on the network.
     ChooseAlias,

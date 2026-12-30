@@ -315,7 +315,11 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
             ),
         ),
     ];
-    if let Some(selection) = summary.prepared {
+    if let Some(waits) = &detail.waiting {
+        let plan = style.id(waits.plan);
+        let said = super::status::prepared(waits, style);
+        rows.push(("prepared", format!("{said} · Plan {plan}")));
+    } else if let Some(selection) = summary.prepared {
         rows.push(("prepared", format!("Plan {}", style.id(selection.plan()))));
     }
     let settings = settings(&detail.settings);

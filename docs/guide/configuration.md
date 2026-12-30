@@ -81,8 +81,9 @@ production, is a table of its own: `[aliases.api]` with `edge = ["shop-staging"]
 
 Save it, and vsd makes a Revision with the same Release and the same config
 files, shows [what changes](../contracts/cli-output.md#the-plan-table) and
-asks before it deploys it. If you say no, or the server refuses the change (a
-port that is taken), the Revision is removed again. `--no-deploy` only prepares the change:
+asks before it deploys it. If you say no, or another Installation has the port, nothing is left. If
+the check fails, for example because another program holds the port, the change stays
+[prepared](deploying.md#the-prepared-version). `--no-deploy` only prepares the change:
 `vsd check` and `vsd promote` go on with it. Before the first deploy the values wait for it.
 A stopped application is started by the change, so without a terminal the command refuses and
 gives both ways: `--no-deploy`, or `vsd start` first.
@@ -153,7 +154,8 @@ vsd installation set --port api.http=10.0.0.5:8080   # one address
 - The default address is `127.0.0.1`: put a reverse proxy in front for the
   outside world ([recipes](recipes.md#a-domain-with-tls)).
 - vsd refuses a host port that another Installation of the Store already
-  uses (`127.0.0.1:8080 is already published by Installation …`); `0.0.0.0`
+  uses (`127.0.0.1:8080 is already published by Installation …`) or keeps for its
+  [prepared version](deploying.md#the-prepared-version); `0.0.0.0`
   takes the port of every IPv4 address, `[::]` of every address. A new port
   that something else on the host uses is refused by Promote before the running
   version stops.

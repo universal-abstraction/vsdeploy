@@ -10,6 +10,7 @@ use super::{
     state::{State, keeps_failing},
     symptoms::check_words,
     table::time,
+    unfinished,
 };
 use crate::{commands::status::Status, error::Result};
 use vsdeploy_domain::{
@@ -17,7 +18,7 @@ use vsdeploy_domain::{
     installation::{Attention, RunIntent},
     status::{Health, RunState},
 };
-use vsdeploy_protocol::{RuntimeView, ServiceView};
+use vsdeploy_protocol::{RuntimeView, ServiceView, WaitingView};
 use vsdeploy_workspace::{
     status::{CopyAnswer, CopySide, RevisionAnswer, ServerSide},
     target::InstallationOn,
@@ -128,24 +129,43 @@ fn addresses(server: &ServerSide) -> Rows {
     vec![row("address", ports.join(", "))]
 }
 
-/// What waits for a deploy: the newest Revision, and a Release newer than
-/// that Revision's.
+/// "Release 4 (1.3.0) · Revision #6, prepared 2 hours ago, its check passed".
+pub(crate) fn prepared(waits: &WaitingView, style: &Style<'_>) -> String {
+    let checked = match waits.checked {
+        Some(true) => "its check passed",
+        Some(false) => "its check failed",
+        None => "not checked",
+    };
+    format!(
+        "{} · {}, prepared {}, {checked}",
+        release_name(waits.release_sequence, &waits.release_version),
+        revision_name(waits.revision_number, waits.revision, style),
+        time(waits.prepared_at, style)
+    )
+}
+
+/// The prepared version; what was made and never prepared, where nothing is
+/// installed; and a Release newer than any of them.
 fn waiting(server: &ServerSide, style: &Style<'_>) -> Rows {
-    let revision = server
+    let waits = server.installation.waiting.as_ref();
+    let made = server
         .newest_revision
         .as_ref()
-        .filter(|_| server.revision_waits());
+        .filter(|_| waits.is_none() && server.installation.summary.active.is_none());
     let release = server.newest_release.as_ref().filter(|release| {
-        server.release_waits() && revision.is_none_or(|it| it.label.release != release.id)
+        server.release_waits()
+            && waits.is_none_or(|it| it.release != release.id)
+            && made.is_none_or(|it| it.label.release != release.id)
     });
-    let mut waits: Vec<String> = Vec::new();
-    waits.extend(revision.map(|it| version(it, style)));
-    waits.extend(release.map(|it| release_name(it.label.sequence, &it.label.version)));
-    if waits.is_empty() {
-        Vec::new()
-    } else {
-        vec![("not deployed".to_owned(), waits)]
+    let mut rows = Rows::new();
+    rows.extend(waits.map(|it| row("prepared", prepared(it, style))));
+    let mut left: Vec<String> = Vec::new();
+    left.extend(made.map(|it| version(it, style)));
+    left.extend(release.map(|it| release_name(it.label.sequence, &it.label.version)));
+    if !left.is_empty() {
+        rows.push(("not deployed".to_owned(), left));
     }
+    rows
 }
 
 /// The Check that keeps the prepared Revision from being deployed.
@@ -171,6 +191,19 @@ fn ways(server: &ServerSide, state: &State, on: Option<&InstallationOn>) -> Rows
     let mut rows = Vec::new();
     if state.not_ready && server.installation.fallback.is_some() {
         rows.push(row("go back", format!("vsd rollback {on}")));
+    }
+    if let Some(waits) = &server.installation.waiting {
+        let older = waits.baseline.map_or("", |_| " --allow-downgrade");
+        let restarts = unfinished::restarts(&waits.restart);
+        let promote = format!("vsd promote {on}{older}{restarts}");
+        if waits.checked == Some(true) {
+            rows.push(row("switch to it", promote));
+        } else {
+            rows.push(row("check it", format!("vsd check {on}, then {promote}")));
+        }
+        if waits.unswitched {
+            rows.push(row("drop it", format!("vsd prepare --drop {on}")));
+        }
     }
     if state.to_start {
         rows.push(row("start it", format!("vsd start {on}")));

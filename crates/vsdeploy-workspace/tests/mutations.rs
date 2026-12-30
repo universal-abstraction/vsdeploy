@@ -17,7 +17,7 @@ mod tests {
     };
     use vsdeploy_client::transport::Connection;
     use vsdeploy_domain::{
-        ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
+        ConfigName, OperationId, ProjectId, ReleaseId,
         installation::RunIntent,
         operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
@@ -831,28 +831,23 @@ mod tests {
     async fn an_outcome_learned_by_a_list_moves_the_context() {
         let machine = Machine::new();
         let (mut link, thread) = machine.link().await;
-        let (_, copy) = machine.installed(&mut link).await;
-        send(&mut link, &copy, Then::Keep).await.unwrap();
-        let installation = bound(&mut link).await;
-        let source = deploy::CopyOf {
-            revision: newest_revision(&mut link).await,
-            newest: installation.newest_number.unwrap(),
-        };
+        machine.published(&mut link).await;
         let journal = machine.working_copy().journal().unwrap();
         journal.create().unwrap();
         let context = Context::of(link.target().clone(), link.endpoint().store());
         let mut link = link.recorded_in(journal.clone());
         link.record(context);
-        deploy::revision_copy(&mut link, installation.id, source, false)
+        let name = "main".parse().unwrap();
+        installations::create(&mut link, name, settings(None), false)
             .await
             .unwrap();
         machine.workers_done();
         let top = || journal.read().unwrap().unwrap().top().unwrap().clone();
-        assert_eq!((top().revision, top().learned), (None, false));
+        assert_eq!((top().installation, top().learned), (None, false));
         history::operation_history(&mut link, first_page(), false)
             .await
             .unwrap();
-        assert_eq!(top().revision.unwrap().number, RevisionNumber::new(2));
+        assert_eq!(top().installation.unwrap().name.as_str(), "main");
         assert!(top().learned);
         assert!(link.close().await.is_ok());
         thread.join().unwrap();

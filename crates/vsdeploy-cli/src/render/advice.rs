@@ -233,12 +233,7 @@ fn after(
 ) -> Vec<(&'static str, String)> {
     match cause {
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
-            // A remedy of the server names the operation to wait for.
-            if cause.remedy().is_some() {
-                Vec::new()
-            } else {
-                refused(*code)
-            }
+            not_accepted(cause, *code, (chain, withdrawn), steps)
         }
         WorkspaceError::OtherVersion { .. } => refused(ErrorCode::VersionMismatch),
         WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
@@ -295,8 +290,33 @@ fn after(
     }
 }
 
-/// The way on after an operation that failed, and how to take away what a
-/// refused chain left.
+/// What a refused request says to do, and what the chain it ended left
+/// prepared.
+fn not_accepted(
+    cause: &WorkspaceError,
+    code: ErrorCode,
+    (chain, withdrawn): (Option<Chain>, bool),
+    steps: &[OperationAnswer],
+) -> Vec<(&'static str, String)> {
+    // A remedy of the server names the operation to wait for.
+    let mut lines = if cause.remedy().is_some() {
+        Vec::new()
+    } else {
+        refused(code)
+    };
+    if let Some(target) = cause.target().filter(|_| !withdrawn) {
+        let ended = Unfinished {
+            target,
+            chain,
+            steps,
+        };
+        lines.extend(ended.waits());
+    }
+    lines
+}
+
+/// The way on after an operation that failed, and what a refused chain left
+/// prepared.
 fn failed(
     operation: &OperationView,
     ended: &Unfinished<'_>,
@@ -304,7 +324,7 @@ fn failed(
 ) -> Vec<(&'static str, String)> {
     let mut lines = way_on(operation, ended.target, (ended.steps, standing));
     if operation.state.left_what_runs(operation.kind) && !withdrawn {
-        lines.extend(ended.refused());
+        lines.extend(ended.waits());
     }
     lines
 }
@@ -436,7 +456,7 @@ fn after_the_switch(
     (state, steps, standing): (&OperationState, &[OperationAnswer], Option<&Standing>),
 ) -> Vec<(&'static str, String)> {
     let back = format!("vsd rollback {on}{}", restarts(steps));
-    let fix = "fix the code, publish it and deploy again".to_owned();
+    let fix = "fix the code and deploy again".to_owned();
     let mut lines = match before {
         Before::Nothing => vec![("try", fix)],
         // A version was installed, but none ever became ready.
@@ -449,6 +469,9 @@ fn after_the_switch(
             ("or", fix),
         ],
     };
+    // A database or another host was away: the version itself is good.
+    let start = format!("vsd start {on}, if the cause was outside of it and is gone");
+    lines.push(("or", start));
     let mut now: Vec<String> = down_and_up(state, steps, standing);
     now.push(format!(
         "nothing starts after a reboot until `vsd start {on}`"

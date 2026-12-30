@@ -433,6 +433,7 @@ fn pushed(context: &Context) -> (OperationResult, OperationDetail) {
         prepared: false,
         latest: true,
         has_run: false,
+        switched: false,
         trouble: None,
         changes: None,
     };

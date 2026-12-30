@@ -7,7 +7,7 @@ use vsdeploy_domain::{
     RevisionNumber, settings::HostBinding,
 };
 use vsdeploy_protocol::OperationView;
-use vsdeploy_workspace::target::{InstallationOn, Target};
+use vsdeploy_workspace::target::{InstallationOn, Target, project_part};
 
 /// Where the commands act: " -i box/main/app/web", or each part as far as
 /// the error knows it.
@@ -96,6 +96,24 @@ fn settle(revision: RevisionNumber, on: &str) -> Lines {
     )
 }
 
+/// The port is kept by a version of another Installation that does not run.
+fn drop_prepared(project: &str, installation: &InstallationName, store: &str) -> Lines {
+    let of = shell(format!("{project}/{installation}"));
+    two(
+        "another host port: --port SERVICE.PORT=HOST",
+        format!("vsd prepare --drop -i {of}{store}, which drops that version"),
+    )
+}
+
+fn choose_settings(argument: &str, place: &Place) -> Lines {
+    two(
+        format!(
+            "vsd installation export{argument} --file FILE, which writes the server's into the file"
+        ),
+        overwrite(place),
+    )
+}
+
 fn overwrite(place: &Place) -> String {
     place.allowing("--overwrite", "which sends the values of the file anyway")
 }
@@ -121,16 +139,16 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
             port,
             host,
         } => move_port((service, port), *host),
+        Remedy::DropPrepared {
+            project,
+            id,
+            installation,
+        } => drop_prepared(&project_part(project, *id), installation, store),
         Remedy::ChooseAlias => one(
             "--alias SERVICE.NETWORK=NAME, for another name (in a settings file: \
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
         ),
-        Remedy::ChooseSettings => two(
-            format!(
-                "vsd installation export{argument} --file FILE, which writes the server's into the file"
-            ),
-            overwrite(place),
-        ),
+        Remedy::ChooseSettings => choose_settings(argument, place),
         Remedy::SendNewestFile => two("deploy the newest commit", overwrite(place)),
         Remedy::FetchHistory => two(
             "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
@@ -238,6 +256,7 @@ fn answer(networks: &[LogicalName]) -> Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::ProjectId;
 
     /// A command says where it acts as far as the error knows it.
     #[test]
@@ -272,6 +291,26 @@ mod tests {
         assert_eq!(
             lines(&Remedy::PushConfig, &Place::new(None, None)),
             one("vsd deploy")
+        );
+        let kept = Remedy::DropPrepared {
+            project: "app".parse().unwrap(),
+            id: ProjectId::generate(),
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            "vsd prepare --drop -i app/staging -t box/main, which drops that version"
+        );
+        // A name with a `/` is no part of an address.
+        let id = ProjectId::generate();
+        let kept = Remedy::DropPrepared {
+            project: "team/app".parse().unwrap(),
+            id,
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            format!("vsd prepare --drop -i {id}/staging -t box/main, which drops that version")
         );
         let names = ["edge", "mon"].map(|name| name.parse().unwrap());
         let answers = lines(&Remedy::AnswerNetworks(names.into()), &web);

@@ -137,7 +137,7 @@ the Target's profile names now is not used.
 | `config edit [CONFIG]`, `config apply` | context | context | |
 | `config pull [CONFIG]` | context | context | `--revision`: never (the installed one, or the newest while nothing is installed); `--release` of `--example`: never (the code in the directory) |
 | `revision list`, `revision show [REVISION]` | context | context | `show`: context |
-| `revision copy REVISION`, `revision remove REVISION`, `revision prune` | context | context | required |
+| `revision remove REVISION`, `revision prune` | context | context | required |
 | `release publish` | context | | |
 | `release list`, `release prune` | context | `-p`: the Project, else the directory's | |
 | `release show [RELEASE]` | context | `-p` as above | context |
@@ -193,7 +193,9 @@ Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
   (`plan_not_named`). An answer to the question of `deploy` also means `--allow-downgrade` and
   `--allow-rolled-back`, because the table before it warns
   ([decision 68](../decisions.md#d68-deploy-takes-the-code-in-the-directory)).
-- `config push` and `config init` are gone. They are refused with exit code 2 and the commands that do
+- `prepare --drop` makes nothing: it removes the version that is prepared, and takes none of the other options
+  but the scope, `--no-wait` and `--yes`.
+- `config push`, `config init` and `revision copy` are gone. They are refused with exit code 2 and the commands that do
   the same now, and the help does not list them.
 - Every list of the server continues with `--after ROW`, where `ROW` is
   what the first column shows for the last row printed; standard error names it (`More:

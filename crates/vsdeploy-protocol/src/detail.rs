@@ -138,6 +138,8 @@ pub struct ReplacedPlan {
     /// `stop` nothing of this version runs, and a Promote starts every
     /// service, also one its effects keep.
     pub run_intent: RunIntent,
+    /// `false` when it is installed and its deploy did not bring it up.
+    pub came_up: bool,
     pub published: Vec<PublishedPort>,
     pub networks: Vec<Attachment>,
     /// The configs its Revision has.

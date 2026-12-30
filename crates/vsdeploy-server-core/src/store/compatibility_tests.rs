@@ -36,7 +36,7 @@ fn count(db: &Connection, table: &str) -> i64 {
 }
 
 /// What the fields hold that 0.8.0 did not have: nothing.
-fn added() -> [(&'static str, &'static str, serde_json::Value); 12] {
+fn added() -> [(&'static str, &'static str, serde_json::Value); 13] {
     use serde_json::json;
     let no_change = || json!({"change": [], "file": null, "seen": null});
     [
@@ -45,6 +45,7 @@ fn added() -> [(&'static str, &'static str, serde_json::Value); 12] {
         ("/RevisionCreate", "input", no_change()),
         ("/Succeeded/result/Prepared", "displaced", json!(null)),
         ("/RevisionRemove", "prepared", json!(false)),
+        ("/RevisionRemove", "unswitched", json!(false)),
         ("/Prepare", "allow_rolled_back", json!(false)),
         ("/Failed", "remedy", json!(null)),
         ("/Failed", "symptoms", json!([])),

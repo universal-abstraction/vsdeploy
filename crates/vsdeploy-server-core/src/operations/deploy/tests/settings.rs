@@ -247,11 +247,7 @@ fn a_file_has_delivered_only_what_was_switched_to() {
     assert_eq!(delivered(&mut deploying), None, "nobody switched to it");
     // Another try beside it, given up, takes nothing away from the first.
     let other = made(&deploying.set(id, "9090"));
-    let remove = RevisionRemove {
-        installation: id,
-        revision: other,
-        prepared: false,
-    };
+    let remove = RevisionRemove::of(id, other);
     let _: RemovedRevision = output(&deploying.run(remove, None));
     let checked: CheckOutcome = output(&deploying.check(id, plan));
     assert!(checked.passed);
@@ -468,6 +464,98 @@ fn a_prepared_version_that_never_started_goes_with_the_next_one() {
     );
 }
 
+/// The version that waits says what it is, since when, and what its newest
+/// Check found.
+#[test]
+fn a_waiting_version_is_shown_with_its_check() {
+    use vsdeploy_protocol::{InstallationSelector, InstallationShow, QueryResult};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let show = InstallationShow {
+        installation: InstallationSelector::Id(id),
+        observe: false,
+    };
+    let waiting = |deploying: &Deploying| {
+        let store = &deploying.fixture.store;
+        let answer = crate::queries::answer(store, Some(PROJECT), &show.clone().into(), None);
+        let QueryResult::Installation(detail) = answer.unwrap().result else {
+            panic!("expected a detail");
+        };
+        detail.waiting
+    };
+    assert_eq!(waiting(&deploying), None);
+    let next = made(&deploying.set(id, "8081"));
+    let plan = prepared(&deploying.prepare(id, next, none()));
+    let waits = waiting(&deploying).expect("the prepared one");
+    assert_eq!((waits.revision, waits.plan), (next, plan));
+    assert_eq!(waits.revision_number.get(), 2);
+    assert!(waits.unswitched);
+    assert_eq!(waits.checked, None);
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    assert_eq!(waiting(&deploying).unwrap().checked, Some(true));
+    // What is made over a version that did not start is told so.
+    deploying.backend.not_ready.set(true);
+    refusal(&deploying.promote(id, plan, none()));
+    assert_eq!(waiting(&deploying), None);
+    let over = made(&deploying.set(id, "8082"));
+    prepared(&deploying.prepare(id, over, none()));
+    let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+        panic!("expected a Plan");
+    };
+    let replaces = view.replaces.unwrap();
+    assert_eq!(replaces.revision_number.get(), 2);
+    assert!(!replaces.came_up);
+    // To stop it does not bring it up; to start it does.
+    let came_up = |deploying: &mut Deploying| {
+        prepared(&deploying.prepare(id, over, none()));
+        let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+            panic!("expected a Plan");
+        };
+        view.replaces.unwrap().came_up
+    };
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    assert!(!came_up(&mut deploying));
+    deploying.backend.not_ready.set(false);
+    let _: vsdeploy_domain::installation::Selection =
+        output(&deploying.run(Start { installation: id }, None));
+    assert!(came_up(&mut deploying));
+}
+
+/// `prepare --drop` was asked about a version that waited: when somebody
+/// switched to it meanwhile it belongs to the history.
+#[test]
+fn a_version_somebody_switched_to_is_not_dropped() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let waits = made(&deploying.set(id, "8081"));
+    let drop = RevisionRemove {
+        installation: id,
+        revision: waits,
+        prepared: true,
+        unswitched: true,
+    };
+    let refused = |deploying: &mut Deploying| refusal(&deploying.run(drop, None));
+    assert!(refused(&mut deploying).contains("no longer the prepared version"));
+    deploying.deploy(id, waits);
+    let next = made(&deploying.set(id, "8082"));
+    deploying.deploy(id, next);
+    assert!(refused(&mut deploying).contains("no longer the prepared version"));
+    let last = made(&deploying.set(id, "8083"));
+    prepared(&deploying.prepare(id, last, none()));
+    let drop = RevisionRemove {
+        revision: last,
+        ..drop
+    };
+    let _: RemovedRevision = output(&deploying.run(drop, None));
+    assert_eq!(deploying.get(id).prepared(), None);
+}
+
 /// A version that was started stays, however it went: somebody can look at
 /// it and go back to it.
 #[test]
@@ -641,6 +729,7 @@ fn a_declined_change_leaves_nothing() {
         installation: id,
         revision: declined,
         prepared,
+        unswitched: false,
     };
     assert!(refusal(&deploying.run(remove(false), None)).contains("prepared"));
     let _: RemovedRevision = output(&deploying.run(remove(true), None));

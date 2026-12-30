@@ -545,19 +545,16 @@ fn warnings(plan: &PlanView, earlier: bool) -> Vec<String> {
             release_number(plan.release_sequence, &plan.release_version)
         ));
     }
+    if let Some(old) = old.filter(|old| !old.came_up) {
+        warnings.push(format!(
+            "Revision {}, which is installed, did not start: this is made over it",
+            old.revision_number
+        ));
+    }
     if plan.rolled_back {
         warnings.push("A rollback went back from this code".to_owned());
     }
-    let files = old.filter(|_| plan.copied_from.is_some() && !plan.volumes.is_empty());
-    if let Some(files) = files.map(|old| &old.changed_configs)
-        && !files.is_empty()
-    {
-        warnings.push(format!(
-            "Files go back ({}), volumes do not: a password changed in a database since stays \
-             changed",
-            listed(files)
-        ));
-    }
+    warnings.extend(old.and_then(|old| files_back(plan, old)));
     if old.is_some_and(|old| plan.release_sequence < old.release_sequence)
         && !plan.volumes.is_empty()
     {
@@ -571,6 +568,24 @@ fn warnings(plan: &PlanView, earlier: bool) -> Vec<String> {
         warnings.push(format!("Stops for good: {}", listed(&dropped)));
     }
     warnings
+}
+
+/// A copy brings the files of an earlier Revision back, and with them what
+/// was a password then.
+fn files_back(plan: &PlanView, old: &ReplacedPlan) -> Option<String> {
+    let files = &old.changed_configs;
+    if plan.copied_from.is_none() || files.is_empty() {
+        return None;
+    }
+    let volumes = if plan.volumes.is_empty() {
+        ""
+    } else {
+        "; volumes do not, so one changed in a database since stays changed"
+    };
+    Some(format!(
+        "Files go back ({}): a password or key changed in them since is the old one again{volumes}",
+        listed(files)
+    ))
 }
 
 /// How it is known that a Release is older than the one that runs. A rollback

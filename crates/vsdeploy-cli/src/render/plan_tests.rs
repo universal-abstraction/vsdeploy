@@ -117,6 +117,7 @@ fn next_plan() -> PlanView {
             release_version: first.release_version.clone(),
             source: vsdeploy_domain::release::SourceProvenance::Directory,
             run_intent: RunIntent::Started,
+            came_up: true,
             published: first.published.clone(),
             networks: Vec::new(),
             configs: first.configs.clone(),
@@ -250,7 +251,8 @@ Rollback of web on box/main: Revision #6 → #7 (copy of #5)
   SERVICE        ACTION          WHY
   app            replaces        app.env, legacy.env, port http
 
-  ! Files go back (app.env), volumes do not: a password changed in a database since stays changed
+  ! Files go back (app.env): a password or key changed in them since is the old one again; volumes
+    do not, so one changed in a database since stays changed
   Down during the switch: app"
     );
 }
@@ -611,4 +613,15 @@ fn a_network_change_is_a_change() {
     };
     plan.network_changes = vec![left];
     assert!(deploy(&plan).contains("  Network edge (app)  joined     not joined\n"));
+}
+
+/// What is made over a version that did not start says so: it is no version a
+/// person has seen working.
+#[test]
+fn a_base_that_did_not_start_is_named() {
+    let mut plan = next_plan();
+    old(&mut plan).came_up = false;
+    let text = drawn_on("Deploy", &plan, WIDE);
+    let said = "! Revision #6, which is installed, did not start: this is made over it";
+    assert!(text.contains(said), "{text}");
 }

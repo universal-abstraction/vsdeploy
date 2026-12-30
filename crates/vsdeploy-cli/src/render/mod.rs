@@ -17,7 +17,7 @@ pub(crate) mod plan;
 mod remedy;
 mod remote;
 mod state;
-mod status;
+pub(crate) mod status;
 mod symptoms;
 mod table;
 mod tree;
