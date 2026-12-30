@@ -154,8 +154,24 @@ impl CliError {
     /// This error of a chain that ended after `steps` and before `then`: the
     /// steps are shown with it.
     pub(crate) fn after(self, link: &mut Link, then: Then, steps: Vec<OperationAnswer>) -> Self {
-        let Self::Workspace(error) = self else {
-            return self;
+        let error = match self {
+            Self::Workspace(error) => error,
+            // An answer that could not be read.
+            Self::Io(error) => error.into(),
+            Self::Project(_)
+            | Self::ServerBinary(_)
+            | Self::Scope(_)
+            | Self::Seek(_)
+            | Self::Unresolved { .. }
+            | Self::Refused { .. }
+            | Self::Usage(_)
+            | Self::ClosedOutput
+            | Self::Problems { .. }
+            | Self::Partial { .. }
+            | Self::Reported(_)
+            | Self::Exited(_)
+            | Self::ExecCut(_)
+            | Self::ExecEnded { .. } => return self,
         };
         deploy::ended_early(link, then, steps, error).into()
     }

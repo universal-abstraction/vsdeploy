@@ -1127,7 +1127,11 @@ mod tests {
     }
 
     /// [`on_terminal_after`] for several prompts, one after the other.
-    fn talked(bench: &Bench, args: &[&str], talk: &[(&str, &str)]) -> (Option<i32>, String) {
+    fn talked<K: AsRef<[u8]>>(
+        bench: &Bench,
+        args: &[&str],
+        talk: &[(&str, K)],
+    ) -> (Option<i32>, String) {
         use std::io::{Read as _, Write as _};
         let root = bench.root();
         let vsd = env!("CARGO_BIN_EXE_vsd");
@@ -1174,11 +1178,11 @@ mod tests {
                 );
                 shown.extend_from_slice(&buffer[..read]);
             }
-            keyboard.write_all(keys.as_bytes()).unwrap();
+            keyboard.write_all(keys.as_ref()).unwrap();
         }
         screen.read_to_end(&mut shown).unwrap();
         drop(keyboard);
-        let shown = String::from_utf8(shown).unwrap().replace("\r\n", "\n");
+        let shown = String::from_utf8_lossy(&shown).replace("\r\n", "\n");
         (child.wait().unwrap().code(), shown)
     }
 
@@ -1482,6 +1486,16 @@ mod tests {
         assert!(bench.ok(&["release", "list"]).0.contains("1.0.0"));
         let (stdout, _) = bench.ok(&["installation", "list"]);
         assert!(!stdout.contains("production"), "{stdout}");
+        // An answer that cannot be read ends it the same way.
+        write_example(&bench, "{ \"other\": true }\n");
+        let talk: [(&str, &[u8]); 2] = [
+            ("Create production there?", b"y\n"),
+            ("Port app.http", b"\xff\n"),
+        ];
+        let (code, shown) = talked(&bench, &deploy, &talk);
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("deploy stopped: "), "{shown}");
+        assert!(shown.contains("✓ release publish  Release 2"), "{shown}");
     }
 
     /// A mistyped name is no new Installation once there is one.

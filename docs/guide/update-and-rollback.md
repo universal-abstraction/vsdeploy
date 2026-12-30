@@ -167,7 +167,7 @@ Edited here and not installed: app.env; `vsd config apply -i box/main/my-app/web
 ```
 
 `vsd prepare --revision 4` makes the copy and prepares it without running it. Then `vsd check` tries it, and
-`vsd promote` shows the table and asks. For a Release that is older than the installed one it is
+`vsd promote` shows the table and asks. For a Release that is older than the baseline it is
 `vsd promote --allow-downgrade`; `vsd status` prints the command that fits.
 
 ### Roll back the code and keep the configuration
