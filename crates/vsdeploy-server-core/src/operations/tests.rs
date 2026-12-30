@@ -1,4 +1,4 @@
-use super::release::{PUBLISH_MIN_FREE_BYTES, check_free_space};
+use super::release::check_free_space;
 use crate::{
     pipeline::{Accepted, Pipeline, Ports, RunOutcome, StepError},
     store::{
@@ -15,7 +15,7 @@ use vsdeploy_domain::{
     payload::Payload,
     release::ArtifactIdentity,
 };
-use vsdeploy_protocol::Submission;
+use vsdeploy_protocol::{PUBLISH_MIN_FREE_BYTES, Submission};
 
 struct Publish {
     fixture: Fixture,
@@ -229,6 +229,8 @@ fn unchanged_build_inputs_reuse_the_recorded_image() {
     let first = Publish::release(&publish.run(PROJECT, "fixture", None).1);
     let second = Publish::release(&publish.run(PROJECT, "fixture", None).1);
     assert_eq!(publish.image(second), publish.image(first));
+    let protected = publish.artifacts.protected.borrow().clone();
+    assert_eq!(protected, [publish.image(first)], "also one built before");
     assert_eq!(publish.artifacts.built.borrow().len(), 1, "built once");
     assert_eq!(publish.artifacts.reused.borrow().len(), 1);
     assert_eq!(publish.artifacts.on_host().len(), 1);

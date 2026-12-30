@@ -532,7 +532,7 @@ pub async fn doctor(remote: &Remote, target: &Target) -> Result<Doctor> {
             && let Some(problem) = not_in_profile(remote, target.store(), id)
         {
             *finding = Finding::problem(HostFact::Store, problem);
-        } else if finding.fact == HostFact::Store && !finding.ok {
+        } else if *finding == Finding::no_store(target.store()) {
             let detail = &finding.detail;
             let detail = format!("{detail}; `vsd store init {target}` makes a new Store");
             *finding = Finding::problem(HostFact::Store, detail);

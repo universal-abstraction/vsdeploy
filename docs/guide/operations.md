@@ -585,9 +585,30 @@ Images are built and kept on the server. What takes space and how to free it:
 
 Publication refuses when the Store's file system has less than 2 GiB free.
 
-**Never run** `podman volume prune` or `podman system prune --volumes` as the
-runtime account: Quadlet removes stopped containers, so the volumes of every
-stopped Installation count as unused and would be deleted.
+`vsd status --all` shows the free space of every Store and says when it is too little to publish.
+
+**Never run** these as the runtime account. Quadlet removes stopped containers,
+so everything a stopped Installation or an earlier Release needs counts as unused:
+
+- `podman volume prune` and `podman system prune --volumes` delete the volumes of
+  every stopped Installation.
+- `podman image prune -a` and `podman system prune -a` delete the images a
+  rollback or a start needs, and no publish brings an image back to its Release.
+
+`podman image prune` without `-a` leaves the images of vsd, which have a name
+(`localhost/vsdeploy/STORE_ID`). An image vsd 0.9.0 or older built gets its name
+at the next `vsd release publish`; until then do not run this one either.
+
+### When the disk is full
+
+What runs goes on, but most vsd commands to that Store are refused, also
+`release prune`: `Store main cannot be opened: the file system it is on is full`.
+The Store is not lost, so make no new one.
+
+1. Remove something else on that file system first: old logs, downloads, a package cache.
+   A few MiB are enough for vsd to work again.
+2. Free the rest with vsd: `vsd release prune --keep 3`.
+3. If a deploy was cut off, `vsd status` says what runs and what to do next.
 
 ## Remove an Installation
 

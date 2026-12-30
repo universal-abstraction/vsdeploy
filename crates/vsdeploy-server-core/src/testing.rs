@@ -31,6 +31,7 @@ pub(crate) struct FakeArtifacts {
     /// The Store's images on the host.
     pub(crate) host: RefCell<Vec<StoredImage>>,
     pub(crate) removed: RefCell<Vec<Digest>>,
+    pub(crate) protected: RefCell<Vec<Digest>>,
     /// The next build or removal fails with this error.
     pub(crate) fail: Cell<Option<BackendError>>,
 }
@@ -76,6 +77,10 @@ impl Artifacts for FakeArtifacts {
             key: Some(key),
             reused: false,
         })
+    }
+    fn protect(&self, images: &[Digest], _: &mut dyn Work) -> Result<(), BackendError> {
+        self.protected.replace(images.to_vec());
+        Ok(())
     }
     fn list(&self, _: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError> {
         Ok(self.host.borrow().clone())

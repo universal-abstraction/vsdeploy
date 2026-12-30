@@ -99,7 +99,7 @@ fn cut_off(chain: Chain, ran: &[OperationKind], at: OperationKind) -> Vec<Line> 
         chain: Some(chain),
         steps: &steps,
     };
-    unfinished.accepted(&step(at, false).operation)
+    unfinished.accepted(&step(at, false).operation, false)
 }
 
 fn line<'a>(lines: &'a [Line], label: &str) -> &'a str {

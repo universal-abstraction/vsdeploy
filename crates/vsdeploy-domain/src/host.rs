@@ -1,6 +1,9 @@
 //! What `vsd doctor` reads about a server host: the facts vsd
 //! needs from it, each found in order or not, with what to do about it.
-use crate::value::{Reason, ValueError};
+use crate::{
+    StoreName,
+    value::{Reason, ValueError},
+};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -134,6 +137,11 @@ impl Finding {
             ok: false,
             detail: Reason::lossy(detail.as_ref()),
         }
+    }
+    /// The host has no Store of this name. Only this finding is one that a
+    /// new Store answers.
+    pub fn no_store(name: &StoreName) -> Self {
+        Self::problem(HostFact::Store, format!("Store {name} does not exist"))
     }
 }
 

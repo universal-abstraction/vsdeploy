@@ -17,7 +17,7 @@ use vsdeploy_domain::{
 use vsdeploy_project::installations;
 use vsdeploy_protocol::{InstallationDetail, NetworkDetail, PlanView, SettingsView};
 use vsdeploy_workspace::{
-    deploy::{self, Basis, DeployView, NextRevision, PromoteOptions, Then},
+    deploy::{self, Basis, DeployView, NextRevision, PromoteOptions, Standing, Then},
     networks,
     references::BoundInstallation,
     settings::{self, Draft, Edited, text},
@@ -284,7 +284,9 @@ pub(super) async fn change(
     stage.link.record(context);
     let copy = stage.copy_here(installation)?;
     let (ui, on) = (stage.ui, stage.on(installation));
-    let consent = async |plan: &PlanView| consent(&asking, ui, &on, Making::Change, plan).await;
+    let consent = async |plan: &PlanView, now: &Standing| {
+        consent(&asking, ui, &on, Making::Change, (plan, now)).await
+    };
     let next = NextRevision {
         basis: Basis::NEWEST,
         settings: input,

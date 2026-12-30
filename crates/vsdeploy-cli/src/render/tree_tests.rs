@@ -172,3 +172,25 @@ typo  missing field `host`"
     let zapis = "│  ├─ zapis            2 Installations: 1 degraded\n";
     assert!(projects.contains(zapis), "{projects}");
 }
+
+/// Little space is said while the Store still opens: with none left nothing
+/// answers.
+#[test]
+fn little_free_space_is_said_next_to_it() {
+    let said = |free| {
+        let mut store = store("box/main", Some(Vec::new()), None);
+        store.free_bytes = Some(free);
+        let tree = Tree {
+            servers: vec![server("box", vec![store], None)],
+            depth: Depth::Store,
+        };
+        tree.text(&Style::new(false)).unwrap()
+    };
+    let little = said(300 << 20);
+    assert!(
+        little.contains(" · only 300 MiB free: too little to publish · "),
+        "{little}"
+    );
+    let enough = said(2 << 30);
+    assert!(enough.contains(" · 2048 MiB free · "), "{enough}");
+}

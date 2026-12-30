@@ -302,6 +302,15 @@ fn a_store_that_does_not_open_is_named_in_the_handshake() {
         unsafe_directory,
         "Store main cannot be opened; the check of the host says why"
     );
+    let broken = Refusal::Store(StoreError::Unsafe {
+        path: root,
+        reason: "is no directory",
+    });
+    assert_eq!(
+        broken.told(&name(), true),
+        "Store main cannot be opened: the file system it is on is full. What runs goes on; remove \
+         other files there first, a few MiB are enough"
+    );
 }
 
 #[test]
@@ -777,6 +786,38 @@ fn a_status_ends_an_operation_whose_worker_died() {
     };
     assert_eq!(accepted.state, OperationState::Accepted);
     assert_eq!(status.state, OperationState::Interrupted { phase: None });
+}
+
+/// A worker that died and an operation that cannot be ended: the client that
+/// waits is told once a second look finds the same, and does not wait forever.
+#[test]
+fn a_status_says_why_an_abandoned_operation_does_not_end() {
+    let (mut host, installation) = host_with_installation();
+    let submission = start(installation);
+    let id = submission.operation;
+    host.launcher.dies.set(true);
+    host.quiescence.stuck.borrow_mut().push(id);
+    let status = || ClientRequest::Status { operation: id };
+    let script = Script::default()
+        .hello(PROTOCOL, None)
+        .request(1, ClientRequest::Submit(submission.into()))
+        .request(2, status())
+        .request(3, status());
+    let (_, messages, result) = host.serve(script);
+    result.unwrap();
+    assert!(
+        matches!(body(&messages[1]), Reply::Status(_)),
+        "{messages:?}"
+    );
+    let Reply::Error(error) = body(&messages[2]) else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(
+        error.message,
+        "its worker on the server is gone, and the server cannot record how it ended: ending what \
+         the operation left running: ending the build failed"
+    );
 }
 
 /// D28: a `Put` that ends with its session takes its file with it, and a

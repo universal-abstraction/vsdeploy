@@ -33,7 +33,8 @@ pub use message::{
 };
 pub use overview::{
     FOUND_MAX, Find, FoundInstallation, FoundProject, FoundProjects, Overview, OverviewCursor,
-    OverviewPage, OverviewRow, ProjectLabel, StoreDescribe, StoreDescription,
+    OverviewPage, OverviewRow, PUBLISH_MIN_FREE_BYTES, ProjectLabel, StoreDescribe,
+    StoreDescription,
 };
 pub use query::{
     ActiveView, Answer, ArtifactView, COMMAND_STEPS_MAX, CommandView, Condition, ConfigChanges,

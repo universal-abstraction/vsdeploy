@@ -75,7 +75,9 @@ pub(crate) fn inspect(
     let id = identity.image_digest();
     read(native.podman(), id, work)?.ok_or_else(|| {
         BackendError::refused(format!(
-            "image {id} of the Release is not on this host; publish the Release again"
+            "image {id} of the Release is not on this host: something other than vsd removed it, and \
+             publishing again does not bring it back. Publish its files as a new Release and \
+             deploy that"
         ))
     })
 }

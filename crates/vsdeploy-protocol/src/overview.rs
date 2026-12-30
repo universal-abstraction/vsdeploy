@@ -72,6 +72,10 @@ pub struct StoreDescription {
     pub free_bytes: Option<u64>,
 }
 
+/// The free space of the Store's file system below which a publish is refused:
+/// sources, the build and the new images all need room.
+pub const PUBLISH_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// The most Projects one [`Find`] answers with, and the most Installations
 /// of each.
 pub const FOUND_MAX: usize = 20;

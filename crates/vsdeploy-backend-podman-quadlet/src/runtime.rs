@@ -358,6 +358,11 @@ const TOLD_ENTRIES: usize = 200;
 /// its output.
 const CHECK_TRIES: u32 = 9;
 
+/// What Podman says of a container whose image does not exist.
+const IMAGE_GONE: &str = "image not known";
+const IMAGE_GONE_MEANS: &str = "vsd: something other than vsd removed the image of this Release; \
+                                publish its files as a new Release and deploy that";
+
 /// What the services `failed` said about their failure
 /// ([`journal::explanation`]) and the health check of those that did not
 /// become healthy, of those the error keeps. A journal or a container that cannot be read leaves a
@@ -378,7 +383,11 @@ fn symptoms(
             } else {
                 *trouble
             };
-            Symptom::new((*name).clone(), trouble).output(&told.lines)
+            let mut lines = told.lines;
+            if lines.iter().any(|line| line.contains(IMAGE_GONE)) {
+                lines.push(IMAGE_GONE_MEANS.to_owned());
+            }
+            Symptom::new((*name).clone(), trouble).output(&lines)
         })
         .collect();
     let unhealthy: Vec<(usize, &str)> = found

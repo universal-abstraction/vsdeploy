@@ -2,7 +2,7 @@
 //! Each kind of local state has its own error type; this one gathers them
 //! with the server's answers and the ways an operation can end.
 use crate::{
-    deploy::Chain,
+    deploy::{Chain, Standing},
     home::HomeError,
     operations::{OperationAnswer, command_name, description, failed_command, negative_check},
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
@@ -179,6 +179,8 @@ pub enum WorkspaceError {
         steps: Vec<OperationAnswer>,
         /// The Revision the chain made for itself is removed again.
         withdrawn: bool,
+        /// How the Installation stood after the chain, when the server said.
+        standing: Option<Box<Standing>>,
         #[source]
         source: Box<Self>,
     },
@@ -323,6 +325,15 @@ impl WorkspaceError {
                 ..
             }
         )
+    }
+
+    /// How the Installation stood after the chain this error stopped.
+    pub fn standing(&self) -> Option<&Standing> {
+        if let Self::ChainStopped { standing, .. } = self {
+            standing.as_deref()
+        } else {
+            None
+        }
     }
 
     /// The Target of a command that sent or followed operations, whatever is

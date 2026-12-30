@@ -270,6 +270,9 @@ impl Artifacts for PodmanRuntime {
         }
         Ok(built)
     }
+    fn protect(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError> {
+        images::protect(&self.podman, images, work)
+    }
     fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError> {
         images::list(&self.podman, work)
     }
