@@ -8,14 +8,10 @@ use crate::{
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
     target::{InstallationOn, InvalidTarget, Target},
     user::UserConfigError,
-    workdir::{
-        PrivateError,
-        context::ContextError,
-        copy::{CopyError, LocalChanges},
-    },
+    workdir::{PrivateError, context::ContextError, copy::CopyError},
 };
 use vsdeploy_client::transport::{Failure, Stage};
-use vsdeploy_domain::{IdPrefix, OperationId, operation::OperationKind};
+use vsdeploy_domain::{ConfigName, IdPrefix, OperationId, operation::OperationKind};
 use vsdeploy_protocol::{ErrorCode, OperationView, selector::Candidate};
 
 #[derive(Debug, thiserror::Error)]
@@ -184,33 +180,40 @@ pub enum WorkspaceError {
         #[source]
         source: Box<Self>,
     },
-    /// The local copy differs from the Revision it is based on, and a deploy
-    /// of the newest Revision would not carry the difference (D30).
+    /// Files were edited here, nobody is asked, and the command does not say
+    /// whether they go along.
     #[error(
-        "the local copy of {copy} has changes that were not pushed ({changed}); the newest Revision does not have them"
+        "{} edited here and not on {copy}, and nobody is asked whether that goes along",
+        crate::workdir::copy::were(files)
     )]
-    UnpushedChanges {
+    Unsent {
         copy: Box<InstallationOn>,
-        changed: LocalChanges,
+        files: Vec<ConfigName>,
     },
-    /// An operation this machine sent will change the configuration copy
-    /// once it ends, so what the copy says now is not what it will say.
+    /// A new or edited file still has the word an example puts in the place of
+    /// a value, in the line named with it.
+    #[error("{}; nothing was deployed to {on}", example_values(files))]
+    ExampleValue {
+        on: Box<InstallationOn>,
+        files: Vec<(ConfigName, usize)>,
+    },
+    /// The code of the directory is taken only when a person sees it or the
+    /// command says it.
     #[error(
-        "`{}` {} still runs and changes the local copy of {copy} when it ends",
-        crate::operations::command_name(.operation.kind),
-        .operation.operation
+        "nobody is asked whether the code in this directory goes to {0}, and the command does not say so"
     )]
-    CopyAwaits {
-        copy: InstallationOn,
-        operation: Box<OperationView>,
-    },
-    /// The outcome of an operation is known and could not be recorded in
-    /// the configuration copy.
-    #[error("the local copy of {copy} does not have what operation {operation} changed in it")]
-    CopyBehind {
-        copy: InstallationOn,
-        operation: OperationId,
-    },
+    CodeNotNamed(Box<InstallationOn>),
+    /// Neither the command nor the directory has the code.
+    #[error("the code to deploy is not named, and this is not the directory of the Project of {0}")]
+    NoCodeHere(Box<InstallationOn>),
+    /// What waits may be somebody else's: without a question it is named.
+    #[error(
+        "nobody is asked whether the prepared version of {0} is the right one, and the command does not name its Plan"
+    )]
+    PlanNotNamed(Box<InstallationOn>),
+    /// A change alone would start an application that was stopped.
+    #[error("{0} is stopped, and this change would start it")]
+    WouldStart(Box<InstallationOn>),
     /// A submission prepared through one link was handed to another: it is
     /// sent only to the Store its ticket names and its content was put in.
     #[error(
@@ -285,6 +288,14 @@ impl From<vsdeploy_protocol::CodecError> for WorkspaceError {
     fn from(error: vsdeploy_protocol::CodecError) -> Self {
         Self::Transport(error.to_string())
     }
+}
+
+/// "app.env still has the example value CHANGEME in line 3".
+fn example_values(files: &[(ConfigName, usize)]) -> String {
+    let files = files
+        .iter()
+        .map(|(file, line)| format!("{file} still has the example value CHANGEME in line {line}"));
+    files.collect::<Vec<_>>().join(", ")
 }
 
 /// Who could not do what: a server that answers with an error was reached.
@@ -435,11 +446,13 @@ impl WorkspaceError {
             | Self::Context(ContextError::Private(_))
             | Self::Copy(CopyError::Private(_)) => "private_directory",
             Self::Context(_) => "context",
-            Self::Copy(CopyError::Unpushed { .. }) | Self::UnpushedChanges { .. } => {
-                "unpushed_changes"
-            }
-            Self::Copy(_) | Self::CopyBehind { .. } => "configuration_copy",
-            Self::CopyAwaits { .. } => "busy",
+            Self::Copy(CopyError::Edited { .. }) | Self::Unsent { .. } => "unpushed_changes",
+            Self::Copy(CopyError::ChangedOnServer { .. }) => "changed_on_server",
+            Self::Copy(_) => "configuration_copy",
+            Self::ExampleValue { .. } => "example_value",
+            Self::CodeNotNamed(_) | Self::NoCodeHere(_) => "code_not_named",
+            Self::PlanNotNamed(_) => "plan_not_named",
+            Self::WouldStart(_) => "stopped",
             Self::InvalidId(_) => "invalid_id",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
             Self::Transport(_)
@@ -461,12 +474,10 @@ impl WorkspaceError {
             Self::OperationFailed { operation, .. } if negative_check(&operation.state) => {
                 "check_failed"
             }
-            Self::OperationFailed { operation, .. }
-                if failed_command(&operation.state).is_some() =>
-            {
-                "command_failed"
-            }
-            Self::OperationFailed { .. } => "operation_failed",
+            Self::OperationFailed { operation, .. } => match failed_command(&operation.state) {
+                Some(_) => "command_failed",
+                None => "operation_failed",
+            },
             Self::Server { code, .. } | Self::NotAccepted { code, .. } => server_code(*code),
             Self::AmbiguousTicket { .. } => "ambiguous_prefix",
         }

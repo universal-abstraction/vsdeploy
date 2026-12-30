@@ -1,118 +1,165 @@
-//! `vsd config`: the configuration of one Installation between its copy in
-//! the working copy and the server. The editor is the CLI's; what the copy
-//! holds and what a push sends is `vsdeploy_workspace::config`.
-use super::at;
+//! `vsd config`: the config files of one Installation in this directory. They
+//! are compared with the installed ones by `vsdeploy_workspace::config`; the
+//! editor and the questions are the CLI's.
+#![allow(
+    clippy::doc_markdown,
+    reason = "the doc comments of clap types are help text, printed as written"
+)]
+use super::{
+    at,
+    settings::{self, Changing},
+};
 use crate::{
-    confirm::Weight,
+    confirm,
     error::{CliError, Result},
-    options::{Agreed, OnInstallation, Values, Waiting, Written},
+    options::{Agreed, OnInstallation, Written},
     progress::Ui,
-    run::{Action, Stage, release_at, release_label, with_revision},
-    scope::{Chosen, Field, Origin, Scope, Unwritten},
+    render::advice,
+    run::{Stage, with_revision},
+    scope::{Field, Scope, Unwritten},
 };
 use clap::Subcommand;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-use vsdeploy_domain::{
-    ConfigName, InstallationId, ReleaseId, ReleaseRef, RevisionRef, settings::SettingsChange,
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
 };
-use vsdeploy_protocol::selector::RevisionLookup;
+use vsdeploy_backends::manifest_definitions;
+use vsdeploy_domain::{
+    ConfigName, InstallationId, LogicalName, ReleaseRef, RevisionRef, settings::SettingsInput,
+};
+use vsdeploy_project as project;
 use vsdeploy_workspace::{
-    config::{self, ConfigPushView, InitRelease, Opened, Push},
-    operations,
-    references::{BoundInstallation, BoundRelease},
-    workdir::copy::LocalCopy,
+    WorkspaceError,
+    config::{self, Carried, Declared, Files, Source, StartedFrom},
+    deploy::DeployView,
+    references::BoundInstallation,
+    target::InstallationOn,
+    workdir::copy::{CopyError, LocalCopy, Standing},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum ConfigCommand {
-    /// Start the local copy from the Release's example files
+    /// Edit one config file here, in your editor
     ///
-    /// Files the copy already has are never replaced. A new copy is for the
-    /// context's Release, else the Project's newest; an existing copy keeps
-    /// its own unless --release moves it.
-    Init {
-        #[command(flatten)]
-        on: OnInstallation,
-        /// The Release the copy is for, by number, ID or ID prefix [default:
-        /// the copy's; for a new copy the context's, else the newest]
-        #[arg(long, value_name = "RELEASE")]
-        release: Option<Written<ReleaseRef>>,
-    },
-    /// Open one config of the local copy in your editor
+    /// A file that is not here yet starts from the installed one, or from the
+    /// example in the directory's code. Files here without an edit are
+    /// brought to what is installed first. Nothing changes on the server until
+    /// `vsd config apply` or `vsd deploy`.
     #[command(after_help = "Examples:\n  vsd config edit\n  \
-                            vsd config edit settings.json --push\n\n\
+                            vsd config edit settings.json --apply\n\n\
                             Ports and networks: `vsd installation edit`.")]
     Edit {
-        /// A config the Release declares [default: its only one]
+        /// The config to edit [default: the only one]
         #[arg(value_name = "CONFIG")]
         config: Option<ConfigName>,
         #[command(flatten)]
         on: OnInstallation,
         #[arg(long, hide = true)]
         settings: bool,
-        /// Push the whole local copy after the editor closes
-        #[arg(long)]
+        #[arg(long, hide = true)]
         push: bool,
+        /// Then do what `vsd config apply` does, with every file edited here
+        #[arg(long)]
+        apply: bool,
         #[command(flatten)]
         agreed: Agreed,
     },
-    /// Send the whole local copy as a new Revision of the Installation
-    Push {
-        #[command(flatten)]
-        on: OnInstallation,
-        /// Send the copy for this Release, by number, ID or ID prefix; the
-        /// copy then follows it [default: the copy's]
-        #[arg(long, value_name = "RELEASE")]
-        release: Option<Written<ReleaseRef>>,
-        /// Push although the Installation's newest Revision is no longer
-        /// this copy's base
-        #[arg(long)]
-        allow_stale: bool,
-        /// Push for a Release whose code a rollback left
-        #[arg(long)]
-        allow_rolled_back: bool,
-        #[command(flatten)]
-        values: Values,
-        #[command(flatten)]
-        waiting: Waiting,
-        #[command(flatten)]
-        agreed: Agreed,
-    },
-    /// Replace the local copy with a Revision's files
+    /// Take config files into this directory
+    ///
+    /// Takes the installed files, those of a Revision, or the examples of the
+    /// code in the directory. Without CONFIG the files here are then exactly
+    /// these. A file edited here is not replaced without a question; what it
+    /// was is kept beside the others. Nothing changes on the server: what
+    /// differs from the installed files is an edit, which `vsd config apply`
+    /// sends.
+    #[command(after_help = "Examples:\n  vsd config pull\n  \
+                            vsd config pull settings.json --revision 4\n  \
+                            vsd config pull settings.json --example")]
     Pull {
+        /// Only this config [default: all of them]
+        #[arg(value_name = "CONFIG")]
+        config: Option<ConfigName>,
         #[command(flatten)]
         on: OnInstallation,
-        /// The Revision to pull, by number, ID or ID prefix [default: the
-        /// newest]
-        #[arg(long, value_name = "REVISION")]
+        /// Take the files of this Revision, by number, ID or ID prefix
+        /// [default: the installed one, or the newest while nothing is installed]
+        #[arg(long, value_name = "REVISION", conflicts_with = "example")]
         revision: Option<Written<RevisionRef>>,
-        /// Replace the local copy although it has changes that were never
-        /// pushed
+        /// Take the examples of the code in the directory
+        #[arg(long)]
+        example: bool,
+        /// Take the examples of this Release, by number, ID or ID prefix
+        #[arg(long, value_name = "RELEASE", requires = "example")]
+        release: Option<Written<ReleaseRef>>,
+        /// Replace files edited here without a question
         #[arg(long)]
         discard_local: bool,
+    },
+    /// Make a new version with the files edited here and switch to it
+    ///
+    /// The new Revision has the installed Release, ports and networks. It is
+    /// prepared and checked, then the table of what changes is shown and a
+    /// confirmation asked. After a \"no\" the edits are still here. A file
+    /// somebody changed on the server since it was edited here is an error:
+    /// `vsd config pull CONFIG` takes that one.
+    #[command(after_help = "Examples:\n  vsd config apply\n  \
+                            vsd config apply --no-deploy, then vsd check and vsd promote")]
+    Apply {
+        #[command(flatten)]
+        on: OnInstallation,
+        /// Only prepare the new version; `vsd check` and `vsd promote` go on
+        #[arg(long)]
+        no_deploy: bool,
+        /// Allow replacing this service with on_change = "confirm" (repeatable)
+        #[arg(long = "restart", value_name = "SERVICE")]
+        restart: Vec<LogicalName>,
+        /// Send files too that still have the word CHANGEME of an example
+        #[arg(long)]
+        allow_changeme: bool,
+        #[command(flatten)]
+        agreed: Agreed,
+    },
+    /// The name of `config apply` before 0.10
+    #[command(hide = true)]
+    Push {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
+    },
+    /// Not needed since 0.10: `config edit` starts a file by itself
+    #[command(hide = true)]
+    Init {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
     },
 }
 
 impl ConfigCommand {
-    /// Only a push creates something `-o id` can name.
+    /// Only what makes a Revision has something `-o id` can name.
     pub(crate) fn prints_id(&self) -> bool {
         match self {
-            Self::Push { .. } => true,
-            Self::Edit { push, .. } => *push,
-            Self::Init { .. } | Self::Pull { .. } => false,
+            Self::Apply { .. } => true,
+            Self::Edit { .. } | Self::Pull { .. } | Self::Push { .. } | Self::Init { .. } => false,
         }
     }
 }
 
+/// What to use in place of a command of vsd 0.9.
+const PUSH_GONE: &str = "`config push` is gone: `vsd config apply` sends the files edited here and \
+                         switches to them, `vsd deploy` takes them along with another Release; \
+                         ports and networks go with `vsd deploy` or `vsd installation set`";
+const INIT_GONE: &str = "`config init` is gone: `vsd config edit CONFIG` starts a file from the \
+                         installed one or from its example, `vsd config pull --example` takes all \
+                         examples";
+
 pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
     match command {
-        ConfigCommand::Init { on, release } => init(&on, release.as_ref(), ui).await,
         ConfigCommand::Edit {
             config,
             on,
             settings,
             push,
+            apply,
             agreed,
         } => {
             if settings {
@@ -122,227 +169,339 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
                         .into(),
                 ));
             }
-            let editing = Editing {
-                config,
-                push,
-                agreed,
-            };
-            edit(&on, editing, ui).await
-        }
-        ConfigCommand::Push {
-            on,
-            release,
-            allow_stale,
-            allow_rolled_back,
-            values,
-            waiting,
-            agreed,
-        } => {
-            let change = values.change()?;
-            let scope = Scope::installation(&on).object(at(release.as_ref()), Field::Release);
-            let mut stage = Stage::open(ui, scope).await?;
-            let named = stage.place.release(release.as_ref(), Unwritten::Default);
-            let (installation, release) = stage.release(named).await?;
-            let copy = stage.copy(&installation)?;
-            let sending = Sending {
-                release,
-                allow_stale,
-                allow_rolled_back,
-                change,
-                edited: None,
-                wait: !waiting.no_wait,
-                agreed,
-            };
-            let wait = sending.wait;
-            let view = send(&mut stage, &copy, &installation, sending).await?;
-            let operation = view.operation.operation.clone();
-            stage.sent_as(view, operation, wait).await
+            if push {
+                return Err(CliError::Usage("--push is called --apply now".into()));
+            }
+            edit(&on, config, apply.then_some(agreed), ui).await
         }
         ConfigCommand::Pull {
+            config,
             on,
             revision,
+            example,
+            release,
             discard_local,
-        } => pull(&on, revision.as_ref(), discard_local, ui).await,
+        } => {
+            let from = From {
+                revision,
+                example,
+                release,
+            };
+            pull(&on, config.as_ref(), &from, discard_local, ui).await
+        }
+        ConfigCommand::Apply {
+            on,
+            no_deploy,
+            restart,
+            allow_changeme,
+            agreed,
+        } => {
+            let how = Applying {
+                command: "config apply",
+                no_deploy,
+                restart,
+                allow_changeme,
+                yes: agreed.yes,
+            };
+            apply_alone(&on, how, ui).await
+        }
+        ConfigCommand::Push { rest: _ } => Err(CliError::Usage(PUSH_GONE.into())),
+        ConfigCommand::Init { rest: _ } => Err(CliError::Usage(INIT_GONE.into())),
     }
 }
 
-async fn init(on: &OnInstallation, release: Option<&Written<ReleaseRef>>, ui: &Ui) -> Result<()> {
-    let scope = Scope::installation(on).object(at(release), Field::Release);
-    let mut stage = Stage::open(ui, scope).await?;
-    let named = stage.place.release(release, Unwritten::Default);
-    let (installation, named) = stage.release(named).await?;
-    let copy = stage.copy(&installation)?;
-    // A new copy starts from the context's Release; an existing one keeps
-    // its own, also one a pull made while this command ran: the workspace
-    // decides that under the copy's lock.
-    let lineage = stage.place.lineage();
-    let context = lineage.and_then(|entry| Some((entry.release.clone()?, entry.serial)));
-    let (chosen, origin) = match (&named, &context) {
-        (Some(release), _) => (Some(InitRelease::Chosen(release.value.id)), release.origin),
-        (None, Some((release, serial))) => (
-            Some(InitRelease::ForNew(release.id)),
-            Origin::Entry(*serial),
-        ),
-        (None, None) => (None, Origin::Default),
+async fn apply_alone(on: &OnInstallation, how: Applying, ui: &Ui) -> Result<()> {
+    let mut stage = Stage::open(ui, Scope::installation(on)).await?;
+    let installation = stage.installation().await?;
+    if let Some(view) = apply(&mut stage, &installation, how).await? {
+        return stage.finish(view).await;
+    }
+    let installation = installation.id;
+    stage.finish(NothingToApply { installation }).await
+}
+
+/// `config apply` with no file edited here.
+#[derive(Debug, Serialize)]
+pub(crate) struct NothingToApply {
+    pub(crate) installation: InstallationId,
+}
+
+fn names<'n>(files: impl IntoIterator<Item = &'n ConfigName>) -> String {
+    let names: Vec<&str> = files.into_iter().map(ConfigName::as_str).collect();
+    names.join(", ")
+}
+
+/// Which files here were brought to what is installed.
+pub(super) fn say_refreshed(installation: &BoundInstallation, standing: &Standing) {
+    if !standing.behind.is_empty() {
+        eprintln!(
+            "Updated here to what {} has installed: {}",
+            installation.name,
+            names(&standing.behind)
+        );
+    }
+}
+
+/// What a new version takes from here, and what it leaves.
+pub(super) fn say_carried(carried: &Carried) {
+    if !carried.edited.is_empty() {
+        eprintln!("Takes the files edited here: {}", names(&carried.edited));
+    }
+    if !carried.left.is_empty() {
+        eprintln!(
+            "Stays here, for this Release declares no such config: {}",
+            names(&carried.left)
+        );
+    }
+}
+
+/// Refuse to send a file with the word an example has in the place of a
+/// value, unless somebody means it.
+pub(super) fn no_example_values(on: InstallationOn, carried: &Carried, allow: bool) -> Result<()> {
+    let files = carried.placeholders();
+    if files.is_empty() || allow {
+        return Ok(());
+    }
+    let on = Box::new(on);
+    Err(WorkspaceError::ExampleValue { on, files }.into())
+}
+
+/// After another version was switched to: the files here without an edit
+/// follow, and the edits are named. What was switched to stands whatever
+/// this machine could write.
+pub(super) async fn files_follow(stage: &mut Stage<'_>, installation: &BoundInstallation) {
+    let on = advice::scope(&stage.on(installation));
+    let copy = match stage.copy_here(installation) {
+        Ok(Some(copy)) => copy,
+        Ok(None) => return,
+        Err(error) => return cannot_follow(&error, &on),
     };
-    let view = match config::init(&mut stage.link, &copy, chosen).await {
-        Ok(view) => view,
-        Err(error) => return Err(stage.unresolved(error, origin)),
+    match config::refresh(&mut stage.link, &copy).await {
+        Ok(Files { standing, .. }) => {
+            say_refreshed(installation, &standing);
+            if !standing.edited.is_empty() {
+                eprintln!(
+                    "Edited here and not installed: {}; `vsd config apply {on}` sends that, \
+                     `vsd config pull {on}` takes the installed files",
+                    names(standing.edited.keys())
+                );
+            }
+            for file in &standing.conflicts {
+                eprintln!(
+                    "Edited here, and changed on the server since: {file}; `vsd config pull {file} \
+                     {on}` takes the server's and keeps yours beside it"
+                );
+            }
+        }
+        Err(error) => cannot_follow(&error.into(), &on),
+    }
+}
+
+fn cannot_follow(error: &CliError, on: &str) {
+    eprintln!(
+        "vsd: the config files here were not brought up to date: {error}; `vsd config pull {on}` \
+         takes the installed ones"
+    );
+}
+
+/// How `config apply` was asked for.
+struct Applying {
+    command: &'static str,
+    no_deploy: bool,
+    restart: Vec<LogicalName>,
+    allow_changeme: bool,
+    yes: bool,
+}
+
+/// Send the files edited here with the installed Release; `None` when there
+/// are none.
+async fn apply(
+    stage: &mut Stage<'_>,
+    installation: &BoundInstallation,
+    how: Applying,
+) -> Result<Option<DeployView>> {
+    let copy = stage.copy(installation)?;
+    let files = config::refresh(&mut stage.link, &copy).await?;
+    say_refreshed(installation, &files.standing);
+    if files.standing.edits().is_empty() {
+        return Ok(None);
+    }
+    let Some(release) = files.over.release.filter(|_| files.over.active) else {
+        return Err(CliError::Usage(format!(
+            "nothing is deployed to {} yet; `vsd deploy {}` takes the files along",
+            installation.name,
+            advice::scope(&stage.on(installation))
+        )));
     };
-    // The copy's Release is what the next commands of this Installation
-    // work with: the context says so (D31).
-    let known = named
-        .map(|release| release_at(&release.value))
-        .or(context.map(|(release, _)| release));
-    let release = stage.release_at(view.release, known).await?;
-    let mut context = stage.context(Some(&installation));
-    context.release = Some(release);
-    stage.chose(context);
-    stage.finish(view).await
+    let declared = Declared::by(&mut stage.link, release).await?;
+    let carried = config::carry(&copy, &files, &declared)?;
+    say_carried(&carried);
+    no_example_values(stage.on(installation), &carried, how.allow_changeme)?;
+    if carried.edited.is_empty() {
+        return Ok(None);
+    }
+    let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
+    let changing = Changing {
+        command: how.command,
+        no_deploy: how.no_deploy,
+        restart: how.restart,
+        yes: how.yes,
+        files: Some(carried),
+    };
+    let input = SettingsInput::default();
+    let view = settings::change(stage, installation, &detail, input, &changing).await?;
+    Ok(Some(view))
+}
+
+/// Which files `config pull` takes.
+struct From {
+    revision: Option<Written<RevisionRef>>,
+    example: bool,
+    release: Option<Written<ReleaseRef>>,
 }
 
 async fn pull(
     on: &OnInstallation,
-    revision: Option<&Written<RevisionRef>>,
+    file: Option<&ConfigName>,
+    from: &From,
     discard_local: bool,
     ui: &Ui,
 ) -> Result<()> {
-    let scope = Scope::installation(on).object(at(revision), Field::Revision);
+    let object = if from.example {
+        (at(from.release.as_ref()), Field::Release)
+    } else {
+        (at(from.revision.as_ref()), Field::Revision)
+    };
+    let scope = Scope::installation(on).object(object.0, object.1);
     let mut stage = Stage::open(ui, scope).await?;
-    let chosen = stage
+    let mut context = None;
+    let (installation, source) = if from.example {
+        let named = stage
+            .place
+            .release(from.release.as_ref(), Unwritten::Default);
+        let (installation, release) = stage.release(named).await?;
+        let source = match release {
+            Some(release) => Source::Release(release.value.id),
+            None => Source::Directory(project::examples(
+                stage.site.copy()?.root(),
+                manifest_definitions(),
+            )?),
+        };
+        (installation, source)
+    } else if let Some(chosen) = stage
         .place
-        .revision(revision, Unwritten::Default)
-        .unwrap_or_else(|| Chosen::default(RevisionLookup::Newest));
-    let (installation, revision) = stage.revision(chosen).await?;
+        .revision(from.revision.as_ref(), Unwritten::Default)
+    {
+        let (installation, revision) = stage.revision(chosen).await?;
+        let place = stage.context(Some(&installation));
+        context = Some(with_revision(place, revision.id, &revision.label));
+        (installation, Source::Revision(revision.id))
+    } else {
+        (stage.installation().await?, Source::Installed)
+    };
     let copy = stage.copy(&installation)?;
     let link = &mut stage.link;
-    let view = config::pull(link, &copy, Some(revision.id), discard_local).await?;
-    let context = stage.context(Some(&installation));
-    stage.chose(with_revision(context, revision.id, &revision.label));
+    let pulled = config::pull(link, &copy, &source, file, discard_local).await;
+    let view = match pulled {
+        Err(WorkspaceError::Copy(CopyError::Edited { files, .. })) if confirm::terminal() => {
+            replace(&copy, &files).await?;
+            config::pull(link, &copy, &source, file, true).await?
+        }
+        pulled => pulled?,
+    };
+    let context = context.unwrap_or_else(|| stage.context(Some(&installation)));
+    stage.chose(context);
     stage.finish(view).await
 }
 
-/// How a push was asked for.
-struct Sending {
-    release: Option<Chosen<BoundRelease>>,
-    allow_stale: bool,
-    allow_rolled_back: bool,
-    change: SettingsChange,
-    edited: Option<Opened>,
-    wait: bool,
-    agreed: Agreed,
-}
-
-/// Say what a push acts on, ask if the Target is protected, and send the
-/// copy. With a Release named, the context's Release is that one.
-async fn send(
-    stage: &mut Stage<'_>,
-    copy: &LocalCopy,
-    installation: &BoundInstallation,
-    mut sending: Sending,
-) -> Result<ConfigPushView> {
-    let action = Action {
-        command: "config push",
-        weight: Weight::Changes,
-        installation: Some(installation),
-        object: sending.release.as_ref().map(|release| Chosen {
-            value: release_label(&release.value.label),
-            origin: release.origin,
-        }),
-        yes: sending.agreed.yes,
-    };
-    if !sending.agreed.yes {
-        let release = match &sending.release {
-            Some(release) => release.value.id,
-            None => copy.state()?.release,
-        };
-        let change = &mut sending.change;
-        super::settings::ask_new_networks(stage, installation, release, change).await?;
-    }
-    let mut context = stage.context(Some(installation));
-    if let Some(release) = &sending.release {
-        context.release = Some(release_at(&release.value));
-    }
-    stage.begin(&action, context).await?;
-    let push = Push {
-        release: sending.release.map(|release| release.value.id),
-        allow_stale: sending.allow_stale,
-        allow_rolled_back: sending.allow_rolled_back,
-        change: sending.change,
-        edited: sending.edited,
-        wait: sending.wait,
-    };
-    Ok(config::push(&mut stage.link, copy, installation, push).await?)
-}
-
-/// How `config edit` was asked for.
-struct Editing {
-    config: Option<ConfigName>,
-    push: bool,
-    agreed: Agreed,
+/// Ask before edits are replaced.
+async fn replace(copy: &LocalCopy, files: &[ConfigName]) -> Result<()> {
+    let kept: Vec<String> = files
+        .iter()
+        .map(|file| copy.before(file).display().to_string())
+        .collect();
+    let prompt = format!(
+        "Edited here and not installed: {}. Replace it? What it is now is kept in {}.",
+        names(files),
+        kept.join(", ")
+    );
+    Ok(confirm::agree(&prompt, confirm::UNCHANGED).await?)
 }
 
 /// What `config edit` did.
 #[derive(Debug, Serialize)]
 pub(crate) struct ConfigEditView {
     pub(crate) installation: InstallationId,
-    pub(crate) release: ReleaseId,
     pub(crate) file: ConfigName,
     pub(crate) path: PathBuf,
-    /// Whether the file now differs from the Revision the copy last pulled
-    /// or pushed (always for a file that was never pushed).
-    pub(crate) differs_from_pushed: bool,
+    /// What the file started from, if it was not here.
+    pub(crate) started: Option<StartedFrom>,
+    /// Whether it differs from the installed one now.
+    pub(crate) edited: bool,
+    /// The files here that were brought to what is installed first.
+    pub(crate) refreshed: Vec<ConfigName>,
+    /// Whether anything is installed that the edit can be applied to.
+    #[serde(skip)]
+    pub(crate) active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) push: Option<ConfigPushView>,
+    pub(crate) apply: Option<DeployView>,
 }
 
-async fn edit(on: &OnInstallation, editing: Editing, ui: &Ui) -> Result<()> {
+/// The examples in the directory. A manifest that is being written must not
+/// keep a person from an installed file.
+fn examples(stage: &Stage<'_>) -> Result<BTreeMap<ConfigName, Vec<u8>>> {
+    let examples = project::examples(stage.site.copy()?.root(), manifest_definitions());
+    Ok(examples.unwrap_or_else(|error| {
+        eprintln!("vsd: the examples in this directory cannot be read: {error}");
+        BTreeMap::new()
+    }))
+}
+
+async fn edit(
+    on: &OnInstallation,
+    file: Option<ConfigName>,
+    apply_as: Option<Agreed>,
+    ui: &Ui,
+) -> Result<()> {
     let mut stage = Stage::open(ui, Scope::installation(on)).await?;
     let installation = stage.installation().await?;
     let copy = stage.copy(&installation)?;
-    // The push of what the editor saved, if one is asked for.
-    let sending = |opened| {
-        editing.push.then_some(Sending {
-            release: None,
-            allow_stale: false,
-            allow_rolled_back: false,
-            change: SettingsChange::default(),
-            edited: Some(opened),
-            wait: true,
-            agreed: editing.agreed,
-        })
+    let examples = examples(&stage)?;
+    let editing = config::edit(&mut stage.link, &copy, file, &examples).await?;
+    say_refreshed(&installation, &editing.standing);
+    if let Some(from) = editing.started {
+        let from = match from {
+            StartedFrom::Installed => "the installed one",
+            StartedFrom::Example => "its example",
+        };
+        eprintln!("{} starts from {from}", editing.file);
+    }
+    run_editor(&editing.path, ui).await?;
+    let edited = config::edited(&copy, &editing)?;
+    let apply = match apply_as {
+        Some(agreed) => {
+            let how = Applying {
+                command: "config edit --apply",
+                no_deploy: false,
+                restart: Vec::new(),
+                allow_changeme: false,
+                yes: agreed.yes,
+            };
+            apply(&mut stage, &installation, how).await?
+        }
+        None => None,
     };
-    let edited = config::edit(&mut stage.link, &copy, &installation, editing.config).await?;
-    run_editor(&edited.path, ui).await?;
-    let push = pushed(&mut stage, &copy, &installation, sending(edited.opened)).await?;
-    // Read after the push: a push that succeeded is what the copy is now
-    // based on.
-    let differs_from_pushed = config::differs_from_pushed(&copy, &edited.file)?;
     let view = ConfigEditView {
         installation: installation.id,
-        release: edited.release,
-        file: edited.file,
-        path: edited.path,
-        differs_from_pushed,
-        push,
+        file: editing.file,
+        path: editing.path,
+        started: editing.started,
+        edited: edited && apply.is_none(),
+        refreshed: editing.standing.behind,
+        active: editing.active,
+        apply,
     };
     stage.finish(view).await
-}
-
-/// The push after an edit, waited for; one that did not succeed is the
-/// command's error.
-async fn pushed(
-    stage: &mut Stage<'_>,
-    copy: &LocalCopy,
-    installation: &BoundInstallation,
-    sending: Option<Sending>,
-) -> Result<Option<ConfigPushView>> {
-    let Some(sending) = sending else {
-        return Ok(None);
-    };
-    let view = send(stage, copy, installation, sending).await?;
-    operations::into_outcome(stage.link.target(), view.operation.clone())?;
-    Ok(Some(view))
 }
 
 /// The editor: `$VISUAL`, else `$EDITOR`, else `vi`, split into words so

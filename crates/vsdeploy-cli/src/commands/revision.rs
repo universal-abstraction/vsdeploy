@@ -1,12 +1,9 @@
 //! `vsd revision`: the Revisions of one Installation.
-use super::{
-    PruneArgs, PruneQuestion, at,
-    deploy::{keeps_files_hint, revision_to_copy},
-};
+use super::{PruneArgs, PruneQuestion, at};
 use crate::{
     confirm::Weight,
     elsewhere::Effect,
-    error::Result,
+    error::{CliError, Result},
     options::{Agreed, OnInstallation, Rows, Waiting, Written},
     progress::Ui,
     run::{Action, Stage, revision_label},
@@ -15,7 +12,7 @@ use crate::{
 use clap::Subcommand;
 use vsdeploy_domain::{RevisionId, RevisionRef};
 use vsdeploy_protocol::{PageLimit, selector::RevisionLookup};
-use vsdeploy_workspace::{deploy, history, operations, pruning};
+use vsdeploy_workspace::{history, pruning};
 
 #[derive(Subcommand)]
 pub(crate) enum RevisionCommand {
@@ -39,24 +36,13 @@ pub(crate) enum RevisionCommand {
         #[command(flatten)]
         on: OnInstallation,
     },
-    /// Create a Revision that repeats an earlier one, as the newest
-    ///
-    /// The copy has the Release, configuration and settings of REVISION and
-    /// the next number; nothing is deployed. It is the first step of `vsd
-    /// rollback`. A copy is refused if a Revision was created since the
-    /// command looked at the Installation.
+    /// The name of `vsd prepare --revision` before 0.10
+    #[command(hide = true)]
     Copy {
-        /// The Revision to repeat, by number, ID or ID prefix
-        #[arg(value_name = "REVISION")]
-        revision: Written<RevisionRef>,
-        #[command(flatten)]
-        on: OnInstallation,
-        #[command(flatten)]
-        waiting: Waiting,
-        #[command(flatten)]
-        agreed: Agreed,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
     },
-    /// Remove a Revision that is neither active nor prepared
+    /// Remove a Revision that is not active; a prepared one goes with its Plan
     #[command(visible_alias = "rm")]
     Remove {
         /// The Revision, by number, ID or ID prefix
@@ -89,6 +75,10 @@ pub(crate) enum RevisionCommand {
     },
 }
 
+/// What to use in place of a command of vsd 0.9.
+const COPY_GONE: &str = "`revision copy` is gone: `vsd prepare --revision N` makes the copy and \
+                         prepares it, `vsd rollback N` and `vsd deploy --revision N` run it";
+
 pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
     match command {
         RevisionCommand::List { on, page, after } => list(&on, page.limit, after, ui).await,
@@ -102,12 +92,7 @@ pub(crate) async fn run(command: RevisionCommand, ui: &Ui) -> Result<()> {
             let entry = history::revision_show(link, installation.id, revision.id).await?;
             stage.finish(entry).await
         }
-        RevisionCommand::Copy {
-            revision,
-            on,
-            waiting,
-            agreed,
-        } => copy(&revision, &on, (!waiting.no_wait, agreed.yes), ui).await,
+        RevisionCommand::Copy { rest: _ } => Err(CliError::Usage(COPY_GONE.into())),
         RevisionCommand::Remove {
             revision,
             on,
@@ -142,38 +127,6 @@ async fn list(
     let link = &mut stage.link;
     let page = history::revision_list(link, installation.id, limit, before).await?;
     stage.finish(page).await
-}
-
-async fn copy(
-    revision: &Written<RevisionRef>,
-    on: &OnInstallation,
-    (wait, yes): (bool, bool),
-    ui: &Ui,
-) -> Result<()> {
-    let scope = Scope::installation(on).object(at(Some(revision)), Field::Revision);
-    let mut stage = Stage::reach(ui, scope, Effect::Changes).await?;
-    let chosen = stage.place.revision(Some(revision), Unwritten::Default);
-    let chosen = stage.place.required(chosen, "Revision")?;
-    let (installation, source, origin) = revision_to_copy(&mut stage, chosen).await?;
-    let action = Action {
-        command: "revision copy",
-        weight: Weight::Changes,
-        installation: Some(&installation),
-        object: Some(Chosen {
-            value: revision_label(&source.1),
-            origin,
-        }),
-        yes,
-    };
-    // The Revision named is the source: the copy becomes the context's.
-    let context = stage.context(Some(&installation));
-    stage.begin(&action, context).await?;
-    let link = &mut stage.link;
-    let answer = deploy::revision_copy(link, installation.id, source.0, wait).await?;
-    if operations::succeeded(&answer.operation) {
-        keeps_files_hint(&stage, &installation);
-    }
-    stage.sent(answer, wait).await
 }
 
 async fn remove(

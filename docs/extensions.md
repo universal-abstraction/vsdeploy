@@ -154,7 +154,7 @@ Capability and group design are independent of the strategy choice.
 - **Hook.** A Revision is created by one domain rule from a complete set of
   configuration files (required configs present, every file declared by the
   Release, new Resources reserved, one transaction). The first release calls it
-  from `config push`; `config edit` is a client command, so its user interface
+  from `config apply` and `deploy`; `config edit` is a client command, so its user interface
   stays when the files it edits move to the server. The `Draft` model
   (`crates/vsdeploy-domain/src/draft.rs`) is kept with its tests and commits
   through that rule; its five commands are not in the protocol until this stage.

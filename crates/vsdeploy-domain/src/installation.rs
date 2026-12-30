@@ -309,9 +309,32 @@ impl Installation {
     pub fn attention(&self) -> Option<&Attention> {
         self.attention.as_ref()
     }
+    /// The Revision a new one is made over: the installed one, or the newest
+    /// while nothing is installed (D66).
+    pub fn base_revision(&self) -> Option<RevisionId> {
+        self.active
+            .map(|selection| selection.revision)
+            .or(self.latest_revision)
+    }
     /// Where the settings of its next Revision come from.
-    pub fn settings(&self) -> &SettingsOrigin {
-        &self.settings
+    pub fn settings(&self) -> SettingsOrigin {
+        self.settings.of(self.base_revision())
+    }
+    /// The Revision that waits and goes when `next` is prepared: nobody
+    /// switched to it, so nothing but its Plan was ever made of it (D66).
+    pub fn displaced_by(&self, next: RevisionId) -> Option<RevisionId> {
+        let waits = self.prepared.map(|selection| selection.revision);
+        waits.filter(|waits| *waits != next && self.unswitched(*waits))
+    }
+    /// Whether nobody switched to this Revision of the Installation.
+    /// Whether this Revision is prepared and nobody ever switched to it.
+    pub fn waits(&self, revision: RevisionId) -> bool {
+        let prepared = self.prepared.map(|prepared| prepared.revision());
+        prepared == Some(revision) && self.unswitched(revision)
+    }
+
+    pub fn unswitched(&self, revision: RevisionId) -> bool {
+        self.settings.unswitched(revision)
     }
     pub fn created_by(&self) -> OperationId {
         self.created_by
@@ -363,11 +386,11 @@ impl Installation {
         Ok(bindings)
     }
 
-    /// Record a new Revision as the newest and answer its number. A base
-    /// must be the newest number given so far, so two copies pushed one
-    /// after the other cannot overwrite each other silently and a copy of an
-    /// earlier Revision never hides one its author did not see; removed
-    /// Revisions do not count (D29).
+    /// Record a new Revision as the newest and answer its number. Files that
+    /// started from an older Revision than the one this is made over, or from one beside it, are
+    /// refused, so they do not take back silently what somebody did since; and a
+    /// copy of an earlier Revision never hides one its author did not see
+    /// (D29).
     pub(crate) fn record_revision(
         &mut self,
         revision: RevisionId,
@@ -376,18 +399,19 @@ impl Installation {
     ) -> Result<RevisionNumber, RuleError> {
         self.touch(operation)?;
         match (base, self.newest_number) {
-            (Base::Checked(expected), newest) if expected != newest => {
-                return Err(RuleError::StaleBase {
-                    newest,
-                    base: expected,
-                });
+            (Base::Checked { base, now }, _) if now > base => {
+                return Err(RuleError::StaleBase { now, base });
+            }
+            (Base::Beside { base, now }, _) => {
+                let (now, base) = (Some(now), Some(base));
+                return Err(RuleError::StaleBase { now, base });
             }
             (Base::Newest(seen), Some(newest)) if seen != newest => {
                 return Err(RuleError::NewerRevision { newest, seen });
             }
             // A copy has a source, so the Installation has given a number.
             (Base::Newest(_), None) => return Err(RuleError::InvalidRecord("Installation")),
-            (Base::Checked(_) | Base::Newest(_) | Base::Unchecked, _) => {}
+            (Base::Checked { .. } | Base::Newest(_) | Base::Unchecked, _) => {}
         }
         let number = match self.newest_number {
             Some(newest) => newest
@@ -403,12 +427,13 @@ impl Installation {
     /// The settings of the Revision just recorded.
     pub(crate) fn record_settings(
         &mut self,
-        revision: RevisionId,
+        (revision, base): (RevisionId, Option<RevisionId>),
         before: Option<&InstallationSettings>,
         next: &NextSettings,
         declared: &DeclaredSettings,
     ) {
-        self.settings.revised(revision, before, next, declared);
+        self.settings
+            .revised((revision, base), before, next, declared);
     }
 
     /// Settle the settings its first Revision will have.
@@ -430,18 +455,26 @@ impl Installation {
         operation: OperationId,
     ) -> Result<(), RuleError> {
         self.touch(operation)?;
-        self.settings.delivered(file);
+        self.settings.delivered(self.base_revision(), file);
         Ok(())
     }
 
+    /// Whether a rollback left this code, and it did not run since.
+    pub fn went_back_from(&self, release: &Release) -> bool {
+        self.rolled_back.contains(&release.package())
+    }
+
+    /// Whether a rollback left any code that did not run since.
+    pub fn went_back(&self) -> bool {
+        !self.rolled_back.is_empty()
+    }
+
     /// Code a rollback left runs again only when somebody says so, which
-    /// `allow` does; then it is code like any other.
-    pub fn admit(&mut self, release: &Release, allow: bool) -> Result<(), RuleError> {
-        if self.rolled_back.contains(&release.package()) {
-            if !allow {
-                return Err(RuleError::RolledBack(release.sequence()));
-            }
-            self.rolled_back.remove(&release.package());
+    /// `allow` does. It is code like any other once it is switched to
+    /// ([`Installation::switch_promotion`]); after a "no" it is not.
+    pub fn admit(&self, release: &Release, allow: bool) -> Result<(), RuleError> {
+        if self.went_back_from(release) && !allow {
+            return Err(RuleError::RolledBack(release.sequence()));
         }
         Ok(())
     }
@@ -574,6 +607,7 @@ impl Installation {
             return Err(RuleError::Transition(operation));
         }
         let prepared = self.prepared.ok_or(RuleError::NothingPrepared)?;
+        self.settings.switched(prepared.revision);
         self.active = Some(prepared);
         self.prepared = None;
         self.baseline = self.baseline.max(Some(release.sequence()));
@@ -665,11 +699,12 @@ impl Installation {
             self.prepared = None;
         }
         self.touch(operation)?;
-        if self.latest_revision == Some(id) {
+        let newest = self.latest_revision == Some(id);
+        if newest {
             self.latest_revision = newest_remaining;
-            let last = newest_remaining.is_none();
-            self.settings.removed(id, revision.settings(), last);
         }
+        let last = newest && newest_remaining.is_none();
+        self.settings.removed(id, revision.settings(), last);
         Ok(())
     }
 

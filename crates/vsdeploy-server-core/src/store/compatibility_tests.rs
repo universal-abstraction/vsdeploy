@@ -36,13 +36,16 @@ fn count(db: &Connection, table: &str) -> i64 {
 }
 
 /// What the fields hold that 0.8.0 did not have: nothing.
-fn added() -> [(&'static str, &'static str, serde_json::Value); 10] {
+fn added() -> [(&'static str, &'static str, serde_json::Value); 13] {
     use serde_json::json;
-    let no_change = json!({"change": [], "file": null, "seen": null});
+    let no_change = || json!({"change": [], "file": null, "seen": null});
     [
-        ("/InstallationCreate", "settings", no_change),
+        ("/InstallationCreate", "settings", no_change()),
         ("/RevisionCreate", "allow_rolled_back", json!(false)),
+        ("/RevisionCreate", "input", no_change()),
+        ("/Succeeded/result/Prepared", "displaced", json!(null)),
         ("/RevisionRemove", "prepared", json!(false)),
+        ("/RevisionRemove", "unswitched", json!(false)),
         ("/Prepare", "allow_rolled_back", json!(false)),
         ("/Failed", "remedy", json!(null)),
         ("/Failed", "symptoms", json!([])),
@@ -55,7 +58,7 @@ fn added() -> [(&'static str, &'static str, serde_json::Value); 10] {
 
 /// `value` read as a `T` and written again is `value`, besides [`added`]
 /// fields; a stored push had whole settings, which its Revision keeps, where
-/// it has a change now.
+/// it says now what to change.
 fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::Value) {
     let read: T = serde_json::from_value(value.clone())
         .unwrap_or_else(|error| panic!("{column} of 0.8.0 is not readable: {error}: {value}"));
@@ -70,7 +73,6 @@ fn unchanged<T: Serialize + DeserializeOwned>(column: &str, value: &serde_json::
     if let Some(push) = value.pointer_mut("/RevisionCreate") {
         let push = push.as_object_mut().unwrap();
         push.remove("settings").unwrap();
-        push.insert("change".to_owned(), serde_json::json!([]));
     }
     assert_eq!(written, value, "{column} of 0.8.0 changed its meaning");
 }
@@ -176,7 +178,7 @@ fn a_store_of_080_is_shown_and_backed_up_as_it_is() {
     let detail = findings[0].detail.as_str();
     assert!(findings[0].ok, "{detail}");
     assert!(
-        detail.ends_with("schema 11; the next session updates it to 17"),
+        detail.ends_with("schema 11; the next session updates it to 18"),
         "{detail}"
     );
     assert_eq!(found.schema().unwrap(), 11);

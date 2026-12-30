@@ -11,7 +11,7 @@ Revision are in [concepts](concepts.md).
 | In Compose | In vsd |
 | --- | --- |
 | `compose.yaml` | `deploy/project.toml`, for what is the same everywhere |
-| `.env` | a [config](configuration.md) of each Installation, kept out of the sources: `vsd config edit`, `vsd config push` |
+| `.env` | a [config](configuration.md) of each Installation, kept out of the sources: `vsd config edit`, `vsd config apply` |
 | `build: .` | `[artifacts.NAME] build = { context = ".", file = "Dockerfile", … }`; the server builds the image |
 | `image: postgres:17-alpine` | `[artifacts.NAME] image = "docker.io/library/postgres:17-alpine@sha256:…"`, the full name with its digest |
 | `environment:` | `environment` for values without secrets; everything else in a config the service lists in `env_file` |
@@ -25,7 +25,7 @@ Revision are in [concepts](concepts.md).
 | `mem_limit`, `deploy.resources` | `limits = { memory = "256m" }`, required |
 | `networks:` | nothing for services of one application; [shared networks](configuration.md#shared-networks) between applications |
 | `init: true` | `services.NAME.container = { RunInit = "true" }` in the [backend section](projects.md#podman-options-the-backend-section) |
-| `docker compose up -d --build` | `vsd release publish`, then `vsd deploy --release @` ([update](update-and-rollback.md)) |
+| `docker compose up -d --build` | `vsd deploy` ([update](update-and-rollback.md)) |
 | `docker compose ps`, `logs -f`, `down` | `vsd status`, `vsd logs --follow`, `vsd stop` |
 | `docker compose exec db psql …`, `exec -T` | `vsd exec db psql …`; without a terminal it needs no option ([a shell](operations.md#a-shell-or-a-one-off-command)) |
 | `docker compose run --rm app …` | `vsd run app …`, which has no input and waits for no other service |
@@ -153,12 +153,9 @@ Then check it on your machine and send it:
 ```sh
 vsd project check
 vsd context use box/main
-vsd release publish
-vsd installation create production      # asks for the port of the server
-vsd config init
+vsd deploy                             # asks for a name and the port, stops at CHANGEME
 vsd config edit web.env                # real values instead of CHANGEME
 vsd config edit db.env
-vsd config push
 vsd deploy
 ```
 
@@ -187,10 +184,9 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
   service = "web"
   command = ["python", "-c", "import app"]
   ```
-- **The site runs with the password `CHANGEME`.** vsd sends the config as it is
-  and only says which line has it.
-  Edit every file `vsd config init` wrote before the first push, and let the
-  program refuse such a value at start.
+- **`example_value`: `db.env still has the example value CHANGEME`.** Write the real value with `vsd config
+  edit db.env` and deploy again. vsd knows only this word, so let the program refuse other example
+  values at start.
 - **`did not become healthy`, though the log shows answers with 200.**
   The health check itself fails. Most often its program is not in the image: the
   slim and alpine images have no `curl`. The error and `vsd status` print what the

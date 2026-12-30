@@ -36,9 +36,7 @@ vsd project bundle --file ../site.tar && tar -tf ../site.tar   # see public/ app
 vsd context use box/main
 vsd release publish
 vsd installation create www --port web.http=8081   # the commands below act on it
-vsd config init
 vsd config edit site.conf             # e.g. add_header X-Installation "www"
-vsd config push
 vsd deploy
 curl -i http://127.0.0.1:8081/            # on the server
 ```
@@ -48,6 +46,6 @@ of `127.0.0.1:8081`: [recipes](https://github.com/universal-abstraction/vsdeploy
 
 ## Try next
 
-- Break `site.conf` (remove a `}`), push and deploy: `nginx -t` fails at
+- Break `site.conf` (remove a `}`), deploy: `nginx -t` fails at
   Check and the running site is untouched.
-- Change a page, publish, push and deploy: [update](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/update-and-rollback.md#update-the-code).
+- Change a page and `vsd deploy`: [update](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/update-and-rollback.md#update-the-code).

@@ -40,6 +40,8 @@ fn plan() -> PlanView {
         neighbours: std::collections::BTreeMap::new(),
         restart: ["db".parse().unwrap()].into(),
         created: Vec::new(),
+        displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }
 }
@@ -109,22 +111,27 @@ fn line<'a>(lines: &'a [Line], label: &str) -> &'a str {
         .map_or("", |(_, text)| text)
 }
 
+/// How a chain goes on that made Revision 3, or one whose number the answer
+/// did not say.
+const MADE: &str = "`vsd deploy --revision 3 -t box/main -i web` deploys it";
+const MADE_UNSEEN: &str = "`vsd deploy --revision NUMBER -t box/main -i web` deploys it";
+const COPIED: &str =
+    "`vsd deploy --revision NUMBER -t box/main -i web --allow-downgrade` deploys it";
+
 #[test]
 fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
     use OperationKind::{Check, InstallationConfigure, Prepare, Promote, RevisionCopy};
     let again = "this command again";
-    let copy = "`vsd deploy -t box/main -i web --allow-downgrade` deploys it";
-    let made = "`vsd deploy -t box/main -i web` deploys it";
     let checked = format!("once it passed, `{PROMOTE}` runs it");
     let checked_back = format!("once it passed, `{PROMOTE_BACK}` runs it");
     for (chain, ran, at, then) in [
         (Chain::Deploy, &[][..], Prepare, again),
         (Chain::Deploy, &[Prepare], Check, &checked),
         (Chain::Deploy, &[Prepare, Check], Promote, ""),
-        (Chain::Configure, &[], InstallationConfigure, made),
-        (Chain::Configure, &[InstallationConfigure], Prepare, made),
-        (Chain::Rollback, &[], RevisionCopy, copy),
-        (Chain::Rollback, &[RevisionCopy], Prepare, copy),
+        (Chain::Configure, &[], InstallationConfigure, MADE_UNSEEN),
+        (Chain::Configure, &[InstallationConfigure], Prepare, MADE),
+        (Chain::Rollback, &[], RevisionCopy, COPIED),
+        (Chain::Rollback, &[RevisionCopy], Prepare, COPIED),
         (
             Chain::Rollback,
             &[RevisionCopy, Prepare],
@@ -153,18 +160,27 @@ fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
             "{at:?}: {shown}"
         );
     }
-    // What the chain made is the newest Revision until somebody decides.
-    for (ran, at) in [
-        (&[InstallationConfigure][..], Prepare),
-        (&[InstallationConfigure, Prepare], Check),
+}
+
+/// What the chain made stays until somebody decides.
+#[test]
+fn a_lost_wait_says_how_to_drop_what_the_chain_made() {
+    use OperationKind::{Check, InstallationConfigure, Prepare};
+    for (ran, at, drops) in [
+        (
+            &[InstallationConfigure][..],
+            Prepare,
+            "`vsd revision rm 3 -t box/main -i web` drops",
+        ),
+        (
+            &[InstallationConfigure, Prepare],
+            Check,
+            "`vsd prepare --drop -t box/main -i web` drops",
+        ),
     ] {
         let lines = cut_off(Chain::Configure, ran, at);
         let then = line(&lines, "then");
-        assert!(then.contains("`vsd revision rm "), "{at:?}: {then}");
-        assert!(
-            then.contains(" -t box/main -i web` drops"),
-            "{at:?}: {then}"
-        );
+        assert!(then.contains(drops), "{at:?}: {then}");
     }
     // The removal after a "no" is cut off: nothing goes on from there.
     let ran = [InstallationConfigure, Prepare, Check];
@@ -229,7 +245,7 @@ fn a_chain_ended_between_prepare_and_check_does_not_call_its_plan_checked() {
         (
             Chain::Rollback,
             &[OperationKind::RevisionCopy, OperationKind::Prepare],
-            "`vsd deploy -t box/main -i web --allow-downgrade --restart db` goes on",
+            "`vsd deploy --revision 4 -t box/main -i web --allow-downgrade --restart db` goes on",
         ),
     ] {
         let steps: Vec<_> = ran.iter().map(|kind| step(*kind, true)).collect();
@@ -266,8 +282,7 @@ fn a_declined_promote_says_what_the_chain_left() {
 }
 
 /// A chain whose connection is lost at its question leaves the Revision it
-/// made, which a plain deploy would take next: the message says how to run it
-/// and how to drop it.
+/// made prepared: the message says how to run it and how to drop it.
 #[test]
 fn a_chain_that_ends_at_its_question_says_what_becomes_of_the_revision_it_made() {
     let target = target();
@@ -289,11 +304,50 @@ fn a_chain_that_ends_at_its_question_says_what_becomes_of_the_revision_it_made()
         let left = ended.not_sent();
         let left = line(&left, "left");
         for part in [
-            "Revision #4, which this command made, is now the newest Revision",
+            "Revision #4, which this command made, stays prepared and checked",
             &format!("`{promote}` runs it"),
-            "`vsd revision rm 4 -t box/main -i web` drops it",
+            "`vsd prepare --drop -t box/main -i web` drops it",
         ] {
             assert!(left.contains(part), "{left}");
         }
     }
+}
+
+/// What the server refuses before anything stopped waits as the prepared
+/// version: the same Plan is checked and promoted once the cause is gone.
+#[test]
+fn a_refused_step_leaves_the_version_and_says_how_to_go_on() {
+    use OperationKind::{Check, InstallationConfigure, Prepare};
+    let target = target();
+    let waits = |chain, ran: &[OperationKind]| {
+        let steps: Vec<_> = ran.iter().map(|kind| step(*kind, true)).collect();
+        let ended = Unfinished {
+            target: &target,
+            chain,
+            steps: &steps,
+        };
+        ended.waits()
+    };
+    let deploy = Some(Chain::Deploy);
+    let unchecked = waits(deploy, &[InstallationConfigure, Prepare]);
+    assert_eq!(
+        line(&unchecked, "left"),
+        "Revision #4 stays prepared, and nothing runs differently; the next deploy replaces it"
+    );
+    let check = format!("vsd check -t box/main -i web --plan {}", plan().plan);
+    assert_eq!(
+        line(&unchecked, "go on"),
+        format!("{check}, once the cause is gone, then {PROMOTE}")
+    );
+    assert_eq!(
+        line(&unchecked, "drop it"),
+        "vsd prepare --drop -t box/main -i web"
+    );
+    let checked = waits(deploy, &[InstallationConfigure, Prepare, Check]);
+    assert_eq!(
+        line(&checked, "go on"),
+        format!("{PROMOTE}, once the cause is gone")
+    );
+    assert_eq!(waits(deploy, &[InstallationConfigure]), []);
+    assert_eq!(waits(None, &[Prepare]), []);
 }

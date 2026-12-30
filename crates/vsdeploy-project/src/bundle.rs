@@ -18,7 +18,7 @@ use std::{
 };
 use vsdeploy_domain::{
     Digest, Hasher, RelativePath,
-    release::SourceProvenance,
+    release::{GitCommit, SourceProvenance},
     source::{ARCHIVE_MAX_BYTES, FileMode, INVENTORY_PATH, InventoryEntry, SourceInventory},
 };
 
@@ -29,6 +29,26 @@ pub struct Bundle {
     pub digest: Digest,
     pub project: Publication,
     pub inventory: SourceInventory,
+    /// The archive without its last member, the inventory.
+    members: Hasher,
+}
+impl Bundle {
+    /// The digest this archive would have as the source of `commit`: a
+    /// Release that was published from that commit has it when its code is the
+    /// code here.
+    pub fn digest_as_commit(&self, commit: &GitCommit) -> Result<Digest> {
+        let source = SourceProvenance::Git {
+            commit: commit.clone(),
+        };
+        let list = listed(&self.inventory.with_source(source))?;
+        let mut writer = HashingWriter::new(std::io::sink());
+        writer.hasher = self.members.clone();
+        let mut archive = tar::Builder::new(&mut writer);
+        append(&mut archive, INVENTORY_PATH, &list)?;
+        archive.finish()?;
+        drop(archive);
+        Ok(writer.finish()?.1)
+    }
 }
 
 /// Sets its flag when the future that holds it is dropped.
@@ -48,27 +68,6 @@ pub async fn bundle(root: PathBuf, options: SourceOptions, checks: Checks) -> Re
     tokio::task::spawn_blocking(move || bundle_sync(&root, &options, checks, &stopped))
         .await
         .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
-}
-
-/// The digest of the archive that [`bundle`] would make of the directory at
-/// `root`; `None` when a `[prepare]` step has to run first to tell.
-pub async fn directory_digest(root: PathBuf, checks: Checks) -> Result<Option<Digest>> {
-    tokio::task::spawn_blocking(move || {
-        let capture = capture(&root, &SourceOptions::default(), checks)?;
-        if capture.project.manifest().sections().prepare().is_some() {
-            return Ok(None);
-        }
-        let (_, _, digest) = write_archive(
-            capture.project_id,
-            capture.source,
-            &capture.files,
-            BTreeSet::new(),
-            std::io::sink(),
-        )?;
-        Ok(Some(digest))
-    })
-    .await
-    .map_err(|_| ProjectError::Internal("Source capture worker failed"))?
 }
 
 fn bundle_sync(
@@ -107,7 +106,7 @@ fn bundle_sync(
         return Err(ProjectError::Interrupted);
     }
     let mut archive = tempfile::NamedTempFile::new()?;
-    let (inventory, size, digest) = write_archive(
+    let written = write_archive(
         project.project_id(),
         capture.source,
         &files,
@@ -116,11 +115,41 @@ fn bundle_sync(
     )?;
     Ok(Bundle {
         path: archive.into_temp_path(),
-        size,
-        digest,
+        size: written.size,
+        digest: written.digest,
         project,
-        inventory,
+        inventory: written.inventory,
+        members: written.members,
     })
+}
+
+/// What was written as an archive.
+pub(super) struct Written {
+    pub(super) inventory: SourceInventory,
+    size: u64,
+    digest: Digest,
+    /// The archive without its last member.
+    members: Hasher,
+}
+
+/// The member that lists the others.
+fn listed(inventory: &SourceInventory) -> Result<SourceFile> {
+    Ok(SourceFile {
+        bytes: inventory.encode()?,
+        mode: FileMode::Regular,
+    })
+}
+
+fn append(archive: &mut tar::Builder<impl Write>, path: &str, file: &SourceFile) -> Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(file.bytes.len() as u64);
+    header.set_mode(file.mode.bits());
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    header.set_cksum();
+    archive.append_data(&mut header, path, file.bytes.as_slice())?;
+    Ok(())
 }
 
 /// Write the members in path order with fixed owner, time and modes, then
@@ -131,42 +160,34 @@ pub(super) fn write_archive(
     files: &Files,
     generated: BTreeSet<RelativePath>,
     output: impl Write,
-) -> Result<(SourceInventory, u64, Digest)> {
+) -> Result<Written> {
     let entries = files
         .iter()
         .map(|(path, file)| (path.clone(), InventoryEntry::of(file.mode, &file.bytes)))
         .collect();
     let inventory = SourceInventory::new(project_id, provenance, entries, generated)?;
-    let list = SourceFile {
-        bytes: inventory.encode()?,
-        mode: FileMode::Regular,
-    };
+    let list = listed(&inventory)?;
     let mut writer = HashingWriter::new(output);
-    {
-        let mut archive = tar::Builder::new(&mut writer);
-        let members = files
-            .iter()
-            .map(|(path, file)| (path.as_str(), file))
-            .chain([(INVENTORY_PATH, &list)]);
-        for (path, file) in members {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(file.bytes.len() as u64);
-            header.set_mode(file.mode.bits());
-            header.set_uid(0);
-            header.set_gid(0);
-            header.set_mtime(0);
-            header.set_cksum();
-            archive.append_data(&mut header, path, file.bytes.as_slice())?;
-        }
-        archive.finish()?;
+    let mut archive = tar::Builder::new(&mut writer);
+    for (path, file) in files {
+        append(&mut archive, path.as_str(), file)?;
     }
+    let members = archive.get_ref().hasher.clone();
+    append(&mut archive, INVENTORY_PATH, &list)?;
+    archive.finish()?;
+    drop(archive);
     let (size, digest) = writer.finish()?;
     if size > ARCHIVE_MAX_BYTES {
         return Err(source(format!(
             "the source archive has {size} bytes; it may have at most {ARCHIVE_MAX_BYTES} (128 MiB)"
         )));
     }
-    Ok((inventory, size, digest))
+    Ok(Written {
+        inventory,
+        size,
+        digest,
+        members,
+    })
 }
 
 /// Counts and hashes the bytes written through it.

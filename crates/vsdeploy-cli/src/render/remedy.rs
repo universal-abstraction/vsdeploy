@@ -7,7 +7,7 @@ use vsdeploy_domain::{
     RevisionNumber, settings::HostBinding,
 };
 use vsdeploy_protocol::OperationView;
-use vsdeploy_workspace::target::{InstallationOn, Target};
+use vsdeploy_workspace::target::{InstallationOn, Target, project_part};
 
 /// Where the commands act: " -i box/main/app/web", or each part as far as
 /// the error knows it.
@@ -88,8 +88,29 @@ fn wait_for(operation: OperationId, store: &str) -> Lines {
 
 fn settle(revision: RevisionNumber, on: &str) -> Lines {
     two(
-        format!("vsd deploy{on}, which starts it"),
+        format!(
+            "vsd deploy --revision {}{on}, which starts it",
+            revision.get()
+        ),
         format!("vsd revision rm {}{on}, which drops it", revision.get()),
+    )
+}
+
+/// The port is kept by a version of another Installation that does not run.
+fn drop_prepared(project: &str, installation: &InstallationName, store: &str) -> Lines {
+    let of = shell(format!("{project}/{installation}"));
+    two(
+        "another host port: --port SERVICE.PORT=HOST",
+        format!("vsd prepare --drop -i {of}{store}, which drops that version"),
+    )
+}
+
+fn choose_settings(argument: &str, place: &Place) -> Lines {
+    two(
+        format!(
+            "vsd installation export{argument} --file FILE, which writes the server's into the file"
+        ),
+        overwrite(place),
     )
 }
 
@@ -111,23 +132,23 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         Remedy::AnswerNetworks(networks) => answer(networks),
         Remedy::DeclareNetwork(network) => one(format!(
             "a new network starts in deploy/project.toml (`networks = [\"{network}\"]` of a \
-             service), then vsd release publish and vsd config push"
+             service), then vsd release publish and vsd deploy with the new Release"
         )),
         Remedy::MovePort {
             service,
             port,
             host,
         } => move_port((service, port), *host),
+        Remedy::DropPrepared {
+            project,
+            id,
+            installation,
+        } => drop_prepared(&project_part(project, *id), installation, store),
         Remedy::ChooseAlias => one(
             "--alias SERVICE.NETWORK=NAME, for another name (in a settings file: \
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
         ),
-        Remedy::ChooseSettings => two(
-            format!(
-                "vsd installation export{argument} --file FILE, which writes the server's into the file"
-            ),
-            overwrite(place),
-        ),
+        Remedy::ChooseSettings => choose_settings(argument, place),
         Remedy::SendNewestFile => two("deploy the newest commit", overwrite(place)),
         Remedy::FetchHistory => two(
             "git fetch --unshallow, for the whole history (`fetch-depth: 0` of actions/checkout)",
@@ -146,15 +167,14 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         Remedy::Restart => restart(on),
         Remedy::StartOrRunOnce(service) => start_or_run(service, place),
         Remedy::AddConfig(config) => add_config(config, on),
-        Remedy::PullFirst => two(
-            format!("vsd config pull{on}"),
-            place.allowing("--allow-stale", "which keeps these files"),
-        ),
+        Remedy::PullFirst => {
+            one("this command again, which compares the files here with what is installed now")
+        }
         Remedy::WaitFor(operation) => wait_for(*operation, store),
         Remedy::LookAtWhatRuns => one(format!("vsd status{on}, which says what runs")),
         Remedy::CreateInstallation(name) => one(format!("vsd installation create {name}{store}")),
         Remedy::PublishRelease => one(format!("vsd release publish{store}")),
-        Remedy::PushConfig => one(format!("vsd config push{on}")),
+        Remedy::PushConfig => one(format!("vsd deploy{on}")),
         Remedy::Prepare => one(format!("vsd prepare{on}")),
     }
 }
@@ -180,10 +200,7 @@ fn create_network(network: &NetworkName, store: &str) -> Lines {
 
 fn push_for_release(release: ReleaseSequence) -> Lines {
     two(
-        format!(
-            "--release {}, which sends these files and keeps the code",
-            release.get()
-        ),
+        format!("--release {}, which keeps the code", release.get()),
         "--allow-rolled-back, which takes the code that was left again",
     )
 }
@@ -196,10 +213,15 @@ fn restart(on: &str) -> Lines {
 }
 
 fn add_config(config: &ConfigName, on: &str) -> Lines {
-    one(format!(
-        "vsd config init{on}, which starts {config} from the example of the Release, then vsd \
-         config push{on}"
-    ))
+    two(
+        format!(
+            "vsd config edit {config}{on}, which starts it from its example, then this command again"
+        ),
+        format!(
+            "in CI, which has no such file: vsd deploy --release N{on} once from the directory that \
+             has it, with N from `vsd release list`"
+        ),
+    )
 }
 
 fn move_port((service, port): (&LogicalName, &LogicalName), host: HostBinding) -> Lines {
@@ -235,6 +257,7 @@ fn answer(networks: &[LogicalName]) -> Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::ProjectId;
 
     /// A command says where it acts as far as the error knows it.
     #[test]
@@ -244,7 +267,7 @@ mod tests {
         let web = Place::new(Some(&target), Some(&name));
         assert_eq!(
             lines(&Remedy::PushConfig, &web),
-            one("vsd config push -t box/main -i web")
+            one("vsd deploy -t box/main -i web")
         );
         assert_eq!(
             lines(&Remedy::ChooseSettings, &web)[0].1,
@@ -268,7 +291,27 @@ mod tests {
         );
         assert_eq!(
             lines(&Remedy::PushConfig, &Place::new(None, None)),
-            one("vsd config push")
+            one("vsd deploy")
+        );
+        let kept = Remedy::DropPrepared {
+            project: "app".parse().unwrap(),
+            id: ProjectId::generate(),
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            "vsd prepare --drop -i app/staging -t box/main, which drops that version"
+        );
+        // A name with a `/` is no part of an address.
+        let id = ProjectId::generate();
+        let kept = Remedy::DropPrepared {
+            project: "team/app".parse().unwrap(),
+            id,
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            format!("vsd prepare --drop -i {id}/staging -t box/main, which drops that version")
         );
         let names = ["edge", "mon"].map(|name| name.parse().unwrap());
         let answers = lines(&Remedy::AnswerNetworks(names.into()), &web);

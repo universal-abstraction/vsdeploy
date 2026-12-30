@@ -1,6 +1,6 @@
 //! The Draft aggregate: a configuration being edited on the server for one
 //! Release. Not used by the first release (configuration arrives whole through
-//! `config push`); kept with its tests for the next stage, and its commit goes
+//! `RevisionCreate`); kept with its tests for the next stage, and its commit goes
 //! through the same [`Revision::create`] rule (docs/extensions.md).
 use crate::{
     id::{DraftId, InstallationId, OperationId, ReleaseId, ResourceId, RevisionId},

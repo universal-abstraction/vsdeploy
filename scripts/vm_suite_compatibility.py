@@ -10,7 +10,7 @@ from pathlib import Path
 
 import formats
 import local_vm
-from vm_common import TARGET, copy_dir, require, succeeded, write_message
+from vm_common import TARGET, copy_dir, made, require, succeeded, write_message
 from vm_suite_features import Commands
 
 NAME = "compat"
@@ -52,10 +52,9 @@ def seed(c):
     created = c.data("installation", "create", NAME, "--port", f"app.http={PORT}")
     installation = succeeded(created, "create")["Installation"]
     c.data("context", "use", TARGET, "-i", NAME)
-    c.data("config", "init", "-i", NAME)
+    c.data("config", "pull", "--example", "-i", NAME)
     write_message(c.root, NAME, LIVE)
-    revision = succeeded(c.data("config", "push", "-i", NAME), "first push")["Revision"]
-    c.data("deploy", "-i", NAME)
+    revision = made(c.data("deploy", "-i", NAME, "--publish", "--with-edits"), "first deploy")
     sql(c, installation, f"db.execute('INSERT INTO entries VALUES (?, ?)', {ROW!r})")
     return c.vsd.store, installation, release, revision
 
@@ -119,8 +118,9 @@ def history(c, store, installation, first_release, first_revision):
     second_release = succeeded(c.data("release", "publish"), "second publish")["Release"]
     copy = copy_dir(c.root, NAME) / "settings.json"
     copy.write_text('{"message":"rejected","unexpected":true}\n')
-    second_revision = succeeded(c.data("config", "push", "-i", NAME), "second push")["Revision"]
-    rejected = error(c, "deploy", "-i", NAME, status=3, code="check_failed")
+    c.data("prepare", "-i", NAME, "--release", second_release, "--with-edits")
+    second_revision = c.data("revision", "list", "-i", NAME)["revisions"][0]["revision"]["id"]
+    rejected = error(c, "deploy", "-i", NAME, "--revision", second_revision, status=3, code="check_failed")
     steps = [step["operation"]["kind"] for step in rejected["steps"]]
     require(steps == ["Prepare", "Check"], f"negative Check must block Promote: {steps}")
     check = rejected["operation"]
@@ -187,7 +187,7 @@ def verify_local(c, store, installation, check, failed):
         )
     profile = (c.directory / "config/vsdeploy/remotes/vm-sudo.toml").read_text()
     require(tomllib.loads(profile)["stores"]["main"]["id"] == store, "Remote profile must pin the Store ID")
-    dirty = error(c, "deploy", "-i", NAME, status=1, code="unpushed_changes")
+    dirty = error(c, "deploy", "-i", NAME, "--publish", status=1, code="unpushed_changes")
     require("settings.json" in json.dumps(dirty), f"dirty file not named: {dirty}")
     return {
         "context": context,

@@ -58,7 +58,7 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
         installation,
         release: ReleaseId::generate(),
         configs: Payload::of(b"configs").unwrap(),
-        change: crate::settings::SettingsChange::default(),
+        input: crate::settings::SettingsInput::default(),
         base: None,
         allow_stale: false,
         allow_rolled_back: false,
@@ -84,12 +84,7 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
             newest: crate::value::RevisionNumber::FIRST,
         }
         .into(),
-        RevisionRemove {
-            installation,
-            revision,
-            prepared: false,
-        }
-        .into(),
+        RevisionRemove::of(installation, revision).into(),
         Prepare {
             installation,
             revision,
@@ -491,6 +486,7 @@ fn stored_operations_must_be_consistent_with_their_command() {
     let plan = OperationResult::Prepared(crate::operation::Prepared {
         plan: PlanId::generate(),
         created: Vec::new(),
+        displaced: None,
     });
     assert_eq!(
         invalid(OperationState::Succeeded { result: plan }, Some(at(2))),

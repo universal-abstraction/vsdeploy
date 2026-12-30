@@ -84,6 +84,8 @@ pub struct PlanView {
     /// The Installation's baseline when its Release is older: a Promote then
     /// needs to say so (D36).
     pub baseline: Option<ReleaseSequence>,
+    /// A rollback left this code, and it did not run since.
+    pub rolled_back: bool,
     /// Of a copy with the code that runs already: the Revision that ran last
     /// with other code.
     pub other_code: Option<RevisionNumber>,
@@ -119,6 +121,8 @@ pub struct PlanView {
     pub restart: BTreeSet<LogicalName>,
     /// The volumes its Prepare created.
     pub created: Vec<LogicalName>,
+    /// The version that waited and was removed for it (D66).
+    pub displaced: Option<OperationAbout>,
     pub created_at: Timestamp,
 }
 
@@ -134,6 +138,8 @@ pub struct ReplacedPlan {
     /// `stop` nothing of this version runs, and a Promote starts every
     /// service, also one its effects keep.
     pub run_intent: RunIntent,
+    /// `false` when it is installed and its deploy did not bring it up.
+    pub came_up: bool,
     pub published: Vec<PublishedPort>,
     pub networks: Vec<Attachment>,
     /// The configs its Revision has.

@@ -9,7 +9,7 @@ use vsdeploy_domain::{
     symptom::{Symptom, Trouble},
 };
 use vsdeploy_protocol::selector::ReleaseLabel;
-use vsdeploy_workspace::status::ReleaseAnswer;
+use vsdeploy_workspace::status::{Compared, ReleaseAnswer};
 
 const MINUTE: u64 = 60_000;
 
@@ -44,12 +44,8 @@ fn running() -> Status {
         }),
         server_error: None,
         copy: Some(CopySide::Present(CopyAnswer {
-            release,
-            release_label: None,
-            base: Some(RevisionNumber::new(3)),
-            unpushed: Unpushed::default(),
-            outdated: Some(false),
-            awaits: Vec::new(),
+            files: vec!["app.env".parse().unwrap()],
+            compared: Some(Compared::default()),
         })),
         place: on().to_string(),
         on: Some(on()),
@@ -71,7 +67,7 @@ fn a_running_installation_takes_a_few_lines() {
         "\
 box/main/shop/staging  running
   version      Release 5 (1.0.1) · Revision #3, started 5 minutes ago
-  local files  nothing to push"
+  local files  no edits"
     );
     let server = status.server.as_mut().unwrap();
     server.version = Version::new("0.9.0").unwrap();
@@ -92,6 +88,47 @@ box/main/shop/staging  running
         "{text}"
     );
     assert!(text.contains(": vsd server upgrade box\n"), "{text}");
+}
+
+/// The version that waits says since when, what its Check found, and both ways
+/// on.
+#[test]
+fn a_prepared_version_says_its_age_and_its_check() {
+    let mut status = running();
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    detail.waiting = Some(WaitingView {
+        revision: fixed_id(41),
+        revision_number: RevisionNumber::new(4),
+        plan: fixed_id(42),
+        release: fixed_id(43),
+        release_sequence: ReleaseSequence::new(6),
+        release_version: Version::new("1.1.0").unwrap(),
+        prepared_at: Timestamp::from_unix_millis(2 * MINUTE),
+        checked: Some(true),
+        unswitched: true,
+        restart: std::collections::BTreeSet::new(),
+        baseline: None,
+    });
+    let wanted = "
+  prepared      Release 6 (1.1.0) · Revision #4, prepared 3 minutes ago, its check passed
+  switch to it  vsd promote -i box/main/shop/staging
+  drop it       vsd prepare --drop -i box/main/shop/staging\n";
+    let text = shown(&status);
+    assert!(text.contains(wanted), "{text}");
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    detail.waiting.as_mut().unwrap().checked = Some(false);
+    let text = shown(&status);
+    assert!(text.contains("3 minutes ago, its check failed\n"), "{text}");
+    let check = "vsd check -i box/main/shop/staging, then vsd promote -i box/main/shop/staging";
+    assert!(text.contains(check), "{text}");
+    // A Promote names what the Prepare was allowed, and older code.
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    let waits = detail.waiting.as_mut().unwrap();
+    waits.restart = ["db".parse().unwrap()].into();
+    waits.baseline = Some(ReleaseSequence::new(7));
+    let text = shown(&status);
+    let promote = "vsd promote -i box/main/shop/staging --allow-downgrade --restart db\n";
+    assert!(text.contains(promote), "{text}");
 }
 
 #[test]
@@ -137,7 +174,39 @@ box/main/shop/staging  not ready: api keeps failing
                ModuleNotFoundError: No module named 'nosuch'
   go back      vsd rollback -i box/main/shop/staging
   reboot       nothing starts after a reboot until `vsd start -i box/main/shop/staging`
-  local files  nothing to push"
+  local files  no edits"
+    );
+}
+
+/// Files that wait here are named with the command for each kind.
+#[test]
+fn edited_files_are_named_with_the_way_on() {
+    let mut status = running();
+    let Some(CopySide::Present(copy)) = &mut status.copy else {
+        panic!("no files here");
+    };
+    copy.compared = Some(Compared {
+        edited: vec!["app.env".parse().unwrap()],
+        conflicts: vec!["proxy.conf".parse().unwrap(), "tls.pem".parse().unwrap()],
+        behind: vec!["behind.env".parse().unwrap()],
+    });
+    let text = shown(&status);
+    let wanted = "
+  local files        app.env, edited and not installed
+  send them          vsd config apply -i box/main/shop/staging
+  local files        proxy.conf, tls.pem, edited here and changed on the server since
+  take the server's  vsd config pull proxy.conf -i box/main/shop/staging
+                     vsd config pull tls.pem -i box/main/shop/staging";
+    assert!(text.ends_with(wanted), "{text}");
+
+    // `config apply` needs an installed version.
+    let installation = &mut status.server.as_mut().unwrap().installation;
+    installation.summary.active = None;
+    let text = shown(&status);
+    let deploy = "vsd deploy -i box/main/shop/staging";
+    assert!(
+        text.contains(&format!("send them          {deploy}")),
+        "{text}"
     );
 }
 

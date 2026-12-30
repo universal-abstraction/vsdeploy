@@ -15,15 +15,16 @@ vsd status
 box/main/my-app/web  running
   version       Release 5 (1.0.1) · Revision #3, started 2 days ago
   address       127.0.0.1:8080
-  not deployed  Release 6 (1.1.0) · Revision #4
-                Release 7 (1.2.0)
-  local files   app.env, the Release not pushed
-  push them     vsd config push -i box/main/my-app/web
+  not deployed  Release 6 (1.1.0)
+  local files   app.env, edited and not installed
+  send them     vsd config apply -i box/main/my-app/web
 ```
 
 The first line is the answer: what runs, and what is wrong with it if something is. Then
 come the version, its address, and what waits for a deploy. Here `app.env` was edited and
-Release 7 published, so `vsd config push` and `vsd deploy` bring both to the server. When all
+Release 6 published: `vsd config apply` sends the file alone, and `vsd deploy --release 6` both. A version that is
+[prepared](deploying.md#the-prepared-version) and not installed has its own line, with its age, its check and the
+commands for it. When all
 is well there is nothing more. When it is not, the page has the reason and the command:
 
 ```text
@@ -34,13 +35,12 @@ box/main/my-app/web  not ready: api keeps failing
   address      127.0.0.1:8080
   go back      vsd rollback -i box/main/my-app/web
   reboot       nothing starts after a reboot until `vsd start -i box/main/my-app/web`
-  local files  nothing to push
+  local files  no edits
 ```
 
-A line `outdated` means that somebody else pushed newer files or another Release, so your
-push would be refused; a changed port does not count. Without a connection the command still
-shows the local files, and exits 1. `-o wide` adds IDs, the server's version and what the local
-files are based on.
+A file that was edited here and changed on the server since has a line of its own, with the
+command that takes the server's text and keeps yours beside it. Without a connection the command
+still names the local files, and exits 1. `-o wide` adds IDs and the server's version.
 
 ### Every server at once
 
@@ -214,21 +214,22 @@ variable is named. When all of it came from one place, that is said once. Then:
 
 | Command | Asks |
 | --- | --- |
-| `deploy`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment |
-| `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
+| `deploy`, `config apply`, `installation set`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment, and when it takes config files you edited; `deploy` also when it takes the code in the directory, and `promote` when it does not name the Plan |
+| `release remove`, `revision remove`, `prepare --drop`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
-| `release publish`, `config push`, `installation create`, `revision copy`, `prepare`, `check`, `exec`, `run` | never |
+| `release publish`, `installation create`, `prepare`, `check`, `exec`, `run` | never, but `prepare` when it takes the code in the directory or config files you edited |
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
 what happens to each service and nothing runs differently yet. If you answer no:
 
 - what runs stays as it is;
-- after `vsd deploy` the Plan stays prepared and checked, and `vsd promote` runs
+- after a `vsd deploy` that made no Revision the Plan stays prepared and checked, and `vsd promote` runs
   it later, with the `--restart` names you gave to `deploy`; vsd prints the whole
   command;
-- a command that made a Revision itself (`rollback`, `installation set`,
-  `deploy --release`) removes it again.
+- a command that made a Revision itself (`rollback`, `installation set`, `config apply`,
+  `deploy`) removes it again. Config files you edited stay edited here, and a Release that the deploy
+  published stays on the server.
 
 Ctrl-C at the question does the same as a no. Ctrl-C while Prepare or Check
 runs leaves everything as it is, because the server is still working on it: vsd
@@ -540,12 +541,11 @@ them back in this order:
 
 1. `vsd server install`, then `store restore` as above.
 2. `vsd release publish`: it builds the images again and makes a new Release.
-3. For each Installation `vsd config pull -i NAME`, since the configuration
-   comes from the Store, then `vsd config push -i NAME --release N` with the
-   Release of step 2.
+3. For each Installation `vsd config pull -i NAME`: on a new workstation the configuration
+   comes from the Store.
 4. [Make each volume again](#make-a-volume-again). A volume for a database stays
    empty; files go in now.
-5. `vsd deploy -i NAME`. The database starts empty and the application makes its
+5. `vsd deploy -i NAME --release N` with the Release of step 2. The database starts empty and the application makes its
    first tables in it. That the earlier version never ran on this host is no
    obstacle.
 6. [Put the dump of each database back](#put-a-database-dump-back), which

@@ -115,16 +115,14 @@ class Commands:
             expected=expected,
         )
 
-    def installation(self, name, port, project=True, initial_push=True):
+    def installation(self, name, port, project=True):
         created = self.cli(
             "installation", "create", name, "--port", f"app.http={port}", "-q", project=project
         )
         installation = whole(created[0])
-        self.cli("config", "init", "-i", name, project=project)
+        self.cli("config", "pull", "--example", "-i", name, project=project)
         root = self.root if project is True else project
         write_message(root, name, name)
-        if initial_push:
-            self.cli("config", "push", "-i", name, project=project)
         return installation
 
 
@@ -183,28 +181,30 @@ def f2(c):
         rf"Installation {NAME} created on {TARGET} · {SHORT}",
     )
     c.installation_id = whole(c.cli("installation", "show", NAME, "-q")[0])
-    c.cli("config", "init", "-i", NAME, "--release", c.first)
+    c.cli("config", "pull", "--example", "-i", NAME)
     write_message(c.root, NAME, "first")
-    result(c.cli("config", "push", "-i", NAME), rf"Revision #1 pushed to {NAME} · Release \d+ .+")
+    deployed(c.cli("deploy", "-i", NAME, "--publish", "--with-edits"))
     result(c.cli("release", "publish"), rf"Release \d+ .+ published on {TARGET} · {SHORT} · .+")
     c.second = c.data("release", "ls")["releases"][0]["id"]
-    # The publish moved the copy of the context's Installation to its Release.
-    _, err = c.cli("deploy", "-i", NAME, expected=1)
-    matches(err, "Error [unpushed_changes]", "the Release")
     write_message(c.root, NAME, "second")
+    prepare = ("prepare", "-i", NAME, "--release", c.second)
+    _, err = c.cli(*prepare, expected=1)
+    matches(err, "Error [unpushed_changes]", "settings.json was edited here")
     result(
-        c.cli("config", "push", "-i", NAME, "--release", c.second),
-        rf"Revision #2 pushed to {NAME} · Release \d+ .+",
+        c.cli(*prepare, "--with-edits"), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+"
     )
-    result(c.cli("prepare", "-i", NAME), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+")
     # The result line, then a line per check that ran (D40).
     result(c.cli("check", "-i", NAME), rf"Check of Plan {SHORT} passed · 1 check\n  ✓ app +\d+\.\ds")
+    _, err = c.cli("promote", "-i", NAME, expected=1)
+    matches(err, "Error [plan_not_named]", "--plan ID")
+    prepared = c.data("installation", "show", NAME)["summary"]["prepared"]["plan"]
+    plan = {"promote": ("--plan", prepared)}
     for action in ("promote", "start", "restart"):
-        result(c.cli(action, "-i", NAME), rf"{NAME} runs Revision #2 · Release \d+ .+")
+        result(c.cli(action, "-i", NAME, *plan.get(action, ())), rf"{NAME} runs Revision #2 · Release \d+ .+")
         if action == "promote":
             result(c.cli("stop", "-i", NAME), rf"{NAME} stopped")
-    deployed(c.cli("deploy", "-i", NAME))
-    c.installation("removal-demo", 18209, initial_push=False)
+    deployed(c.cli("deploy", "-i", NAME, "--publish"))
+    c.installation("removal-demo", 18209)
     result(
         c.cli("installation", "remove", "removal-demo", "--yes", "-t", TARGET),
         r"Installation removal-demo removed · .+",
@@ -266,7 +266,7 @@ def f5(c):
     installations = {NAME: c.installation_id}
     for name, port in (("second-web", 18202), ("third-web", 18203)):
         installations[name] = c.installation(name, port)
-        deployed(c.cli("deploy", "-i", name), name)
+        deployed(c.cli("deploy", "-i", name, "--publish", "--with-edits"), name)
     result(c.cli("restart", "-i", "third-web"), r"third-web runs Revision #1 · Release \d+ .+")
     result(c.cli("stop", "-i", "third-web"), r"third-web stopped")
     operations = c.data("operation", "ls", "-i", "third-web")["operations"]
@@ -337,12 +337,11 @@ def f6(c):
     c.cli("release", "publish", project=root)
     created = c.cli("installation", "create", "postgres", "--port", "api.http=18204", "-q", project=root)
     identifier = whole(created[0])
-    c.cli("config", "init", "-i", "postgres", project=root)
+    c.cli("config", "pull", "--example", "-i", "postgres", project=root)
     copy = copy_dir(root, "postgres")
     (copy / "db-password").write_text("vm-feature-password-1\n")
     (copy / "app.env").write_text("GREETING=VM feature check\n")
-    c.cli("config", "push", "-i", "postgres", project=root)
-    c.cli("deploy", "-i", "postgres", project=root)
+    c.cli("deploy", "-i", "postgres", "--publish", "--with-edits", project=root)
     units, _ = c.guest(
         f"systemctl --user list-units 'vsdeploy-{c.store}-{identifier}-*-api.service' --plain --no-legend"
     )
@@ -431,8 +430,10 @@ def f9(c):
     A new port needs no push."""
     write_message(c.root, NAME, "unpushed change")
     _, err = c.cli("deploy", "-i", NAME, expected=1)
+    matches(err, "Error [code_not_named]", "deploy --publish --yes -i ", "--release N")
+    _, err = c.cli("deploy", "-i", NAME, "--publish", expected=1)
     matches(err, "Error [unpushed_changes]", "settings.json")
-    deployed(c.cli("deploy", "-i", NAME, "--allow-unpushed"))
+    deployed(c.cli("deploy", "-i", NAME, "--publish", "--allow-unpushed"))
     newest = c.data("revision", "ls", "-i", NAME)["revisions"][0]["revision"]["id"]
     deployed(c.cli("deploy", "-i", NAME, "--revision", newest, "--allow-downgrade"))
     _, err = changed = c.cli("installation", "set", NAME, "--port", "app.http=18205")
@@ -578,7 +579,7 @@ def f14(c):
     manifest.write_text(original.replace(HEALTHCHECK, FAILING))
     c.cli("release", "publish", project=root)
     c.installation("unhealthy", 18206, project=root)
-    _, err = c.cli("deploy", "-i", "unhealthy", project=root, expected=1)
+    _, err = c.cli("deploy", "-i", "unhealthy", "--publish", "--with-edits", project=root, expected=1)
     require(
         re.search(
             r"Error \[operation_failed\]: unhealthy is not ready: app of Release \d+ \(.+\) did not become healthy\n",
@@ -595,8 +596,7 @@ def f14(c):
     matches(row(c.cli("installation", "ls", project=root)[0], "unhealthy"), "not ready")
     manifest.write_text(original)
     healthy = whole(c.cli("release", "publish", "-q", project=root)[0])
-    c.cli("config", "push", "-i", "unhealthy", "--release", healthy, project=root)
-    deployed(c.cli("deploy", "-i", "unhealthy", project=root), "unhealthy")
+    deployed(c.cli("deploy", "-i", "unhealthy", "--release", healthy, project=root), "unhealthy")
     summary = c.data("installation", "show", "unhealthy", project=root)["summary"]
     require(summary["attention"] is None, f"a successful deploy should clear the attention: {summary}")
     c.cli("installation", "remove", "unhealthy", "--yes", "-t", TARGET, project=root)
@@ -616,7 +616,7 @@ OPTIONAL = {
 
 def f15(c):
     """An optional config the Installation leaves out: the service starts
-    without the file and its variables; pushed later, it is seen."""
+    without the file and its variables; sent later, it is seen."""
     root = c.directory / "optional"
     shutil.copytree(c.root, root, ignore=shutil.ignore_patterns(".vsd"))
     c.cli("context", "use", TARGET, project=root)
@@ -629,10 +629,9 @@ def f15(c):
     (root / "config/extra.env.example").write_text("EXTRA=1\n")
     c.cli("project", "check", project=root)
     c.cli("release", "publish", project=root)
-    identifier = c.installation("optional", 18207, project=root, initial_push=False)
+    identifier = c.installation("optional", 18207, project=root)
     (copy_dir(root, "optional") / "extra.env").unlink()
-    c.cli("config", "push", "-i", "optional", project=root)
-    deployed(c.cli("deploy", "-i", "optional", project=root), "optional")
+    deployed(c.cli("deploy", "-i", "optional", "--publish", "--with-edits", project=root), "optional")
 
     def seen():
         ps, _ = c.guest(f"podman ps --format json --filter label=io.vsdeploy.installation={identifier}")
@@ -646,9 +645,8 @@ def f15(c):
 
     require(seen() == "EXTRA=", "a config left out should be neither mounted nor read")
     (copy_dir(root, "optional") / "extra.env").write_text("EXTRA=2\n")
-    c.cli("config", "push", "-i", "optional", project=root)
-    deployed(c.cli("deploy", "-i", "optional", project=root), "optional")
-    require(seen() == "file\nEXTRA=2", "a config pushed later should be mounted and read")
+    deployed(c.cli("deploy", "-i", "optional", "--publish", "--with-edits", project=root), "optional")
+    require(seen() == "file\nEXTRA=2", "a config sent later should be mounted and read")
     c.cli("installation", "remove", "optional", "--yes", "-t", TARGET, project=root)
 
 
@@ -757,16 +755,20 @@ def f18(c):
     manifest.write_text(original.replace(SINGLE_CHECK, THREE_CHECKS))
     c.cli("release", "publish", project=root)
     c.installation("checked", 18207, project=root)
-    _, err = c.cli("deploy", "-i", "checked", project=root, expected=3)
+    _, err = c.cli("deploy", "-i", "checked", "--publish", "--with-edits", project=root, expected=3)
     matches(
         err,
-        "  · check    runs 3 checks\n",
+        "  · check ",
+        " runs 3 checks\n",
         "├ ✓ config ",
         "├ ✗ files  exited with 2 ",
         "└ ○ token  not run\n",
-        "  ✗ check    files failed · 2 of 3 ran ",
+        "  ✗ check ",
+        " files failed · 2 of 3 ran ",
         'Error [check_failed]: checked was not deployed: check "files" failed (exited with 2)',
         "\n  credential-master: missing\n  create it\n",
+        "stays prepared, and nothing runs differently",
+        "vsd prepare --drop -i ",
     )
     require("\x1b" not in err, f"the check's output is cleaned: {err!r}")
     operations = c.data("operation", "ls", "-i", "checked", project=root)["operations"]
@@ -778,6 +780,13 @@ def f18(c):
         == [("config", "Passed"), ("files", {"Exited": {"code": 2}})],
         f"recorded runs: {checked['runs']}",
     )
+    # What was refused waits: its Check runs again, and it can be dropped.
+    status, _ = c.cli("status", "-i", "checked", project=root)
+    matches(status, "  prepared ", "its check failed", "vsd check ", "vsd prepare --drop ")
+    c.cli("check", "-i", "checked", project=root, expected=3)
+    c.cli("prepare", "--drop", "--yes", "-t", TARGET, "-i", "checked", project=root)
+    left = c.data("revision", "ls", "-i", "checked", project=root)["revisions"]
+    require(left == [], f"the dropped version leaves no Revision: {left}")
     c.cli("installation", "remove", "checked", "--yes", "-t", TARGET, project=root)
 
 
@@ -812,10 +821,9 @@ def f19(c):
     def member(name, networks):
         created = c.cli("installation", "create", name, *joining(networks), "-q")
         installations[name] = whole(created[0])
-        c.cli("config", "init", "-i", name)
+        c.cli("config", "pull", "--example", "-i", name)
         write_message(c.root, name, name)
-        c.cli("config", "push", "-i", name)
-        return c.cli("deploy", "-i", name)[1]
+        return c.cli("deploy", "-i", name, "--release", release, "--with-edits")[1]
 
     installations = {}
     manifest = c.root / "deploy/project.toml"
@@ -823,7 +831,7 @@ def f19(c):
     head = "[services.app]\n"
     manifest.write_text(before.replace(head, head + 'networks = { edge = ["app"], mon = ["app"] }\n'))
     try:
-        c.cli("release", "publish", "-q")
+        release = whole(c.cli("release", "publish", "-q")[0])
     finally:
         manifest.write_text(before)
     c.cli("network", "create", "mon")
@@ -858,8 +866,7 @@ def f19(c):
     # A new version of an application leaves the caller running.
     before = container("caller")
     write_message(c.root, "shop", "second")
-    c.cli("config", "push", "-i", "shop")
-    c.cli("deploy", "-i", "shop")
+    c.cli("deploy", "-i", "shop", "--release", release, "--with-edits")
     require(container("caller") == before, "a deploy of shop must not restart the caller")
     opens("caller", "shop")
 
@@ -918,10 +925,9 @@ def f20(c):
         c.cli("release", "publish", "-q")
         created = c.cli("installation", "create", "closed", "--port", "inner.http=18090", "-q")
         installation = whole(created[0])
-        c.cli("config", "init", "-i", "closed")
+        c.cli("config", "pull", "--example", "-i", "closed")
         write_message(c.root, "closed", "closed")
-        c.cli("config", "push", "-i", "closed")
-        c.cli("deploy", "-i", "closed")
+        c.cli("deploy", "-i", "closed", "--publish", "--with-edits")
         for _ in range(2):
             opens("app", "inner")
             opens("inner", "app")
@@ -936,9 +942,8 @@ def f20(c):
 
         # Without the mark the way out is back.
         manifest.write_text(manifest.read_text().replace("internet = false\n", ""))
-        c.cli("release", "publish", "-q")
-        c.cli("config", "push", "-i", "closed")
-        c.cli("deploy", "-i", "closed")
+        opened = whole(c.cli("release", "publish", "-q")[0])
+        c.cli("deploy", "-i", "closed", "--release", opened)
         python("inner", connect("docker.io"))
         opens("app", "inner")
         c.cli("installation", "remove", "closed", "--yes", "-t", TARGET)
@@ -957,10 +962,9 @@ def with_volume(c, name):
         manifest.write_text(changed + '\n[resources.data]\nstorage = { type = "volume" }\n')
         c.cli("release", "publish", "-q")
         installation = whole(c.cli("installation", "create", name, "--port", "app.http=18091", "-q")[0])
-        c.cli("config", "init", "-i", name)
+        c.cli("config", "pull", "--example", "-i", name)
         write_message(c.root, name, name)
-        c.cli("config", "push", "-i", name)
-        c.cli("deploy", "-i", name)
+        c.cli("deploy", "-i", name, "--publish", "--with-edits")
     finally:
         manifest.write_text(before)
     return installation

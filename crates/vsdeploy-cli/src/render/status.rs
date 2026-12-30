@@ -10,16 +10,17 @@ use super::{
     state::{State, keeps_failing},
     symptoms::check_words,
     table::time,
+    unfinished,
 };
 use crate::{commands::status::Status, error::Result};
 use vsdeploy_domain::{
-    LogicalName,
+    ConfigName, LogicalName,
     installation::{Attention, RunIntent},
     status::{Health, RunState},
 };
-use vsdeploy_protocol::{RuntimeView, ServiceView};
+use vsdeploy_protocol::{RuntimeView, ServiceView, WaitingView};
 use vsdeploy_workspace::{
-    status::{CopyAnswer, CopySide, RevisionAnswer, ServerSide, Unpushed},
+    status::{CopyAnswer, CopySide, RevisionAnswer, ServerSide},
     target::InstallationOn,
 };
 
@@ -128,24 +129,43 @@ fn addresses(server: &ServerSide) -> Rows {
     vec![row("address", ports.join(", "))]
 }
 
-/// What waits for a deploy: the newest Revision, and a Release newer than
-/// that Revision's.
+/// "Release 4 (1.3.0) · Revision #6, prepared 2 hours ago, its check passed".
+pub(crate) fn prepared(waits: &WaitingView, style: &Style<'_>) -> String {
+    let checked = match waits.checked {
+        Some(true) => "its check passed",
+        Some(false) => "its check failed",
+        None => "not checked",
+    };
+    format!(
+        "{} · {}, prepared {}, {checked}",
+        release_name(waits.release_sequence, &waits.release_version),
+        revision_name(waits.revision_number, waits.revision, style),
+        time(waits.prepared_at, style)
+    )
+}
+
+/// The prepared version; what was made and never prepared, where nothing is
+/// installed; and a Release newer than any of them.
 fn waiting(server: &ServerSide, style: &Style<'_>) -> Rows {
-    let revision = server
+    let waits = server.installation.waiting.as_ref();
+    let made = server
         .newest_revision
         .as_ref()
-        .filter(|_| server.revision_waits());
+        .filter(|_| waits.is_none() && server.installation.summary.active.is_none());
     let release = server.newest_release.as_ref().filter(|release| {
-        server.release_waits() && revision.is_none_or(|it| it.label.release != release.id)
+        server.release_waits()
+            && waits.is_none_or(|it| it.release != release.id)
+            && made.is_none_or(|it| it.label.release != release.id)
     });
-    let mut waits: Vec<String> = Vec::new();
-    waits.extend(revision.map(|it| version(it, style)));
-    waits.extend(release.map(|it| release_name(it.label.sequence, &it.label.version)));
-    if waits.is_empty() {
-        Vec::new()
-    } else {
-        vec![("not deployed".to_owned(), waits)]
+    let mut rows = Rows::new();
+    rows.extend(waits.map(|it| row("prepared", prepared(it, style))));
+    let mut left: Vec<String> = Vec::new();
+    left.extend(made.map(|it| version(it, style)));
+    left.extend(release.map(|it| release_name(it.label.sequence, &it.label.version)));
+    if !left.is_empty() {
+        rows.push(("not deployed".to_owned(), left));
     }
+    rows
 }
 
 /// The Check that keeps the prepared Revision from being deployed.
@@ -171,6 +191,19 @@ fn ways(server: &ServerSide, state: &State, on: Option<&InstallationOn>) -> Rows
     let mut rows = Vec::new();
     if state.not_ready && server.installation.fallback.is_some() {
         rows.push(row("go back", format!("vsd rollback {on}")));
+    }
+    if let Some(waits) = &server.installation.waiting {
+        let older = waits.baseline.map_or("", |_| " --allow-downgrade");
+        let restarts = unfinished::restarts(&waits.restart);
+        let promote = format!("vsd promote {on}{older}{restarts}");
+        if waits.checked == Some(true) {
+            rows.push(row("switch to it", promote));
+        } else {
+            rows.push(row("check it", format!("vsd check {on}, then {promote}")));
+        }
+        if waits.unswitched {
+            rows.push(row("drop it", format!("vsd prepare --drop {on}")));
+        }
     }
     if state.to_start {
         rows.push(row("start it", format!("vsd start {on}")));
@@ -208,57 +241,55 @@ fn server_version(server: &ServerSide, status: &Status, style: &Style<'_>) -> Ro
     )]
 }
 
-fn unpushed(changes: &Unpushed) -> String {
-    let files = changes.files.iter().map(ToString::to_string);
-    let release = changes.release.then(|| "the Release".to_owned());
-    let parts: Vec<String> = files.chain(release).collect();
-    if parts.is_empty() {
-        "nothing to push".to_owned()
-    } else {
-        format!("{} not pushed", parts.join(", "))
+/// The config files here, next to the installed ones.
+fn present(copy: &CopyAnswer, (on, active): (Option<&InstallationOn>, bool)) -> Rows {
+    let names = |files: &[ConfigName]| {
+        let names: Vec<&str> = files.iter().map(ConfigName::as_str).collect();
+        names.join(", ")
+    };
+    let Some(compared) = &copy.compared else {
+        return vec![row("local files", names(&copy.files))];
+    };
+    let command = |command: &str| match on {
+        Some(on) => format!("vsd config {command} {}", scope(on)),
+        None => format!("vsd config {command}"),
+    };
+    let mut rows = Rows::new();
+    if !compared.edited.is_empty() {
+        let line = format!("{}, edited and not installed", names(&compared.edited));
+        rows.push(row("local files", line));
+        // The first version is a deploy: there is no code to keep yet.
+        let send = match on {
+            Some(on) if !active => format!("vsd deploy {}", scope(on)),
+            Some(_) | None => command("apply"),
+        };
+        rows.push(row("send them", send));
     }
-}
-
-fn present(copy: &CopyAnswer, on: Option<&InstallationOn>, style: &Style<'_>) -> Rows {
-    let mut line = unpushed(&copy.unpushed);
-    if style.wide || on.is_none() {
-        let release = copy.release_label.as_ref().map_or_else(
-            || format!("Release {}", style.id(copy.release)),
-            |label| release_name(label.sequence, &label.version),
+    if !compared.conflicts.is_empty() {
+        let line = format!(
+            "{}, edited here and changed on the server since",
+            names(&compared.conflicts)
         );
-        let base = copy.base.map_or_else(
-            || "based on no Revision".to_owned(),
-            |number| format!("based on Revision {number}"),
-        );
-        line = format!("{line} · {base}, for {release}");
+        rows.push(row("local files", line));
+        let pulls = compared.conflicts.iter();
+        let pulls = pulls.map(|file| command(&format!("pull {file}")));
+        rows.push(("take the server's".to_owned(), pulls.collect()));
     }
-    let mut rows = vec![row("local files", line)];
-    let waits = !copy.unpushed.files.is_empty() || copy.unpushed.release;
-    if copy.outdated == Some(true) {
-        rows.push(row(
-            "outdated",
-            "the server has a newer Revision with other files or another Release, so `vsd config push` is refused; see `vsd revision list`",
-        ));
-    } else if let (true, Some(on)) = (waits, on) {
-        rows.push(row("push them", format!("vsd config push {}", scope(on))));
+    if rows.is_empty() {
+        rows.push(row("local files", "no edits"));
     }
-    rows.extend(copy.awaits.iter().map(|operation| {
-        let id = style.id(operation);
-        row(
-            "still running",
-            format!("operation {id}, sent from here, will change the local files"),
-        )
-    }));
     rows
 }
 
-fn copy_rows(status: &Status, style: &Style<'_>) -> Rows {
+fn copy_rows(status: &Status) -> Rows {
+    let server = status.server.as_ref();
+    let active = server.is_none_or(|it| it.installation.summary.active.is_some());
     let one = |text: String| vec![row("local files", text)];
     match &status.copy {
         None => one("not looked for: only the server knows which Installation this is".to_owned()),
         Some(CopySide::Absent) => one("none in this directory".to_owned()),
         Some(CopySide::Unusable { reason }) => one(format!("cannot be used: {reason}")),
-        Some(CopySide::Present(copy)) => present(copy, status.on.as_ref(), style),
+        Some(CopySide::Present(copy)) => present(copy, (status.on.as_ref(), active)),
     }
 }
 
@@ -299,7 +330,7 @@ impl Render for Status {
             (said, Rows::new())
         };
         if self.own {
-            rows.extend(copy_rows(self, style));
+            rows.extend(copy_rows(self));
         }
         let text = page(format!("{}  {said}", self.place), &rows);
         let server = self.server.as_ref().filter(|_| self.detailed);

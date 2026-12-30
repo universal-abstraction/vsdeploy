@@ -9,7 +9,7 @@ use vsdeploy_workspace::{Result, WorkspaceError, user::Confirm};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Weight {
     /// It adds or changes an object and nothing runs differently: publish,
-    /// push, create, copy, prepare, check.
+    /// create, copy, prepare, check.
     Changes,
     /// It changes what runs: deploy, promote, rollback, start, stop,
     /// restart.
@@ -20,6 +20,10 @@ pub(crate) enum Weight {
 
 /// What decides whether a command asks.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts that do not depend on each other, each read by its name"
+)]
 pub(crate) struct Policy {
     pub(crate) weight: Weight,
     /// The person's setting `confirm`.
@@ -29,6 +33,9 @@ pub(crate) struct Policy {
     /// The command itself says where it acts and on what: no value came
     /// from the journal or the environment.
     pub(crate) explicit: bool,
+    /// It takes what is in the directory, which no address names: a person
+    /// sees that before it goes on.
+    pub(crate) content: bool,
     /// `--yes`: the answer was given in advance.
     pub(crate) yes: bool,
 }
@@ -58,6 +65,11 @@ impl Policy {
             };
         }
         let asks = match (self.weight, self.setting) {
+            (Weight::Changes | Weight::Runs, Confirm::ContextUsed | Confirm::All)
+                if self.content =>
+            {
+                true
+            }
             (Weight::Changes, Confirm::ContextUsed | Confirm::All | Confirm::Never)
             | (Weight::Runs, Confirm::Never) => false,
             (Weight::Runs | Weight::Removes, Confirm::All) => true,
@@ -161,12 +173,21 @@ pub(crate) struct Asking {
     /// The Project's directory: its Git may know which of two commits came
     /// first.
     pub(crate) root: Option<std::path::PathBuf>,
+    /// The code of the directory when the command takes it: "main 4a91092b".
+    pub(crate) code: Option<String>,
+    /// The new config files that are still what their example says.
+    pub(crate) unedited: std::collections::BTreeSet<vsdeploy_domain::ConfigName>,
 }
 
 /// What a refusal leaves when the question comes before anything is done.
 pub(crate) const UNCHANGED: &str = "nothing was changed";
 
 impl Asking {
+    /// Whether a person is going to be asked.
+    pub(crate) fn asks(&self) -> bool {
+        self.question != Question::None && terminal()
+    }
+
     /// Whether the question can be asked at all: a command that would ask
     /// and has no terminal fails here, before it does anything. A chain
     /// calls this first, because its question comes after its first steps.
@@ -218,7 +239,29 @@ mod tests {
             setting,
             protected: false,
             explicit,
+            content: false,
             yes: false,
+        }
+    }
+
+    /// What is in the directory is shown also when the address is written
+    /// out: only `--yes` and the setting `never` go on without a question.
+    #[test]
+    fn content_of_the_directory_is_asked_about_with_a_whole_address_too() {
+        for weight in [Weight::Changes, Weight::Runs] {
+            for setting in [Confirm::ContextUsed, Confirm::All, Confirm::Never] {
+                let content = Policy {
+                    content: true,
+                    ..policy(weight, setting, true)
+                };
+                let asks = content.question(true) == Question::Agree;
+                assert_eq!(asks, setting != Confirm::Never, "{weight:?} {setting:?}");
+                let agreed = Policy {
+                    yes: true,
+                    ..content
+                };
+                assert_eq!(agreed.question(true), Question::None);
+            }
         }
     }
 

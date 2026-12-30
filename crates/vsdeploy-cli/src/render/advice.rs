@@ -5,7 +5,7 @@
 use super::{remedy::Place, unfinished::Unfinished};
 use crate::{address::shell, error::CliError};
 use vsdeploy_domain::{
-    OperationId, Symptom,
+    ConfigName, Symptom,
     effect::Action,
     installation::RunIntent,
     operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
@@ -131,23 +131,121 @@ fn unreachable(stage: Stage, trial: &str) -> Vec<(&'static str, String)> {
     vec![("try", remedy)]
 }
 
-fn show(operation: OperationId, then: &str) -> Vec<(&'static str, String)> {
-    vec![("try", format!("vsd operation show {operation}{then}"))]
-}
-
 const UNKNOWN_STORE: &str = "vsd store show -t REMOTE/STORE for a Store that exists, \
                              vsd store init REMOTE/STORE for a new one";
 
-fn unpushed(copy: &InstallationOn) -> Vec<(&'static str, String)> {
+/// Edits nobody said what to do with, in a command that asks nobody.
+fn unsent(copy: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
-    let without = typed
-        .allowing("--allow-unpushed", copy)
-        .unwrap_or_else(|| "--allow-unpushed".to_owned());
+    let with = |option: &str| {
+        typed
+            .allowing(option, copy)
+            .unwrap_or_else(|| option.to_owned())
+    };
     vec![
-        ("try", format!("vsd config push {}", scope(copy))),
+        (
+            "try",
+            format!("{}, which takes them along", with("--with-edits")),
+        ),
         (
             "or",
-            format!("{without}, which takes the newest Revision without them"),
+            format!("{}, which leaves them here", with("--allow-unpushed")),
+        ),
+    ]
+}
+
+/// The list with the numbers of the Releases that can go there.
+fn releases(on: &InstallationOn) -> String {
+    match &on.project {
+        Some(project) => {
+            let address = shell(format!("{}/{project}", on.target));
+            format!("vsd release list -p {address}")
+        }
+        None => format!("vsd release list -t {}", on.target),
+    }
+}
+
+/// A value to write, then the same command.
+fn example_value(
+    on: &InstallationOn,
+    files: &[(ConfigName, usize)],
+) -> Vec<(&'static str, String)> {
+    let file = files.first().map_or("CONFIG", |(file, _)| file.as_str());
+    let typed = &crate::output::presentation().typed;
+    // `config edit --apply` has no such option, and the edit is saved.
+    let meant = typed
+        .allowing("--allow-changeme", on)
+        .unwrap_or_else(|| format!("vsd config apply {} --allow-changeme", scope(on)));
+    vec![
+        (
+            "try",
+            format!(
+                "vsd config edit {} {}, then this command again",
+                shell(file),
+                scope(on)
+            ),
+        ),
+        ("or", format!("{meant}, if the word is meant")),
+    ]
+}
+
+/// The two ways to say which code a command takes that asks nobody.
+fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    let with = |option: &str| {
+        typed
+            .allowing(option, on)
+            .unwrap_or_else(|| option.to_owned())
+    };
+    vec![
+        (
+            "try",
+            format!("{}, which takes the code here", with("--publish --yes")),
+        ),
+        (
+            "or",
+            format!(
+                "{}, with N from `{}`",
+                with("--release N --yes"),
+                releases(on)
+            ),
+        ),
+    ]
+}
+
+/// Where the Plan is that a Promote names.
+fn unnamed_plan(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let shown = format!("vsd installation show {}, then --plan ID", scope(on));
+    vec![("try", shown)]
+}
+
+/// What a command without the Project's directory can deploy.
+fn no_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    let release = typed
+        .allowing("--release N", on)
+        .unwrap_or_else(|| "--release N".to_owned());
+    vec![
+        ("try", format!("{release}, with N from `{}`", releases(on))),
+        (
+            "or",
+            format!("vsd start {}, which starts what is installed", scope(on)),
+        ),
+    ]
+}
+
+/// The two ways to change an application that is stopped.
+fn stopped(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    // `config edit --apply` has no such option, and the edit is saved.
+    let held = typed
+        .allowing("--no-deploy", on)
+        .unwrap_or_else(|| format!("vsd config apply {} --no-deploy", scope(on)));
+    vec![
+        ("try", format!("{held}, which only prepares it")),
+        (
+            "or",
+            format!("vsd start {}, then this command again", scope(on)),
         ),
     ]
 }
@@ -159,22 +257,18 @@ fn after(
 ) -> Vec<(&'static str, String)> {
     match cause {
         WorkspaceError::Server { code, .. } | WorkspaceError::NotAccepted { code, .. } => {
-            // A remedy of the server names the operation to wait for.
-            if cause.remedy().is_some() {
-                Vec::new()
-            } else {
-                refused(*code)
-            }
+            not_accepted(cause, *code, (chain, withdrawn), steps)
         }
         WorkspaceError::OtherVersion { .. } => refused(ErrorCode::VersionMismatch),
         WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
-        WorkspaceError::UnpushedChanges { copy, .. } => unpushed(copy),
-        WorkspaceError::CopyAwaits { operation, .. } => {
-            show(operation.operation, " --wait, then this command again")
-        }
-        WorkspaceError::CopyBehind { operation, .. } => show(*operation, ""),
+        WorkspaceError::Unsent { copy, .. } => unsent(copy),
+        WorkspaceError::ExampleValue { on, files } => example_value(on, files),
+        WorkspaceError::CodeNotNamed(on) => unnamed_code(on),
+        WorkspaceError::NoCodeHere(on) => no_code(on),
+        WorkspaceError::PlanNotNamed(on) => unnamed_plan(on),
+        WorkspaceError::WouldStart(on) => stopped(on),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
         // Nothing is left of the Revision; `of` says so.
@@ -221,8 +315,33 @@ fn after(
     }
 }
 
-/// The way on after an operation that failed, and how to take away what a
-/// refused chain left.
+/// What a refused request says to do, and what the chain it ended left
+/// prepared.
+fn not_accepted(
+    cause: &WorkspaceError,
+    code: ErrorCode,
+    (chain, withdrawn): (Option<Chain>, bool),
+    steps: &[OperationAnswer],
+) -> Vec<(&'static str, String)> {
+    // A remedy of the server names the operation to wait for.
+    let mut lines = if cause.remedy().is_some() {
+        Vec::new()
+    } else {
+        refused(code)
+    };
+    if let Some(target) = cause.target().filter(|_| !withdrawn) {
+        let ended = Unfinished {
+            target,
+            chain,
+            steps,
+        };
+        lines.extend(ended.waits());
+    }
+    lines
+}
+
+/// The way on after an operation that failed, and what a refused chain left
+/// prepared.
 fn failed(
     operation: &OperationView,
     ended: &Unfinished<'_>,
@@ -230,7 +349,7 @@ fn failed(
 ) -> Vec<(&'static str, String)> {
     let mut lines = way_on(operation, ended.target, (ended.steps, standing));
     if operation.state.left_what_runs(operation.kind) && !withdrawn {
-        lines.extend(ended.refused());
+        lines.extend(ended.waits());
     }
     lines
 }
@@ -269,58 +388,36 @@ fn about_profile(error: &RemoteLoadError) -> Vec<(&'static str, String)> {
 
 fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
     match error {
-        CopyError::Missing(copy) => start(copy),
-        CopyError::Foreign { wanted, .. } => start(wanted),
-        // Never on the server's files: a push is refused as stale when the
-        // server has some.
-        CopyError::Unpushed {
-            copy, based: false, ..
-        } => vec![
-            (
+        CopyError::Edited { .. } => vec![(
+            "try",
+            "--discard-local, which replaces them and keeps what they were beside the others"
+                .to_owned(),
+        )],
+        CopyError::ChangedOnServer { copy, files } => {
+            let file = files.first().map_or("CONFIG", ConfigName::as_str);
+            let on = scope(copy);
+            vec![(
                 "try",
                 format!(
-                    "vsd config pull {} --discard-local, which replaces them with the server's files",
-                    scope(copy)
+                    "vsd config pull {file} {on} --discard-local, which takes the server's and keeps \
+                     yours beside it, then vsd config edit {file} {on}"
                 ),
-            ),
-            (
-                "or",
-                format!(
-                    "vsd config push {}, when nobody pushed a configuration yet",
-                    scope(copy)
-                ),
-            ),
-        ],
-        CopyError::Unpushed { copy, .. } => vec![
-            ("try", format!("vsd config push {}", scope(copy))),
-            ("or", "--discard-local, which replaces them".to_owned()),
-        ],
-        CopyError::ChangedWhileEdited(copy) => vec![(
+            )]
+        }
+        CopyError::ReplacedWhileEdited { copy, file } => vec![(
             "try",
             format!(
-                "look at what the copy holds now, then vsd config push {}",
+                "vsd config edit {file} {}, and look at what it is now",
                 scope(copy)
             ),
         )],
-        CopyError::Private(_)
+        CopyError::Foreign { .. }
+        | CopyError::Private(_)
         | CopyError::Invalid { .. }
         | CopyError::OldSettings { .. }
         | CopyError::OtherInstallation { .. }
-        | CopyError::Undeclared { .. }
         | CopyError::Io { .. } => Vec::new(),
     }
-}
-
-/// How a copy starts.
-fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
-    let on = scope(copy);
-    vec![
-        (
-            "try",
-            format!("vsd config pull {on}, for its newest Revision"),
-        ),
-        ("or", format!("vsd config init {on}, if it has none yet")),
-    ]
 }
 
 /// What an operation that did not finish left on its Installation, and how to
@@ -384,7 +481,7 @@ fn after_the_switch(
     (state, steps, standing): (&OperationState, &[OperationAnswer], Option<&Standing>),
 ) -> Vec<(&'static str, String)> {
     let back = format!("vsd rollback {on}{}", restarts(steps));
-    let fix = "fix the code, publish it and deploy again".to_owned();
+    let fix = "fix the code and deploy again".to_owned();
     let mut lines = match before {
         Before::Nothing => vec![("try", fix)],
         // A version was installed, but none ever became ready.
@@ -397,6 +494,9 @@ fn after_the_switch(
             ("or", fix),
         ],
     };
+    // A database or another host was away: the version itself is good.
+    let start = format!("vsd start {on}, if the cause was outside of it and is gone");
+    lines.push(("or", start));
     let mut now: Vec<String> = down_and_up(state, steps, standing);
     now.push(format!(
         "nothing starts after a reboot until `vsd start {on}`"
@@ -502,6 +602,7 @@ impl Before {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::OperationId;
 
     fn on() -> InstallationOn {
         InstallationOn {
@@ -509,6 +610,20 @@ mod tests {
             project: None,
             name: "web".parse().unwrap(),
         }
+    }
+
+    /// The name of a config may have a space, and `config edit --apply` has no
+    /// option that takes the word.
+    #[test]
+    fn an_example_value_is_answered_with_commands_that_run() {
+        let files = [("app settings.json".parse().unwrap(), 1)];
+        let lines = example_value(&on(), &files);
+        let expected = [
+            "vsd config edit 'app settings.json' -t box/main -i web, then this command again",
+            "vsd config apply -t box/main -i web --allow-changeme, if the word is meant",
+        ];
+        let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(lines, expected);
     }
 
     /// The operation that keeps an Installation busy may be of another
@@ -587,16 +702,27 @@ mod tests {
     #[test]
     fn advice_names_where_it_acts() {
         let id = crate::render::fixed_id::<vsdeploy_domain::OperationId>(63);
-        let unpushed = WorkspaceError::UnpushedChanges {
+        let files = vec!["app.env".parse().unwrap()];
+        let changed = WorkspaceError::Copy(CopyError::ChangedOnServer {
             copy: Box::new(on()),
-            changed: vsdeploy_workspace::workdir::copy::LocalChanges::default(),
+            files: files.clone(),
+        });
+        let unsent = WorkspaceError::Unsent {
+            copy: Box::new(on()),
+            files,
         };
-        let missing = WorkspaceError::Copy(CopyError::Missing(on()));
+        let stopped = WorkspaceError::WouldStart(Box::new(on()));
         for (error, wanted) in [
-            (unpushed, "vsd config push -t box/main -i web".to_owned()),
+            (unsent, "--with-edits, which takes them along".to_owned()),
             (
-                missing,
-                "vsd config pull -t box/main -i web, for its newest Revision".to_owned(),
+                stopped,
+                "vsd config apply -t box/main -i web --no-deploy, which only prepares it".to_owned(),
+            ),
+            (
+                changed,
+                "vsd config pull app.env -t box/main -i web --discard-local, which takes the \
+                 server's and keeps yours beside it, then vsd config edit app.env -t box/main -i web"
+                    .to_owned(),
             ),
             (
                 WorkspaceError::SubmissionInterrupted(vsdeploy_workspace::error::Sent {

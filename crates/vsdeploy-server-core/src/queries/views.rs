@@ -1,7 +1,7 @@
 //! The views of stored objects, one builder per object, shared by the
 //! queries of those objects and by the details of the operations that made
 //! them (D25).
-use super::resolve::load as load_installation;
+use super::{history, resolve::load as load_installation};
 use crate::{
     pipeline::{Missing, PipelineError},
     store::{images, networks, operations, plans, releases, revisions},
@@ -9,13 +9,14 @@ use crate::{
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber,
+    ConfigName, LogicalName, NetworkName, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber,
     attachment::{self, NetworkChange},
     check::Check,
-    installation::{Installation, RunIntent, Selection},
+    installation::{Attention, Installation, Selection},
     manifest::{Artifact, ArtifactSource, Service},
     network::Network,
     network::NetworkMember,
+    operation::Prepared,
     plan::Plan,
     release::Release,
     revision::Revision,
@@ -26,7 +27,7 @@ use vsdeploy_protocol::{
     ActiveView, ArtifactView, CheckView, ConfigChanges, ConfigView, InstallationSummary,
     ManifestChange, NetworkDetail, NetworkSummary, PlanView, Reasons, ReleaseDetail,
     ReleaseSummary, ReleaseUse, ReleaseUseKind, ReplacedPlan, RevisionEntry, RevisionSummary,
-    SettingsView,
+    SettingsView, WaitingView,
 };
 
 pub(super) fn release_summary(
@@ -164,20 +165,17 @@ pub(super) fn settings(
     db: &Connection,
     installation: &Installation,
 ) -> Result<SettingsView, PipelineError> {
-    let newest = match installation.latest_revision() {
+    let base = match installation.base_revision() {
         Some(id) => revisions::get(db, id)?,
         None => None,
     };
-    let release = match &newest {
-        Some(newest) => Some(release(db, newest.release_id())?),
+    let release = match &base {
+        Some(base) => Some(release(db, base.release_id())?),
         None => releases::newest(db, installation.project_id())?,
     };
     let origin = installation.settings();
     Ok(SettingsView {
-        values: newest.map_or_else(
-            || origin.initial().clone(),
-            |newest| newest.settings().values(),
-        ),
+        values: base.map_or_else(|| origin.initial().clone(), |base| base.settings().values()),
         waiting: origin.waiting().clone(),
         declared: release
             .as_ref()
@@ -231,15 +229,65 @@ pub(super) fn revision_summary(revision: &Revision) -> RevisionSummary {
     }
 }
 
+/// The baseline of the Installation, if `release` is older.
+fn newer_baseline(installation: &Installation, release: &Release) -> Option<ReleaseSequence> {
+    let baseline = installation.baseline();
+    baseline.filter(|baseline| *baseline > release.sequence())
+}
+
+/// The prepared version, unless it is the installed one.
+pub(super) fn waiting(
+    db: &Connection,
+    installation: &Installation,
+    checked: Option<&Check>,
+) -> Result<Option<WaitingView>, PipelineError> {
+    let runs = installation.active().map(|active| active.revision());
+    let Some(prepared) = installation
+        .prepared()
+        .filter(|prepared| Some(prepared.revision()) != runs)
+    else {
+        return Ok(None);
+    };
+    let (id, plan) = (prepared.revision(), prepared.plan());
+    let revision = revisions::get(db, id)?.ok_or(PipelineError::NotFound(Missing::Revision(id)))?;
+    let release = release(db, revision.release_id())?;
+    let plan = plans::get(db, plan)?.ok_or(PipelineError::NotFound(Missing::Reference(
+        vsdeploy_domain::Reference::Plan {
+            installation: installation.id(),
+            plan,
+        },
+    )))?;
+    Ok(Some(WaitingView {
+        revision: id,
+        revision_number: revision.number(),
+        plan: plan.id(),
+        release: release.id(),
+        release_sequence: release.sequence(),
+        release_version: release.definition().version().clone(),
+        prepared_at: plan.created_at(),
+        checked: checked.map(Check::passed),
+        unswitched: installation.unswitched(id),
+        restart: plan.strategy().restart().clone(),
+        baseline: newer_baseline(installation, &release),
+    }))
+}
+
 /// What kept the newest Promote of each Revision that did not run since from
 /// success, of an Installation whose Revisions are listed.
-pub(super) struct Troubles(BTreeMap<RevisionId, Trouble>);
+pub(super) struct Troubles {
+    of: BTreeMap<RevisionId, Trouble>,
+    /// The Revisions a Promote switched to without bringing them up.
+    switched: BTreeSet<RevisionId>,
+}
 impl Troubles {
     pub(super) fn of(
         db: &Connection,
         installation: vsdeploy_domain::InstallationId,
     ) -> Result<Self, PipelineError> {
-        Ok(Self(operations::troubles(db, installation)?))
+        Ok(Self {
+            of: operations::troubles(db, installation)?,
+            switched: operations::switched(db, installation)?,
+        })
     }
 }
 
@@ -264,7 +312,8 @@ pub(super) fn revision_entry(
         prepared: selected(installation.prepared()),
         latest: installation.latest_revision() == Some(id),
         has_run,
-        trouble: troubles.0.get(&id).copied(),
+        switched: has_run || troubles.switched.contains(&id),
+        trouble: troubles.of.get(&id).copied(),
         changes: changes(db, &revision)?,
         revision: revision_summary(&revision),
     })
@@ -347,23 +396,41 @@ pub(super) fn prepared_against(
     Ok(Some((before, revision, release)))
 }
 
+/// Whether nothing says that `plan` is installed and did not become ready. A
+/// Stop takes the attention away and brings nothing up.
+fn came_up(
+    db: &Connection,
+    installation: &Installation,
+    plan: &Plan,
+) -> Result<bool, PipelineError> {
+    let installed = installation.active().map(|active| active.plan()) == Some(plan.id());
+    if !installed {
+        return Ok(true);
+    }
+    let attention = installation.attention();
+    Ok(!attention.is_some_and(Attention::not_ready)
+        && operations::has_run(db, installation.id(), plan.revision_id())?)
+}
+
 fn replaced(
+    db: &Connection,
     before: &PlanOf<'_>,
     configs: &ConfigDifferences,
-    run_intent: RunIntent,
-) -> ReplacedPlan {
-    ReplacedPlan {
+    installation: &Installation,
+) -> Result<ReplacedPlan, PipelineError> {
+    Ok(ReplacedPlan {
         revision_number: before.revision.number(),
         release: before.release.id(),
         release_sequence: before.release.sequence(),
         release_version: before.release.definition().version().clone(),
         source: before.release.source().clone(),
-        run_intent,
+        run_intent: installation.run_intent(),
+        came_up: came_up(db, installation, before.plan)?,
         published: before.plan.published().to_vec(),
         networks: before.plan.networks().to_vec(),
         configs: before.revision.config().keys().cloned().collect(),
         changed_configs: configs.changed.clone(),
-    }
+    })
 }
 
 /// What the manifest of a Release says a service runs besides its image, by
@@ -525,7 +592,7 @@ fn closed(release: &Release, plan: &Plan) -> BTreeMap<LogicalName, BTreeSet<Logi
 pub(super) fn plan_view(
     db: &Connection,
     plan: &Plan,
-    created: Vec<LogicalName>,
+    prepared: Option<&Prepared>,
 ) -> Result<PlanView, PipelineError> {
     let revision = revisions::get(db, plan.revision_id())?.ok_or(PipelineError::NotFound(
         Missing::Revision(plan.revision_id()),
@@ -547,9 +614,8 @@ pub(super) fn plan_view(
         release: &release,
     };
     let installation = load_installation(db, plan.installation_id())?;
-    let reasons = plan
-        .effects()
-        .keys()
+    let names = plan.effects().keys();
+    let reasons = names
         .map(|name| (name.clone(), reasons(name, &after, compared)))
         .collect();
     Ok(PlanView {
@@ -561,15 +627,15 @@ pub(super) fn plan_view(
         release_sequence: release.sequence(),
         release_version: release.definition().version().clone(),
         source: release.source().clone(),
-        baseline: installation
-            .baseline()
-            .filter(|it| *it > release.sequence()),
+        baseline: newer_baseline(&installation, &release),
+        rolled_back: installation.went_back_from(&release),
         other_code: ran_with_other_code(db, &installation, &after, before.as_ref())?,
         configs: revision.config().keys().cloned().collect(),
         volumes: revision.bindings().keys().cloned().collect(),
         prepared_against: plan.prepared_against(),
         replaces: compared
-            .map(|(before, configs)| replaced(before, configs, installation.run_intent())),
+            .map(|(before, configs)| replaced(db, before, configs, &installation))
+            .transpose()?,
         effects: plan.effects().clone(),
         reasons,
         manifest_changes: before
@@ -581,7 +647,10 @@ pub(super) fn plan_view(
         network_changes: network_changes(before.as_ref(), plan),
         neighbours: neighbours(db, plan)?,
         restart: plan.strategy().restart().clone(),
-        created,
+        created: prepared.map_or_else(Vec::new, |it| it.created.clone()),
+        displaced: prepared
+            .and_then(|it| it.displaced.as_ref())
+            .map(history::of_removed_revision),
         created_at: plan.created_at(),
     })
 }

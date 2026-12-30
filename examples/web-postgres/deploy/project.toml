@@ -26,7 +26,7 @@ kind = "oci-image"
 # volume below; Postgres 18 images use another path.
 image = "docker.io/library/postgres:17.9-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609"
 
-# --- Configs: files each Installation fills in (vsd config init/edit/push) --
+# --- Configs: files each Installation fills in (vsd config edit/apply) -----
 
 [configs."db-password"]
 example = "config/db-password.example"

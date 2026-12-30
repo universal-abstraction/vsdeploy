@@ -98,6 +98,8 @@ fn first_plan() -> PlanView {
         neighbours: BTreeMap::new(),
         restart: BTreeSet::new(),
         created: Vec::new(),
+        displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }
 }
@@ -115,6 +117,7 @@ fn next_plan() -> PlanView {
             release_version: first.release_version.clone(),
             source: vsdeploy_domain::release::SourceProvenance::Directory,
             run_intent: RunIntent::Started,
+            came_up: true,
             published: first.published.clone(),
             networks: Vec::new(),
             configs: first.configs.clone(),
@@ -141,7 +144,7 @@ fn drawn_on(command: &str, plan: &PlanView, canvas: Canvas) -> String {
         project: None,
         name: "web".parse().unwrap(),
     };
-    table((command, &on), plan, (&BTreeSet::new(), false), canvas)
+    table((command, &on), plan, Known::default(), canvas)
 }
 
 fn deploy(plan: &PlanView) -> String {
@@ -248,7 +251,8 @@ Rollback of web on box/main: Revision #6 → #7 (copy of #5)
   SERVICE        ACTION          WHY
   app            replaces        app.env, legacy.env, port http
 
-  ! Files go back (app.env), volumes do not: a password changed in a database since stays changed
+  ! Files go back (app.env): a password or key changed in them since is the old one again; volumes
+    do not, so one changed in a database since stays changed
   Down during the switch: app"
     );
 }
@@ -276,6 +280,36 @@ fn a_rollback_to_the_same_code_names_the_code_before_it() {
     assert!(shown.contains(line), "{shown}");
 }
 
+/// The code of the directory is named beside what runs, and a table without
+/// another Release has no such row.
+#[test]
+fn the_code_of_the_directory_is_named() {
+    let on = InstallationOn {
+        target: "box/main".parse().unwrap(),
+        project: None,
+        name: "web".parse().unwrap(),
+    };
+    let known = Known {
+        down: None,
+        earlier: false,
+        code: Some("main 3f2a1bc4, 2 files not committed"),
+        unedited: None,
+    };
+    let mut plan = next_plan();
+    let shown = |plan: &PlanView| table(("Deploy", &on), plan, known, WIDE);
+    assert!(!shown(&plan).contains("3f2a1bc4"));
+    plan.release = fixed_id::<ReleaseId>(99);
+    let row = shown(&plan);
+    let row = row.lines().find(|line| line.contains("Code")).unwrap();
+    assert!(
+        row.contains("main 3f2a1bc4, 2 files not committed"),
+        "{row}"
+    );
+    plan.rolled_back = true;
+    let line = "! A rollback went back from this code";
+    assert!(shown(&plan).contains(line));
+}
+
 /// Every way to see that a Release is older, and none for a rollback, which
 /// says so in its title.
 #[test]
@@ -286,7 +320,11 @@ fn older_code_over_newer_is_said() {
             project: None,
             name: "web".parse().unwrap(),
         };
-        table(("Deploy", &on), plan, (&BTreeSet::new(), earlier), WIDE)
+        let known = Known {
+            earlier,
+            ..Known::default()
+        };
+        table(("Deploy", &on), plan, known, WIDE)
     };
     let mut plan = next_plan();
     assert!(!shown(&plan, false).contains("Older code"));
@@ -338,7 +376,12 @@ fn a_service_that_is_down_is_not_said_to_keep_running() {
         project: None,
         name: "web".parse().unwrap(),
     };
-    let shown = table(("Deploy", &on), &plan, (&names(&["app"]), false), WIDE);
+    let down = names(&["app"]);
+    let known = Known {
+        down: Some(&down),
+        ..Known::default()
+    };
+    let shown = table(("Deploy", &on), &plan, known, WIDE);
     assert!(
         shown.ends_with("\n\n  Not running now, and this starts it: app\n  Keeps running: db"),
         "{shown}"
@@ -571,4 +614,15 @@ fn a_network_change_is_a_change() {
     };
     plan.network_changes = vec![left];
     assert!(deploy(&plan).contains("  Network edge (app)  joined     not joined\n"));
+}
+
+/// What is made over a version that did not start says so: it is no version a
+/// person has seen working.
+#[test]
+fn a_base_that_did_not_start_is_named() {
+    let mut plan = next_plan();
+    old(&mut plan).came_up = false;
+    let text = drawn_on("Deploy", &plan, WIDE);
+    let said = "! Revision #6, which is installed, did not start: this is made over it";
+    assert!(text.contains(said), "{text}");
 }

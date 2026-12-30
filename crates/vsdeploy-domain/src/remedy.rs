@@ -2,7 +2,7 @@
 //! refuses. How it is done (a command, an option, a button) belongs to the
 //! front end, so the core never says it.
 use crate::{
-    OperationId, ReleaseSequence,
+    OperationId, ProjectId, ProjectName, ReleaseSequence,
     settings::HostBinding,
     value::{ConfigName, InstallationName, LogicalName, NetworkName, RevisionNumber},
 };
@@ -26,6 +26,13 @@ pub enum Remedy {
         port: LogicalName,
         host: HostBinding,
     },
+    /// Take another port, or drop the prepared version of this other
+    /// Installation, which keeps it.
+    DropPrepared {
+        project: ProjectName,
+        id: ProjectId,
+        installation: InstallationName,
+    },
     /// Give a service another name on the network.
     ChooseAlias,
     /// Keep the values of the server, or send those of the file over them.
@@ -35,7 +42,8 @@ pub enum Remedy {
     /// Get the history that tells which commit is newer, or send the file
     /// whatever its age.
     FetchHistory,
-    /// Deploy the Revision that waits, or remove it.
+    /// Deploy the Revision that waits, or remove it. No rule asks for it since
+    /// 0.10.0 (D66); operations of older servers have it.
     SettleRevision(RevisionNumber),
     /// Deploy a Release with a fix, or allow the code that was left.
     AllowRolledBack,
@@ -43,9 +51,9 @@ pub enum Remedy {
     AllowDowngrade,
     /// Allow the deploy to stop and start this service.
     AllowRestart(LogicalName),
-    /// Fill in the config the Release requires and push it.
+    /// Fill in the config the Release requires and send it.
     AddConfig(ConfigName),
-    /// Take the newest Revision's files first, or keep these over them.
+    /// Compare the files with what is installed now.
     PullFirst,
     /// Wait for the operation that keeps the Installation busy, or cancel it.
     WaitFor(OperationId),
@@ -55,7 +63,7 @@ pub enum Remedy {
     PublishRelease,
     PushConfig,
     Prepare,
-    /// Send the configuration for this Release, which is deployed, or allow
+    /// Take this Release, which is deployed, or allow
     /// the code that was left.
     PushForRelease(ReleaseSequence),
     /// Stop the application and start it again as it was deployed.

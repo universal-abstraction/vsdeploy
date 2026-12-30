@@ -18,7 +18,7 @@ use vsdeploy_domain::{
     },
     payload::Payload,
     revision::Revision,
-    settings::{SettingsChange, SettingsInput},
+    settings::SettingsInput,
 };
 use vsdeploy_protocol::{
     ConfigDownload, ErrorCode, ExamplesDownload, InstallationList, InstallationSelector,
@@ -155,7 +155,7 @@ impl Push<'_> {
             installation: self.installation,
             release: self.release,
             configs: Payload::of(&bytes).unwrap(),
-            change: SettingsChange::default(),
+            input: SettingsInput::default(),
             base: self.base,
             allow_stale: self.allow_stale,
             allow_rolled_back: false,
@@ -251,7 +251,7 @@ fn a_push_creates_revisions_with_private_files_and_reserved_resources() {
 
     let stale = family.push(push);
     assert!(
-        failure(&stale).contains("but the Installation has Revision #1 already"),
+        failure(&stale).contains("but the Installation has Revision #1 now"),
         "{stale:?}"
     );
     let second = family.pushed(Push {
@@ -800,11 +800,7 @@ fn a_missing_number_or_default_says_what_is_missing() {
         base: Some(RevisionNumber::FIRST),
         allow_stale: false,
     });
-    let removal = RevisionRemove {
-        installation: main,
-        revision: first,
-        prepared: false,
-    };
+    let removal = RevisionRemove::of(main, first);
     assert!(matches!(
         family.run(removal, None),
         OperationState::Succeeded { .. }
@@ -893,14 +889,7 @@ fn removing_the_newest_revision_does_not_make_its_copy_stale() {
     };
     let first = family.pushed(push(None));
     let update = family.pushed(push(Some(RevisionNumber::FIRST)));
-    let removed = family.run(
-        RevisionRemove {
-            installation: id,
-            revision: update,
-            prepared: false,
-        },
-        None,
-    );
+    let removed = family.run(RevisionRemove::of(id, update), None);
     assert!(
         matches!(removed, OperationState::Succeeded { .. }),
         "{removed:?}"
@@ -918,11 +907,11 @@ fn removing_the_newest_revision_does_not_make_its_copy_stale() {
     assert_eq!(
         stored.derived_from(),
         Some(first),
-        "the newest Revision before it"
+        "the Revision it is made over"
     );
     let stale = family.push(push(Some(RevisionNumber::new(2))));
     assert!(
-        failure(&stale).contains("started from Revision #2, but Revision #3"),
+        failure(&stale).contains("started from Revision #2, but the Installation has Revision #3"),
         "{stale:?}"
     );
 }
@@ -997,11 +986,7 @@ fn a_copy_outlives_its_source() {
     let (mut family, [first, _], copy) = two_revisions();
     let copied: RevisionId = output(&family.run(copy(2), None));
     let installation = copy(2).installation;
-    let removal = RevisionRemove {
-        installation,
-        revision: first,
-        prepared: false,
-    };
+    let removal = RevisionRemove::of(installation, first);
     let removed = family.run(removal, None);
     assert!(
         matches!(removed, OperationState::Succeeded { .. }),
@@ -1035,11 +1020,7 @@ fn a_damaged_file_of_another_revision_refuses_a_removal_before_it_starts() {
     std::fs::write(&damaged, b"damaged").unwrap();
     let deploy = crate::testing::FakeDeploy::default();
     let mut remove = |revision| {
-        let request = RevisionRemove {
-            installation,
-            revision,
-            prepared: false,
-        };
+        let request = RevisionRemove::of(installation, revision);
         let store = &mut family.fixture.store;
         let artifacts = &family.artifacts;
         crate::testing::run_command_with(store, request.into(), None, artifacts, Some(&deploy)).1

@@ -144,7 +144,7 @@ fn detail(
             Some(plan) => Ok(Some(OperationDetail::Prepared(Box::new(views::plan_view(
                 db,
                 &plan,
-                prepared.created.clone(),
+                Some(prepared),
             )?)))),
             None => gone(),
         },

@@ -279,10 +279,12 @@ pub(super) fn standing(row: &RevisionEntry) -> String {
     }
     if let Some(trouble) = row.trouble {
         marks.push(trouble.to_string());
-    } else if !row.active {
+    } else if !row.active && (row.has_run || row.switched || !row.prepared) {
         marks.push(
             if row.has_run {
                 "ran before"
+            } else if row.switched {
+                "did not start"
             } else {
                 "never ran"
             }
@@ -361,6 +363,8 @@ fn command(row: &HistoryEntry) -> &'static str {
         None => command_name(row.operation.kind),
         Some(Chain::Deploy) => "deploy",
         Some(Chain::Configure) => "installation set",
+        Some(Chain::Apply) => "config apply",
+        Some(Chain::Prepare) => "prepare",
         Some(Chain::Rollback) => "rollback",
         Some(Chain::Prune) if of_releases(row) => "release prune",
         Some(Chain::Prune) => "revision prune",

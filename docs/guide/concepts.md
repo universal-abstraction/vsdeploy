@@ -72,7 +72,7 @@ An entry is a path: a Target and under it an Installation, a Release, a
 Revision and the last operation sent there. Every mutation the server
 accepts moves the context to where it acted and to what it made: after
 `release publish` the context has the new Release, after `installation
-create` the new Installation, after `config push` the new Revision. A read
+create` the new Installation, after `config apply` or `deploy` the new Revision. A read
 never moves it: looking at production does not make production current. Neither
 does a command that was refused or that you answered with no: the context is
 then what it was before.
@@ -85,7 +85,7 @@ Three rules keep this safe:
 - `@` in place of a value takes it from the journal and says so: `@` is the
   newest entry that fits what the command names, `@0` the current one, `@N`
   the entry `vsd context list` shows as N. `vsd revision show @` shows the
-  Revision you pushed last; `vsd logs -i @` reads the Installation you last
+  Revision you made last; `vsd logs -i @` reads the Installation you last
   worked on although the current context has none.
 - A command that changes something prints what it acts on and where each
   value came from (`stop of prod/main/my-app/web (context)`), and
@@ -134,8 +134,9 @@ vsd deploy --release 5
 
 Everything about what the server has works this way. The directory of the Project is
 needed for its files: `vsd release publish`, `vsd config`, `vsd installation create`, `vsd
-project` and `vsd context`. A deploy from elsewhere uses the configs on the server and does not
-see edits in the directory that you did not push; it says so.
+project` and `vsd context`. A deploy from elsewhere needs `--release N` or
+`--revision N`. It takes the config files the server has and does not see
+what you edited in the directory; it says so.
 
 [TAB](install.md#shell-completion) completes the addresses that this machine has seen, without
 asking a server. `vsd status` learns all of them.
@@ -146,16 +147,17 @@ asking a server. `vsd status` learns all of them.
 your machine                                  the server (runtime account)
 ------------                                  ----------------------------
 project directory -- vsd release publish -->  Release R1 (sources, images built here)
-.vsd/config/*/web/ -- vsd config push ----->  Revision V1 = R1 + configuration of "web"
-                      vsd prepare --------->  Plan P1 (unit files, volumes created)
+.vsd/config/*/web/ -- vsd prepare --------->  Revision V1 = R1 + configuration of "web",
+                                              Plan P1 (unit files, volumes created)
                       vsd check ----------->  Check of P1 (the Release's checks, offline)
                       vsd promote --------->  old version stopped, P1 started, readiness awaited
-                      (vsd deploy = prepare + check + promote)
+                      (vsd deploy = publish when needed + prepare + check + promote)
 ```
 
 - **publish** sends the sources, never images; the server builds them.
-- **config push** sends the Installation's configuration files, which you keep
-  in the working copy under `.vsd/config/` (never committed).
+- **prepare** (and `deploy`) makes the Revision: the installed one with the Release, the ports
+  and the edited config files you give it. You keep those files in the working copy under
+  `.vsd/config/` (never committed). `vsd config apply` is a deploy of the edited files alone.
 - **The installation config** (ports and networks) lives on the server, in
   every Revision. `vsd installation edit` changes it and deploys the change.
 - **prepare, check, promote** are three separate operations. A failed check

@@ -16,7 +16,7 @@ use vsdeploy_domain::{
 
 /// Digest of the layout of every message after the handshake. When it changes,
 /// raise `PROTOCOL` and update this value.
-const MESSAGES_SCHEMA: &str = "93d250bb8381684c7b4798dbb265fd6c922a188648b388834939fa3e512328d8";
+const MESSAGES_SCHEMA: &str = "0ea715ec71fe9660d2ebd1f32f1fdc59b846a73a3c90b5b8e50c8a02ff03a269";
 /// Digest of the handshake layout. It must never change: it is how peers of
 /// different versions recognize each other.
 const HANDSHAKE_SCHEMA: &str = "b04e29f3d1119e0ad809d150407b5e0834c48fcec89655fa9ec79cb8c957d5e2";
@@ -263,7 +263,7 @@ fn revision_create(installation: InstallationId) -> OperationRequest {
         installation,
         release: ReleaseId::generate(),
         configs: Payload::of(b"payload").unwrap(),
-        change: settings_change(),
+        input: settings_change().into(),
         base: Some(vsdeploy_domain::RevisionNumber::FIRST),
         allow_stale: false,
         allow_rolled_back: false,
@@ -327,12 +327,7 @@ fn deploy_requests(installation: InstallationId) -> Vec<OperationRequest> {
             newest: vsdeploy_domain::RevisionNumber::new(2),
         }
         .into(),
-        RevisionRemove {
-            installation,
-            revision,
-            prepared: false,
-        }
-        .into(),
+        RevisionRemove::of(installation, revision).into(),
         Prepare {
             installation,
             revision,

@@ -146,7 +146,7 @@ fn a_word_in_a_project_directory_is_one_of_its_installations() {
     assert_eq!(offered(&known, "stop "), ["test", "web"]);
     assert_eq!(offered(&known, "stop w"), ["web", "wiki/prod"]);
     // These act in the Project of their directory alone.
-    assert_eq!(offered(&known, "config push -i w"), ["web"]);
+    assert_eq!(offered(&known, "config apply -i w"), ["web"]);
 }
 
 #[test]

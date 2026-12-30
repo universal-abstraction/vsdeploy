@@ -150,9 +150,9 @@ init` and its answer, publish, list and show through both access modes, a
 publish interrupted while it builds by a cancel, by stopping its worker unit
 and by a reboot (none leaves a build container, the report records the images), prune and remove, and the refusal without
 linger. Installations and configuration (`vm_suite_configuration.py`): Installation create (a taken name refused),
-list and show through both access modes, `config init`, `config edit --push`
+list and show through both access modes, `config pull --example`, `config edit --apply`
 with a scripted editor, the files on the server (mode 0600, the same bytes), a
-stale push refused and forced, `config pull` refusing unpushed changes, a
+file changed at both ends refused and settled, `config pull` refusing to replace edits, a
 Release in use refused and Installation removal. Deploy (`vm_suite_deploy.py`): the single example deployed with a published
 port and answering on the guest, its observed runtime and `vsd logs` (the
 default without Podman events, `-v` with the start, `-vv` with
@@ -181,7 +181,7 @@ images and PyPI. The report is `.out/vm-runs/examples-*/examples-report.json`.
 **Feature checks.** `make vm-features` runs the suite `features`
 (`scripts/vm_suite_features.py`): the checks F1–F22 of [native
 testing](native-testing.md#stage-3-feature-checks) — output forms, IDs,
-lists, observed state, operations and tickets, unpushed changes, errors,
+lists, observed state, operations and tickets, edited files, errors,
 durations, prune, the CI recipe and a failing health check. The report is
 `.out/vm-runs/features-*/features-report.json`.
 

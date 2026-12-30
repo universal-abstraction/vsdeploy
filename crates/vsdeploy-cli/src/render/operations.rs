@@ -19,7 +19,6 @@ use vsdeploy_protocol::{
 use vsdeploy_workspace::{
     operations::outcome_text,
     releases::{self, ArtifactOrigin},
-    target::Target,
 };
 
 pub(crate) use vsdeploy_workspace::operations::command_name;
@@ -372,40 +371,6 @@ pub(crate) fn started(
     line
 }
 
-/// After a Promote of an earlier Revision by name (`deploy --revision`) the
-/// newest Revision is still the later one, which a plain `deploy` takes: the
-/// command that makes what runs the newest (D36). `None` when what runs is
-/// the newest, as after `vsd rollback`.
-pub(crate) fn continuation(
-    view: &OperationView,
-    target: &Target,
-    style: &Style<'_>,
-) -> Option<String> {
-    // Only a Promote chose what runs; a start or restart of an older
-    // Revision while a newer one waits to be deployed is no rollback.
-    let (OperationKind::Promote, Some(OperationDetail::Started { installation, .. })) =
-        (view.kind, view.detail.as_deref())
-    else {
-        return None;
-    };
-    let active = installation.active.as_ref()?;
-    let latest = installation.latest_revision?;
-    let running = active.selection.revision();
-    if latest == running || !matches!(view.state, OperationState::Succeeded { .. }) {
-        return None;
-    }
-    let name = &installation.name;
-    let number = active.revision_number;
-    Some(format!(
-        "The newest Revision of {name} is still {}, which a plain `vsd deploy` deploys. \
-         To continue from Revision {number}, make a copy of it the newest:\n  \
-         vsd revision copy {} {}",
-        style.id(latest),
-        number.get(),
-        super::advice::scope_of(view, target),
-    ))
-}
-
 fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {
     let summary = &release.summary;
     let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -433,7 +398,7 @@ fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {
     parts.join(" · ")
 }
 
-/// A push names its files; a copy names the Revision it repeats (D36).
+/// One that came with files names them; a copy names the Revision it repeats (D36).
 fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'_>) -> String {
     let revision = &entry.revision;
     let name = revision_name(revision.number, revision.id, style);
@@ -461,8 +426,8 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
         let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
         names.join(", ")
     };
-    let pushed = format!("{name} pushed to {}", installation(view));
-    [pushed, release, configs].join(" · ")
+    let made = format!("{name} made for {}", installation(view));
+    [made, release, configs].join(" · ")
 }
 
 /// "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457".
@@ -570,6 +535,16 @@ fn publishes(ports: &[PublishedPort]) -> Option<String> {
     (!bindings.is_empty()).then(|| format!("publishes {}", bindings.join(", ")))
 }
 
+/// The version that waited and was removed for this one.
+pub(crate) fn displaced(plan: &PlanView) -> Option<String> {
+    let waited = plan.displaced.as_ref()?;
+    let name = waited.revision.map_or_else(
+        || release_name(waited.release.sequence, &waited.release.version),
+        |number| format!("Revision {number}"),
+    );
+    Some(format!("removed {name}, which never started"))
+}
+
 fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String {
     let mut parts = vec![
         format!(
@@ -587,6 +562,7 @@ fn prepared(view: &OperationView, plan: &PlanView, style: &Style<'_>) -> String 
         let names: Vec<String> = plan.created.iter().map(ToString::to_string).collect();
         parts.push(format!("created volumes {}", names.join(", ")));
     }
+    parts.extend(displaced(plan));
     parts.join(" · ")
 }
 

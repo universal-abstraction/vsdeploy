@@ -142,6 +142,14 @@ impl SourceInventory {
     pub fn project_id(&self) -> ProjectId {
         self.project_id
     }
+    /// The same files, captured from another source.
+    #[must_use]
+    pub fn with_source(&self, source: SourceProvenance) -> Self {
+        Self {
+            source,
+            ..self.clone()
+        }
+    }
     pub fn source(&self) -> &SourceProvenance {
         &self.source
     }

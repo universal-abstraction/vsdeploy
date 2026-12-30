@@ -155,14 +155,16 @@ pub async fn operation_history(
             // An outcome learned here counts as much as one waited for. A row
             // has no detail, so one that something on this machine still waits
             // for is settled from the operation's full state.
-            let open = ticket.is_some_and(|ticket| ticket.effect.is_some())
-                || awaited.contains(&operation.operation);
+            let open = awaited.contains(&operation.operation);
             if open && operation.finished_at.is_some() {
                 // The list stands without it; what waits goes on waiting for
                 // the next command, and the person is told.
                 if let Err(error) = link.status(operation.operation).await {
                     let reason = error.to_string();
-                    link.note(operation.operation, &LocalNote::Unapplied { reason });
+                    link.note(
+                        operation.operation,
+                        &LocalNote::ContextNotRecorded { reason },
+                    );
                 }
             } else {
                 link.settle(operation);

@@ -26,15 +26,15 @@ and `--no-trunc` (full IDs in `text`). `vsd project bundle` writes its archive
 with `--file FILE`.
 
 `id` prints the object the command created or chose (a publish its Release,
-`installation create` its Installation, a push its Revision, Prepare its
+`installation create` its Installation, Prepare its
 Plan, a `show` its object, `store init|show` the Store, `project
 init|scaffold` the Project), the rows of a list, the objects a prune
 removes, and otherwise the operation's ID: of any `--no-wait`, of a command
 that creates nothing (Check, Promote, start, stop, restart, removals), of
 `operation show|cancel`, and of each step of `deploy` or `rollback` in
 order. A command
-without one (`logs`, `operation log`, `config init|pull`, `config edit`
-without `--push`, `project check|files|bundle`, `context`, `server`,
+without one (`logs`, `operation log`, `config pull|edit`,
+`project check|files|bundle`, `context`, `server`,
 `version`, `doctor`, `status`, `remote`) refuses `-o id` and `-q` as a usage error before it runs.
 `doctor` prints its report (a header, then `ok` or `problem`, the fact and
 what was found, one line each; in JSON the findings with `fact`, `ok` and
@@ -69,27 +69,24 @@ everywhere, `--version` on `vsd` itself.
   read, and the command goes on ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)).
 - What an operation's outcome did to this machine's state is said when the
   outcome is learned, by the command that waited or a later `operation
-  show` or `operation list`: `The local files of web go
-  with Release 6 (1.1.0) now`; `vsd: the configuration copy of web on box/main moved on since … was sent; its outcome changed
-  nothing in the copy`; `vsd: what operation ID changes on this machine
-  could not be applied: …; vsd operation show ID tries again`; `vsd: the
-  ticket of operation ID could not be updated: …`. A publish that no
-  configuration copy follows while the working copy has some says so and
-  gives the push for them (`No configuration copy follows the new Release:
-  … vsd config push -t box/main -i web --release 6`); one that a copy follows
+  show` or `operation list`: `vsd: the
+  ticket of operation ID could not be updated: …`. The files under `.vsd/config/` are not such
+  state: a command compares them with what is installed when it uses them. One that brought
+  some up to date names them (`Updated here to what web has installed: app.env`), and one that
+  switched to a version without the files edited here says so (`Edited here and not installed: …`,
+  with the two commands). A publish
   ends with `Next: vsd deploy --release 6`, with `-t` and `-i` where the context
-  alone does not name that Installation. A rollback and a
-  `revision copy` say that the local copy keeps its own files, and a push
-  over a Revision this machine copied says that too. A `deploy` of the
-  newest Revision warns when the directory has other code than the Release
-  it deploys (`vsd: the code in … is not the code of Release 5 (1.0.1),
-  which this deploys; …`). None of them changes the
+  alone does not name that Installation. A `deploy` or `prepare` of
+  the directory's code says which it is (`Takes the code here: Release 5 (1.0.1), main 3f2a1bc4, 2
+  files not committed`, `a new Release` when none has it, `not in Git` without a commit,
+  `Git did not say of which commit` when it took over ten seconds). None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
   code.
-- A push whose files still have the `CHANGEME` of an example says so, with file and
-  line; the files are sent as they are.
+- An installed config file that has the `CHANGEME` of an example is named with its line by a `deploy` or
+  `prepare` that compares the files here (not with `--revision` or `--allow-unpushed`, and not outside of
+  the Project's directory). A new or edited one is an error (`example_value`) unless the command has `--allow-changeme`.
 - Control sequences of an application (colors, cursor movement, titles) are taken out of
   `vsd logs` when standard output is a terminal, so a log line cannot redraw the screen. A
   file or a pipe gets the text as the application wrote it.
@@ -198,7 +195,8 @@ Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did 
     ModuleNotFoundError: No module named 'nosuch'
 
   go back    vsd rollback -i box/main/app/production
-  or         fix the code, publish it and deploy again
+  or         fix the code and deploy again
+  or         vsd start -i box/main/app/production, if the cause was outside of it and is gone
   now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/app/production`
   log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
 Error [operation_failed]: nothing changed on web: this deploy would replace db, which project.toml protects (on_change = "confirm"): its image changed
@@ -213,9 +211,9 @@ Error [project_source]: the Project cannot be published as it is
 Error [busy]: staging is busy with another operation, started 12s ago
   wait       vsd operation show 0a83a184-e57a-4f7c-9380-0a2a7179f550 --wait -t box/main
   or         vsd operation cancel 0a83a184-e57a-4f7c-9380-0a2a7179f550 -t box/main
-Error [unpushed_changes]: the local copy of web on box/main has changes that were not pushed (app.env); the newest Revision does not have them
-  try        vsd config push -t box/main -i web
-  or         vsd deploy --allow-unpushed -t box/main -i web, which takes the newest Revision without them
+Error [unpushed_changes]: app.env was edited here and not on web on box/main, and nobody is asked whether that goes along
+  try        vsd deploy --yes --with-edits -t box/main -i web, which takes them along
+  or         vsd deploy --yes --allow-unpushed -t box/main -i web, which leaves them here
 Error [not_found]: no Revision 3f9c2a1b in this Installation
   taken      the Installation from the context (@7)
 ```
@@ -295,7 +293,8 @@ Error [wait_lost]: deploy stopped: the wait for check of box/main/app/web was cu
 | Line | Meaning |
 | --- | --- |
 | `operation` | the operation that was running, with its last known state |
-| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped nothing is left: the Revision the command made is removed again ([decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)) |
+| `left` | for `deploy`, `rollback` and `installation set`: whether the Promote was started, and what the finished steps left. After a refusal before anything stopped the version stays prepared ([decision 69](../decisions.md#d69-what-was-refused-waits-as-the-prepared-version)); one that could not be prepared is removed again |
+| `go on`, `drop it` | the commands for a version that was refused and stays prepared: its Check and its Promote, or `vsd prepare --drop` |
 | `try`, `then` | the command that finds out, and the one that goes on |
 | `or` | what to do when the server never got the operation |
 
@@ -338,8 +337,8 @@ jq -r '[.error.operation, .result.operation?, (.result.steps[]?.operation)][]
 ## Forms by group
 
 **Operations** (`release publish`, `prepare`, `check`, `promote`, `deploy`,
-`rollback`, `start`, `stop`, `restart`, `installation create|edit|set|remove`, `config
-push`, `release remove`, `revision copy|remove`, `network create|remove`,
+`rollback`, `start`, `stop`, `restart`, `installation create|edit|set|remove`,
+`config apply`, `release remove`, `revision remove`, `network create|remove`,
 `operation cancel`): one line
 per finished
 operation of a chain, then the command result. The client's existing wait
@@ -441,7 +440,8 @@ Continue? [y/N]
 
 - **What changes** against the version that runs: the Release (`same code`
   when it is the same one), then only the ports, networks and configuration
-  files that differ. A port without a host address is `closed`. Of a file
+  files that differ. When the code came from the directory, `Code` has the branch, the commit and how many
+  files are not committed. A port without a host address is `closed`. Of a file
   the table says which Revision has it, or `changed`, `new` or `none`, never
   what is in it. Another `command` or backend setting of a service, such as
   `container.Entrypoint`, is shown before and after as `project.toml` has it
@@ -452,7 +452,7 @@ Continue? [y/N]
   runs it` when nothing of the Project changed, as after an upgrade of vsd.
 - **`!` marks what is easy to regret:** a port that opens to other hosts, a
   service that stops for good, older code over newer (published before it, from
-  an earlier commit or with a lower version), an older Release, whose volumes
+  an earlier commit or with a lower version), code a rollback left, an older Release, whose volumes
   keep the data they have now, and config files a rollback brings back beside such
   volumes.
 - **`Same code as now`** under the table of a rollback names the command for the
@@ -518,7 +518,7 @@ Error [check_failed]: web runs as before: check "files" failed (exited with 2)
   credential-master: the file is missing or empty.
   It encrypts the groups' model keys. Create it with:
     openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/box/main/web/credential-master
-  then run: vsd config push && vsd deploy
+  then run: vsd config apply
   log        vsd operation log dc42f6d6-4101-454d-babc-950bede3ec99
 ```
 
@@ -573,7 +573,7 @@ in the operation log. Text and JSON carry the cleaned text. It is printed on
 standard error, with the error, never on standard output.
 
 A standalone operation prints a single result on stdout, for example
-`Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password`:
+`Network edge created on box/main`:
 
 | Operation | Line |
 | --- | --- |
@@ -581,8 +581,8 @@ A standalone operation prints a single result on stdout, for example
 | `installation create` | `Installation staging created on box/main · 4c71d2e8` |
 | `network create`, `network remove` | `Network edge created on box/main`, `Network edge removed on box/main` |
 | `installation set`, `installation edit` | what a deploy prints; without a deploy `Revision #4 made for staging · Release 5 (1.0.1) · port web.http: 127.0.0.1:8080 → 127.0.0.1:8081` |
-| `config push` | `Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password` |
-| `revision copy` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
+| `config apply` | what a deploy prints; with `--no-deploy` what a prepare prints. In `operation show`: `Revision #3 made for staging · Release 5 (1.0.1) · app.env, db-password` |
+| the copy a rollback makes, in `operation show` | `Revision #6 created on staging as a copy of Revision #4 · Release 4 (1.0.0)` |
 | prepare | `Plan 1a2b3c4d prepared for staging · Revision #3 · Release 5 (1.0.1) · replaces api, restarts worker, keeps db · publishes 127.0.0.1:8080` |
 | check | `Check of Plan 1a2b3c4d passed · 2 checks`; no checks: `Check of Plan 1a2b3c4d passed · no checks declared`; not passed: `Check of Plan 1a2b3c4d failed · files exited with 2 · 2 of 4 checks ran` |
 | promote, start, restart | `staging runs Revision #3 · Release 5 (1.0.1) · replaced api, restarted worker, kept db`; a start names the services that ran before: `… · already running: api, db` |
@@ -618,14 +618,12 @@ A removed Revision is named by its ID: the removal's record has no number.
 An operation that has not succeeded (`operation show` without `--wait`)
 prints its command, ID and state. With `--no-wait` an operation prints the
 accepted operation's ID and the recovery hint with the whole ID.
-A Promote (or `deploy --revision`, not `start`, `restart` or `rollback`) that
-leaves an older Revision running than the Installation's newest adds on
-stderr the command that makes what runs the newest (`revision copy`). A
+A
 Promote that failed or was interrupted once it began to stop the application
 adds `installed`, `try` and `or` lines to its error: what is installed now and
 the ways on. Before the switch that is `vsd start`, which runs the earlier
-version again; after it, fixing forward and going back (`vsd rollback`, unless
-the Installation ran nothing before). A restart or stop that ended while it
+version again; after it, going back (`vsd rollback`, unless
+the Installation ran nothing before), fixing forward, and `vsd start` for a cause outside of the version. A restart or stop that ended while it
 stopped the application adds `try`.
 
 **Prune**: on a terminal what goes and what stays, by number and age
@@ -672,7 +670,7 @@ TUI will use the same ordered rows.
 | --- | --- | --- |
 | `release ls` | RELEASE (its number and version, `6 (1.2.0)`), SOURCE, PUBLISHED, IN USE (Installations: `(active)`, `(prepared)`, `(revision)` when only a Revision uses it) | ID, PACKAGE, CREATED BY, ARTIFACTS |
 | `installation ls` | NAME, ACTIVE (Revision · Release), STATE (observed now: running, running with N unhealthy, starting, not ready, degraded N/M, stopped, failed, not deployed, unknown), WANTED (what the last start, stop or Promote asked: started, stopped), SINCE, ATTENTION (what is wrong: `api keeps failing`, `web is stopped but should run`) | ID, CREATED, PREPARED (Plan), BASELINE (the Release sequence a Promote is compared with); ATTENTION with the reason of the failed operation |
-| `revision ls` | #, RELEASE, CHANGES (against the Revision newest at its push: added, changed, removed configs, `Release 3 → 4`, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), CREATED, STATUS (`active`, `prepared`, `ran before`, `never ran`, or what kept its newest Promote from success, such as `did not start`) | ID, CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
+| `revision ls` | #, RELEASE, CHANGES (against the one it was made over: added, changed, removed configs, `Release 3 → 4`, each port or network that differs as `port web.http: 127.0.0.1:8080 → 127.0.0.1:8081`; `first`; a copy shows `copy of #N` instead), CREATED, STATUS (`active`, `prepared`, `ran before`, `did not start` or what else kept its newest Promote from success, `never ran` for one nobody switched to) | ID, CONFIGS, PORTS, NETWORKS (`edge is proxy`, or `edge` for a network of the same name), BASE, CREATED BY |
 | `operation ls` | one row per command, whose operations are `command.steps` in JSON: OPERATION (the one that says how it ended), COMMAND (what was typed: `deploy`, `rollback`, `run`), INSTALLATION, WHAT (`#6 → #7, Release 3 (1.2.0)`, or how many a prune removed), RESULT (`done`, `failed: app keeps failing`, `check failed`, `not promoted`, `command failed: exited with 7` for a `run`, or the state of an unfinished one), STARTED, TOOK; `--steps` has a row for every operation; then apart the tickets of this machine the server has no record of (TICKET: not received, refused with `--all`) | SENT FROM (here, elsewhere), ERROR, ACCESS, SERVER VERSION |
 | `operation ls --local` | OPERATION, KIND, TARGET, STATE (pending, accepted, refused), CREATED | ATTEMPTS, STORE |
 | `network ls` | NAME, STATE (active, deleting), CREATED | ID |
@@ -709,10 +707,9 @@ $ vsd status
 box/main/app/web  running
   version       Release 5 (1.0.1) · Revision #3, started 2 days ago
   address       127.0.0.1:8080
-  not deployed  Release 6 (1.1.0) · Revision #4
-                Release 7 (1.2.0)
-  local files   app.env, the Release not pushed
-  push them     vsd config push -i box/main/app/web
+  not deployed  Release 6 (1.1.0)
+  local files   app.env, edited and not installed
+  send them     vsd config apply -i box/main/app/web
 ```
 
 ```text
@@ -724,7 +721,18 @@ box/main/app/web  not ready: api keeps failing
   address      127.0.0.1:8080
   go back      vsd rollback -i box/main/app/web
   reboot       nothing starts after a reboot until `vsd start -i box/main/app/web`
-  local files  nothing to push
+  local files  no edits
+```
+
+```text
+$ vsd status
+box/main/app/web  running
+  version       Release 5 (1.0.1) · Revision #3, started 2 days ago
+  address       127.0.0.1:8080
+  prepared      Release 6 (1.1.0) · Revision #4, prepared 3 hours ago, its check passed
+  switch to it  vsd promote -i box/main/app/web
+  drop it       vsd prepare --drop -i box/main/app/web
+  local files   no edits
 ```
 
 The first line has the state: `running`, `running, 1 unhealthy`, `starting`, `not ready` (the last
@@ -737,22 +745,22 @@ somebody is red, one to watch yellow.
 | `version` | `server.installation.summary` (`active`, `since`) | when a version is installed; the time is left out for one that did not become ready |
 | a service's name | `server.installation.runtime` and `summary.attention.symptoms` | for a service that fails: how it ended, its restarts, its health check, the last 3 lines it printed when its deploy failed |
 | `address` | `server.installation.runtime` | the addresses its ports are open on |
-| `not deployed` | `server.newest_revision`, `server.newest_release` | what is newer than the active version |
-| `check` | `server.installation.failed_check` | the Check that keeps the prepared Revision from being deployed |
+| `prepared` | `server.installation.waiting` | the version that is prepared and does not run: since when, and whether its Check passed |
+| `not deployed` | `server.newest_release`, `server.newest_revision` | a Release newer than the active version and the prepared one; while nothing is installed also a Revision that was made |
+| `check` | `server.installation.failed_check` | the Check that keeps the prepared version from being promoted |
+| `switch to it`, `check it`, `drop it` | | the commands for the prepared version |
 | `go back` | `server.installation.fallback` | a version that did not become ready, when an earlier one ran |
 | `start it` | | what should run, does not, and nothing tries |
 | `reboot` | `server.installation.runtime` (`autostart`) | what should run and would not start after a reboot |
 | `server` | `server.version`, or `server_error` | when it is not this vsd's version; always in `wide` |
-| `local files` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": …}` with `base`, `release` and `unpushed` | in the Project's directory; `wide` adds what they are based on |
-| `push them` | | when they have changes |
-| `outdated` | `copy.Present.outdated` | when a push would be refused, because the server has a newer Revision with other files or another Release than the copy knows |
-| `still running` | `copy.Present.awaits` | for each operation this machine sent that still runs and will change the copy |
+| `local files` | `copy`: `"Absent"`, `{"Unusable": {"reason": …}}` or `{"Present": {"files": […], "compared": {"edited": […], "conflicts": […], "behind": […]}}}` | in the Project's directory; `compared` is `null` when the server could not say what is installed |
+| `send them` | | when a file was edited here |
+| `take the server's` | `copy.Present.compared.conflicts` | for each file that was edited here and changed on the server since |
 
-It changes nothing on the server. An outcome this machine had not learned yet is
-applied to the copy first, as by `operation list`. When the server cannot be asked, the first line says `unknown` with the error's code
+It changes nothing on the server. When the server cannot be asked, the first line says `unknown` with the error's code
 (`server_error` in JSON, and `server` is `null`), the local copy is still shown,
 the error follows on standard error in text, and the exit code is 1; JSON stays one
-document. Then `outdated` is `null`, and `copy` is `null` when only the server knows
+document. Then `compared` is `null`, and `copy` is `null` when only the server knows
 which Installation is meant.
 
 For an Installation of another Project than the directory's there are no lines about a
@@ -840,7 +848,7 @@ text comes and take no `-o` (`operation log --follow` still accepts `-o json` an
 prints one document at the end, [issue 37](https://github.com/universal-abstraction/vsdeploy/issues/37)); `logs --follow` notes on standard error where
 lines may be missing.
 
-**Local commands** (`project …`, `config init|edit|pull`, `installation export`): one summary line
+**Local commands** (`project …`, `config edit|pull`, `installation export`): one summary line
 and what to do next; `project check` lists every problem with its field.
 **Context** (`context`, `context use`): the current entry as a header (`Context
 @7  prod/main`) with its Installation, Release, Revision and last operation,

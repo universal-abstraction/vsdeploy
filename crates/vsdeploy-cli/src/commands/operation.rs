@@ -325,6 +325,7 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         weight: Weight::Changes,
         setting: Confirm::default(),
         protected: located.link.endpoint().protected(),
+        content: false,
         explicit: true,
         yes,
     };
@@ -337,6 +338,8 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         ),
         target,
         root: None,
+        code: None,
+        unedited: std::collections::BTreeSet::new(),
     };
     eprintln!("{}", asking.what);
     asking.ask().await?;

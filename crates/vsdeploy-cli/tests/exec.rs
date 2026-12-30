@@ -85,9 +85,8 @@ mod tests {
                 "project scaffold app --template single --backend podman-quadlet",
                 "-C app release publish -t box/main --yes",
                 "-C app installation create web --yes",
-                "-C app config init",
-                "-C app config push --yes",
-                "-C app deploy --yes",
+                "-C app config pull --example",
+                "-C app deploy --publish --with-edits --yes",
             ] {
                 let args: Vec<&str> = line.split(' ').collect();
                 let output = bench.vsd(&args).output().unwrap();

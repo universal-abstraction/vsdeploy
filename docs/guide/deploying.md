@@ -1,43 +1,121 @@
 # How a deploy works
 
-`vsd deploy` runs three operations, each waited for, and stops at the first
-that does not succeed. It deploys the Installation's newest Revision;
-`vsd deploy --revision 4` deploys another one, and to go back to an earlier
-one use [`vsd rollback`](update-and-rollback.md#roll-back). `--revision` is
-never taken from the context: a deploy that names nothing deploys the
-newest.
+`vsd deploy` takes what you have in the Project's directory, makes a new Revision of it when
+something changed, and then runs three operations, each waited for: Prepare, Check and Promote. It
+stops at the first that does not succeed.
 
-`vsd deploy --release 5` makes a new Revision first: that Release with the
-config files, ports and networks the server has. `--port`, `--network` and
-`--settings FILE` change the [installation config](configuration.md#the-installation-config)
-in the same step. You can also run the three one by one, for example to look at a
-Plan before promoting it.
+A new Revision is made over the **installed** one. What you change is changed, and the rest stays:
 
-A deploy (or a Prepare) of the newest Revision refuses while the local copy
-of the Installation has changes that were not pushed. The error,
-`unpushed_changes`, names the files or `the Release`. You
-then either:
+| You give | The new Revision has |
+| --- | --- |
+| nothing | the code in the directory, and the config files you edited here |
+| `--release 5` | the code of that Release, and the config files you edited here |
+| `--port`, `--network`, `--alias`, `--settings FILE` | those values of the [installation config](configuration.md#the-installation-config) too |
 
-- push the changes first; or
-- pass `--allow-unpushed` to deploy the newest Revision as it is.
-
-With `--revision` the choice is explicit and the copy is not looked at.
-
-`vsd deploy` also says when the code in the directory is not the code of the
-Release it deploys, for example after an edit that was not published:
+If no Release has the code in the directory, the deploy publishes one first, exactly as `vsd release
+publish` does. If one has it, that one is taken and nothing is built. The first lines say which code it
+is:
 
 ```text
-vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd config push --release N` takes a Release that has it
+deploy of box/main/my-app/web (context)
+Takes the code here: a new Release, main 3f2a1bc4, 2 files not committed
+  ✓ release publish   Release 6 (1.1.0)       12.4s
 ```
 
-This is only a warning: the deploy goes on. It is not given with
-`--revision`, for a Release published with `--git-ref`, or for a Project with
-a `[prepare]` step, which a deploy does not run.
+The table before the question shows it again, next to the code that runs now. After a "no" what runs is
+as before and the new Revision is gone. The Release stays, and the next deploy of the same code finds
+it.
+
+`vsd deploy --revision 4` deploys an earlier Revision again. It makes a copy of it, as
+[`vsd rollback`](update-and-rollback.md#roll-back) does, unless that Revision runs now or waits
+prepared. `--revision` is never taken from the context.
+
+## The first deploy
+
+While the Project has no Installation on the server, `vsd deploy` makes the first one:
+
+```text
+$ vsd deploy
+my-app has no Installation on box/main yet.
+Name of the first one, for example production: production
+Takes the code here: a new Release, main 3f2a1bc4
+  ✓ release publish      Release 1 (1.0.0)    41.2s
+Port api.http (8080 in the container): publish it on the server at port or ADDRESS:PORT (Enter: not at all): 8080
+  ✓ installation create  succeeded             0.1s
+deploy of box/main/my-app/production (Store: context)
+app.env starts from its example
+db-password starts from its example
+Takes the files edited here: app.env, db-password
+Error [example_value]: db-password still has the example value CHANGEME in line 1; nothing was deployed to box/main/my-app/production
+  try        vsd config edit db-password -i box/main/my-app/production, then this command again
+```
+
+- These are the steps `vsd release publish`, `vsd installation create` and `vsd config edit`, and
+  you can run each on its own. What they made stays when the deploy stops later: the Release, the
+  Installation without a Revision, and the files here.
+- **Look at the server in the question.** With the wrong one in the context a Project looks as if it
+  had no Installation. That is why the name is typed. With `-i production` it is a yes or no.
+- `deploy/installations/NAME.toml` is read as `installation create` reads it, and `--port`, `--network` and
+  `--settings` answer their questions.
+- vsd makes only the first one. When the Project has others there, an unknown name is refused as a
+  mistyped one, with the names there are; the next Installation comes from `vsd installation create`.
+- Where nobody is asked, nothing is made: run the steps.
+
+## Config files from examples, and `CHANGEME`
+
+A required config file that neither the server nor your directory has starts from the example in the
+code that goes. The table shows a file you did not touch as `new, from the example, not edited`. This
+also happens later, when new code asks for a new file.
+
+The word `CHANGEME` in a new or edited file, outside of a comment, stops the deploy
+(`example_value`) with the file and the line. Except for the very first deploy, that is before anything is
+built. `--allow-changeme` takes the file as it is. An installed file with the word is only
+named: what runs with it goes on.
+
+In CI there are no files here. When new code needs a new file, the job is refused once: run `vsd deploy
+--release N` from the directory where you have it. After that the server has the file.
+
+## Without a question
+
+A deploy of the directory's code always asks, also when you wrote the whole address. Where nobody
+is asked (`--yes`, no terminal, `confirm = "never"`) the command has to say what it takes, or it is
+refused with `code_not_named`:
+
+- `--release N` deploys that Release: the usual form in CI;
+- `--publish` takes the code in the directory.
+
+An edited config file stops such a command with `unpushed_changes`. You then either:
+
+- take the edits along: `--with-edits`; or
+- leave them here: `--allow-unpushed`.
+
+`promote` without a question needs `--plan ID` (`plan_not_named`): the prepared version may be
+another one by then. Outside the Project's directory there is no code to take, so
+`deploy` and `prepare` need `--release N` or `--revision N`. To start what is
+installed, use `vsd start`.
+
+## Code that is older, or that a rollback left
+
+Two mistakes are easy to make with the code in a directory: it is an old checkout, or it is the
+version you just rolled back from. The table marks both, and your answer to the question allows
+them. Without a question they need an option: `--allow-downgrade` for a Release older than the
+[baseline](#downgrades), `--allow-rolled-back` for code [a rollback
+left](update-and-rollback.md#roll-back).
+
+A Project with a [`[prepare]` step](projects.md) makes a part of its code when it is packed, so the same
+directory can give other bytes each time. Such code can get a new Release although nothing changed, and
+after a rollback vsd says that it cannot tell whether this is the code you left.
+
+## The steps
+
+You can also run the three one by one, for example to look at a Plan before promoting it.
+`prepare` takes what `deploy` takes and makes the same Revision:
 
 ```sh
-vsd prepare [--revision REVISION] [--restart SERVICE]...
+vsd prepare [--release RELEASE | --publish | --revision REVISION] [--restart SERVICE]...
 vsd check [--plan PLAN]
 vsd promote [--plan PLAN] [--allow-downgrade] [--restart SERVICE]...
+vsd prepare --drop                      # none of it: remove what is prepared
 ```
 
 `check` and `promote` take the prepared Plan. `deploy` and `promote` change
@@ -45,9 +123,41 @@ what runs, so they ask first when the Installation or the Target came from
 the context ([confirmation](operations.md#confirmation)); `deploy` asks
 between Check and Promote.
 
+## The prepared version
+
+Between Prepare and Promote a version waits on the server: nothing of it runs, and nothing builds on it. There is one
+place for each Installation. A version comes there
+
+- with `vsd prepare`, or `--no-deploy` of `config apply` and `installation set`;
+- when `deploy`, `rollback`, `config apply` or `installation set` was refused after its Prepare: the check failed, or
+  the Promote was refused before anything stopped.
+
+```text
+Error [check_failed]: web runs as before: check "files" failed (exited with 2)
+  credential-master: the file is missing or empty.
+  left       Revision #6 stays prepared, and nothing runs differently; the next deploy replaces it
+  go on      vsd check -i box/main/my-app/web --plan 7d2f4c1e-…, once the cause is gone, then vsd promote -i box/main/my-app/web --plan 7d2f4c1e-…
+  drop it    vsd prepare --drop -i box/main/my-app/web
+```
+
+If the cause was outside of the version, `check` and `promote` run exactly what was refused, with no new build. If it
+is in the code or in a file, fix it and deploy again. When you say no to the command that made the
+version, nothing of it stays. A no to `vsd promote` leaves the prepared version where it is.
+
+`vsd status` says since when a version waits and whether its check passed, so a colleague can finish what you
+prepared. The next version that is prepared takes its place, and that command names it first:
+
+```text
+This replaces the prepared version: Release 6 (1.1.0) · Revision #6, prepared 2 hours ago, its check passed
+```
+
+So two changes with `--no-deploy` do not add up: the second is made over what is installed, without the first.
+Nothing removes a version because it is old. It keeps its host ports, and an Installation that
+wants one of them is told so.
+
 ## Prepare
 
-Takes a Revision (the newest unless `--revision`) and:
+Takes the new Revision, or the one `--revision` names, and:
 
 - checks Podman is 5.2 or later;
 - renders the native unit files for every service and a fingerprint (digest)
@@ -70,8 +180,8 @@ deploy would replace, read the `replaces`/`keeps` line of Prepare.
 Runs the Release's `[[checks]]` against the prepared Plan: one-off containers
 with each service's user, environment and configuration, without volumes and
 without network. The result (passed or failed) is recorded for that Plan. A
-Plan whose latest check failed cannot be promoted; checking again after a
-fix is a new Check of a new Plan, because the fix is a new Revision.
+Plan whose latest check failed cannot be promoted. `vsd check` checks the same Plan
+again, for a cause outside of it; a fix is a new Revision and gets a new Plan.
 
 The checks run one by one, in the order of the manifest, and the first that
 does not pass ends the Check. The step shows each check by its name as it
@@ -145,7 +255,8 @@ Error [operation_failed]: production is not ready: api of Release 4 (1.3.0) did 
     ModuleNotFoundError: No module named 'nosuch'
 
   go back    vsd rollback -i box/main/my-app/production
-  or         fix the code, publish it and deploy again
+  or         fix the code and deploy again
+  or         vsd start -i box/main/my-app/production, if the cause was outside of it and is gone
   now        api is down, db runs; nothing starts after a reboot until `vsd start -i box/main/my-app/production`
   log        vsd operation log 5970cd17-6f0e-4f0c-9d6c-0a3f4f1c2b7e
 ```
@@ -247,7 +358,8 @@ each makes the Release it deploys the new baseline once it is ready; one
 that fails its readiness leaves the baseline as it was. After going back from
 Release 3 to Release 2, a deploy of Release 2 or of a new Release needs no flag, a
 deploy of Release 1 is refused again, and Release 3 needs
-`--allow-rolled-back` ([roll back](update-and-rollback.md#roll-back)). Order is publication order, not the `version`
+`--allow-rolled-back` ([roll back](update-and-rollback.md#roll-back)). An answer to the question of a
+`vsd deploy` allows both. Order is publication order, not the `version`
 string. `vsd installation list -o wide` shows the baseline.
 
 ## One operation at a time

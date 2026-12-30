@@ -5,15 +5,13 @@
 //! (default `~/.local/state`), mode 0600 in a 0700 directory.
 //!
 //! A ticket records how often its submission was sent and what the server
-//! answered (D27c), and what the operation changes on this machine once it
-//! succeeds ([`LocalEffect`], D33). It is written ahead of every send by
+//! answered (D27c). It is written ahead of every send by
 //! `crate::operations` and never deleted here: a refused ticket is marked,
 //! so a wrong mark can be corrected.
 use crate::{
     error::{Result, WorkspaceError},
     private_files,
     target::Target,
-    workdir::copy::LocalCopy,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,8 +19,7 @@ use std::{
     time::Duration,
 };
 use vsdeploy_domain::{
-    Digest, IdPrefix, InstallationId, InstallationName, OperationId, ProjectId, Reference, StoreId,
-    Timestamp,
+    Digest, IdPrefix, InstallationId, OperationId, ProjectId, Reference, StoreId, Timestamp,
     operation::{OperationKind, Subject},
 };
 use vsdeploy_protocol::selector::Candidate;
@@ -37,6 +34,10 @@ pub struct Listed {
 /// One submitted operation as the client remembers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "the private field is one that tickets of vsd 0.9 have"
+)]
 pub struct Ticket {
     pub operation: OperationId,
     pub target: Target,
@@ -53,10 +54,11 @@ pub struct Ticket {
     /// How often the submission was sent, saved before each send.
     pub attempts: u32,
     pub state: TicketState,
-    /// What the operation changes on this machine once it succeeds, until
-    /// that is applied or found not to apply (D33).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect: Option<LocalEffect>,
+    /// What a push or a publish of vsd 0.9 was to change in the local files
+    /// once it succeeded. They are compared with the server now (D67), so it
+    /// is read and left out.
+    #[serde(default, skip_serializing, deserialize_with = "left_out")]
+    effect: (),
     /// The server had no record of the operation [`ARRIVES_WITHIN`] after
     /// it was sent: it never arrived, and the history does not ask about it
     /// again. Sending it once more clears this.
@@ -72,33 +74,8 @@ pub struct Ticket {
 /// was lost with that session.
 const ARRIVES_WITHIN: Duration = Duration::from_hours(1);
 
-/// What an operation changes in the local state of this machine when it
-/// succeeds. It is recorded when the operation is sent and applied by
-/// whichever command learns the outcome, so an operation that was accepted
-/// but not waited for does not leave local state behind.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum LocalEffect {
-    /// A push from the configuration copy in the working copy at `root`:
-    /// the copy then stands on the new Revision. It applies only while the
-    /// copy still stands on `base`, the base the push named (D29).
-    Pushed {
-        root: PathBuf,
-        /// The Installation's name, which names the copy's directory.
-        name: InstallationName,
-        sent: crate::workdir::copy::Sent,
-    },
-    /// A publish sent while the working copy at `root` worked on this
-    /// Installation: its configuration copy then follows the new Release,
-    /// so the next push sends the copy for it (the update path, D31).
-    Published {
-        root: PathBuf,
-        installation: InstallationId,
-        name: InstallationName,
-        /// Where the copy was when the publish was sent: a copy a person
-        /// moved since is left where it is.
-        from: crate::workdir::copy::Placement,
-    },
+fn left_out<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(value).map(|_| ())
 }
 
 /// What the server answered for a ticket's submission.
@@ -145,7 +122,7 @@ impl Ticket {
             created_at,
             attempts: 0,
             state: TicketState::Pending,
-            effect: None,
+            effect: (),
             absent: false,
             sent_again_at: None,
         })
@@ -170,8 +147,7 @@ impl Ticket {
     }
 
     /// `NotAccepted` marks the ticket refused only when it answers the sole
-    /// attempt: an earlier attempt may still be committed by the server. A
-    /// refused operation changes nothing here either.
+    /// attempt: an earlier attempt may still be committed by the server.
     pub fn refuse(
         &mut self,
         code: vsdeploy_protocol::ErrorCode,
@@ -185,7 +161,6 @@ impl Ticket {
                 message: message.to_owned(),
                 at,
             };
-            self.effect = None;
         }
         sole
     }
@@ -200,22 +175,6 @@ impl Ticket {
             self.absent = false;
         }
         pending
-    }
-
-    /// The configuration copy the operation changes once it succeeds,
-    /// while that is not applied: the copy under the Target it was sent
-    /// through, also when a link reaches the Store by another name.
-    pub(crate) fn changes(&self) -> Option<LocalCopy> {
-        let (root, installation, name) = match self.effect.as_ref()? {
-            LocalEffect::Pushed { root, name, .. } => (root, self.installation?, name),
-            LocalEffect::Published {
-                root,
-                installation,
-                name,
-                ..
-            } => (root, *installation, name),
-        };
-        Some(LocalCopy::in_root(root, &self.target, installation, name))
     }
 
     pub fn is_refused(&self) -> bool {
@@ -475,23 +434,13 @@ mod tests {
     }
 
     /// A command that learns its submission was accepted changes the
-    /// ticket as it is under the lock: an effect another command settled
-    /// meanwhile stays settled, and only a pending ticket becomes accepted.
+    /// ticket as it is under the lock: what another command recorded meanwhile
+    /// stays, and only a pending ticket becomes accepted.
     #[test]
     fn a_ticket_is_changed_as_it_is_under_its_lock() {
         let state = tempfile::tempdir().unwrap();
         let tickets = Tickets::new(state.path());
-        let mut sent = ticket(10);
-        sent.effect = Some(LocalEffect::Published {
-            root: state.path().to_path_buf(),
-            installation: vsdeploy_domain::InstallationId::generate(),
-            name: "web".parse().unwrap(),
-            from: crate::workdir::copy::Placement {
-                release: vsdeploy_domain::ReleaseId::generate(),
-                followed: None,
-                choices: 0,
-            },
-        });
+        let sent = ticket(10);
         tickets.save(&sent).unwrap();
         let lock = tickets.lock().unwrap();
         let sender = {
@@ -499,10 +448,10 @@ mod tests {
             std::thread::spawn(move || tickets.transact(sent.operation, Ticket::accept))
         };
         crate::testing::wait_for_a_waiter(&tickets.directory.join(".lock"));
-        // Another command learned the outcome and settled the effect.
+        // Another command sent it again.
         let mut settled = tickets.load(sent.operation).unwrap();
         settled.state = TicketState::Accepted;
-        settled.effect = None;
+        settled.attempts += 1;
         tickets.update(&settled).unwrap();
         drop(lock);
         assert_eq!(sender.join().unwrap().unwrap(), settled);

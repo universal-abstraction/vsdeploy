@@ -390,7 +390,7 @@ pub struct InstallationSummary {
     pub id: InstallationId,
     pub name: InstallationName,
     pub lifecycle: Lifecycle,
-    /// What the next `config push` must name as its base.
+    /// The newest Revision, also one that was only prepared.
     pub latest_revision: Option<RevisionId>,
     /// Whether the active selection should run.
     pub run_intent: RunIntent,
@@ -505,7 +505,7 @@ impl Query for PlanShow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "four independent facts of one Revision, plain fields for readers and scripts"
+    reason = "independent facts of one Revision, plain fields for readers and scripts"
 )]
 pub struct RevisionEntry {
     pub revision: RevisionSummary,
@@ -515,15 +515,17 @@ pub struct RevisionEntry {
     pub active: bool,
     /// The prepared Plan is of this Revision.
     pub prepared: bool,
-    /// The newest Revision: what `deploy` prepares and the next push names.
+    /// The newest Revision, also one that was only prepared.
     pub latest: bool,
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
+    /// A Promote stopped what ran before for it, whatever came of it.
+    pub switched: bool,
     /// Why its newest Promote did not bring it up, unless it ran since.
     pub trouble: Option<vsdeploy_domain::symptom::Trouble>,
-    /// What it changed against the Revision that was newest when it was
-    /// pushed; `None` without one or when that Revision was removed.
+    /// What it changed against the Revision it was made over;
+    /// `None` without one or when that Revision was removed.
     pub changes: Option<ConfigChanges>,
 }
 
@@ -558,14 +560,39 @@ pub struct InstallationDetail {
     /// What runs now, observed when the Installation was shown; `None` when
     /// it was not asked for.
     pub runtime: Option<RuntimeView>,
+    /// The version that is prepared and does not run.
+    pub waiting: Option<WaitingView>,
     /// The newest Check of the prepared Plan, when it did not pass: a Promote
     /// of that Plan is refused.
     pub failed_check: Option<crate::CheckView>,
     /// The Revision a rollback goes back to; only looked for while the
     /// Installation needs attention.
     pub fallback: Option<RevisionNumber>,
+    /// A rollback left code that does not return by itself.
+    pub went_back: bool,
     pub created_by: OperationId,
     pub updated_by: OperationId,
+}
+
+/// The prepared version, when it is not the one that runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingView {
+    pub revision: RevisionId,
+    pub revision_number: RevisionNumber,
+    pub plan: PlanId,
+    pub release: ReleaseId,
+    pub release_sequence: ReleaseSequence,
+    pub release_version: Version,
+    pub prepared_at: Timestamp,
+    /// Whether its newest Check passed; `None` when none ran.
+    pub checked: Option<bool>,
+    /// Nobody switched to it: it goes when another version is prepared.
+    pub unswitched: bool,
+    /// The services its Prepare was allowed to restart; its Promote names them
+    /// again.
+    pub restart: BTreeSet<LogicalName>,
+    /// The newer Release that a Promote of this one goes back from.
+    pub baseline: Option<ReleaseSequence>,
 }
 
 /// The settings of an Installation as a person changes them: those of its
@@ -792,7 +819,7 @@ impl Download for LogsDownload {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionConfigGet {
     pub installation: InstallationId,
-    /// `None`: the newest Revision of the Installation.
+    /// `None`: the installed Revision, or the newest while there is none.
     pub revision: Option<RevisionId>,
 }
 impl Query for RevisionConfigGet {
@@ -811,7 +838,7 @@ pub struct ConfigDownload {
     pub release: ReleaseId,
     /// The Revision's settings (published ports and networks).
     pub settings: InstallationSettings,
-    /// The newest Revision number of the Installation now: the base of a push
+    /// The number of the Revision a push is made over now: the base of one
     /// that starts from this copy (D29).
     pub base: RevisionNumber,
     pub payload: Payload,

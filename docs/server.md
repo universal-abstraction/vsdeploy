@@ -117,7 +117,7 @@ src/
     release.rs          publish and Release removal
     images.rs           the Store's images: reuse, adoption, collection;
                         the only place that decides which images go
-    installation.rs     Installation create and remove, config push, Revision removal
+    installation.rs     Installation create and remove, Revisions with files, Revision removal
     configs.rs          a Revision's configuration files with their keyed names
     deploy/             the deploy family over the backend port (B8)
       prepare.rs          Prepare and Check

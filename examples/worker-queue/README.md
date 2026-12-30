@@ -34,8 +34,7 @@ with a Target set up
 vsd context use box/main
 vsd release publish
 vsd installation create jobs --port api.http=8090   # the commands below act on it
-vsd config init
-vsd config push
+vsd config pull --example
 vsd deploy
 ```
 

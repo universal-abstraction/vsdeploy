@@ -100,7 +100,7 @@ pub(crate) fn passed(check: &str, millis: u64) -> CheckRun {
 pub(crate) const MISSING: &str = "credential-master: the file is missing or empty.\n\
     It encrypts the groups' model keys. Create it with:\n\
     \x20 openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/acceptance/credential-master\n\
-    then run: vsd config push && vsd deploy\n";
+    then run: vsd deploy\n";
 
 pub(crate) fn files_failed() -> OperationView {
     checked(
@@ -220,7 +220,7 @@ fn a_failed_check_shows_how_it_ended_and_its_output() {
              \x20 credential-master: the file is missing or empty.\n\
              \x20 It encrypts the groups' model keys. Create it with:\n\
              \x20   openssl rand -base64 32 | tr '+/' '-_' > .vsd/config/acceptance/credential-master\n\
-             \x20 then run: vsd config push && vsd deploy\n\
+             \x20 then run: vsd deploy\n\
              \x20 log        vsd operation log {id}\n"
         )
     );

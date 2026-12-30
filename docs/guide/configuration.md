@@ -4,7 +4,7 @@ What differs between Installations comes in two parts:
 
 - **The application's config files**, which the manifest declares under
   `[configs]`. They hold passwords and options of your program. You edit them
-  locally and send the whole set with `vsd config push`.
+  locally, and `vsd config apply` sends what you edited.
 - **The installation config**: on which port of the server each port is
   published, and which network of the server each network of the Project is.
   The server keeps it; `vsd installation edit` changes it.
@@ -18,7 +18,7 @@ For each Installation, the working copy keeps:
 
 ```text
 .vsd/config/box/main/web/        one file per config, mode 0600
-.vsd/config/box/main/web.toml    which Release the files are for and which Revision they started from
+.vsd/config/box/main/web.toml    which installed file each of them was last compared with
 ```
 
 The directory is named after the Installation (`web` here), under its
@@ -27,24 +27,33 @@ Target.
 `.vsd/` is never committed, even when you run `git init` later. It holds its
 own `.gitignore` that ignores everything in it, and in a Git work tree vsd
 also adds it to `.git/info/exclude`. vsd refuses to write into it while
-another rule re-includes its files. Each working copy (each colleague, each clone) has its own
-copy.
+another rule re-includes its files. Each colleague and each clone has its own files.
+
+**An edit is a file that differs from the installed one.** Nothing else about the files has to
+be kept in mind: a file without an edit is brought to what is installed by the next command that
+needs it, and that command names it (`Updated here to what web has installed: app.env`).
 
 | Command | What it does |
 | --- | --- |
-| `vsd config init` | writes the Release's example for every config that is missing; never replaces a file. A new copy is for the context's Release, else the Project's newest; an existing copy keeps its own, and `--release N` moves it to another Release. Examples go only into a copy of their own Release, also when a pull moves the copy meanwhile. |
-| `vsd config edit [NAME]` | opens one config in `$VISUAL`, else `$EDITOR`, else `vi` (`code --wait` works). NAME may be left out when the Release declares one config. Afterwards it says whether the file differs from the last pushed Revision. `--push` pushes right after, unless a `config pull` or another choice of Release changed the copy while the editor was open. |
-| `vsd config push` | sends every file as a new Revision, with the ports and networks the server has, for the copy's Release and records it as the copy's base. `--release N` sends them for another Release; the copy then follows it. `--no-wait` returns once the server accepted the push; the copy stands on the new Revision when a later command learns the outcome. |
-| `vsd config pull` | replaces the copy with the newest Revision's files (`--revision N` for another). Refuses while you have unpushed changes, unless `--discard-local`. On a new computer or in a new clone run it first: `config edit` in a directory without a copy opens the examples of the Release, not the files that run. |
+| `vsd config edit [CONFIG]` | opens one file in `$VISUAL`, else `$EDITOR`, else `vi` (`code --wait` works). CONFIG may be left out when there is one. A file that is not here yet starts from the installed one, or from the example in the directory's code. Afterwards it says how to send the edit; `--apply` sends it at once. |
+| `vsd config apply` | makes a new Revision of the installed one with your edited files, checks it, shows [what changes](../contracts/cli-output.md#the-plan-table), asks and switches. The code, the ports and the networks stay the installed ones. `--no-deploy` only prepares it. |
+| `vsd config pull [CONFIG]` | takes the installed files: all, or one. `--revision N` takes those of another Revision, `--example` the examples of the directory's code (`--release N` of a Release). |
 
-They act on the context's Installation; `-i NAME` names another one. The
-copy records the Release its files are for: a push sends that Release, and
-a `vsd release publish` moves the copy of the context's Installation to the
-new Release ([update the code](update-and-rollback.md#update-the-code)).
+They act on the context's Installation; `-i NAME` names another one.
 
-A push is refused when a required config is missing, when a file is not
-declared by the Release, or when the Release needs a network nobody has
-answered yet; `--network` on the push answers it.
+- `vsd deploy` and `vsd prepare` take your edits along too, with another Release or other ports.
+  Where nobody is asked, as in a script, they stop and name the edited files:
+  `--with-edits` takes them along, `--allow-unpushed` leaves them here.
+- A "no" at the question leaves your edits as they are and switches to nothing: the Revision made for
+  it is removed again. A volume that its Prepare created stays ([Prepare](deploying.md#prepare)).
+- `config pull` never replaces an edit without a question. What the file was is kept beside the
+  others, in `.vsd/config/box/main/web.before/`. In a script, `--discard-local` says yes.
+- A file the Release does not declare stays here, and the command says so. A required config that
+  is missing starts from its example when a person is asked, and refuses the new Revision
+  otherwise. An example that `[prepare]` makes is not in the directory: `vsd release publish`, then
+  `vsd config pull --example --release @` brings it. A network that nobody has
+  answered yet refuses the new Revision as well; `--network` on `deploy` answers it.
+- An optional config you delete here is an edit as well: the next Revision does not have it.
 
 ## The installation config
 
@@ -74,13 +83,15 @@ production, is a table of its own: `[aliases.api]` with `edge = ["shop-staging"]
 
 Save it, and vsd makes a Revision with the same Release and the same config
 files, shows [what changes](../contracts/cli-output.md#the-plan-table) and
-asks before it deploys it. If you say no, or the server refuses the change (a
-port that is taken), the Revision is removed again. While
-the Installation is stopped or was never deployed, the change waits for the
-next deploy. `--no-deploy` makes it wait too.
+asks before it deploys it. If you say no, or another Installation has the port, nothing is left. If
+the check fails, for example because another program holds the port, the change stays
+[prepared](deploying.md#the-prepared-version). `--no-deploy` only prepares the change:
+`vsd check` and `vsd promote` go on with it. Before the first deploy the values wait for it.
+A stopped application is started by the change, so without a terminal the command refuses and
+gives both ways: `--no-deploy`, or `vsd start` first.
 
 `set` changes the values you name and leaves the others. Its options also work
-on `installation create`, `config push` and `deploy`:
+on `installation create`, `deploy` and `prepare`:
 
 | Option | What it says |
 | --- | --- |
@@ -145,7 +156,8 @@ vsd installation set --port api.http=10.0.0.5:8080   # one address
 - The default address is `127.0.0.1`: put a reverse proxy in front for the
   outside world ([recipes](recipes.md#a-domain-with-tls)).
 - vsd refuses a host port that another Installation of the Store already
-  uses (`127.0.0.1:8080 is already published by Installation …`); `0.0.0.0`
+  uses (`127.0.0.1:8080 is already published by Installation …`) or keeps for its
+  [prepared version](deploying.md#the-prepared-version); `0.0.0.0`
   takes the port of every IPv4 address, `[::]` of every address. A new port
   that something else on the host uses is refused by Promote before the running
   version stops.
@@ -235,8 +247,8 @@ What it does not do: encrypt files at rest, share them between colleagues, or
 rotate them. Server backups made with `vsd-server store backup` contain the
 configuration, so keep backup files as private as the secrets.
 
-A push that still has the `CHANGEME` of an example names the file and the line, and sends the
-files as they are.
+A new or edited file that still has the `CHANGEME` of an example is refused, with the line, unless the
+command has `--allow-changeme`; after `config edit --apply` that is `vsd config apply --allow-changeme` ([more](deploying.md#config-files-from-examples-and-changeme)).
 
 Use a file mounted as a config (`configs = { "db-password" = "/config/db-password" }`)
 rather than environment variables when the program can read a file:
@@ -244,41 +256,31 @@ environment variables show up in `podman inspect` and in child processes.
 
 ## Working in a team
 
-Revisions of an Installation are numbered #1, #2, … in the order they were
-pushed. Every push names the number its copy is based on: the newest number
-when you last pulled or pushed. If a colleague pushed in between, your push is
-refused. A change of the ports or networks, or a copy of an earlier Revision
-with the same files, does not count: your files are still the newest. Neither does a
-way to another Release and back that changed no file.
+Revisions of an Installation are numbered #1, #2, … in the order they were made. A new one is
+always made over the installed one, so a change of yours never undoes a colleague's:
+
+- a file only they changed: your directory follows at your next command, which names it;
+- a file only you edited: it goes with your next `config apply` or `deploy`;
+- a file both changed: the command stops, because neither text has the other's change.
 
 ```text
-this configuration started from Revision #4, but Revision #5 of the Installation was pushed since; pull it first, or push with --allow-stale to keep these files
+Error [changed_on_server]: app.env was edited here, and changed on web on box/main since
+  try        vsd config pull app.env -t box/main -i web --discard-local, which takes the server's and keeps yours beside it, then vsd config edit app.env
 ```
 
-Removing Revisions (`revision rm`, `revision prune`, also after a rollback)
-never makes your copy stale: numbers are not reused.
+A version a colleague only prepared does not count: what you compare with is what is installed.
+A version switched to while you looked at the table refuses yours, and running the command
+again compares anew.
 
-Then:
-
-```sh
-cp -r .vsd/config/box/main/web /tmp/mine   # keep your edits
-vsd config pull --discard-local            # take the newest Revision
-# re-apply your change, then
-vsd config push
-```
-
-`--allow-stale` on push sends your files as a new Revision instead; their
-Revision is not lost and can be pulled or deployed later.
-
-Removing a Revision on the server never touches a local copy: its files and
-unpushed edits stay as they are.
+Removing a Revision on the server never touches the files here. Before the first deploy, the
+files of the only Revision are yours alone once it is removed: they stay, as edits.
 
 Share configuration between colleagues the way you share other secrets (a
 password manager, a private repository): vsd keeps one copy per working copy.
 
 ## What a change restarts
 
-A new Revision changes nothing until it is deployed. On `vsd deploy`:
+When a new Revision is switched to:
 
 - a service that mounts a changed config (or reads a changed env file) is
   replaced, the services that depend on it restart, and every other service

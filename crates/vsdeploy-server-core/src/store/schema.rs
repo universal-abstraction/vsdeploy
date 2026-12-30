@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the Stores this server reads and writes.
-pub(crate) const SCHEMA: i64 = 17;
+pub(crate) const SCHEMA: i64 = 18;
 
 /// The oldest schema this server migrates forward: the Store of 0.8.0 (D1).
 pub(super) const OLDEST: i64 = 11;
@@ -31,7 +31,8 @@ macro_rules! failed_promote {
 macro_rules! removed {
     () => {
         "coalesce(json_extract(state, '$.Succeeded.result.RevisionRemoved.revision'), \
-         json_extract(state, '$.Succeeded.result.ReleaseRemoved.release'))"
+         json_extract(state, '$.Succeeded.result.ReleaseRemoved.release'), \
+         json_extract(state, '$.Succeeded.result.Prepared.displaced.revision'))"
     };
 }
 macro_rules! prepared {
@@ -46,7 +47,7 @@ macro_rules! prepare {
 }
 macro_rules! removal {
     () => {
-        "finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove')"
+        "finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove', 'Prepare')"
     };
 }
 
@@ -323,7 +324,7 @@ CREATE INDEX execs_unfinished ON execs(position) WHERE ended IS NULL;
 /// The command each step belongs to (`StepOf`) and what a step has to say
 /// beside its outcome; indexes for the Promotes that failed
 /// ([`FAILED_PROMOTE`]), for the Plan each Prepare made ([`PREPARED`]) and for
-/// what each removal removed ([`REMOVED`]). Schema 17.
+/// what each removal removed. Schema 17.
 const COMMANDS: &str = concat!(
     "
 ALTER TABLE operations ADD COLUMN chain TEXT;
@@ -338,6 +339,18 @@ CREATE INDEX operations_prepared ON operations(",
     ") WHERE ",
     prepare!(),
     ";
+CREATE INDEX operations_removed ON operations(\
+     coalesce(json_extract(state, '$.Succeeded.result.RevisionRemoved.revision'), \
+     json_extract(state, '$.Succeeded.result.ReleaseRemoved.release'))) \
+     WHERE finished_at IS NOT NULL AND kind IN ('RevisionRemove', 'ReleaseRemove');
+"
+);
+
+/// A Prepare removes the version it displaces, so it is in the index of the
+/// removals too. Schema 18.
+const DISPLACED: &str = concat!(
+    "
+DROP INDEX operations_removed;
 CREATE INDEX operations_removed ON operations(",
     removed!(),
     ") WHERE ",
@@ -371,6 +384,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (14, HISTORY),
     (15, EXECS),
     (16, COMMANDS),
+    (17, DISPLACED),
 ];
 
 /// Settings of every connection; WAL itself is persistent and set at creation.

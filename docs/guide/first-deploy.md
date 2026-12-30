@@ -1,7 +1,9 @@
 # First deploy
 
 The `single` example from scaffold to a running service. It assumes a Target
-`box/main` from [Install](install.md).
+`box/main` from [Install](install.md), and the version of the `main` branch
+([`vsd-dev`](install.md#a-development-version-beside-it)). For the released 0.9.0 read
+[its own page](https://github.com/universal-abstraction/vsdeploy/blob/v0.9.0/docs/guide/first-deploy.md).
 
 ## 1. Create the Project
 
@@ -55,6 +57,12 @@ A shown ID prefix can be typed back wherever a command takes the ID;
 
 ## 3. Create an Installation
 
+> **In one command.** From here on, `vsd deploy` alone does all of it for a first Installation:
+> it publishes when no Release has the code yet, asks for the name and the ports, starts the config
+> files from their examples and goes on with step 5. This page takes the steps one by one, because
+> each is a command of its own that you will meet again.
+> [The first deploy](deploying.md#the-first-deploy) has the details.
+
 ```sh
 vsd installation create web
 ```
@@ -78,28 +86,13 @@ naming it. Elsewhere its name works as `-i web`; so does its ID.
 ## 4. Give it a configuration
 
 ```sh
-vsd config init
-```
-
-This copies the Release's example files into a private local copy:
-`.vsd/config/box/main/web/settings.json` (mode 0600, `.vsd/` is excluded
-from Git). Edit it:
-
-```sh
 vsd config edit              # opens $VISUAL, else $EDITOR, else vi
 ```
 
-`settings.json` should read `{"message": "Hello from web"}`. Send it as a
-Revision:
-
-```sh
-vsd config push
-```
-
-The answer names the new Revision by its number:
-`Revision #1 pushed to web · Release 1 (1.0.0) · settings.json`.
-A push sends every file of the copy; the server refuses it if a required
-config is missing or a file is not declared by the Release.
+This starts the file from the example in your code and keeps it here, in
+`.vsd/config/box/main/web/settings.json` (mode 0600, `.vsd/` is excluded
+from Git). `settings.json` should read `{"message": "Hello from web"}`. The file goes to the
+server with the deploy.
 
 ## 5. Deploy
 
@@ -107,9 +100,11 @@ config is missing or a file is not declared by the Release.
 vsd deploy
 ```
 
-`deploy` runs three operations and stops at the first that fails:
+`deploy` finds that Release 1 has the code in this directory. It makes **Revision #1**, the
+Release with your files and ports, then runs three
+operations and stops at the first that fails:
 
-1. **Prepare** renders the unit files for the newest Revision, creates
+1. **Prepare** renders the unit files for it, creates
    missing volumes, checks the host port is free among vsd's Installations
    (Promote also checks that nothing else on the host uses it).
 2. **Check** runs `python /app/app.py check` (the manifest's `[[checks]]`)
@@ -119,18 +114,22 @@ vsd deploy
 3. **Promote** stops the running version (none yet), starts the new one and
    waits until every service is ready: here, until its health check passes.
 
-Because the Installation came from the context, `deploy` asks before the
+`deploy` takes the code in the directory, so it asks before the
 Promote, when the Plan is known and nothing runs differently yet:
 
 ```text
-deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
-  ✓ prepare  starts app                       1.4s
-  ✓ check    1 check passed                   0.9s
-             └ ✓ app                          0.9s
+deploy of box/main/my-app/web (context)
+Takes the code here: Release 1 (1.0.0), not in Git
+Takes the files edited here: settings.json
+  ✓ config apply  Revision #1                 0.2s
+  ✓ prepare       starts app                  1.4s
+  ✓ check         1 check passed              0.9s
+                  └ ✓ app                     0.9s
 
 Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
   Release        1 (1.0.0)
+  Code           not in Git
   Port app.http  127.0.0.1:8080
   Files          settings.json
 
@@ -140,7 +139,8 @@ Deploy of box/main/my-app/web: first start, Revision #1
 Continue? [y/N]
 ```
 
-`vsd deploy -t box/main -i web` names everything and does not ask; `--yes`
+After a "no" your file is still here and the server has nothing of it. A deploy of the code in the
+directory asks also when you name everything; `--publish --with-edits --yes`
 answers in advance, which a script needs ([confirmation](operations.md#confirmation)).
 
 Each step prints one line on stderr as it finishes, the Check also a line
@@ -169,12 +169,11 @@ Each Revision stays available: `vsd rollback` brings the previous one back
 
 ## 7. Change something
 
-Change the message, push, deploy:
+Change the message:
 
 ```sh
 vsd config edit
-vsd config push
-vsd deploy
+vsd config apply             # shows what changes, asks, switches
 ```
 
 A port changes with one command. It shows what changes, asks, and restarts
@@ -184,9 +183,9 @@ only the service it is about:
 vsd installation set --port app.http=8081
 ```
 
-Now try a bad one: add an unknown key to `settings.json`, push and deploy.
-The check fails, `deploy` stops before Promote and the service keeps answering
-with the previous message. Fix the file, push and deploy again.
+Now try a bad one: add an unknown key to `settings.json` and apply it.
+The check fails, the command stops before Promote and the service keeps answering
+with the previous message. Fix the file and apply again.
 
 ## 8. Stop, start, restart, remove
 

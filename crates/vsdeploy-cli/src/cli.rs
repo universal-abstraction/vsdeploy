@@ -239,33 +239,38 @@ Then, once per server and Store:
         command: NetworkCommand,
     },
 
-    /// Edit an Installation's configuration locally and push it as a Revision
+    /// Edit the config files of an Installation here and apply them
     ///
-    /// The local copy is .vsd/config/REMOTE/STORE/INSTALLATION/ in the
-    /// working copy (private, never in Git). `init` starts it from the
-    /// Release's examples, `edit` opens one file in $VISUAL, else $EDITOR,
-    /// else vi, `push` sends every file as one new Revision, `pull` replaces
-    /// the copy with a Revision's files. A push names the Revision the copy
-    /// started from and is refused if the Installation has a newer one
-    /// (--allow-stale pushes anyway; no Revision is lost).
-    #[command(after_help = "Examples:\n  vsd config init\n  \
-                            vsd config edit settings.json --push\n  vsd config pull -i staging")]
+    /// The files are in .vsd/config/REMOTE/STORE/INSTALLATION/ of the working
+    /// copy (private, never in Git). `edit` opens one in $VISUAL, else
+    /// $EDITOR, else vi; `apply` makes a new version with every file edited
+    /// here and switches to it; `pull` takes the installed files, those of a
+    /// Revision or the examples. An edit is a file that differs from the
+    /// installed one: `vsd deploy` takes edits along, `vsd status` names them.
+    #[command(after_help = "Examples:\n  vsd config edit settings.json --apply\n  \
+                            vsd config apply\n  vsd config pull -i staging")]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
 
-    /// Prepare, check and promote a Revision in one go
+    /// Make a new version and switch to it
     ///
-    /// Takes the Installation's newest Revision, or makes a new one with
-    /// --release, --settings, --port or --network. It renders its Plan, runs the
-    /// Release's checks against it and, once they pass, stops the running
-    /// version and starts the new one. Nothing runs differently before the
-    /// Promote, and that is where a confirmation is asked.
-    #[command(after_help = "Examples:\n  vsd deploy\n  vsd deploy --release 5\n  \
+    /// The new Revision is made over the installed one: with the code in the
+    /// directory, or the Release named with --release, the config files
+    /// edited here and what --port, --network, --alias and --settings change.
+    /// Code that no Release has yet is published first. The command renders
+    /// the Plan, runs the Release's checks against it and, once they
+    /// pass, stops the running version and starts the new one. Nothing runs
+    /// differently before the Promote, and that is where a confirmation is
+    /// asked.
+    #[command(
+        after_help = "Examples:\n  vsd deploy                                  (the code here)\n  \
                             vsd deploy -i staging --restart db\n  \
-                            vsd deploy -t prod/main -i web --yes\n\n\
-                            To go back to an earlier Revision use `vsd rollback`.")]
+                            vsd deploy --release 5 -t prod/main -i web --yes\n  \
+                            vsd deploy --publish --yes                  (the code here, in a script)\n\n\
+                            To go back to an earlier Revision use `vsd rollback`."
+    )]
     Deploy(DeployArgs),
 
     /// Go back to an earlier Revision: deploy a copy of it as the newest
@@ -274,7 +279,7 @@ Then, once per server and Store:
     /// runs now. The Revision is copied (its Release, configuration and
     /// settings; no file is uploaded), and the copy is prepared, checked and
     /// promoted. What runs afterwards is the Installation's newest Revision,
-    /// so the next `vsd deploy` continues from it, and its Release is the
+    /// so the next version is made over it, and its Release is the
     /// baseline the following deploys are compared with.
     #[command(after_help = "Examples:\n  vsd rollback\n  \
                             vsd rollback 4      (its number from `vsd revision list`)\n\n\
@@ -283,13 +288,12 @@ Then, once per server and Store:
                             vsd deploy --release 3 --allow-downgrade")]
     Rollback(RollbackArgs),
 
-    /// Show what runs, what is prepared and what is not deployed or pushed
+    /// Show what runs, what is prepared and what is not deployed
     ///
     /// Puts side by side what the server has of the Installation (the active
     /// Revision and its state, the prepared one, the newest Revision and the
-    /// newest Release) and what the local configuration copy is based on and
-    /// has not pushed. When the server does not answer, it shows the local
-    /// copy and exits 1. `vsd installation show` lists the services.
+    /// newest Release) and which config files here have edits. When the server
+    /// does not answer, it shows the local files and exits 1. `vsd installation show` lists the services.
     ///
     /// Outside a Project directory, and with --all, it is a tree of every
     /// Project on every server the Remote profiles list; -t narrows it to
@@ -372,10 +376,10 @@ Then, once per server and Store:
                             vsd run db sh -c 'du -sh /var/lib/postgresql/data'")]
     Run(RunArgs),
 
-    /// List, show, copy, remove and prune Revisions
+    /// List, show, remove and prune Revisions
     #[command(
         after_help = "Examples:\n  vsd revision list\n  vsd revision show 4\n  \
-                            vsd revision copy 4\n  vsd revision rm 4\n  \
+                            vsd revision rm 4\n  \
                             vsd revision prune --keep 5 --dry-run"
     )]
     Revision {
@@ -392,7 +396,16 @@ Then, once per server and Store:
         command: OperationCommand,
     },
 
-    /// Render a Plan for a Revision and make it the prepared one
+    /// Make a new version as `deploy` does, and only prepare it
+    ///
+    /// Takes the options of `vsd deploy`. The Plan is rendered and nothing
+    /// runs differently; `vsd check` and `vsd promote` go on with it. One
+    /// version waits for each Installation: it takes the place of the one
+    /// before, and `--drop` leaves none.
+    #[command(
+        after_help = "Examples:\n  vsd prepare\n  vsd prepare --revision 4\n  \
+                            vsd prepare --drop"
+    )]
     Prepare(PrepareArgs),
 
     /// Run the Release's checks against the prepared Plan
@@ -455,14 +468,17 @@ impl Command {
             Self::Installation {
                 command: InstallationCommand::Edit { .. } | InstallationCommand::Set { .. },
             } => Some(Chain::Configure),
+            Self::Config {
+                command: ConfigCommand::Apply { .. } | ConfigCommand::Edit { apply: true, .. },
+            } => Some(Chain::Apply),
             Self::Release {
                 command: ReleaseCommand::Prune { .. },
             }
             | Self::Revision {
                 command: RevisionCommand::Prune { .. },
             } => Some(Chain::Prune),
-            Self::Prepare(_)
-            | Self::Check(_)
+            Self::Prepare(args) => args.makes_a_version().then_some(Chain::Prepare),
+            Self::Check(_)
             | Self::Promote(_)
             | Self::Start(_)
             | Self::Stop(_)

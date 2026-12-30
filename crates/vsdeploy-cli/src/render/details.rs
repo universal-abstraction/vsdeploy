@@ -28,7 +28,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_setup::{Installation, StoreAnswer};
 use vsdeploy_workspace::{
-    config::{ConfigInitView, ConfigPullView},
+    config::ConfigPullView,
     pruning::{Described, Held, Pruned},
     target::InstallationOn,
 };
@@ -315,7 +315,11 @@ fn installation_head(detail: &InstallationDetail, style: &Style<'_>) -> String {
             ),
         ),
     ];
-    if let Some(selection) = summary.prepared {
+    if let Some(waits) = &detail.waiting {
+        let plan = style.id(waits.plan);
+        let said = super::status::prepared(waits, style);
+        rows.push(("prepared", format!("{said} · Plan {plan}")));
+    } else if let Some(selection) = summary.prepared {
         rows.push(("prepared", format!("Plan {}", style.id(selection.plan()))));
     }
     let settings = settings(&detail.settings);
@@ -846,54 +850,35 @@ pub(super) fn inspection(inspection: &Inspection) -> String {
     )
 }
 
-pub(super) fn config_init(view: &ConfigInitView, style: &Style<'_>) -> String {
-    format!(
-        "{}\nNext: vsd config edit, then vsd config push",
-        fields(
-            format!("Configuration copy at {}", view.directory.display()),
-            &[
-                ("release", style.id(view.release)),
-                ("written", joined(&view.written)),
-                ("kept", joined(&view.kept)),
-            ],
-        )
-    )
-}
-
 pub(super) fn config_pull(view: &ConfigPullView, style: &Style<'_>) -> String {
-    fields(
-        format!(
-            "Revision {} pulled into {}",
-            style.id(view.revision),
-            view.directory.display()
-        ),
-        &[
-            ("release", style.id(view.release)),
-            ("files", joined(&view.files)),
-            ("base", format!("Revision {}", view.base)),
-        ],
-    )
-}
-
-/// An edit, and the push that followed it with `--push`.
-fn edited(path: &std::path::Path, differs: bool, pushed: Option<String>) -> String {
-    let edited = format!(
-        "Edited {}{}",
-        path.display(),
-        if differs {
-            "; it differs from the pushed Revision"
-        } else {
-            ""
-        }
-    );
-    match pushed {
-        Some(line) => format!("{edited}\n{line}"),
-        None => format!("{edited}\nNext: vsd config push"),
+    let of = match (view.revision, view.release) {
+        (Some(revision), _) => format!("Files of Revision {}", style.id(revision)),
+        (None, Some(release)) => format!("Examples of Release {}", style.id(release)),
+        (None, None) => "Examples of the code here".to_owned(),
+    };
+    let mut rows = vec![("files", joined(&view.files))];
+    let kept: Vec<String> = view
+        .kept
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    if !kept.is_empty() {
+        rows.push(("replaced", format!("edits, kept in {}", kept.join(", "))));
     }
+    fields(format!("{of} in {}", view.directory.display()), &rows)
 }
 
-pub(super) fn config_edit(view: &ConfigEditView, push: Option<String>) -> String {
-    edited(&view.path, view.differs_from_pushed, push)
+pub(super) fn config_edit(view: &ConfigEditView) -> String {
+    let path = view.path.display();
+    if !view.edited {
+        return format!("{path} has no edit");
+    }
+    let next = if view.active {
+        "vsd config apply"
+    } else {
+        "vsd deploy"
+    };
+    format!("Edited {path}\nNext: {next}")
 }
 
 /// Where an operation got: its state, and its reason or its result.

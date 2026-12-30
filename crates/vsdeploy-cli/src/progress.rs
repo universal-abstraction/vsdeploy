@@ -85,61 +85,21 @@ impl Progress {
     }
 }
 
-/// What a person is told about this machine's own state, or nothing where
-/// the command's own answer says it already.
-fn note_line(operation: OperationId, note: &LocalNote) -> Option<String> {
-    Some(match note {
-        // The push's own line names the Revision the copy stands on.
-        LocalNote::Pushed { .. } => return None,
-        LocalNote::Followed {
-            copy,
-            release,
-            version,
-        } => format!(
-            "The local files of {} go with {} now",
-            copy.name,
-            crate::render::operations::release_name(*release, version),
-        ),
-        LocalNote::OverOwnCopy { copy, number } => format!(
-            "The push has the files of the configuration copy of {}, not those of Revision \
-             {number}, which your rollback or `vsd revision copy` made",
-            copy.name
-        ),
-        LocalNote::Placeholders { copy, left } => {
-            let places: Vec<String> = left
-                .iter()
-                .map(|(file, line)| format!("{file} line {line}"))
-                .collect();
-            format!(
-                "The configuration of {} still has the example value CHANGEME: {}; it is sent as \
-                 it is, so write the real value before you deploy",
-                copy.name,
-                places.join(", ")
-            )
-        }
-        LocalNote::MovedOn { copy, kind } => format!(
-            "vsd: the configuration copy of {copy} moved on since `{}` {operation} was sent; \
-             its outcome changed nothing in the copy",
-            crate::render::operations::command_name(*kind)
-        ),
-        LocalNote::Unapplied { reason } => format!(
-            "vsd: what operation {operation} changes on this machine could not be applied: {reason}; \
-             `vsd operation show {operation}` tries again"
-        ),
+/// What a person is told about this machine's own state.
+fn note_line(operation: OperationId, note: &LocalNote) -> String {
+    match note {
         LocalNote::ContextNotRecorded { reason } => {
             format!("vsd: cannot record the context: {reason}")
         }
         LocalNote::TicketNotUpdated { reason } => {
             format!("vsd: the ticket of operation {operation} could not be updated: {reason}")
         }
-    })
+    }
 }
 
 impl OperationObserver for Progress {
     fn noted(&self, operation: OperationId, note: &LocalNote) {
-        if let Some(line) = note_line(operation, note) {
-            eprintln!("{line}");
-        }
+        eprintln!("{}", note_line(operation, note));
     }
 
     fn uploading(&self, _: OperationId) {
@@ -602,8 +562,9 @@ fn check_block_lines(active: &Active, width: usize, now: Instant) -> Vec<String>
 /// The widest command name among the steps every chain of its kind has.
 fn step_width(chain: Chain) -> usize {
     let widest = match chain {
-        Chain::Deploy => OperationKind::Prepare,
+        Chain::Deploy | Chain::Prepare => OperationKind::Prepare,
         Chain::Configure => OperationKind::InstallationConfigure,
+        Chain::Apply => OperationKind::RevisionCreate,
         Chain::Rollback => OperationKind::RevisionCopy,
         Chain::Prune => OperationKind::RevisionRemove,
     };
@@ -679,7 +640,11 @@ fn summary(view: &OperationView) -> String {
     }
     match view.detail.as_deref() {
         Some(OperationDetail::Prepared(plan)) => {
-            crate::render::operations::effects(&plan.effects, false, false)
+            let effects = crate::render::operations::effects(&plan.effects, false, false);
+            match crate::render::operations::displaced(plan) {
+                Some(displaced) => format!("{effects} · {displaced}"),
+                None => effects,
+            }
         }
         Some(OperationDetail::Started { effects, .. }) => {
             crate::render::operations::went(view, effects, false)
@@ -689,15 +654,15 @@ fn summary(view: &OperationView) -> String {
                 "Revision {}, a copy of {}",
                 entry.revision.number, source.number
             ),
-            None if view.kind == OperationKind::InstallationConfigure => {
-                format!("Revision {}", entry.revision.number)
-            }
-            None => outcome_text(&view.state),
+            None => format!("Revision {}", entry.revision.number),
         },
         Some(OperationDetail::Settled(_)) => "nothing to change".to_owned(),
+        Some(OperationDetail::Published(release)) => {
+            let release = &release.summary;
+            crate::render::operations::release_name(release.sequence, &release.version)
+        }
         Some(
-            OperationDetail::Published(_)
-            | OperationDetail::InstallationCreated(_)
+            OperationDetail::InstallationCreated(_)
             | OperationDetail::Checked(_)
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)

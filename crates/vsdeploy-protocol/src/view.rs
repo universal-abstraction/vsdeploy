@@ -87,6 +87,8 @@ impl PageLimit {
     pub const MAX: u16 = 500;
     /// The newest alone.
     pub const ONE: Self = Self(1);
+    /// As much as one answer holds, for a reader that wants all of it.
+    pub const FULL: Self = Self(Self::MAX);
     pub fn new(value: u16) -> Result<Self, ValueError> {
         if value == 0 || value > Self::MAX {
             return Err(ValueError::new("page limit", "expected 1 to 500"));

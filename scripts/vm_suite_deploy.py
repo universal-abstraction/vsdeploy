@@ -28,6 +28,7 @@ from vm_common import (
 )
 
 PORT = 18080
+CHAIN = ["RevisionCreate", "Prepare", "Check", "Promote"]
 
 
 def single(vsd, directory):
@@ -36,15 +37,15 @@ def single(vsd, directory):
     succeeded(vsd("release", "publish", project=root), "publish single")
     created = vsd("installation", "create", "web", "--port", f"app.http={PORT}", project=root)
     installation = succeeded(created, "create web")["Installation"]
-    vsd("config", "init", "-i", "web", project=root)
+    vsd("config", "pull", "--example", "-i", "web", project=root)
     write_message(root, "web", "first")
-    succeeded(vsd("config", "push", "-i", "web", project=root), "push")
     return root, installation
 
 
 def first_deploy(vsd, booted, root, installation, report):
     deployed = deploy(vsd, root, "web")
     report["deploy"] = [step["operation"]["kind"] for step in deployed["steps"]]
+    require(report["deploy"] == CHAIN, f"the steps of a deploy: {report['deploy']}")
     require(fetch(booted, PORT) == "first", "the application answers with its configuration")
     view = runtime_view(vsd, root, "web")
     report["runtime"] = view
@@ -104,16 +105,14 @@ def selected_logs(vsd, root, default, report):
 def refused_check(vsd, booted, root, installation, report):
     path = copy_dir(root, "web") / "settings.json"
     path.write_text(json.dumps({"message": "x", "unexpected": True}))
-    succeeded(vsd("config", "push", "-i", "web", project=root), "push an invalid configuration")
     failed = deploy(vsd, root, "web", check=False)
     report["failed_check"] = failed.get("error", failed)
     error = failed["error"]
     require(error["code"] == "check_failed", f"a failed Check stops deploy: {failed}")
-    require([step["operation"]["kind"] for step in error["steps"]] == ["Prepare", "Check"], "no Promote")
+    require([step["operation"]["kind"] for step in error["steps"]] == CHAIN[:3], "no Promote")
     require(error["operation"]["detail"]["Checked"]["passed"] is False, "the failed Check is in the answer")
     require(fetch(booted, PORT) == "first", "the running version is untouched")
     write_message(root, "web", "second")
-    succeeded(vsd("config", "push", "-i", "web", project=root), "push a corrected configuration")
     deploy(vsd, root, "web")
     require(fetch(booted, PORT) == "second", "the corrected configuration runs")
 

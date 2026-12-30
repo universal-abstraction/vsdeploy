@@ -1,11 +1,13 @@
 //! The handlers of the command tree (`crate::cli`), one module per family.
 //! A handler reads its arguments, opens its [`crate::run::Stage`] and runs
 //! commands of `vsdeploy-workspace`; what it prints is `crate::render`.
+mod code;
 pub(crate) mod completions;
 pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod deploy;
 pub(crate) mod exec;
+mod first;
 pub(crate) mod installation;
 pub(crate) mod network;
 pub(crate) mod once;
@@ -34,7 +36,7 @@ use vsdeploy_workspace::{WorkspaceError, pruning};
 pub(crate) async fn run(cli: Cli, ui: &Ui) -> Result<()> {
     match cli.command {
         Command::Deploy(args) => Box::pin(deploy::deploy(args, ui)).await,
-        Command::Prepare(args) => deploy::prepare(args, ui).await,
+        Command::Prepare(args) => Box::pin(deploy::prepare(args, ui)).await,
         Command::Check(args) => deploy::check(args, ui).await,
         Command::Promote(args) => Box::pin(deploy::promote(args, ui)).await,
         Command::Rollback(args) => deploy::rollback(args, ui).await,

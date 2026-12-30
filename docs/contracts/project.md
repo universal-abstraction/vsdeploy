@@ -233,51 +233,44 @@ is `crates/vsdeploy-workspace/src/workdir/context.rs`.
 
 ## Configuration copies inside the project
 
-`vsd config init|edit|push|pull` keep one Installation's configuration in
+`vsd config edit|pull|apply`, `deploy` and `prepare` use one Installation's configuration files in
 `.vsd/config/REMOTE/STORE/NAME/` (the Installation's name; directories 0700,
-files 0600, named by their config names) and its state in `NAME.toml` next
-to it (schema 6): the Installation's ID, the Release the files are for,
-`followed` (that Release's number, when a publish put the copy on it),
-`choices` (how often a person chose the copy's Release: `config init
---release`, a pull, a push for a named Release),
-`base` and `base_release` (the newest Revision number when the copy was
-pulled or pushed, named by the next push, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number), and that Revision's Release),
-and the SHA-256 of each file of that Revision. A directory whose state names another Installation (the name was
+files 0600, named by their config names), with a state in `NAME.toml` next
+to it (schema 7): the Installation's ID (`installation`) and, under `[installed]`, for each file the SHA-256 of the one that was installed on the server
+when this file was last compared with it. A directory whose state names another Installation (the name was
 used again after a removal) is refused. `.vsd/` is excluded from Git before
-anything is written. `init` writes the Release's examples for missing files and
-never replaces one; `edit` opens one file in `$VISUAL`, else `$EDITOR`, else `vi`
-(split into words) and reports whether it differs from the last pulled or pushed
-Revision, and does not start a copy from examples when the Installation has a Revision to pull; `push` sends every file of the copy for the copy's Release and
-refuses anything but regular files with config names; `pull` replaces the
-copy with a Revision's files and refuses while the copy has changes that
-were never pushed, unless `--discard-local`; a deploy or Prepare of the
-newest Revision refuses the same, unless `--allow-unpushed` ([decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)). A change
-is a file or the Release: a copy whose Release is not its
-base's has one until it is pushed.
+anything is written.
 
-The copy owns the Release of a push ([decision 31](../decisions.md#d31-the-local-context-of-a-working-copy)): a new copy is for the context's
-Release, else the Project's newest; `config init --release`, `config push
---release` and `config pull` move it; and `release publish` moves the copy
-of the context's Installation on that Target to the new Release. What a push
-or a publish changes in the copy is recorded in the operation's ticket and
-applied when its outcome is known, by the command that waited or by a later
-`operation show`, `operation log` or `operation list` ([decision 33](../decisions.md#d33-the-client-talks-to-the-server-local-state-is-its-own-libraries)), to the copy as it is then: a
-publish moves it forward only and never away from a Release chosen since, a
-push changes its base only from the base it named and leaves a Release
-chosen since. The ticket records where the copy was (its Release,
-`followed` and `choices`), so a Release left and chosen again is a choice
-made since. Every change of the state file is made under `NAME.lock`
-after reading the file again; a pull replaces files and state
-under it and looks for unpushed changes again there, and `init` and `edit`
-write a missing file under it, so a file a pull wrote meanwhile is kept.
+**An edit is a file that is not the installed one** ([decision 67](../decisions.md#d67-an-edited-config-file-goes-with-the-next-change)).
+A command that uses the files asks the server for the installed ones first, and each file is then one of:
 
-A pull replaces the copy as one step. It first writes what the copy becomes to
+| File here | Installed on the server since | What it is |
+| --- | --- | --- |
+| the installed one | | no edit |
+| what was installed last time | changed | behind: it is replaced by the installed one, and named |
+| something else, or removed | the same as last time | an edit: it goes with the next change |
+| something else, or removed | changed | a conflict: refused with `changed_on_server` until somebody chooses |
+
+A file with no digest in the state is new here. While nothing is installed, every file is an edit.
+`status` only looks: it replaces nothing.
+
+`edit` opens one file in `$VISUAL`, else `$EDITOR`, else `vi`
+(split into words). A file that is not here starts from the installed one, else from its example.
+`pull` takes the installed files, those of a Revision or the examples, and asks before it replaces an
+edit (`--discard-local` where nobody can be asked); the text it replaced is in
+`NAME.before/FILE` (mode 0600), one per file. A pull of an earlier Revision or of an example is an
+edit too, as it differs from what is installed. A file the Release does not declare stays here, is not sent and is
+named.
+
+No outcome of an operation changes these files later: the next command compares them again. Files of
+vsd 0.9 (schema 6) are read; when their base was pushed and is not installed, they are compared with what is. Every change of
+the state file is made under `NAME.lock` after reading the file again.
+
+A pull replaces files and state as one step. It first writes what they become to
 `NAME.pull` (mode 0600: a line of JSON with the new state and the digests of the old
 files, then the new files), then replaces the files and the state, then deletes `NAME.pull`. A pull
-that was killed is finished by the next command that uses the copy. A file that a
-person edited in between is neither old nor new: it is kept, as a change that was not pushed.
-When the pull changes that same file, the copy keeps the base it had: the edit was made on the older file, so a push
-is refused as stale while the server has the newer one, and does not undo what it holds.
+that was killed is finished by the next command that uses the files. A file that a
+person edited in between is neither old nor new: it is kept, as an edit.
 
 vsd 0.8 kept the published ports in `NAME.settings.toml` next to the state file.
 A command that opens the copy removes that file when the server has its values,

@@ -117,13 +117,14 @@ fn a_port_changes_without_the_files_and_makes_a_revision() {
         installation: id,
         release,
         configs: Payload::of(&bytes).unwrap(),
-        change: SettingsChange::default(),
+        input: SettingsInput::default(),
         base,
         allow_stale: false,
         allow_rolled_back: false,
     };
-    let _: RevisionId = output(&deploying.run(push.clone(), Some(&bytes)));
+    let pushed: RevisionId = output(&deploying.run(push.clone(), Some(&bytes)));
     assert_eq!(deploying.http(id), Some(8081));
+    deploying.deploy(id, pushed);
     // Now the files differ from that base.
     assert_eq!(
         remedy(&deploying.run(push, Some(&bytes))),
@@ -150,7 +151,6 @@ fn a_taken_port_leaves_no_revision_behind() {
     assert_eq!(deploying.get(blog).latest_revision(), Some(own));
 }
 
-/// Changing a port must not start code that nobody has tried yet.
 /// Two people change the port they both saw; the second one hears of it, also
 /// before the first Revision.
 #[test]
@@ -176,29 +176,412 @@ fn a_change_of_a_value_somebody_else_changed_is_refused() {
     );
 }
 
+/// A change is made over what is installed: what somebody else prepared or
+/// pushed and never started does not go along (D66).
 #[test]
-fn a_change_does_not_start_a_release_that_waits() {
+fn a_change_is_made_over_what_is_installed() {
     let mut deploying = Deploying::new();
     let old = deploying.publish();
     let id = deploying.installation("main");
     let first = deploying.push(id, old, Some("8080"));
     deploying.deploy(id, first);
     let new = deploying.publish_of(&other_code("2"));
-    let waiting = made(&deploying.configure(id, Some(new), SettingsInput::default()));
-    let state = deploying.set(id, "8081");
+    let files = [("settings.json".parse().unwrap(), b"{\"a\": 1}".to_vec())].into();
+    let waiting: RevisionId =
+        output(&deploying.push_files(id, new, files, [port("9090")].into_iter().collect()));
+    let changed = made(&deploying.set(id, "8081"));
+    let db = deploying.fixture.store.read().unwrap();
+    let load = |revision| {
+        let found = crate::store::revisions::get(&db, revision).unwrap();
+        found.unwrap()
+    };
+    assert!(load(changed).same_application(&load(first)));
+    assert_eq!(load(changed).derived_from(), Some(first));
+    drop(db);
+    assert_eq!(deploying.http(id), Some(8081));
+    assert_ne!(waiting, changed);
+}
+
+/// The settings a person is shown are the ones their change starts from.
+#[test]
+fn the_settings_shown_are_the_installed_ones() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    made(&deploying.set(id, "8081"));
+    // Nothing differs from what is installed, so nothing is made.
+    let same: Configured = output(&deploying.set(id, "8080"));
+    assert_eq!(same.revision, None);
+    let vsdeploy_protocol::OperationDetail::Settled(view) = deploying.detail() else {
+        panic!("the settings now");
+    };
+    assert_eq!(view.values, [port("8080")].into_iter().collect());
+}
+
+/// What a settings file delivered belongs to the Revision it made, until
+/// that one is switched to.
+#[test]
+fn a_file_has_delivered_only_what_was_switched_to() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let commit = |letter: &str| GitCommit::new(&letter.repeat(40)).unwrap();
+    let from = |host: &str, letter: &str, last| {
+        let mut input = file(host);
+        input.file.as_mut().unwrap().commit = Some(Commit {
+            id: commit(letter),
+            last,
+        });
+        input
+    };
+    let first = deploying.push(id, release, None);
+    deploying.deploy(id, first);
+    let kept = made(&deploying.configure(id, None, from("8080", "a", LastDelivered::None)));
+    let plan = prepared(&deploying.prepare(id, kept, none()));
+    let delivered = |deploying: &mut Deploying| {
+        let settings = deploying.get(id).settings();
+        settings.delivered_commit().cloned()
+    };
+    assert_eq!(delivered(&mut deploying), None, "nobody switched to it");
+    // Another try beside it, given up, takes nothing away from the first.
+    let other = made(&deploying.set(id, "9090"));
+    let remove = RevisionRemove::of(id, other);
+    let _: RemovedRevision = output(&deploying.run(remove, None));
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    assert_eq!(delivered(&mut deploying), Some(commit("a")));
+    let next = from("8081", "b", LastDelivered::Included(commit("a")));
+    made(&deploying.configure(id, None, next));
+}
+
+/// Only a newer version that is installed makes files stale (D29).
+#[test]
+fn files_are_stale_only_against_what_is_installed() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let base = deploying.get(id).newest_number();
+    let push = |deploying: &mut Deploying, text: &str| {
+        let files = [("settings.json".parse().unwrap(), text.as_bytes().to_vec())].into();
+        let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
+        let request = RevisionCreate {
+            installation: id,
+            release,
+            configs: Payload::of(&bytes).unwrap(),
+            input: SettingsInput::default(),
+            base,
+            allow_stale: false,
+            allow_rolled_back: false,
+        };
+        deploying.run(request, Some(&bytes))
+    };
+    let waits: RevisionId = output(&push(&mut deploying, "{\"a\": 1}"));
+    let second: RevisionId = output(&push(&mut deploying, "{\"a\": 2}"));
+    assert_ne!(waits, second);
+    deploying.deploy(id, second);
+    let state = push(&mut deploying, "{\"a\": 3}");
+    assert_eq!(remedy(&state), Some(Remedy::PullFirst));
     let refused = refusal(&state);
-    assert!(
-        refused.contains("Release 2 waits in Revision #2"),
-        "{refused}"
+    assert!(refused.contains("has Revision #3 now"), "{refused}");
+}
+
+/// A number says when a Revision was made, not what is in it: one that is
+/// newer than the installed one and was made beside it lacks what that one
+/// brought (D29).
+#[test]
+fn files_beside_the_installed_ones_are_stale_whatever_their_number() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let push = |deploying: &mut Deploying, base: u64, text: &str| {
+        let files = [("settings.json".parse().unwrap(), text.as_bytes().to_vec())].into();
+        let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
+        let request = RevisionCreate {
+            installation: id,
+            release,
+            configs: Payload::of(&bytes).unwrap(),
+            input: SettingsInput::default(),
+            base: Some(RevisionNumber::new(base)),
+            allow_stale: false,
+            allow_rolled_back: false,
+        };
+        deploying.run(request, Some(&bytes))
+    };
+    let theirs: RevisionId = output(&push(&mut deploying, 1, "{\"theirs\": 1}"));
+    let _: RevisionId = output(&push(&mut deploying, 1, "{\"mine\": 1}"));
+    // Going on from a push that waits is no conflict.
+    let _: RevisionId = output(&push(&mut deploying, 3, "{\"mine\": 2}"));
+    deploying.deploy(id, theirs);
+    let state = push(&mut deploying, 4, "{\"mine\": 3}");
+    assert_eq!(remedy(&state), Some(Remedy::PullFirst));
+}
+
+/// Schema 17 has the state of the newest Revision and the one before it. When
+/// both ran and somebody went back to the first, the file's last word is
+/// still the newest one's.
+#[test]
+fn an_older_record_keeps_the_last_file_of_a_revision_that_ran() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    let second = made(&deploying.set(id, "8081"));
+    let state = |id: &str| {
+        let id = id.repeat(40);
+        format!(r#"{{"values":[],"commit":"{id}","touched":[]}}"#)
+    };
+    let (now, before) = (state("b"), state("a"));
+    let old =
+        format!(r#"{{"initial":[],"file":{now},"waiting":[],"before":["{second}",{before},[]]}}"#);
+    let delivered = |deploying: &mut Deploying| {
+        let tx = deploying.fixture.store.write().unwrap();
+        tx.execute(
+            "UPDATE installations SET settings = ?2 WHERE id = ?1",
+            [id.to_string(), old.clone()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let settings = deploying.get(id).settings();
+        settings.delivered_commit().map(ToString::to_string)
+    };
+    deploying.deploy(id, first);
+    assert_eq!(
+        delivered(&mut deploying),
+        Some("a".repeat(40)),
+        "it never ran"
     );
-    let settle = Remedy::SettleRevision(RevisionNumber::new(2));
-    assert_eq!(remedy(&state), Some(settle));
-    // Named, it is what was asked for.
-    let change: SettingsChange = [port("8081")].into_iter().collect();
-    let both = made(&deploying.configure(id, Some(new), change.into()));
-    deploying.deploy(id, both);
-    made(&deploying.set(id, "8082"));
-    assert_ne!(waiting, both);
+    deploying.deploy(id, second);
+    deploying.deploy_older(id, first);
+    assert_eq!(delivered(&mut deploying), Some("b".repeat(40)));
+}
+
+/// What goes with a displaced version: its state, and its files are counted
+/// although the backend could not remove its own.
+#[test]
+fn a_displaced_version_leaves_nothing_in_the_records() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let files = [("settings.json".parse().unwrap(), b"{\"a\": 1}".to_vec())].into();
+    let pushed = deploying.push_files(id, release, files, SettingsChange::default());
+    let waits: RevisionId = output(&pushed);
+    prepared(&deploying.prepare(id, waits, none()));
+    let next = made(&deploying.set(id, "8082"));
+    let broken = || Err(BackendError::failed("retain"));
+    deploying.backend.during("retain", broken);
+    let result: Prepared = output(&deploying.prepare(id, next, none()));
+    let displaced = result.displaced.expect("the one that waited");
+    assert_eq!((displaced.revision, displaced.configs), (waits, 1));
+    let kept = serde_json::to_string(&deploying.get(id).to_record().settings).unwrap();
+    assert!(!kept.contains(&waits.to_string()), "{kept}");
+    assert!(kept.contains(&next.to_string()), "{kept}");
+}
+
+/// One request takes files and a settings file, so a deploy of both makes
+/// one Revision.
+#[test]
+fn files_and_a_settings_file_make_one_revision() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let files = [("settings.json".parse().unwrap(), b"{}".to_vec())].into();
+    let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
+    let request = RevisionCreate {
+        installation: id,
+        release,
+        configs: Payload::of(&bytes).unwrap(),
+        input: file("8080"),
+        base: None,
+        allow_stale: false,
+        allow_rolled_back: false,
+    };
+    let _: RevisionId = output(&deploying.run(request, Some(&bytes)));
+    assert_eq!(deploying.http(id), Some(8080));
+    // The file delivered its value: said again after a change, it stays.
+    made(&deploying.set(id, "8081"));
+    let again: Configured = output(&deploying.configure(id, None, file("8080")));
+    assert_eq!((again.revision, again.kept.len()), (None, 1));
+}
+
+/// One prepared version waits for each Installation. The next one replaces
+/// it, and what never started goes with its Revision (D66).
+#[test]
+fn a_prepared_version_that_never_started_goes_with_the_next_one() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let waits = made(&deploying.set(id, "8081"));
+    let plan = prepared(&deploying.prepare(id, waits, none()));
+    let checked = deploying.check(id, plan);
+    let _: CheckOutcome = output(&checked);
+    let check = deploying.last.unwrap();
+    let next = made(&deploying.set(id, "8082"));
+    // One that cannot be prepared leaves the other where it is.
+    let broken = || Err(BackendError::failed("render"));
+    deploying.backend.during("render", broken);
+    refusal(&deploying.prepare(id, next, none()));
+    assert_eq!(deploying.get(id).prepared().map(|it| it.plan()), Some(plan));
+    // The same Revision prepared again is not displaced by itself.
+    prepared(&deploying.prepare(id, waits, none()));
+
+    let state = deploying.prepare(id, next, none());
+    let result: Prepared = output(&state);
+    let displaced = result.displaced.expect("the one that waited");
+    assert_eq!(displaced.revision, waits);
+    let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+        panic!("expected a Plan");
+    };
+    assert_eq!(
+        view.displaced
+            .map(|it| it.revision.map(RevisionNumber::get)),
+        Some(Some(2))
+    );
+    assert_eq!(deploying.get(id).latest_revision(), Some(next));
+    let db = deploying.fixture.store.read().unwrap();
+    assert!(crate::store::revisions::get(&db, waits).unwrap().is_none());
+    drop(db);
+    // The history still names it.
+    let page = deploying.history(id, 20, None);
+    let checked = page
+        .operations
+        .iter()
+        .find(|entry| entry.operation.operation == check);
+    let about = checked.and_then(|entry| entry.about.as_ref());
+    assert_eq!(
+        about.and_then(|it| it.revision).map(RevisionNumber::get),
+        Some(2)
+    );
+}
+
+/// The version that waits says what it is, since when, and what its newest
+/// Check found.
+#[test]
+fn a_waiting_version_is_shown_with_its_check() {
+    use vsdeploy_protocol::{InstallationSelector, InstallationShow, QueryResult};
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let show = InstallationShow {
+        installation: InstallationSelector::Id(id),
+        observe: false,
+    };
+    let waiting = |deploying: &Deploying| {
+        let store = &deploying.fixture.store;
+        let answer = crate::queries::answer(store, Some(PROJECT), &show.clone().into(), None);
+        let QueryResult::Installation(detail) = answer.unwrap().result else {
+            panic!("expected a detail");
+        };
+        detail.waiting
+    };
+    assert_eq!(waiting(&deploying), None);
+    let next = made(&deploying.set(id, "8081"));
+    let plan = prepared(&deploying.prepare(id, next, none()));
+    let waits = waiting(&deploying).expect("the prepared one");
+    assert_eq!((waits.revision, waits.plan), (next, plan));
+    assert_eq!(waits.revision_number.get(), 2);
+    assert!(waits.unswitched);
+    assert_eq!(waits.checked, None);
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    assert_eq!(waiting(&deploying).unwrap().checked, Some(true));
+    // What is made over a version that did not start is told so.
+    deploying.backend.not_ready.set(true);
+    refusal(&deploying.promote(id, plan, none()));
+    assert_eq!(waiting(&deploying), None);
+    let over = made(&deploying.set(id, "8082"));
+    prepared(&deploying.prepare(id, over, none()));
+    let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+        panic!("expected a Plan");
+    };
+    let replaces = view.replaces.unwrap();
+    assert_eq!(replaces.revision_number.get(), 2);
+    assert!(!replaces.came_up);
+    // To stop it does not bring it up; to start it does.
+    let came_up = |deploying: &mut Deploying| {
+        prepared(&deploying.prepare(id, over, none()));
+        let vsdeploy_protocol::OperationDetail::Prepared(view) = deploying.detail() else {
+            panic!("expected a Plan");
+        };
+        view.replaces.unwrap().came_up
+    };
+    let _: () = output(&deploying.run(Stop { installation: id }, None));
+    assert!(!came_up(&mut deploying));
+    deploying.backend.not_ready.set(false);
+    let _: vsdeploy_domain::installation::Selection =
+        output(&deploying.run(Start { installation: id }, None));
+    assert!(came_up(&mut deploying));
+}
+
+/// `prepare --drop` was asked about a version that waited: when somebody
+/// switched to it meanwhile it belongs to the history.
+#[test]
+fn a_version_somebody_switched_to_is_not_dropped() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let waits = made(&deploying.set(id, "8081"));
+    let drop = RevisionRemove {
+        installation: id,
+        revision: waits,
+        prepared: true,
+        unswitched: true,
+    };
+    let refused = |deploying: &mut Deploying| refusal(&deploying.run(drop, None));
+    assert!(refused(&mut deploying).contains("no longer the prepared version"));
+    deploying.deploy(id, waits);
+    let next = made(&deploying.set(id, "8082"));
+    deploying.deploy(id, next);
+    assert!(refused(&mut deploying).contains("no longer the prepared version"));
+    let last = made(&deploying.set(id, "8083"));
+    prepared(&deploying.prepare(id, last, none()));
+    let drop = RevisionRemove {
+        revision: last,
+        ..drop
+    };
+    let _: RemovedRevision = output(&deploying.run(drop, None));
+    assert_eq!(deploying.get(id).prepared(), None);
+}
+
+/// A version that was started stays, however it went: somebody can look at
+/// it and go back to it.
+#[test]
+fn a_prepared_version_that_was_started_stays() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let bad = made(&deploying.set(id, "8081"));
+    let plan = prepared(&deploying.prepare(id, bad, none()));
+    let _: CheckOutcome = output(&deploying.check(id, plan));
+    deploying.backend.not_ready.set(true);
+    refusal(&deploying.promote(id, plan, none()));
+    deploying.backend.not_ready.set(false);
+    deploying.roll_back(id, first);
+    // Both are prepared again and displaced.
+    prepared(&deploying.prepare(id, bad, none()));
+    prepared(&deploying.prepare(id, first, none()));
+    let last = made(&deploying.set(id, "8082"));
+    let result: Prepared = output(&deploying.prepare(id, last, none()));
+    assert_eq!(result.displaced, None);
+    let db = deploying.fixture.store.read().unwrap();
+    for stays in [first, bad] {
+        assert!(crate::store::revisions::get(&db, stays).unwrap().is_some());
+    }
 }
 
 /// Andrew's rule: a rollback returns one Revision whole. What it leaves
@@ -241,7 +624,19 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
         allow_rolled_back: true,
     };
     let revision = made(&deploying.run(allowed, None));
-    prepared(&deploying.prepare(id, revision, none()));
+    // Allowed once is not forgotten: it still went back until it runs.
+    refusal(&deploying.prepare(id, revision, none()));
+    let prepare = |allow_rolled_back| Prepare {
+        installation: id,
+        revision,
+        strategy: Strategy::replace(none()),
+        allow_rolled_back,
+    };
+    let plan = prepared(&deploying.run(prepare(true), None));
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    prepared(&deploying.run(prepare(false), None));
 }
 
 /// A push for the code that was left names the Release that is deployed: most
@@ -334,6 +729,7 @@ fn a_declined_change_leaves_nothing() {
         installation: id,
         revision: declined,
         prepared,
+        unswitched: false,
     };
     assert!(refusal(&deploying.run(remove(false), None)).contains("prepared"));
     let _: RemovedRevision = output(&deploying.run(remove(true), None));

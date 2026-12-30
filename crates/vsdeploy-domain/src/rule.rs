@@ -1,6 +1,6 @@
 //! Violations of the documented invariants of the first-release models.
 use crate::{
-    id::{InstallationId, OperationId, PlanId, ReleaseId, RevisionId},
+    id::{InstallationId, OperationId, PlanId, ProjectId, ReleaseId, RevisionId},
     release::GitCommit,
     remedy::Remedy,
     settings::{HostBinding, Setting, SettingKey},
@@ -101,14 +101,6 @@ pub enum RuleError {
     #[error("another settings file was delivered meanwhile; repeat the command")]
     FileDeliveredMeanwhile,
     #[error(
-        "Release {waiting} waits in Revision {revision} and was never deployed, so this change \
-         would start it; deploy it first, or remove it"
-    )]
-    ReleaseWaiting {
-        waiting: ReleaseSequence,
-        revision: crate::value::RevisionNumber,
-    },
-    #[error(
         "this Installation went back from the code of Release {0}, so that code does not return by \
          itself; deploy a Release with the fix, or allow it"
     )]
@@ -142,11 +134,11 @@ pub enum RuleError {
     RequiredConfigMissing(ConfigName),
     #[error("config {0} is not declared by the Release")]
     ConfigNotDeclared(ConfigName),
-    #[error("{}", stale_base(*.base, *.newest))]
+    #[error("{}", stale_base(*.base, *.now))]
     StaleBase {
-        /// The newest number given to a Revision of the Installation (D29).
-        newest: Option<crate::value::RevisionNumber>,
-        /// The number the copy is based on.
+        /// The number of the Revision a new one is made over (D29).
+        now: Option<crate::value::RevisionNumber>,
+        /// The number of the Revision the files started from.
         base: Option<crate::value::RevisionNumber>,
     },
     #[error(
@@ -215,6 +207,16 @@ pub enum RuleError {
         project: ProjectName,
     },
     #[error(
+        "{binding} is kept for the prepared version of Installation {by} of Project {project}, \
+         which does not run"
+    )]
+    PortKept {
+        binding: HostBinding,
+        by: InstallationName,
+        project: ProjectName,
+        id: ProjectId,
+    },
+    #[error(
         "this deploy would {} {service}, which project.toml protects \
          (on_change = \"confirm\"): {}",
         effect.action.verb(),
@@ -270,10 +272,16 @@ impl RuleError {
                 port: port.clone(),
                 host: *host,
             },
+            Self::PortKept {
+                by, project, id, ..
+            } => Remedy::DropPrepared {
+                project: project.clone(),
+                id: *id,
+                installation: by.clone(),
+            },
             Self::DecidedOnServer(_) => Remedy::ChooseSettings,
             Self::OlderFile(_) => Remedy::SendNewestFile,
             Self::DeliveredCommitUnknown(_) => Remedy::FetchHistory,
-            Self::ReleaseWaiting { revision, .. } => Remedy::SettleRevision(*revision),
             Self::RolledBack(_) => Remedy::AllowRolledBack,
             Self::PushRolledBack { runs, .. } => Remedy::PushForRelease(*runs),
             Self::NameAmbiguous(_) => Remedy::ChooseAlias,
@@ -292,22 +300,15 @@ impl RuleError {
 /// Why a push's copy is stale, in the numbers of D29.
 fn stale_base(
     base: Option<crate::value::RevisionNumber>,
-    newest: Option<crate::value::RevisionNumber>,
+    now: Option<crate::value::RevisionNumber>,
 ) -> String {
-    match (base, newest) {
-        (Some(base), Some(newest)) => format!(
-            "this configuration started from Revision {base}, but Revision {newest} of the \
-             Installation was pushed since"
-        ),
-        (None, Some(newest)) => format!(
-            "this configuration does not start from a Revision, but the Installation has \
-             Revision {newest} already"
-        ),
-        (Some(base), None) => format!(
-            "this configuration started from Revision {base}, but the Installation has no \
-             Revision"
-        ),
-        (None, None) => "the configuration and the Installation agree".to_owned(),
+    let started = base.map_or_else(
+        || "these files do not start from a Revision".to_owned(),
+        |base| format!("these files started from Revision {base}"),
+    );
+    match now {
+        Some(now) => format!("{started}, but the Installation has Revision {now} now"),
+        None => format!("{started}, but the Installation has none"),
     }
 }
 

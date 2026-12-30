@@ -1,9 +1,19 @@
 //! What the Git repository of a Project says about the order of its commits.
-use crate::capture::git::git_in;
-use std::{ffi::OsStr, path::Path};
+use crate::{
+    Bundle, Checks,
+    capture::{SourceOptions, capture, git::git_in},
+};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use vsdeploy_domain::{
+    RelativePath,
     release::GitCommit,
     settings::{Commit, LastDelivered},
+    source::InventoryEntry,
 };
 
 /// Whether the repository of `root` says that `earlier` came before `later`.
@@ -16,6 +26,98 @@ pub fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool 
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+}
+
+/// What the repository says of the code in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    /// `None` when no branch is checked out.
+    pub branch: Option<String>,
+    pub commit: GitCommit,
+    /// The files of the code that this commit does not have as they are
+    /// here, or has and they are not here.
+    pub uncommitted: usize,
+}
+
+/// How long Git may take to say it. It answers from its own files, but a
+/// partial clone fetches what it lacks, and what it says is for a person only.
+const GIT_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Git did not say in time what it knows of a directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoAnswer;
+
+/// What `work` answers within `limit`. One that hangs is left on a thread of
+/// its own, which does not keep the process from ending.
+async fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, NoAnswer> {
+    let (send, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || drop(send.send(work())));
+    match tokio::time::timeout(limit, answer).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(_)) | Err(_) => Err(NoAnswer),
+    }
+}
+
+/// Which commit the sources in `bundle`, captured from the directory `root`,
+/// are of. `None` without a repository or a commit.
+pub async fn checkout(
+    root: PathBuf,
+    bundle: &Bundle,
+    checks: Checks,
+) -> Result<Option<Checkout>, NoAnswer> {
+    let generated = bundle.inventory.generated();
+    let here: BTreeMap<RelativePath, InventoryEntry> = bundle
+        .inventory
+        .files()
+        .iter()
+        .filter(|(path, _)| !generated.contains(*path))
+        .map(|(path, entry)| (path.clone(), *entry))
+        .collect();
+    within(GIT_ANSWERS_WITHIN, move || {
+        checkout_sync(&root, &here, checks)
+    })
+    .await
+}
+
+fn checkout_sync(
+    root: &Path,
+    here: &BTreeMap<RelativePath, InventoryEntry>,
+    checks: Checks,
+) -> Option<Checkout> {
+    let git = |args: &[&str]| {
+        let mut command = git_in(root);
+        let output = command.args(args).stderr(std::process::Stdio::null());
+        let output = output.output().ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        output.status.success().then(|| text.trim().to_owned())
+    };
+    let commit = GitCommit::new(&git(&["rev-parse", "--verify", "HEAD^{commit}"])?).ok()?;
+    let options = SourceOptions {
+        revision: Some(commit.to_string()),
+    };
+    // A commit that has no Project here, or one that could not be published,
+    // has none of these files as code.
+    let there = capture(root, &options, checks).map(|capture| capture.files);
+    let there: BTreeMap<RelativePath, InventoryEntry> = there
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, file)| (path, InventoryEntry::of(file.mode, &file.bytes)))
+        .collect();
+    let differs =
+        |(path, entry): &(&RelativePath, &InventoryEntry)| there.get(*path) != Some(*entry);
+    let changed = here.iter().filter(differs).count();
+    let gone = there
+        .keys()
+        .filter(|path| !here.contains_key(*path))
+        .count();
+    Some(Checkout {
+        branch: git(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        commit,
+        uncommitted: changed + gone,
+    })
 }
 
 /// The commit a file is delivered from, with what the repository says about
@@ -84,6 +186,17 @@ mod tests {
 
     fn last(path: &Path, delivered: Option<&GitCommit>) -> Option<LastDelivered> {
         commit_of(path, delivered).map(|commit| commit.last)
+    }
+
+    /// A Git that hangs does not hold the deploy.
+    #[tokio::test]
+    async fn an_answer_is_waited_for_only_so_long() {
+        let limit = Duration::from_millis(50);
+        let (blocks, waits) = std::sync::mpsc::channel::<()>();
+        let silent = within(limit, move || waits.recv().is_ok()).await;
+        assert_eq!(silent, Err(NoAnswer));
+        drop(blocks);
+        assert_eq!(within(Duration::from_mins(1), || 1).await, Ok(1));
     }
 
     #[test]

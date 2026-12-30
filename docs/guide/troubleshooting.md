@@ -82,41 +82,47 @@ about each problem ([install](install.md#5-create-a-store)).
 
 | Message | Cause and fix |
 | --- | --- |
-| `the local copy of web on box/main does not exist yet` | `vsd config pull` when the Installation has a Revision, else `vsd config init` |
-| `unpushed_changes`: `the local copy of web on box/main has changes that were not pushed (app.env)` | `vsd config push`, then deploy; or `--allow-unpushed` to deploy the newest Revision without them. `(the Release)` is what a publish leaves: the copy follows the new Release until it is pushed |
-| `… is the copy of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` beside it away, then `vsd config init` for a new Installation, or `vsd config pull` if it already has a Revision |
+| `unpushed_changes`: `app.env was edited here and not on web on box/main, and nobody is asked …` | a deploy or prepare without a question found a file you edited: `--with-edits` takes it along, `--allow-unpushed` leaves it here |
+| `example_value`: `db-password still has the example value CHANGEME in line 1` | a new or edited file has the word an example puts in the place of a value: `vsd config edit db-password`, then the deploy again; `--allow-changeme` if it is meant |
+| `installation_not_selected`, or `Installation X not found; the Project has …` | name one of those with `-i`. A Project without any gets its first from `vsd deploy` in a terminal, or from `vsd installation create NAME` |
+| `changed_on_server`: `app.env was edited here, and changed on web on box/main since` | a colleague switched to another text of the same file: the command of the message takes theirs and keeps yours beside it ([team workflow](configuration.md#working-in-a-team)) |
+| `` `config push` is gone ``, `` `config init` is gone `` | the message has the command of this version |
+| `… has the files of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` beside it away, then `vsd config edit` starts new ones |
 | `not_found`, with a line `taken  the Installation from the context (@7)` | a value of the context no longer exists on the server (removed from another machine): name it, or choose again with `vsd context use` |
-| `required config X is missing` | create the file in the copy (`vsd config init` adds examples of missing ones) |
-| `config X is not declared by the Release` | the copy has a file the Release does not declare: remove it, or move the copy to the right Release |
+| `required config X is missing` | `vsd config edit X` starts it from its example; then run the command again |
 | `the Release does not declare port S.P; it has …` | a typo in `--port`, or the manifest has no such port |
 | `network X does not exist` | a typo in `--network`, or the network was not made in this Store yet: `vsd network ls` |
 | `the Release needs network edge and nobody said which network of the server it is` | answer with `--network edge=NAME`, or `=false` to stay out; `vsd installation edit` lists what the Release needs ([shared networks](configuration.md#shared-networks)) |
 | `NAME.settings.toml has ports that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
 | `port S.P was changed meanwhile and is … now` | somebody changed it while your editor was open; nothing of yours was sent. Run `vsd installation edit` again |
 | `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
-| `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
-| `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
+| `these files started from Revision #…, but the Installation has Revision #… now` | somebody switched to another version while your command ran: run it again |
+| `Revision … is active and cannot be removed` | deploy another version first, or keep it |
+| `nothing is prepared, so there is nothing to drop` / `the Installation has no prepared Plan any more: …` | the version was promoted, dropped or replaced by another one: `vsd status` |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
 | `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |
-| `these files are for Release 6, whose code this Installation went back from; Release 5 is deployed` | the files stand on the code a rollback left: `vsd config push --release 5` sends them with the code that runs ([after a rollback](update-and-rollback.md#roll-back)) |
-| `config pull` refuses with unpushed changes | push them, save them elsewhere, or `--discard-local` |
+| `these files are for Release 6, whose code this Installation went back from; Release 5 is deployed` | you named a Release a rollback left: `--release 5` sends your files with the code that runs ([after a rollback](update-and-rollback.md#roll-back)) |
+| `the local files of web on box/main have edits the server does not have` | `config pull` without a terminal: apply them, or `--discard-local`, which keeps them beside the others |
+| `stopped`: `web on box/main is stopped, and this change would start it` | `--no-deploy` only prepares the change; `vsd start` first, then the change |
+| `code_not_named`: `nobody is asked whether the code in this directory goes to …` | add `--publish` to take the code here, or `--release N` ([without a question](deploying.md#without-a-question)). Outside the Project's directory only `--release N` works |
+| `plan_not_named`: `nobody is asked whether the prepared version of … is the right one` | `vsd promote --plan ID` with the Plan you checked; `vsd prepare -q` prints it |
 
 ## Deploying
 
 | Message | Cause and fix |
 | --- | --- |
-| `Installation web has no Revision yet` | push the config files; an application without any needs no push |
-| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced. The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
+| `Installation web has no Revision yet` | nothing was deployed to it: `vsd deploy` |
+| `check_failed` | your `[[checks]]` refused the new version; nothing was replaced, and the version waits [prepared](deploying.md#the-prepared-version). The error names the check that did not pass and prints the end of its output below it; `vsd operation log OPERATION_ID` has all of it |
 | `127.0.0.1:8080 is already published by Installation …` | choose another host port: `vsd installation set --port S.P=HOST` |
-| `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it, or choose another host port |
+| `127.0.0.1:8080 is kept for the prepared version of Installation …, which does not run` | somebody prepared a version there and did not promote it: choose another host port, or drop it with the command of the message |
+| `127.0.0.1:8080 is in use by another program on the host …` | `ss -ltnp` on the host names it; stop it and go on with the `go on` line, or choose another host port |
 | `the name shop is taken: it means service … on network edge` | another service has this name on the network: choose another with `--alias S.edge=NAME` |
 | `to service … , db would mean both … and …` | a member would see two services under one name, for example its own `db` and yours: name your service after the application |
 | `this Installation went back from the code of Release 2, …` | a rollback or a deploy with `--allow-downgrade` left this code. Publish the fix, or say `--allow-rolled-back` to run it again |
-| `the Release does not declare port app.htpp; it has app.http` | a typo in the command or the settings file, or a Release from before the change of `project.toml`: `vsd release publish`, then `vsd config push` or `vsd deploy --release N`. `vsd project check` finds typos in `deploy/installations/` |
+| `the Release does not declare port app.htpp; it has app.http` | a typo in the command or the settings file, or a Release from before the change of `project.toml`: `vsd release publish`, then `vsd deploy --release N`. `vsd project check` finds typos in `deploy/installations/` |
 | `the installed definition of web was changed on the server by something other than vsd, …` | somebody edited a unit file or put a drop-in beside it. Nothing was stopped; `vsd restart` puts back what vsd installed, then deploy again |
 | a database is killed and started again and again, `exited with 137` | its health check fails longer than `start_period` allows, for example during the recovery after a crash: [a health check also kills](projects.md#a-health-check-also-kills) |
 | `No module named …`, `Cannot find module …` of your own file | the file is not in `[sources].include`; `vsd project files` shows what is sent |
-| `required config app.env is missing` | a new Installation has no config files yet: `vsd config init`, edit, `vsd config push` |
 | `the last settings file came from commit …, which this repository does not have` | the clone is shallow: `git fetch --unshallow`, or `fetch-depth: 0` of actions/checkout |
 | `network X is used by …` | `vsd network rm` counts stopped services too: take them off with `vsd installation set --network edge=false`, or remove their Installations |
 | `this deploy would replace db, which project.toml protects (on_change = "confirm")` (or `restart`, `stop`) | [services that need confirmation](deploying.md#services-that-need-confirmation) |

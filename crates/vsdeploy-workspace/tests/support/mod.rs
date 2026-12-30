@@ -215,6 +215,11 @@ pub(crate) fn deploy_with(home: &Path, mode: CheckMode) {
     std::fs::write(home.join(DEPLOY_FILE), mode.word()).unwrap();
 }
 
+/// The backend of the Store in `home` prepares nothing again.
+pub(crate) fn deploys_nothing(home: &Path) {
+    std::fs::remove_file(home.join(DEPLOY_FILE)).unwrap();
+}
+
 fn deploy_mode(home: &Path) -> Option<CheckMode> {
     let word = std::fs::read_to_string(home.join(DEPLOY_FILE)).ok()?;
     [

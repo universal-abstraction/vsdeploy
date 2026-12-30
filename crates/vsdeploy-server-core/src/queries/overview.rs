@@ -120,7 +120,7 @@ fn selected(
         // It belongs to another Project of the Store.
         Err(error) if error.code() == ErrorCode::ProjectMismatch => Ok(Vec::new()),
         Err(PipelineError::NotFound(
-            Missing::Installation(_) | Missing::InstallationName(_) | Missing::Prefix { .. },
+            Missing::Installation(_) | Missing::InstallationName { .. } | Missing::Prefix { .. },
         )) => Ok(Vec::new()),
         Err(error) => Err(error),
     }

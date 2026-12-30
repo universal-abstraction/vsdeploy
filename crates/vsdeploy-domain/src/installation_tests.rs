@@ -802,8 +802,19 @@ fn code_a_rollback_left_comes_back_only_on_purpose() {
             Err(RuleError::RolledBack(release.sequence()))
         );
     }
+    // Allowing it is not enough to forget it: the change may be declined.
     installation.admit(&again, true).unwrap();
+    assert!(installation.admit(&bad, false).is_err());
+    let copy = prepared(&mut installation, &again);
+    let operation = op();
+    installation
+        .begin_promotion(promotion(&copy, &again), operation)
+        .unwrap();
+    installation
+        .switch_promotion(&again, BTreeSet::new(), operation)
+        .unwrap();
     installation.admit(&bad, false).unwrap();
+    assert!(!installation.went_back());
 }
 
 /// D23, D37: a changed service is replaced, one that waits for it restarts,

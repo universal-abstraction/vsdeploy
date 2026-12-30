@@ -3,12 +3,16 @@
 //! server, whether a chain's Promote was started, and the commands that find
 //! out and go on.
 use super::advice::scope;
-use vsdeploy_domain::operation::{OperationKind, OperationState};
+use std::collections::BTreeSet;
+use vsdeploy_domain::{
+    LogicalName,
+    operation::{OperationKind, OperationState},
+};
 use vsdeploy_protocol::{OperationDetail, OperationView, PlanView};
 use vsdeploy_workspace::{
     deploy::Chain,
     error::Sent,
-    operations::{OperationAnswer, command_name},
+    operations::{OperationAnswer, command_name, negative_check},
     target::{InstallationOn, Target},
 };
 
@@ -52,8 +56,8 @@ impl Unfinished<'_> {
             (OperationKind::Promote, Some((plan, on))) => {
                 format!("`{}`", promote(plan, &on, self.made()))
             }
-            (OperationKind::RevisionRemove, Some((plan, on))) if self.deploys() => {
-                format!("`{}`", remove(plan, &on))
+            (OperationKind::RevisionRemove, Some((_, on))) if self.deploys() => {
+                format!("`{}`", drops(&on))
             }
             _ => "run this command again".to_owned(),
         };
@@ -73,20 +77,34 @@ impl Unfinished<'_> {
         left
     }
 
-    /// The server refused a step, and the Revision the chain made could not
-    /// be removed again: a plain deploy would take it.
-    pub(super) fn refused(self) -> Vec<Line> {
-        let Some((plan, on)) = self.plan().filter(|_| self.made().is_some()) else {
+    /// The server refused or ended a step before anything stopped: the version
+    /// waits as the prepared one, and goes on from there without another
+    /// build.
+    pub(super) fn waits(self) -> Vec<Line> {
+        let Some((plan, on)) = self.plan().filter(|_| self.deploys()) else {
             return Vec::new();
         };
-        let number = plan.revision_number;
+        let promote = promote(plan, &on, self.made());
+        let go_on = if self.checked() {
+            format!("{promote}, once the cause is gone")
+        } else {
+            format!(
+                "vsd check {} --plan {}, once the cause is gone, then {promote}",
+                scope(&on),
+                plan.plan
+            )
+        };
         let left = format!(
-            "Revision {number}, which this command made, is now the newest Revision: \
-             `vsd revision rm {} {}` drops it",
-            number.get(),
-            scope(&on)
+            "Revision {} stays prepared, and nothing runs differently; the next deploy replaces it",
+            plan.revision_number
         );
-        vec![("left", left)]
+        let mut lines = vec![("left", left), ("go on", go_on)];
+        // The installed version prepared again is nothing to drop.
+        let replaces = plan.replaces.as_ref();
+        if replaces.is_none_or(|old| old.revision_number != plan.revision_number) {
+            lines.push(("drop it", drops(&on)));
+        }
+        lines
     }
 
     /// What the finished steps of a chain leave when nothing else was sent.
@@ -101,12 +119,12 @@ impl Unfinished<'_> {
                 None => not_promoted(plan, &on),
             },
             Some((plan, on)) if made.is_some() => format!(
-                "{NOT_RUN}; Revision {}, which this command made, is now the newest Revision and \
-                 its Plan is prepared but not checked: `vsd deploy {}{}{}` goes on",
+                "{NOT_RUN}; Revision {}, which this command made, is prepared but not checked: `vsd deploy --revision {} {}{}{}` goes on",
                 plan.revision_number,
+                plan.revision_number.get(),
                 scope(&on),
                 downgrade(made),
-                restarts(plan)
+                restarts(&plan.restart)
             ),
             Some((plan, _)) => format!(
                 "{NOT_RUN}; the Plan of Revision {} is prepared but not checked: run this \
@@ -128,7 +146,7 @@ impl Unfinished<'_> {
     fn deploys(self) -> bool {
         matches!(
             self.chain,
-            Some(Chain::Deploy | Chain::Rollback | Chain::Configure)
+            Some(Chain::Deploy | Chain::Rollback | Chain::Configure | Chain::Apply)
         )
     }
 
@@ -144,12 +162,14 @@ impl Unfinished<'_> {
             (OperationKind::Check, Some((plan, on))) => {
                 let promote = promote(plan, &on, self.made());
                 let drops = self.made().map_or_else(String::new, |_| {
-                    format!("; `{}` drops the Revision", remove(plan, &on))
+                    format!("; `{}` drops the Revision", drops(&on))
                 });
                 format!("once it passed, `{promote}` runs it{drops}")
             }
             (OperationKind::RevisionCopy, _) => self.to_the_made(Made::Copy),
-            (OperationKind::InstallationConfigure, _) => self.to_the_made(Made::Next),
+            (OperationKind::InstallationConfigure | OperationKind::RevisionCreate, _) => {
+                self.to_the_made(Made::Next)
+            }
             _ if let Some(made) = self.made() => self.to_the_made(made),
             _ => "this command again".to_owned(),
         })
@@ -175,7 +195,7 @@ impl Unfinished<'_> {
             })
             .map_or_else(|| "NUMBER".to_owned(), |number| number.get().to_string());
         format!(
-            "`vsd deploy {on}{}` deploys it, with the --restart options of this command; \
+            "`vsd deploy --revision {number} {on}{}` deploys it, with the --restart options of this command; \
              `vsd revision rm {number} {on}` drops it",
             downgrade(Some(made))
         )
@@ -198,6 +218,7 @@ impl Unfinished<'_> {
         self.steps.iter().any(|step| {
             step.operation.kind == OperationKind::Check
                 && matches!(step.operation.state, OperationState::Succeeded { .. })
+                && !negative_check(&step.operation.state)
         })
     }
 
@@ -211,7 +232,12 @@ impl Unfinished<'_> {
             );
             if view.kind == OperationKind::RevisionCopy {
                 Some(Made::Copy)
-            } else if view.kind == OperationKind::InstallationConfigure && created {
+            } else if created
+                && matches!(
+                    view.kind,
+                    OperationKind::InstallationConfigure | OperationKind::RevisionCreate
+                )
+            {
                 Some(Made::Next)
             } else {
                 None
@@ -225,7 +251,7 @@ impl Unfinished<'_> {
 enum Made {
     /// `rollback`: a copy of an earlier one.
     Copy,
-    /// Another Release or other settings.
+    /// Another Release, other files or other settings.
     Next,
 }
 
@@ -286,12 +312,12 @@ fn promote(plan: &PlanView, on: &InstallationOn, made: Option<Made>) -> String {
         scope(on),
         plan.plan,
         downgrade(made),
-        restarts(plan)
+        restarts(&plan.restart)
     )
 }
 
-pub(super) fn restarts(plan: &PlanView) -> String {
-    plan.restart.iter().fold(String::new(), |words, service| {
+pub(super) fn restarts(services: &BTreeSet<LogicalName>) -> String {
+    services.iter().fold(String::new(), |words, service| {
         format!("{words} --restart {service}")
     })
 }
@@ -306,24 +332,20 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
     )
 }
 
-/// [`not_promoted`] of a chain that made the newest Revision, which a plain
-/// `vsd deploy` would take.
+/// [`not_promoted`] of a chain that made its Revision.
 fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
     let promote = promote(plan, on, Some(made));
-    let remove = remove(plan, on);
+    let drops = drops(on);
     format!(
-        "{NOT_RUN}; Revision {number}, which this command made, is now the newest Revision and \
-         its Plan stays prepared and checked: `{promote}` runs it, `{remove}` drops it"
+        "{NOT_RUN}; Revision {number}, which this command made, stays prepared and checked: \
+         `{promote}` runs it, `{drops}` drops it"
     )
 }
 
-fn remove(plan: &PlanView, on: &InstallationOn) -> String {
-    format!(
-        "vsd revision rm {} {}",
-        plan.revision_number.get(),
-        scope(on)
-    )
+/// The command that removes the prepared version.
+pub(crate) fn drops(on: &InstallationOn) -> String {
+    format!("vsd prepare --drop {}", scope(on))
 }
 
 #[cfg(test)]

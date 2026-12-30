@@ -5,17 +5,16 @@
 //! deletes it (D27c). The session sends once per call; another attempt is
 //! another call here, with the same operation ID.
 //!
-//! What an operation changes on this machine is recorded in its ticket and
-//! applied when its outcome becomes known, whichever command learns it
-//! ([`settle`]): the waiting command, or a later `operation show` or list.
+//! The context journal learns an operation's outcome from whichever command
+//! learns it: the waiting one, or a later `operation show` or list.
 use crate::{
     error::{Result, Sent, WorkspaceError},
     link::Link,
     names::Names,
     recording::Recording,
     target::{InstallationOn, Target},
-    ticket::{LocalEffect, Ticket},
-    workdir::{context::ContextError, copy::Took},
+    ticket::Ticket,
+    workdir::context::ContextError,
 };
 use serde::Serialize;
 use std::{
@@ -25,8 +24,7 @@ use std::{
 use vsdeploy_client::SubmitError;
 use vsdeploy_domain::once::Ran;
 use vsdeploy_domain::{
-    ConfigName, IdPrefix, InstallationId, OperationId, ReleaseSequence, RevisionNumber, Timestamp,
-    Version,
+    IdPrefix, InstallationId, OperationId, Timestamp,
     operation::{
         OperationKind, OperationRequest, OperationResult, OperationState, Phase, command::Cancel,
     },
@@ -55,46 +53,12 @@ pub trait OperationObserver: std::fmt::Debug + Send + Sync {
     fn noted(&self, _operation: OperationId, _note: &LocalNote) {}
 }
 
-/// What a command learned about this machine's own state: what an
-/// operation's outcome changed here, or that something could not be
-/// written. None of them fails the command, because the server's answer
+/// What a command learned about this machine's own state: that
+/// something could not be written. None of them fails the command, because the server's answer
 /// stands whatever this machine could record (D33); a front end shows them,
 /// so a person never works on local state that silently stayed behind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalNote {
-    /// The configuration copy stands on the Revision its push created.
-    Pushed {
-        copy: InstallationOn,
-        number: RevisionNumber,
-    },
-    /// The configuration copy follows the published Release (D31).
-    Followed {
-        copy: InstallationOn,
-        release: ReleaseSequence,
-        version: Version,
-    },
-    /// The push went on from the copy's own files over a copy of an earlier
-    /// Revision that this machine made since: a rollback (D29, D36).
-    OverOwnCopy {
-        copy: InstallationOn,
-        number: RevisionNumber,
-    },
-    /// The files sent still have an example's `CHANGEME`, each at its first
-    /// line that does: vsd sends a config as it is.
-    Placeholders {
-        copy: InstallationOn,
-        left: Vec<(ConfigName, usize)>,
-    },
-    /// The copy moved on since the operation was sent (pulled, pushed
-    /// again, put on another Release): the outcome changed nothing in it.
-    MovedOn {
-        copy: InstallationOn,
-        kind: OperationKind,
-    },
-    /// What the operation changes here could not be applied. It stays in
-    /// the ticket, and the next command that learns the outcome (`operation
-    /// show`, `operation list`) tries again.
-    Unapplied { reason: String },
     /// The context journal could not be written: the current context stays
     /// where it was, and the command records nothing more in it (D31).
     ContextNotRecorded { reason: String },
@@ -128,15 +92,12 @@ pub struct Mutation<'a> {
     pub request: OperationRequest,
     /// The file of the content the request names (D28).
     pub upload: Option<&'a Path>,
-    /// What the operation changes on this machine once it succeeds.
-    pub effect: Option<LocalEffect>,
 }
 impl<C: Into<OperationRequest>> From<C> for Mutation<'_> {
     fn from(command: C) -> Self {
         Self {
             request: command.into(),
             upload: None,
-            effect: None,
         }
     }
 }
@@ -205,8 +166,7 @@ impl Link {
             }
         }
         let target = self.target().clone();
-        let mut ticket = Ticket::new(&submission, target, self.endpoint.store(), now())?;
-        ticket.effect = mutation.effect;
+        let ticket = Ticket::new(&submission, target, self.endpoint.store(), now())?;
         Ok(Sending { ticket, submission })
     }
 
@@ -278,8 +238,8 @@ impl Link {
         }
     }
 
-    /// Ask for the state until the operation has an outcome, then apply
-    /// what it changes on this machine.
+    /// Ask for the state until the operation has an outcome, then record what
+    /// this machine learned.
     pub async fn follow(&mut self, mut view: OperationView) -> Result<OperationView> {
         if let Some(observer) = self.observer() {
             observer.updated(&view);
@@ -335,7 +295,7 @@ impl Link {
     }
 
     /// The state of an operation of this link's Project, or of the Store
-    /// itself, as the server records it now; its local effect is applied if it has finished.
+    /// itself, as the server records it now.
     pub async fn status(&mut self, operation: OperationId) -> Result<OperationView> {
         let view = self.session.status(operation).await?;
         self.checked(operation, view)
@@ -392,7 +352,8 @@ impl Link {
         }
     }
 
-    pub(crate) fn interrupted(&self) -> WorkspaceError {
+    /// The error of a command that a signal ended between its operations.
+    pub fn interrupted(&self) -> WorkspaceError {
         WorkspaceError::Interrupted {
             target: self.target().clone(),
         }
@@ -416,14 +377,9 @@ impl Link {
         }
     }
 
-    /// Apply what an operation changed on this machine, in its
-    /// configuration copy and in the context journal, now that its outcome
-    /// is known (D33). Every command that learns an outcome calls
-    /// this; a ticket of another machine, or one whose effect was applied,
-    /// is left alone. The effect stays in the ticket when it could not be
-    /// written or the view does not say enough, so a later command tries
-    /// again, and applying it again changes nothing. What was done, and
-    /// what could not be, is told to the observer.
+    /// Record in the ticket and in the context journal what became of an
+    /// operation. Every command that learns an outcome calls this; a ticket of
+    /// another machine is none of this one's.
     pub(crate) fn settle(&mut self, view: &OperationView) {
         if view.finished_at.is_none() {
             return;
@@ -476,111 +432,17 @@ impl Link {
         }
     }
 
+    /// The server has it: the ticket need not be asked about again.
     fn settle_ticket(&self, view: &OperationView) {
         let Some(mut ticket) = self.tickets.of(view.operation) else {
             return;
         };
-        // The view must be of the ticket's Store and, if of any, its Project;
-        // the effect is
-        // the ticket's, so it changes the copy under the Target it was sent
-        // through, also when this link reached the Store by another name.
+        // The view must be of the ticket's Store and, if of any, its Project.
         if view.scope.store_id() != ticket.store || !view.scope.open_to(ticket.project) {
             return;
         }
-        let mut notes = Vec::new();
-        // Decided on the ticket as it is under its lock: a command that
-        // learns the same outcome at once applies the effect only once.
-        self.write_ticket(&mut ticket, |stored| settled(stored, view, &mut notes));
-        for note in notes {
-            self.note(view.operation, &note);
-        }
+        self.write_ticket(&mut ticket, Ticket::accept);
     }
-}
-
-/// What a finished operation changes in its ticket: confirmed, and its
-/// effect applied (or found not to apply) and removed; whether it changed.
-fn settled(ticket: &mut Ticket, view: &OperationView, notes: &mut Vec<LocalNote>) -> bool {
-    // The server has it: the ticket need not be asked about again.
-    let mut changed = ticket.accept();
-    if let Some(effect) = &ticket.effect {
-        let applied = if succeeded(view) {
-            apply(effect, ticket, view)
-        } else {
-            Ok(Applied::Settled(None))
-        };
-        let note = match applied {
-            Ok(Applied::Settled(note)) => {
-                ticket.effect = None;
-                changed = true;
-                note
-            }
-            Ok(Applied::Later) => None,
-            Err(error) => Some(LocalNote::Unapplied {
-                reason: error.to_string(),
-            }),
-        };
-        notes.extend(note);
-    }
-    changed
-}
-
-/// What became of one effect of a succeeded operation.
-enum Applied {
-    /// It is settled: applied, or found not to apply any more; with what a
-    /// person should know of it.
-    Settled(Option<LocalNote>),
-    /// This view does not say what the operation made (a row of a list has
-    /// no detail): the effect waits for one that does.
-    Later,
-}
-
-/// What a copy's answer to an outcome means for a person.
-fn told(took: Took, moved: LocalNote, copy: InstallationOn, kind: OperationKind) -> Applied {
-    Applied::Settled(match took {
-        Took::Now => Some(moved),
-        Took::MovedOn => Some(LocalNote::MovedOn { copy, kind }),
-        Took::Before | Took::NoCopy => None,
-    })
-}
-
-/// Apply one effect of a succeeded operation.
-fn apply(
-    effect: &LocalEffect,
-    ticket: &Ticket,
-    view: &OperationView,
-) -> std::result::Result<Applied, crate::workdir::copy::CopyError> {
-    let Some(detail) = view.detail.as_deref() else {
-        return Ok(Applied::Later);
-    };
-    let Some(copy) = ticket.changes() else {
-        return Ok(Applied::Settled(None));
-    };
-    let (took, moved) = match (effect, detail) {
-        (LocalEffect::Pushed { sent, .. }, OperationDetail::RevisionCreated(entry)) => {
-            let number = entry.revision.number;
-            let moved = LocalNote::Pushed {
-                copy: copy.of_installation(),
-                number,
-            };
-            (copy.pushed(sent, number)?, moved)
-        }
-        (LocalEffect::Published { from, .. }, OperationDetail::Published(release)) => {
-            let summary = &release.summary;
-            let moved = LocalNote::Followed {
-                copy: copy.of_installation(),
-                release: summary.sequence,
-                version: summary.version.clone(),
-            };
-            let took = copy.follow(from, summary.id, summary.sequence)?;
-            (took, moved)
-        }
-        // What the operation made was removed since: the copy has nothing
-        // to stand on or follow.
-        (LocalEffect::Pushed { .. } | LocalEffect::Published { .. }, _) => {
-            return Ok(Applied::Settled(None));
-        }
-    };
-    Ok(told(took, moved, copy.of_installation(), view.kind))
 }
 
 /// The operation a person names by an ID or a prefix (D30): one the server
@@ -645,7 +507,7 @@ pub fn command_name(kind: OperationKind) -> &'static str {
         OperationKind::InstallationCreate => "installation create",
         OperationKind::InstallationConfigure => "installation set",
         OperationKind::InstallationRemove => "installation remove",
-        OperationKind::RevisionCreate => "config push",
+        OperationKind::RevisionCreate => "config apply",
         OperationKind::RevisionCopy => "revision copy",
         OperationKind::RevisionRemove => "revision remove",
         OperationKind::Prepare => "prepare",

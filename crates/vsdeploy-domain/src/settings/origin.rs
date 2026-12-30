@@ -1,7 +1,9 @@
 //! Where the settings of an Installation come from between its Revisions:
 //! the values it starts with, and what a settings file delivered. Both are
 //! the Installation's and not a Revision's: a rollback repeats a Revision,
-//! and must not make an old file look new.
+//! and must not make an old file look new. Only a Revision nobody switched to
+//! keeps its own state beside the Installation's: what it brings is true once
+//! it is switched to.
 use super::{
     DeclaredSettings, InstallationSettings, Setting, SettingKey, SettingsChange, change::same,
 };
@@ -9,7 +11,7 @@ use crate::{
     id::RevisionId, manifest::ProjectDefinition, release::GitCommit, rule::RuleError, value::Reason,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a command says about settings: the values of a file, if it names
 /// one, and over them the values of its options.
@@ -114,19 +116,81 @@ struct FileState {
     /// Values somebody changed on the server since a file delivered them.
     touched: BTreeSet<SettingKey>,
 }
+impl FileState {
+    fn delivered(&mut self, file: &FileChange) {
+        for setting in file.delivered.iter() {
+            self.touched.remove(&setting.key());
+        }
+        self.values.extend(file.delivered.iter().cloned());
+        if file.commit.is_some() {
+            self.commit.clone_from(&file.commit);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsOrigin {
     /// The values for the first Revision; unused while there is one.
     initial: SettingsChange,
     file: FileState,
-    /// Values for what the newest Release does not have and an earlier one
+    /// Values for what the installed Release does not have and an earlier one
     /// did: they wait for a Release that has it again.
     waiting: SettingsChange,
-    /// The state before the newest Revision, for its removal.
+    /// What each Revision that nobody switched to would make of `file` and
+    /// `waiting`.
+    #[serde(default)]
+    unswitched: BTreeMap<RevisionId, (FileState, SettingsChange)>,
+    /// The state before the newest Revision, as schema 17 and older have it
+    /// ([`Self::upgraded`]).
+    #[serde(default, skip_serializing)]
     before: Option<(RevisionId, FileState, SettingsChange)>,
 }
 impl SettingsOrigin {
+    /// The newest Revision of a record of schema 17 and older, which
+    /// [`Self::upgraded`] has to know more about.
+    pub fn outdated(&self) -> Option<RevisionId> {
+        self.before.as_ref().map(|(newest, ..)| *newest)
+    }
+    /// A record of schema 17 and older has the state of the newest Revision
+    /// and the one before it: unless somebody `switched` to the newest, the one
+    /// before is the Installation's.
+    #[must_use]
+    pub fn upgraded(mut self, switched: bool) -> Self {
+        if let Some((newest, file, waiting)) = self.before.take()
+            && !switched
+        {
+            let made = (
+                std::mem::replace(&mut self.file, file),
+                std::mem::replace(&mut self.waiting, waiting),
+            );
+            self.unswitched.insert(newest, made);
+        }
+        self
+    }
+    /// Whether nobody switched to `revision`. One made under schema 17 and
+    /// older counts as switched to.
+    pub(crate) fn unswitched(&self, revision: RevisionId) -> bool {
+        self.unswitched.contains_key(&revision)
+    }
+    /// The state a Revision over `base` starts from.
+    pub(crate) fn of(&self, base: Option<RevisionId>) -> Self {
+        let made = base.and_then(|base| self.unswitched.get(&base));
+        let (file, waiting) = made.map_or((&self.file, &self.waiting), |(f, w)| (f, w));
+        Self {
+            initial: self.initial.clone(),
+            file: file.clone(),
+            waiting: waiting.clone(),
+            unswitched: BTreeMap::new(),
+            before: None,
+        }
+    }
+    /// `revision` is switched to, so what it brings is true now.
+    pub(crate) fn switched(&mut self, revision: RevisionId) {
+        if let Some((file, waiting)) = self.unswitched.remove(&revision) {
+            self.file = file;
+            self.waiting = waiting;
+        }
+    }
     pub fn initial(&self) -> &SettingsChange {
         &self.initial
     }
@@ -214,7 +278,7 @@ impl SettingsOrigin {
     pub(crate) fn begin(&mut self, next: &NextSettings) {
         self.initial = next.settings.values();
         if let Some(file) = &next.file {
-            self.delivered(file);
+            self.file.delivered(file);
         }
     }
 
@@ -289,29 +353,30 @@ impl SettingsOrigin {
         Ok(found)
     }
 
-    /// Remember what the file delivered.
-    pub(crate) fn delivered(&mut self, file: &FileChange) {
-        for setting in file.delivered.iter() {
-            self.file.touched.remove(&setting.key());
-        }
-        self.file.values.extend(file.delivered.iter().cloned());
-        if file.commit.is_some() {
-            self.file.commit.clone_from(&file.commit);
-        }
+    /// The file of a command that made no Revision over `base` delivered its
+    /// values too.
+    pub(crate) fn delivered(&mut self, base: Option<RevisionId>, file: &FileChange) {
+        let made = base.and_then(|base| self.unswitched.get_mut(&base));
+        made.map_or(&mut self.file, |(state, _)| state)
+            .delivered(file);
     }
 
-    /// A new Revision has the settings `next`, for a Release that has
-    /// `declared`. What differs from the ones before and did not come from a
-    /// file, somebody decided here; a rollback decides about no single value,
-    /// so the next new value of a file replaces what it brought back.
+    /// A new Revision over `base` has the settings `next`, for a Release that
+    /// has `declared`. What differs from the ones `before` and did not come
+    /// from a file, somebody decided here; a rollback decides about no single
+    /// value, so the next new value of a file replaces what it brought back.
     pub(crate) fn revised(
         &mut self,
-        revision: RevisionId,
+        (revision, base): (RevisionId, Option<RevisionId>),
         before: Option<&InstallationSettings>,
         next: &NextSettings,
         declared: &DeclaredSettings,
     ) {
-        self.before = Some((revision, self.file.clone(), self.waiting.clone()));
+        let Self {
+            mut file,
+            mut waiting,
+            ..
+        } = self.of(base);
         if let Some(before) = before {
             // A port the Release has no more was closed or replaced on
             // purpose, unless a copy left it.
@@ -319,38 +384,33 @@ impl SettingsOrigin {
             let left = left
                 .iter()
                 .filter(|setting| next.copied || !matches!(setting, Setting::Port { .. }));
-            self.waiting.extend(left.cloned());
+            waiting.extend(left.cloned());
             if next.copied {
                 let back = next.settings.values();
-                let given = &self.file.values;
-                self.file
-                    .touched
+                let given = &file.values;
+                file.touched
                     .retain(|key| !same(back.get(key), given.get(key)));
             } else {
                 let changed = before.differences(&next.settings).into_iter();
-                self.file.touched.extend(changed.map(|d| d.key));
+                file.touched.extend(changed.map(|d| d.key));
             }
         }
-        self.waiting
-            .retain(|setting| !declared.declares(&setting.key()));
-        if let Some(file) = &next.file {
-            self.delivered(file);
+        waiting.retain(|setting| !declared.declares(&setting.key()));
+        if let Some(brought) = &next.file {
+            file.delivered(brought);
         }
+        self.unswitched.insert(revision, (file, waiting));
     }
 
-    /// `revision` is removed: if it was the newest, the file has not
-    /// delivered what only it had; if it was the last, its values are the
-    /// ones to start with.
+    /// `revision` is removed: what only it would have brought goes with it;
+    /// if it was the last, its values are the ones to start with.
     pub(crate) fn removed(
         &mut self,
         revision: RevisionId,
         settings: &InstallationSettings,
         last: bool,
     ) {
-        if let Some((_, file, waiting)) = self.before.take_if(|(id, ..)| *id == revision) {
-            self.file = file;
-            self.waiting = waiting;
-        }
+        self.unswitched.remove(&revision);
         if last {
             self.initial = settings.values();
         }
