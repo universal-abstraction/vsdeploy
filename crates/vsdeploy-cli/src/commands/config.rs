@@ -34,6 +34,7 @@ use vsdeploy_workspace::{
     config::{self, Carried, Declared, Files, Source, StartedFrom},
     deploy::DeployView,
     references::BoundInstallation,
+    target::InstallationOn,
     workdir::copy::{CopyError, LocalCopy, Standing},
 };
 
@@ -113,6 +114,9 @@ pub(crate) enum ConfigCommand {
         /// Allow replacing this service with on_change = "confirm" (repeatable)
         #[arg(long = "restart", value_name = "SERVICE")]
         restart: Vec<LogicalName>,
+        /// Send files too that still have the word CHANGEME of an example
+        #[arg(long)]
+        allow_changeme: bool,
         #[command(flatten)]
         agreed: Agreed,
     },
@@ -189,12 +193,14 @@ pub(crate) async fn run(command: ConfigCommand, ui: &Ui) -> Result<()> {
             on,
             no_deploy,
             restart,
+            allow_changeme,
             agreed,
         } => {
             let how = Applying {
                 command: "config apply",
                 no_deploy,
                 restart,
+                allow_changeme,
                 yes: agreed.yes,
             };
             apply_alone(&on, how, ui).await
@@ -247,11 +253,17 @@ pub(super) fn say_carried(carried: &Carried) {
             names(&carried.left)
         );
     }
-    for (file, line) in carried.placeholders() {
-        eprintln!(
-            "vsd: {file} still has the example value CHANGEME in line {line}; it is sent as it is"
-        );
+}
+
+/// Refuse to send a file with the word an example has in the place of a
+/// value, unless somebody means it.
+pub(super) fn no_example_values(on: InstallationOn, carried: &Carried, allow: bool) -> Result<()> {
+    let files = carried.placeholders();
+    if files.is_empty() || allow {
+        return Ok(());
     }
+    let on = Box::new(on);
+    Err(WorkspaceError::ExampleValue { on, files }.into())
 }
 
 /// After another version was switched to: the files here without an edit
@@ -297,6 +309,7 @@ struct Applying {
     command: &'static str,
     no_deploy: bool,
     restart: Vec<LogicalName>,
+    allow_changeme: bool,
     yes: bool,
 }
 
@@ -323,6 +336,7 @@ async fn apply(
     let declared = Declared::by(&mut stage.link, release).await?;
     let carried = config::carry(&copy, &files, &declared)?;
     say_carried(&carried);
+    no_example_values(stage.on(installation), &carried, how.allow_changeme)?;
     if carried.edited.is_empty() {
         return Ok(None);
     }
@@ -470,6 +484,7 @@ async fn edit(
                 command: "config edit --apply",
                 no_deploy: false,
                 restart: Vec::new(),
+                allow_changeme: false,
                 yes: agreed.yes,
             };
             apply(&mut stage, &installation, how).await?

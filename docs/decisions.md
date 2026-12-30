@@ -2062,3 +2062,31 @@ and neither a rollback nor another deploy is needed.
 
 Rejected: a deadline, since no process of vsd runs that could keep it and a Revision holds passwords anyway; several
 versions that wait, which asks again which one a command means.
+
+## D70. The first deploy makes what it needs
+
+**Accepted**. Extends D67 and D68.
+
+A first deploy took five commands in an order nobody could guess: `installation create` was refused before the first
+Release, `deploy` before the Installation, and the config files came last. And the word an example puts in the
+place of a password was only spoken of, so a database started with it.
+
+- **`deploy` and `prepare` make the first Installation of a Project on a Store.** They run the steps `release
+  publish` and `installation create`, start the required config files from their examples, and go on. Each step is
+  shown and is a command of its own; nothing new exists at the server.
+- **Only a person makes one, and types its name.** The question names the server: with the wrong one in the
+  context every Project looks as if it had no Installation. Where nobody is asked, nothing is made.
+- **Only the first.** Beside others an unknown name is a mistyped one: the error lists them and does not say how to
+  create it.
+- **The name is asked before the build,** so that a wrong server gets nothing. The ports are asked after it, because
+  the server knows them from the Release.
+- **What was agreed to stays** when the deploy stops later: the Release, the Installation and the files here.
+- **A required file nobody has starts from the example of the code that goes,** also later, when new code needs a new
+  file. The table says `from the example, not edited`. A job in CI has no such file and is refused; its error says
+  how to send it once.
+- **`CHANGEME` in a new or edited file is an error** (`example_value`), found before the build once there is an
+  Installation; `--allow-changeme` takes it. In an installed file it is only named: the application runs with it, and a
+  deploy that worked must not stop.
+
+Rejected: an answer ready for the name, which is agreed to without reading; making an Installation by `-i NAME` beside
+others; a check for other example values, since vsd does not know the format of a file.

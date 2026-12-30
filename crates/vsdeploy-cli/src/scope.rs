@@ -106,6 +106,14 @@ pub(crate) enum ScopeError {
 }
 
 impl ScopeError {
+    /// None is chosen; `known` says which there are.
+    pub(crate) fn not_chosen(known: String) -> Self {
+        Self::NoInstallation {
+            hint: INSTALLATION_HINT,
+            known,
+        }
+    }
+
     /// The error's code in the JSON document and after `Error [`.
     pub(crate) fn code(&self) -> &'static str {
         match self {
@@ -378,7 +386,7 @@ pub(crate) struct Sources<'a> {
 
 const TARGET_HINT: &str =
     "pass -t REMOTE/STORE, set VSD_TARGET, or choose one with `vsd context use REMOTE/STORE`";
-const INSTALLATION_HINT: &str = "pass -i INSTALLATION, set VSD_INSTALLATION, or choose one with `vsd context use -i INSTALLATION`";
+const INSTALLATION_HINT: &str = "pass -i INSTALLATION, set VSD_INSTALLATION, or choose one with `vsd context use -i INSTALLATION`; `vsd installation create NAME` makes the first one";
 const UNATTENDED_TARGET: &str = "with --yes a removing command takes nothing from the context; pass -t REMOTE/STORE or set VSD_TARGET";
 const UNATTENDED_INSTALLATION: &str = "with --yes a removing command takes nothing from the context; pass -i INSTALLATION or set VSD_INSTALLATION";
 

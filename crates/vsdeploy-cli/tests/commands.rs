@@ -1123,6 +1123,11 @@ mod tests {
         prompt: &str,
         keys: &str,
     ) -> (Option<i32>, String) {
+        talked(bench, args, &[(prompt, keys)])
+    }
+
+    /// [`on_terminal_after`] for several prompts, one after the other.
+    fn talked(bench: &Bench, args: &[&str], talk: &[(&str, &str)]) -> (Option<i32>, String) {
         use std::io::{Read as _, Write as _};
         let root = bench.root();
         let vsd = env!("CARGO_BIN_EXE_vsd");
@@ -1157,18 +1162,20 @@ mod tests {
             .unwrap();
         let mut screen = child.stdout.take().unwrap();
         let mut shown = Vec::new();
-        while !String::from_utf8_lossy(&shown).contains(prompt) {
-            let mut buffer = [0; 4096];
-            let read = screen.read(&mut buffer).unwrap();
-            assert!(
-                read > 0,
-                "no {prompt:?}: {}",
-                String::from_utf8_lossy(&shown)
-            );
-            shown.extend_from_slice(&buffer[..read]);
-        }
         let mut keyboard = child.stdin.take().unwrap();
-        keyboard.write_all(keys.as_bytes()).unwrap();
+        for (prompt, keys) in talk {
+            while !String::from_utf8_lossy(&shown).contains(prompt) {
+                let mut buffer = [0; 4096];
+                let read = screen.read(&mut buffer).unwrap();
+                assert!(
+                    read > 0,
+                    "no {prompt:?}: {}",
+                    String::from_utf8_lossy(&shown)
+                );
+                shown.extend_from_slice(&buffer[..read]);
+            }
+            keyboard.write_all(keys.as_bytes()).unwrap();
+        }
         screen.read_to_end(&mut shown).unwrap();
         drop(keyboard);
         let shown = String::from_utf8(shown).unwrap().replace("\r\n", "\n");
@@ -1402,6 +1409,145 @@ mod tests {
         assert!(shown.contains("✓ release publish  Release 2"), "{shown}");
         assert!(shown.contains("deploy stopped: interrupted"), "{shown}");
         assert!(bench.ok(&["release", "list"]).0.contains("\n2 "));
+    }
+
+    /// The example of the scaffold's one config, as the directory has it.
+    fn write_example(bench: &Bench, text: &str) {
+        let manifest = bench.app().join("deploy/project.toml");
+        let manifest = std::fs::read_to_string(manifest).unwrap();
+        let example = manifest
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("example = \""))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap();
+        std::fs::write(bench.app().join(example), text).unwrap();
+    }
+
+    /// D70: the first `deploy` of a Project does what `release publish`,
+    /// `installation create` and `config edit` do one by one. It says which
+    /// server has no Installation yet, and has the name typed.
+    #[test]
+    fn a_first_deploy_makes_the_installation_and_its_files() {
+        let bench = scaffolded();
+        bench.deploys(true);
+        // Nobody is asked: nothing is made, and the way on is named.
+        let script = ["deploy", "--publish", "--with-edits", "--yes"];
+        let stderr = bench.refused(&script);
+        assert!(
+            stderr.contains("Error [installation_not_selected]: "),
+            "{stderr}"
+        );
+        assert!(stderr.contains("vsd installation create NAME"), "{stderr}");
+        let stderr = bench.refused(&[&script[..], &["-i", "production"]].concat());
+        assert!(!stderr.contains("release publish"), "{stderr}");
+        let (code, shown) = on_terminal(&bench, &["deploy"], "");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("nothing was changed"), "{shown}");
+        let (stdout, _) = bench.ok(&["release", "list"]);
+        assert!(!stdout.contains("1.0.0"), "{stdout}");
+
+        let (code, shown) = on_terminal(&bench, &["deploy"], "production\n8080\ny");
+        assert_eq!(code, Some(0), "{shown}");
+        for part in [
+            "example-service has no Installation on box/main yet",
+            "✓ release publish  Release 1 (1.0.0) ",
+            "Port app.http ",
+            "✓ installation create",
+            "settings.json starts from its example\n",
+            "  settings.json  from the example, not edited\n",
+            "production runs Revision #1 · Release 1 (1.0.0)",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("8080"), "{shown}");
+        // The next one is a deploy like any other.
+        let (code, shown) = on_terminal(&bench, &["deploy"], "y");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(!shown.contains("has no Installation"), "{shown}");
+    }
+
+    /// Ctrl-C at the port of the first one leaves only the Release.
+    #[test]
+    fn a_first_deploy_ends_at_a_question() {
+        let bench = scaffolded();
+        let deploy = ["deploy", "-i", "production"];
+        let talk = [
+            ("Create production there?", "y\n"),
+            ("Port app.http", "\x03"),
+        ];
+        let (code, shown) = talked(&bench, &deploy, &talk);
+        assert_eq!(code, Some(130), "{shown}");
+        assert!(shown.contains("deploy stopped: interrupted"), "{shown}");
+        assert!(bench.ok(&["release", "list"]).0.contains("1.0.0"));
+        let (stdout, _) = bench.ok(&["installation", "list"]);
+        assert!(!stdout.contains("production"), "{stdout}");
+    }
+
+    /// A mistyped name is no new Installation once there is one.
+    #[test]
+    fn a_mistyped_installation_is_told_the_ones_there_are() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        bench.ok(&["installation", "create", "staging"]);
+        for command in ["deploy", "status"] {
+            let (code, shown) = on_terminal(&bench, &[command, "-i", "stagin"], "");
+            assert_eq!(code, Some(1), "{shown}");
+            assert!(
+                shown.contains("Installation stagin not found; the Project has staging, web"),
+                "{shown}"
+            );
+            assert!(!shown.contains("installation create"), "{shown}");
+        }
+        // One that is not chosen is not made either.
+        std::fs::remove_file(bench.app().join(".vsd/context.toml")).unwrap();
+        bench.ok(&["context", "use", "box/main"]);
+        let (code, shown) = on_terminal(&bench, &["deploy"], "");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("box/main has staging, web"), "{shown}");
+    }
+
+    /// D70: an example value nobody wrote over stops the first deploy with the
+    /// file, before a later one builds anything; a file that is installed is
+    /// only spoken of.
+    #[test]
+    fn an_example_value_is_not_deployed_unseen() {
+        let bench = scaffolded();
+        bench.deploys(true);
+        write_example(&bench, "{\"password\": \"CHANGEME\"}\n");
+        let (code, shown) = on_terminal(&bench, &["deploy", "-i", "web"], "y\n");
+        assert_eq!(code, Some(1), "{shown}");
+        for part in [
+            "Create web there?",
+            "Error [example_value]",
+            "settings.json still has the example value CHANGEME in line 1",
+            "vsd config edit settings.json",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        // What was agreed to stays: the Installation and the file here.
+        assert_eq!(settings_here(&bench), "{\"password\": \"CHANGEME\"}\n");
+        assert_eq!(bench.revisions(), [""; 0]);
+        edit_code(&bench, "# 2");
+        let script = ["deploy", "--publish", "--with-edits", "--yes"];
+        let stderr = bench.refused(&script);
+        assert!(stderr.contains("Error [example_value]: "), "{stderr}");
+        assert!(!stderr.contains("release publish"), "{stderr}");
+        let (_, stderr) = bench.ok(&[&script[..], &["--allow-changeme"]].concat());
+        assert!(
+            stderr.contains("settings.json  from the example, not edited"),
+            "{stderr}"
+        );
+        edit_code(&bench, "# 3");
+        let (_, stderr) = bench.ok(&script);
+        assert!(
+            stderr.contains("vsd: settings.json, which is installed, has CHANGEME in line 1"),
+            "{stderr}"
+        );
+        write_settings(&bench, "{\"password\": \"CHANGEME\", \"a\": 1}\n");
+        let stderr = bench.refused(&["config", "apply", "--yes"]);
+        assert!(stderr.contains("Error [example_value]: "), "{stderr}");
+        bench.ok(&["config", "apply", "--yes", "--allow-changeme"]);
     }
 
     /// D68: a rollback went back from the code that is still in the directory.

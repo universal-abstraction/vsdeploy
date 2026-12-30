@@ -190,6 +190,13 @@ pub enum WorkspaceError {
         copy: Box<InstallationOn>,
         files: Vec<ConfigName>,
     },
+    /// A new or edited file still has the word an example puts in the place of
+    /// a value, in the line named with it.
+    #[error("{}; nothing was deployed to {on}", example_values(files))]
+    ExampleValue {
+        on: Box<InstallationOn>,
+        files: Vec<(ConfigName, usize)>,
+    },
     /// The code of the directory is taken only when a person sees it or the
     /// command says it.
     #[error(
@@ -281,6 +288,14 @@ impl From<vsdeploy_protocol::CodecError> for WorkspaceError {
     fn from(error: vsdeploy_protocol::CodecError) -> Self {
         Self::Transport(error.to_string())
     }
+}
+
+/// "app.env still has the example value CHANGEME in line 3".
+fn example_values(files: &[(ConfigName, usize)]) -> String {
+    let files = files
+        .iter()
+        .map(|(file, line)| format!("{file} still has the example value CHANGEME in line {line}"));
+    files.collect::<Vec<_>>().join(", ")
 }
 
 /// Who could not do what: a server that answers with an error was reached.
@@ -434,6 +449,7 @@ impl WorkspaceError {
             Self::Copy(CopyError::Edited { .. }) | Self::Unsent { .. } => "unpushed_changes",
             Self::Copy(CopyError::ChangedOnServer { .. }) => "changed_on_server",
             Self::Copy(_) => "configuration_copy",
+            Self::ExampleValue { .. } => "example_value",
             Self::CodeNotNamed(_) | Self::NoCodeHere(_) => "code_not_named",
             Self::PlanNotNamed(_) => "plan_not_named",
             Self::WouldStart(_) => "stopped",

@@ -7,6 +7,7 @@ pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod deploy;
 pub(crate) mod exec;
+mod first;
 pub(crate) mod installation;
 pub(crate) mod network;
 pub(crate) mod once;

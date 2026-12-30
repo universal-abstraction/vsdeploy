@@ -134,6 +134,9 @@ pub(crate) struct Work {
     name: Option<String>,
 }
 impl Work {
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
     pub(crate) fn own(&self) -> Own<'_> {
         Own {
             id: self.copy.project(),
@@ -619,6 +622,7 @@ impl<'a> Stage<'a> {
                 .as_ref()
                 .map(|work| work.copy.root().to_path_buf()),
             code: None,
+            unedited: std::collections::BTreeSet::new(),
         }
     }
 

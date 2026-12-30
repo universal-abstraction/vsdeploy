@@ -293,6 +293,7 @@ fn the_code_of_the_directory_is_named() {
         down: None,
         earlier: false,
         code: Some("main 3f2a1bc4, 2 files not committed"),
+        unedited: None,
     };
     let mut plan = next_plan();
     let shown = |plan: &PlanView| table(("Deploy", &on), plan, known, WIDE);

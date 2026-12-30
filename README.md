@@ -105,11 +105,11 @@ vsd project check                # local validation, no SSH
 vsd server install box           # once per server: prints the administrator's commands
 vsd store init box/main          # once: prints the [stores.main] entry for the profile
 vsd context use box/main         # where this working copy's commands act
-vsd release publish              # sources up, images built on the server
-vsd installation create web      # asks for the port; the context now has the Installation
-vsd config edit                  # the config file, from its example
-vsd deploy                       # makes Revision #1, then prepare, check, promote
+vsd deploy                       # builds on the server, asks for a name and a port, shows the plan, asks
 ```
+
+After a change of the code or of a config file it is `vsd deploy` again. The first one also makes the
+Release and the Installation, which `vsd release publish` and `vsd installation create` do one by one.
 
 [First deploy](docs/guide/first-deploy.md) explains each step and its
 output. Templates (`vsd help project scaffold`): `single`, `web-sqlite`,

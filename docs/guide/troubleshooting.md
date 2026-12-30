@@ -83,6 +83,8 @@ about each problem ([install](install.md#5-create-a-store)).
 | Message | Cause and fix |
 | --- | --- |
 | `unpushed_changes`: `app.env was edited here and not on web on box/main, and nobody is asked …` | a deploy or prepare without a question found a file you edited: `--with-edits` takes it along, `--allow-unpushed` leaves it here |
+| `example_value`: `db-password still has the example value CHANGEME in line 1` | a new or edited file has the word an example puts in the place of a value: `vsd config edit db-password`, then the deploy again; `--allow-changeme` if it is meant |
+| `installation_not_selected`, or `Installation X not found; the Project has …` | name one of those with `-i`. A Project without any gets its first from `vsd deploy` in a terminal, or from `vsd installation create NAME` |
 | `changed_on_server`: `app.env was edited here, and changed on web on box/main since` | a colleague switched to another text of the same file: the command of the message takes theirs and keeps yours beside it ([team workflow](configuration.md#working-in-a-team)) |
 | `` `config push` is gone ``, `` `config init` is gone `` | the message has the command of this version |
 | `… has the files of Installation ID, which had this name before` | an Installation was removed and its name used again: move the old directory and the `NAME.toml` beside it away, then `vsd config edit` starts new ones |

@@ -30,6 +30,51 @@ it.
 [`vsd rollback`](update-and-rollback.md#roll-back) does, unless that Revision runs now or waits
 prepared. `--revision` is never taken from the context.
 
+## The first deploy
+
+While the Project has no Installation on the server, `vsd deploy` makes the first one:
+
+```text
+$ vsd deploy
+my-app has no Installation on box/main yet.
+Name of the first one, for example production: production
+Takes the code here: a new Release, main 3f2a1bc4
+  ✓ release publish      Release 1 (1.0.0)    41.2s
+Port api.http (8080 in the container): publish it on the server at port or ADDRESS:PORT (Enter: not at all): 8080
+  ✓ installation create  succeeded             0.1s
+deploy of box/main/my-app/production (Store: context)
+app.env starts from its example
+db-password starts from its example
+Takes the files edited here: app.env, db-password
+Error [example_value]: db-password still has the example value CHANGEME in line 1; nothing was deployed to box/main/my-app/production
+  try        vsd config edit db-password -i box/main/my-app/production, then this command again
+```
+
+- These are the steps `vsd release publish`, `vsd installation create` and `vsd config edit`, and
+  you can run each on its own. What they made stays when the deploy stops later: the Release, the
+  Installation without a Revision, and the files here.
+- **Look at the server in the question.** With the wrong one in the context a Project looks as if it
+  had no Installation. That is why the name is typed. With `-i production` it is a yes or no.
+- `deploy/installations/NAME.toml` is read as `installation create` reads it, and `--port`, `--network` and
+  `--settings` answer their questions.
+- vsd makes only the first one. When the Project has others there, an unknown name is refused as a
+  mistyped one, with the names there are; the next Installation comes from `vsd installation create`.
+- Where nobody is asked, nothing is made: run the steps.
+
+## Config files from examples, and `CHANGEME`
+
+A required config file that neither the server nor your directory has starts from the example in the
+code that goes. The table shows a file you did not touch as `new, from the example, not edited`. This
+also happens later, when new code asks for a new file.
+
+The word `CHANGEME` in a new or edited file, outside of a comment, stops the deploy
+(`example_value`) with the file and the line. Except for the very first deploy, that is before anything is
+built. `--allow-changeme` takes the file as it is. An installed file with the word is only
+named: what runs with it goes on.
+
+In CI there are no files here. When new code needs a new file, the job is refused once: run `vsd deploy
+--release N` from the directory where you have it. After that the server has the file.
+
 ## Without a question
 
 A deploy of the directory's code always asks, also when you wrote the whole address. Where nobody

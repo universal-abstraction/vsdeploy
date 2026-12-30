@@ -57,6 +57,12 @@ A shown ID prefix can be typed back wherever a command takes the ID;
 
 ## 3. Create an Installation
 
+> **In one command.** From here on, `vsd deploy` alone does all of it for a first Installation:
+> it publishes when no Release has the code yet, asks for the name and the ports, starts the config
+> files from their examples and goes on with step 5. This page takes the steps one by one, because
+> each is a command of its own that you will meet again.
+> [The first deploy](deploying.md#the-first-deploy) has the details.
+
 ```sh
 vsd installation create web
 ```

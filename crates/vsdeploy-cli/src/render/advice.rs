@@ -165,6 +165,27 @@ fn releases(on: &InstallationOn) -> String {
     }
 }
 
+/// A value to write, then the same command.
+fn example_value(
+    on: &InstallationOn,
+    files: &[(ConfigName, usize)],
+) -> Vec<(&'static str, String)> {
+    let file = files.first().map_or("CONFIG", |(file, _)| file.as_str());
+    vec![
+        (
+            "try",
+            format!(
+                "vsd config edit {file} {}, then this command again",
+                scope(on)
+            ),
+        ),
+        (
+            "or",
+            "--allow-changeme with it, if the word is meant".to_owned(),
+        ),
+    ]
+}
+
 /// The two ways to say which code a command takes that asks nobody.
 fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
@@ -240,6 +261,7 @@ fn after(
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
         WorkspaceError::Unsent { copy, .. } => unsent(copy),
+        WorkspaceError::ExampleValue { on, files } => example_value(on, files),
         WorkspaceError::CodeNotNamed(on) => unnamed_code(on),
         WorkspaceError::NoCodeHere(on) => no_code(on),
         WorkspaceError::PlanNotNamed(on) => unnamed_plan(on),
