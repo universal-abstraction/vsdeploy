@@ -5,12 +5,14 @@ use crate::{
     history,
     link::Link,
     operations::OperationAnswer,
+    releases, settings,
 };
 use vsdeploy_domain::{
+    InstallationId,
     once::{LOG_FULL, Printed},
     operation::command::Run,
 };
-use vsdeploy_protocol::OperationView;
+use vsdeploy_protocol::{ActiveView, OperationView, PageLimit, ReleaseSummary};
 
 /// What the log of the operation says about the command's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,31 @@ pub enum Said<'a> {
     Printed(&'a Printed<&'a str>),
     /// The log is full: what the command prints from here on is not kept.
     Full,
+}
+
+/// The version a command of an Installation runs in, and the newest Release
+/// of the Project when that is a later one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledVersion {
+    pub active: Option<ActiveView>,
+    pub newer: Option<ReleaseSummary>,
+}
+
+pub async fn version(link: &mut Link, installation: InstallationId) -> Result<InstalledVersion> {
+    let Some(active) = settings::of(link, installation).await?.summary.active else {
+        return Ok(InstalledVersion {
+            active: None,
+            newer: None,
+        });
+    };
+    let newest = releases::list(link, PageLimit::ONE, None).await?.releases;
+    let newer = newest
+        .into_iter()
+        .find(|newest| newest.sequence > active.release_sequence);
+    Ok(InstalledVersion {
+        active: Some(active),
+        newer,
+    })
 }
 
 /// Have the server run the command; the answer is the accepted operation.

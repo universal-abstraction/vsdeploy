@@ -21,6 +21,12 @@ pub(in crate::operations) fn run(
     ports: &mut Ports<'_>,
 ) -> Result<(), StepError> {
     let Startable { active, files } = startable(&steps, command.installation, ports)?;
+    if command
+        .revision
+        .is_some_and(|seen| seen != active.revision.id())
+    {
+        return Err(RuleError::AnotherActive.into());
+    }
     let services = active.plan.services();
     if !services.contains_key(&command.service) {
         let service = command.service.clone();
@@ -50,6 +56,9 @@ pub(in crate::operations) fn run(
     };
     steps.enter(RunPhase::RunningCommand)?;
     let end = deploy(ports)?.plans.run_once(&request, ports.work)?;
-    let service = command.service.clone();
-    steps.record(|_| Ok(Ran { service, end }))
+    let ran = Ran {
+        service: command.service.clone(),
+        end,
+    };
+    steps.record(|_| Ok(ran))
 }

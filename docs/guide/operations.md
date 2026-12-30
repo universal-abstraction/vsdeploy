@@ -398,6 +398,8 @@ the program that runs.
 
 - **The service is not touched.** If it runs, both use its volumes at once. Most databases do
   not survive that: run nothing that writes to the data directory of a running one.
+- **It runs in the installed version**, not in the newest Release. vsd names that Release, and warns when a
+  newer one is published: deploy it first if the command is a part of it.
 - **It is an operation.** `vsd operation list` shows it, `vsd operation log ID` has what it printed, up
   to 16 MiB. A deploy, a restart or another `run` of the Installation is refused as busy until it ends.
 - **Ctrl-C ends the wait, not the command.** `vsd operation cancel ID` ends the command.

@@ -305,7 +305,7 @@ mod tests {
         );
         assert!(
             stderr.contains("The local files of web go with Release 2 (1.0.0) now\n")
-                && stderr.ends_with("Next: vsd deploy --release 2 -t box/main -i web\n"),
+                && stderr.ends_with("Next: vsd deploy --release 2\n"),
             "{stderr}"
         );
         let stderr = bench.refused(&["deploy", "--yes"]);
@@ -340,11 +340,19 @@ mod tests {
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
         a_rollback_starts_with_a_copy(&bench);
         code_that_is_not_published_is_named(&bench);
+        // With a variable set, the context alone does not say where a bare
+        // command would act.
+        let variables = [("VSD_TARGET", "box/main")];
+        let (_, stderr) = bench.ok_with(&["release", "publish"], &variables);
+        assert!(
+            stderr.ends_with("Next: vsd deploy --release 3 -t box/main -i web\n"),
+            "{stderr}"
+        );
         // The context's Installation is a new one: no copy follows.
         bench.ok(&["installation", "create", "api"]);
         let (_, stderr) = bench.ok(&["release", "publish"]);
         assert!(
-            stderr.contains("`vsd config push -t box/main -i web --release 3`"),
+            stderr.contains("`vsd config push -t box/main -i web --release 4`"),
             "{stderr}"
         );
     }

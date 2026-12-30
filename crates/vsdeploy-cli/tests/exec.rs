@@ -493,6 +493,60 @@ mod tests {
         assert!(stderr.contains("no service db; it has app"), "{stderr}");
     }
 
+    /// The version is named, on a terminal before the command runs and later
+    /// in the history; a newer Release that is only published is no part of
+    /// it, and that is said also where nobody watches.
+    #[test]
+    fn a_command_that_runs_once_names_its_release() {
+        let bench = Bench::new();
+        let line = bench.run(&["app", "true"]);
+        let line: Vec<_> = std::iter::once(line.get_program())
+            .chain(line.get_args())
+            .map(|word| word.to_str().unwrap())
+            .collect();
+        let terminal = bench.vsd(&[]);
+        let mut script = Command::new("script");
+        script.args(["-qec", &line.join(" "), "/dev/null"]);
+        script.current_dir(bench.directory.path());
+        script.envs(
+            terminal
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        let shown = script.stdin(Stdio::null()).output().unwrap();
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        assert!(
+            shown.starts_with(
+                "run of box/main/example-service/web (context) · app · Release 1 (1.0.0)"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("newer"), "{shown}");
+        let output = bench.vsd(&["-C", "app", "release", "publish"]).output();
+        assert!(output.unwrap().status.success());
+        let output = bench.run(&["app", "echo", "migrated"]).output().unwrap();
+        let (code, stdout, stderr) = parts(&output);
+        assert_eq!((code, stdout.as_str()), (Some(0), "migrated\n"));
+        assert_eq!(
+            stderr,
+            "vsd: the command runs in the installed Release 1 (1.0.0); Release 2 (1.0.0) is newer \
+             and not deployed here\n"
+        );
+        let args = ["-C", "app", "operation", "list"];
+        let (_, stdout, _) = parts(&bench.vsd(&args).output().unwrap());
+        let newest = stdout.lines().nth(1).unwrap();
+        assert!(
+            newest.contains("run") && newest.contains("#1, Release 1 (1.0.0)"),
+            "{stdout}"
+        );
+        let args = ["--json", "app", "true"];
+        let (_, stdout, _) = parts(&bench.run(&args).output().unwrap());
+        assert!(
+            stdout.contains("\"Ran\": {\n") && stdout.contains("\"sequence\": 1"),
+            "{stdout}"
+        );
+    }
+
     /// As one document for a script: the outcome alone, with the same exit
     /// code.
     #[test]

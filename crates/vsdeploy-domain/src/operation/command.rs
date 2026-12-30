@@ -322,6 +322,11 @@ impl Command for Restart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub installation: InstallationId,
+    /// The active Revision as the client named it to the person; the command
+    /// does not run in another one. `None` takes whichever is active, as a
+    /// request does that was recorded before it named one.
+    #[serde(default)]
+    pub revision: Option<RevisionId>,
     pub service: LogicalName,
     pub command: CommandLine,
     pub limit: TimeLimit,
@@ -462,6 +467,7 @@ mod tests {
             OperationKind::Restart => Restart { installation }.into(),
             OperationKind::Run => Run {
                 installation,
+                revision: None,
                 service: "app".parse().unwrap(),
                 command: CommandLine::new(vec!["migrate".to_owned()]).unwrap(),
                 limit: TimeLimit::from_seconds(60).unwrap(),

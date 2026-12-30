@@ -85,6 +85,8 @@ pub struct ChangePage {
 pub struct PageLimit(u16);
 impl PageLimit {
     pub const MAX: u16 = 500;
+    /// The newest alone.
+    pub const ONE: Self = Self(1);
     pub fn new(value: u16) -> Result<Self, ValueError> {
         if value == 0 || value > Self::MAX {
             return Err(ValueError::new("page limit", "expected 1 to 500"));

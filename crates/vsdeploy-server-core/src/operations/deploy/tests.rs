@@ -767,6 +767,41 @@ fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
     assert_eq!(declared, ["config"], "only the checks that ran are known");
 }
 
+/// The operation says which version the command ran in, and it does not run
+/// in one that became active after its author looked.
+fn a_command_runs_in_the_version_it_named(
+    deploying: &mut Deploying,
+    run: &Run,
+    active: RevisionId,
+) {
+    let named = |revision| Run {
+        revision: Some(revision),
+        ..run.clone()
+    };
+    let _: Ran = output(&deploying.run(named(active), None));
+    let vsdeploy_protocol::OperationDetail::Ran(about) = deploying.detail() else {
+        panic!("not a run: {:?}", deploying.detail());
+    };
+    assert_eq!(
+        about.revision.map(vsdeploy_domain::RevisionNumber::get),
+        Some(1)
+    );
+    assert_eq!(about.release.sequence.get(), 1);
+    let release = deploying.publish();
+    let later = deploying.push(run.installation, release, None);
+    deploying.calls();
+    let refused = refusal(&deploying.run(named(later), None));
+    assert!(
+        refused.contains("another version became active"),
+        "{refused}"
+    );
+    let calls = deploying.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("run")),
+        "{calls:?}"
+    );
+}
+
 /// A command that runs once needs an active version, not a running one, and
 /// verifies what the container joins; how it ended is the result.
 #[test]
@@ -776,6 +811,7 @@ fn a_command_runs_once_with_the_active_version() {
     let id = deploying.installation("main");
     let run = |service: &str, words: &[&str]| Run {
         installation: id,
+        revision: None,
         service: service.parse().unwrap(),
         command: vsdeploy_domain::exec::CommandLine::new(
             words.iter().map(|word| (*word).to_owned()).collect(),
@@ -802,6 +838,7 @@ fn a_command_runs_once_with_the_active_version() {
     assert_eq!(deploying.get(id).run_intent(), RunIntent::Stopped);
     let refused = refusal(&deploying.run(run("cache", &["true"]), None));
     assert!(refused.contains("no service cache"), "{refused}");
+    a_command_runs_in_the_version_it_named(&mut deploying, &run("app", &["true"]), revision);
     deploying.backend.missing_volumes.set(true);
     deploying.calls();
     deploying.run(run("app", &["true"]), None);
@@ -1817,6 +1854,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
             | OperationDetail::Stopped(_)
             | OperationDetail::Cancelled(_)
             | OperationDetail::NetworkCreated(_)
+            | OperationDetail::Ran(_)
             | OperationDetail::Gone) => panic!("neither a Plan nor what runs: {other:?}"),
         }
     };

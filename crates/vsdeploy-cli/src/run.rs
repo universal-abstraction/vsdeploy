@@ -34,7 +34,8 @@ use vsdeploy_workspace::{
     workdir::{
         WorkingCopy,
         context::{
-            Change, Context, Entries, InstallationAt, Journal, ReleaseAt, RevisionAt, continued,
+            Change, Context, Entries, Entry, InstallationAt, Journal, ReleaseAt, RevisionAt,
+            continued,
         },
         copy::LocalCopy,
     },
@@ -226,6 +227,20 @@ impl Site {
     pub(crate) fn place(&self, scope: &Scope<'_>) -> Result<Place> {
         let own = self.work.as_ref().map(Work::own);
         place(scope, (self.entries(), own), &self.home.remotes())
+    }
+
+    /// Whether a command that names nothing acts on this Installation from
+    /// here on, by the context as it is after this command. With a variable
+    /// set this cannot be told: it may be there for this command alone.
+    pub(crate) fn now_at(&self, on: &InstallationOn) -> bool {
+        let Some(Ok(Some(entries))) = self.work.as_ref().map(|work| work.journal.read()) else {
+            return false;
+        };
+        let at = |entry: &Entry| {
+            let named = entry.installation.as_ref();
+            entry.target == on.target && named.is_some_and(|at| at.name == on.name)
+        };
+        Variables::read() == Variables::default() && entries.top().is_some_and(at)
     }
 
     /// Where a value came from that the command did not say itself: the

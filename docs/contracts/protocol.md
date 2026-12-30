@@ -1,6 +1,6 @@
 # Session protocol
 
-The session protocol, version 37 (35 in 0.9.0) (`crates/vsdeploy-protocol`). Application
+The session protocol, version 38 (35 in 0.9.0) (`crates/vsdeploy-protocol`). Application
 logs support polling after a backend cursor ([decision 21](../decisions.md#d21-live-logs-and-operation-progress-by-polling-with-a-cursor)). Background: [decision 7](../decisions.md#d7-operations-are-tickets) (tickets), [decision 13](../decisions.md#d13-configurable-session-authorization)
 (session authorization), [decision 17](../decisions.md#d17-protocol-messages-are-rust-types-not-protobuf) (Rust types, `postcard`, equal versions), [decision 19](../decisions.md#d19-uuids-in-the-standard-hyphenated-form) (UUID
 text form), the session rules in [architecture](../architecture.md#sessions).
@@ -236,7 +236,7 @@ objects use:
 | `Prepared { plan, created }` | `Prepared(PlanView)`: the Plan with its Revision's ID and number and its Release, its recorded `effects` ([decision 37](../decisions.md#d37-a-deploy-records-what-it-does-to-each-service): per service a `ServiceEffect { action, cause }`, action `Start`, `Stop`, `Replace`, `Restart` or `Keep`, cause `Difference(New | Dropped | Changed { image, configuration, definition } | Unchanged)`, `Dependency` or `Requested`) against the Plan active when it was prepared, published ports, the declared ports it publishes nowhere by service (`closed`), `--restart` names, volumes created; its `networks` (`Attachment { service, network, name, aliases }`), `network_changes` against that Plan (per service and network `Joins { aliases }`, `Leaves { aliases }` or `Renamed { from, to }`), `neighbours` (the members of other Installations on each of its networks, when the server answers); `replaces`, the version it was prepared against (its Revision's number, Release, `run_intent` now, published ports, networks, the names of its `configs` and of the `changed_configs`), and for each service `reasons` (`configs` it reads that differ, `manifest` when what the manifest says about it differs, `waits_for`, the services whose change restarts it), and `manifest_changes`: `ManifestChange { service, field, before, after }` for the `command` of a service and its settings for the backend (`container.ShmSize`), as the manifest writes them, for the services both versions have, at most 100 of them and each value cut after 1 KiB; the `source` of both Releases; `baseline`, the Installation's when the Release is older than it; `other_code`, for a copy with the code that runs already, the number of the Revision that ran last with other code; names only, no digest of a file |
 | `Check` | `Checked(CheckView)`: the names of every declared check (`declared`) and every check as it ran, up to the first that did not pass: name, service, command, outcome (passed, exit code, signal, timeout), duration, the newest 4 KiB of its cleaned output and whether more was cut. All runs of one view carry at most 256 KiB of output, the checks that failed first and then the newest; the operation log has the rest |
 | `Promoted { selection, effects }`, `Selection` | `Started { installation, effects }`: what runs now and what happened to each service: the effects the Promote recorded in its result, which stay when its Plan is removed; for a start or restart what was asked of every service of its Plan (cause `Requested`) |
-| `Ran { service, end }` of `run` | none: the result itself says how the command ended, `Exited(code)` or `TimedOut` |
+| `Ran { service, end }` of `run` | `Ran(OperationAbout)`: the Revision and Release whose container the command ran in; the result itself says how it ended, `Exited(code)` or `TimedOut` |
 | `Done` of `stop` | `Stopped(InstallationSummary)` |
 | `Done` of `cancel` | `Cancelled(CancelledOperation { operation, kind, state, installation_name })`: the target, in its state when the server answers |
 | `ReleaseRemoved`, `RevisionRemoved`, `InstallationRemoved`, `NetworkRemoved` | none: the result itself records what went |
@@ -377,8 +377,9 @@ no record of the application, and nothing of it is worth following once its pers
   session's own process dies, the next session of the Store finds the record without an end, ends the
   command and records `ServerGone`.
 
-A command in a container of its own (`vsd run`) is the ordinary operation `Run { installation, service,
-command, limit }`. It succeeds when the command ran, whatever its exit code is; `Ran` has the code. Its output is in the
+A command in a container of its own (`vsd run`) is the ordinary operation `Run { installation, revision,
+service, command, limit }`. `revision` is the active one the client named to the person: when another is
+active by then, the command does not run. It succeeds when the command ran, whatever its exit code is; `Ran` has the code. Its output is in the
 operation log in lines of the command's own, marked behind the time: `1| ` standard output, `2| `
 standard error, `1+ ` and `2+ ` a piece without the end of a line: the next piece of the stream goes on
 with it, or it is the last thing the command printed
