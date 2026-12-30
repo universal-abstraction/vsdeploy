@@ -146,12 +146,18 @@ pub struct SettingsOrigin {
     before: Option<(RevisionId, FileState, SettingsChange)>,
 }
 impl SettingsOrigin {
+    /// The newest Revision of a record of schema 17 and older, which
+    /// [`Self::upgraded`] has to know more about.
+    pub fn outdated(&self) -> Option<RevisionId> {
+        self.before.as_ref().map(|(newest, ..)| *newest)
+    }
     /// A record of schema 17 and older has the state of the newest Revision
-    /// and the one before it: unless the newest is `active`, the one before is
-    /// the Installation's.
-    pub(crate) fn upgraded(mut self, active: Option<RevisionId>) -> Self {
+    /// and the one before it: unless somebody `switched` to the newest, the one
+    /// before is the Installation's.
+    #[must_use]
+    pub fn upgraded(mut self, switched: bool) -> Self {
         if let Some((newest, file, waiting)) = self.before.take()
-            && active != Some(newest)
+            && !switched
         {
             let made = (
                 std::mem::replace(&mut self.file, file),

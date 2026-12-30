@@ -7,7 +7,8 @@ use super::{installation::load, sharing};
 use crate::{
     pipeline::{Ports, StepError, Steps},
     store::{
-        StoreError, StoreRoot, Tx, content, installations, payloads, releases, revisions, scoped,
+        StoreError, StoreRoot, Tx, content, installations, operations, payloads, releases,
+        revisions, scoped,
     },
 };
 use rusqlite::Connection;
@@ -172,7 +173,8 @@ fn push_refused(
 /// What a push must follow (D29): the Revision it is made over, by the
 /// application's files and its Release. One that changed only the settings is
 /// no reason to pull, because a push takes those from the server anyway, and
-/// one that waits beside the installed one took nothing away.
+/// neither is a push that went on from it and waits. Any other lacks what the
+/// installed one brought, whatever its number.
 fn follows(
     db: &Connection,
     command: &RevisionCreate,
@@ -183,14 +185,42 @@ fn follows(
     }
     if let (Some(number), Some(now)) = (command.base, now)
         && let Some(base) = revisions::by_number(db, now.installation_id(), number)?
-        && base.same_application(now)
     {
-        return Ok(Base::Unchecked);
+        if base.same_application(now) || goes_on_from(db, &base, now)? {
+            return Ok(Base::Unchecked);
+        }
+        if number > now.number() {
+            return Ok(Base::Beside {
+                base: number,
+                now: now.number(),
+            });
+        }
     }
     Ok(Base::Checked {
         base: command.base,
         now: now.map(Revision::number),
     })
+}
+
+/// Whether `base` is a push that waits and was made over the files of `now`,
+/// itself or through others that wait. From one that ran, somebody went back
+/// on purpose.
+fn goes_on_from(db: &Connection, base: &Revision, now: &Revision) -> Result<bool, StoreError> {
+    let id = now.installation_id();
+    let mut from = Some(base.clone());
+    while let Some(revision) = from {
+        if revision.same_application(now) {
+            return Ok(true);
+        }
+        if revision.number() <= now.number() || operations::has_run(db, id, revision.id())? {
+            return Ok(false);
+        }
+        from = match revision.derived_from() {
+            Some(over) => revisions::get(db, over)?,
+            None => None,
+        };
+    }
+    Ok(false)
 }
 
 /// Change the settings, the Release or both: a new Revision with the config

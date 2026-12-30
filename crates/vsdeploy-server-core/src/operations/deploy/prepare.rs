@@ -125,6 +125,12 @@ impl Settling<'_> {
             prepared.displaced = self.store(tx)?;
             Ok(())
         })?;
+        // The log says it also when the worker is stopped before the result.
+        if let Some(number) = prepared.displaced.as_ref().and_then(|gone| gone.number) {
+            ports.work.note(&format!(
+                "Revision {number}, which was prepared and never started, was removed"
+            ));
+        }
         let id = self.command.installation;
         let configs = forget_files(&steps, deploy, (id, waited), ports);
         if let Some(displaced) = &mut prepared.displaced {
@@ -183,24 +189,21 @@ fn forget_files(
     (id, waited): (InstallationId, RevisionId),
     ports: &mut Ports<'_>,
 ) -> u32 {
-    let mut forget = || -> Result<usize, StepError> {
+    let mut configs = 0;
+    let mut forget = || -> Result<(), StepError> {
         let mut remaining = steps.read(|db| revisions::of_installation(db, id))?;
         remaining.retain(|revision| revision.id() != waited);
         let mounted = keyed_names(steps.root(), steps.key(), &remaining)?;
-        let configs = retain_payloads(steps.root(), id, &remaining, ports.work)?;
+        configs = retain_payloads(steps.root(), id, &remaining, ports.work)?;
         deploy.lifecycle.retain_configs(id, &mounted, ports.work)?;
-        Ok(configs)
+        Ok(())
     };
-    let done = forget();
-    match done {
-        Ok(configs) => crate::operations::count(configs),
-        Err(error) => {
-            ports.work.note(&format!(
-                "the files of the version that waited were not removed: {error}"
-            ));
-            0
-        }
+    if let Err(error) = forget() {
+        ports.work.note(&format!(
+            "not all files of the version that waited were removed: {error}"
+        ));
     }
+    crate::operations::count(configs)
 }
 
 /// Refuse code a rollback left, unless the command allows it. The copy a

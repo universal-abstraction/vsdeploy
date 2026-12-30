@@ -648,6 +648,9 @@ Changed by [D66](#d66-a-new-version-is-made-over-the-installed-one): the push is
 compared with the Revision it is made over, the installed one, and not with the
 newest number given. A push that nobody deployed makes no copy stale.
 A pull takes the installed Revision, and its number is the base.
+A push may also go on from one that waits, when that one was made over the installed files. A
+Revision with a newer number that was made beside the installed one lacks what that one brought, so its push is
+refused.
 
 - The guard asks what it means to ask: did anybody push since this copy was
   taken? Removing Revisions (`revision rm`, `revision prune`, a rollback and a

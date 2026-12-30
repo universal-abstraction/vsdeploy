@@ -55,6 +55,12 @@ pub enum Base {
         base: Option<RevisionNumber>,
         now: Option<RevisionNumber>,
     },
+    /// A push whose files started from a Revision that was made beside the
+    /// one of now and lacks what that one brought, whatever the numbers.
+    Beside {
+        base: RevisionNumber,
+        now: RevisionNumber,
+    },
     /// A copy of an earlier Revision (D36): the newest Revision number the
     /// client saw when it chose what to copy.
     Newest(RevisionNumber),

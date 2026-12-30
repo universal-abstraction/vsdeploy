@@ -597,7 +597,7 @@ fn a_change_travels_with_each_value_once() {
 }
 
 /// A record of 0.9.0 has the state of the newest Revision and the one before
-/// it. Whether the newest is installed says which one is the Installation's.
+/// it. Whether somebody switched to the newest says which one is the Installation's.
 #[test]
 fn a_record_of_an_older_store_keeps_what_the_file_delivered() {
     let newest = RevisionId::generate();
@@ -617,9 +617,9 @@ fn a_record_of_an_older_store_keeps_what_the_file_delivered() {
         next.unwrap().file.unwrap().kept.len()
     };
     let read = || serde_json::from_str::<SettingsOrigin>(&old).unwrap();
-    let installed = read().upgraded(Some(newest));
+    let installed = read().upgraded(true);
     assert_eq!(says(&installed, "2000"), 1, "the file said so last");
-    let mut waits = read().upgraded(Some(RevisionId::generate()));
+    let mut waits = read().upgraded(false);
     assert_eq!(says(&waits.of(None), "1000"), 1);
     assert_eq!(says(&waits.of(Some(newest)), "2000"), 1);
     assert!(waits.unswitched(newest));

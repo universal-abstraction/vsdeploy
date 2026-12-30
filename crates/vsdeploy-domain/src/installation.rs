@@ -246,9 +246,7 @@ impl Installation {
             latest_revision: record.latest_revision,
             newest_number: record.newest_number,
             attention: record.attention,
-            settings: record
-                .settings
-                .upgraded(record.active.map(|it| it.revision)),
+            settings: record.settings,
             rolled_back: record.rolled_back,
             created_by: record.created_by,
             updated_by: record.updated_by,
@@ -379,7 +377,7 @@ impl Installation {
     }
 
     /// Record a new Revision as the newest and answer its number. Files that
-    /// started from an older Revision than the one this is made over are
+    /// started from an older Revision than the one this is made over, or from one beside it, are
     /// refused, so they do not take back silently what somebody did since; and a
     /// copy of an earlier Revision never hides one its author did not see
     /// (D29).
@@ -392,6 +390,10 @@ impl Installation {
         self.touch(operation)?;
         match (base, self.newest_number) {
             (Base::Checked { base, now }, _) if now > base => {
+                return Err(RuleError::StaleBase { now, base });
+            }
+            (Base::Beside { base, now }, _) => {
+                let (now, base) = (Some(now), Some(base));
                 return Err(RuleError::StaleBase { now, base });
             }
             (Base::Newest(seen), Some(newest)) if seen != newest => {
@@ -679,11 +681,12 @@ impl Installation {
             self.prepared = None;
         }
         self.touch(operation)?;
-        if self.latest_revision == Some(id) {
+        let newest = self.latest_revision == Some(id);
+        if newest {
             self.latest_revision = newest_remaining;
-            let last = newest_remaining.is_none();
-            self.settings.removed(id, revision.settings(), last);
         }
+        let last = newest && newest_remaining.is_none();
+        self.settings.removed(id, revision.settings(), last);
         Ok(())
     }
 

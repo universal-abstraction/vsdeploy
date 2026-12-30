@@ -248,7 +248,8 @@ Revisions of an Installation are numbered #1, #2, … in the order they were
 pushed. Every push names the number its copy is based on: the one that was
 installed when you pulled, or the one you pushed last. If a colleague pushed and deployed in between, your
 push is refused. A push they did not deploy does not count, and yours does not take
-its files along. A change of the ports or networks, or a copy of an earlier Revision
+its files along; only before the first deploy, while nothing is installed, the newest push
+counts. A change of the ports or networks, or a copy of an earlier Revision
 with the same files, does not count: your files are still the newest. Neither does a
 way to another Release and back that changed no file.
 
@@ -269,7 +270,8 @@ vsd config push
 ```
 
 `--allow-stale` on push sends your files as a new Revision instead; their
-Revision is not lost and can be pulled or deployed later.
+Revision is not lost and can be pulled or deployed later. Only one that was prepared and never
+started goes when yours is prepared: pull it first if you need its files.
 
 Removing a Revision on the server never touches a local copy: its files and
 unpushed edits stay as they are.

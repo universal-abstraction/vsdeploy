@@ -84,7 +84,7 @@ pub(crate) enum ConfigCommand {
         #[command(flatten)]
         on: OnInstallation,
         /// The Revision to pull, by number, ID or ID prefix [default: the
-        /// newest]
+        /// installed one, or the newest while nothing is installed]
         #[arg(long, value_name = "REVISION")]
         revision: Option<Written<RevisionRef>>,
         /// Replace the local copy although it has changes that were never

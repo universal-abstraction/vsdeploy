@@ -292,8 +292,9 @@ by then is refused, so nobody undoes a change they did not see.
 
 **What a new Revision is made over** ([decision 66](decisions.md#d66-a-new-version-is-made-over-the-installed-one)):
 the installed Revision (`active`), or the newest while nothing is installed.
-A push, a change of settings and a copy all are: its settings, and for a change its
-files and Release, come from there and never from a Revision that waits.
+For a push and a change its settings come from there, and for a change also its
+files and Release, never from a Revision that waits. A copy has all of these from the
+Revision it repeats, and only what it is compared with is the installed one.
 
 The Installation keeps two things between its Revisions:
 

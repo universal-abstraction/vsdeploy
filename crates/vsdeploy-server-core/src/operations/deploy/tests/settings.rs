@@ -240,11 +240,11 @@ fn a_file_has_delivered_only_what_was_switched_to() {
     deploying.deploy(id, first);
     let kept = made(&deploying.configure(id, None, from("8080", "a", LastDelivered::None)));
     let plan = prepared(&deploying.prepare(id, kept, none()));
-    let delivered = |deploying: &Deploying| {
+    let delivered = |deploying: &mut Deploying| {
         let settings = deploying.get(id).settings();
         settings.delivered_commit().cloned()
     };
-    assert_eq!(delivered(&deploying), None, "nobody switched to it");
+    assert_eq!(delivered(&mut deploying), None, "nobody switched to it");
     // Another try beside it, given up, takes nothing away from the first.
     let other = made(&deploying.set(id, "9090"));
     let remove = RevisionRemove {
@@ -256,7 +256,7 @@ fn a_file_has_delivered_only_what_was_switched_to() {
     let checked: CheckOutcome = output(&deploying.check(id, plan));
     assert!(checked.passed);
     let _: Promoted = output(&deploying.promote(id, plan, none()));
-    assert_eq!(delivered(&deploying), Some(commit("a")));
+    assert_eq!(delivered(&mut deploying), Some(commit("a")));
     let next = from("8081", "b", LastDelivered::Included(commit("a")));
     made(&deploying.configure(id, None, next));
 }
@@ -292,6 +292,102 @@ fn files_are_stale_only_against_what_is_installed() {
     assert_eq!(remedy(&state), Some(Remedy::PullFirst));
     let refused = refusal(&state);
     assert!(refused.contains("has Revision #3 now"), "{refused}");
+}
+
+/// A number says when a Revision was made, not what is in it: one that is
+/// newer than the installed one and was made beside it lacks what that one
+/// brought (D29).
+#[test]
+fn files_beside_the_installed_ones_are_stale_whatever_their_number() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let push = |deploying: &mut Deploying, base: u64, text: &str| {
+        let files = [("settings.json".parse().unwrap(), text.as_bytes().to_vec())].into();
+        let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
+        let request = RevisionCreate {
+            installation: id,
+            release,
+            configs: Payload::of(&bytes).unwrap(),
+            input: SettingsInput::default(),
+            base: Some(RevisionNumber::new(base)),
+            allow_stale: false,
+            allow_rolled_back: false,
+        };
+        deploying.run(request, Some(&bytes))
+    };
+    let theirs: RevisionId = output(&push(&mut deploying, 1, "{\"theirs\": 1}"));
+    let _: RevisionId = output(&push(&mut deploying, 1, "{\"mine\": 1}"));
+    // Going on from a push that waits is no conflict.
+    let _: RevisionId = output(&push(&mut deploying, 3, "{\"mine\": 2}"));
+    deploying.deploy(id, theirs);
+    let state = push(&mut deploying, 4, "{\"mine\": 3}");
+    assert_eq!(remedy(&state), Some(Remedy::PullFirst));
+}
+
+/// Schema 17 has the state of the newest Revision and the one before it. When
+/// both ran and somebody went back to the first, the file's last word is
+/// still the newest one's.
+#[test]
+fn an_older_record_keeps_the_last_file_of_a_revision_that_ran() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    let second = made(&deploying.set(id, "8081"));
+    let state = |id: &str| {
+        let id = id.repeat(40);
+        format!(r#"{{"values":[],"commit":"{id}","touched":[]}}"#)
+    };
+    let (now, before) = (state("b"), state("a"));
+    let old =
+        format!(r#"{{"initial":[],"file":{now},"waiting":[],"before":["{second}",{before},[]]}}"#);
+    let delivered = |deploying: &mut Deploying| {
+        let tx = deploying.fixture.store.write().unwrap();
+        tx.execute(
+            "UPDATE installations SET settings = ?2 WHERE id = ?1",
+            [id.to_string(), old.clone()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let settings = deploying.get(id).settings();
+        settings.delivered_commit().map(ToString::to_string)
+    };
+    deploying.deploy(id, first);
+    assert_eq!(
+        delivered(&mut deploying),
+        Some("a".repeat(40)),
+        "it never ran"
+    );
+    deploying.deploy(id, second);
+    deploying.deploy_older(id, first);
+    assert_eq!(delivered(&mut deploying), Some("b".repeat(40)));
+}
+
+/// What goes with a displaced version: its state, and its files are counted
+/// although the backend could not remove its own.
+#[test]
+fn a_displaced_version_leaves_nothing_in_the_records() {
+    let mut deploying = Deploying::new();
+    let release = deploying.publish();
+    let id = deploying.installation("main");
+    let first = deploying.push(id, release, Some("8080"));
+    deploying.deploy(id, first);
+    let files = [("settings.json".parse().unwrap(), b"{\"a\": 1}".to_vec())].into();
+    let pushed = deploying.push_files(id, release, files, SettingsChange::default());
+    let waits: RevisionId = output(&pushed);
+    prepared(&deploying.prepare(id, waits, none()));
+    let next = made(&deploying.set(id, "8082"));
+    let broken = || Err(BackendError::failed("retain"));
+    deploying.backend.during("retain", broken);
+    let result: Prepared = output(&deploying.prepare(id, next, none()));
+    let displaced = result.displaced.expect("the one that waited");
+    assert_eq!((displaced.revision, displaced.configs), (waits, 1));
+    let kept = serde_json::to_string(&deploying.get(id).to_record().settings).unwrap();
+    assert!(!kept.contains(&waits.to_string()), "{kept}");
+    assert!(kept.contains(&next.to_string()), "{kept}");
 }
 
 /// One request takes files and a settings file, so a deploy of both makes
