@@ -1782,7 +1782,8 @@ places that say where a command acts.
   waits for SSH, or asks for a passphrase, is worse than a missing name. Commands that
   learn names keep them in one file of the state directory. Only completion
   reads it, so an old name in it can mislead nobody but the person who sees it on the line.
-  Numbers of Releases and Revisions come from the journal, operations from the tickets.
+  Numbers of Releases and Revisions come from the journal, operations from the tickets,
+  services and configs from the Project directory.
   The scripts ask a hidden `vsd __complete` first and complete commands, options and files
   themselves.
 - **`install.sh` installs the scripts, as a package would**, and there is no command for it. A command

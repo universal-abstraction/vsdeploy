@@ -2,19 +2,23 @@
 //! (`crate::commands::completions`) ask `vsd __complete WORD…` for the word
 //! being typed. The answer comes from the Remote profiles, the names this
 //! machine has seen ([`Names`](vsdeploy_workspace::names::Names)), the journal
-//! of the Project directory and the operation tickets; no server is asked, however often TAB is pressed. For any other word there is no
-//! answer, and the script completes it by itself.
+//! of the Project directory, its manifest and configuration copies, and the
+//! operation tickets; no server is asked, however often TAB is pressed. For
+//! any other word there is no answer, and the script completes it by itself.
 use crate::{
     address::{self, Address, ProjectAddress},
     bash_line::Line,
     commands::context::Where,
     options::Written,
-    run,
     scope::{INSTALLATION_VARIABLE, TARGET_VARIABLE},
 };
 use clap::{Arg, Command};
-use std::{any::TypeId, collections::BTreeSet, path::PathBuf};
-use vsdeploy_domain::{IdPrefix, ProjectId, ReleaseRef, RevisionRef};
+use std::{
+    any::TypeId,
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+use vsdeploy_domain::{ConfigName, IdPrefix, LogicalName, ProjectId, ReleaseRef, RevisionRef};
 use vsdeploy_protocol::InstallationSelector;
 use vsdeploy_workspace::{
     fleet::Fleet,
@@ -23,7 +27,10 @@ use vsdeploy_workspace::{
     remote::RemoteName,
     target::{Target, project_part},
     ticket::Ticket,
-    workdir::context::{Entry, InstallationAt},
+    workdir::{
+        WorkingCopy,
+        context::{Entry, InstallationAt},
+    },
 };
 
 /// The first argument of the call; no person types it, so no help lists it.
@@ -46,6 +53,8 @@ enum Kind {
     Release,
     Revision,
     Operation,
+    Service,
+    Config,
 }
 impl Kind {
     /// By the type of the value, as the command line declares it.
@@ -66,6 +75,10 @@ impl Kind {
             Some(Self::Revision)
         } else if is(&[TypeId::of::<Written<IdPrefix>>()]) {
             Some(Self::Operation)
+        } else if is(&[TypeId::of::<LogicalName>()]) {
+            Some(Self::Service)
+        } else if is(&[TypeId::of::<ConfigName>()]) {
+            Some(Self::Config)
         } else {
             None
         }
@@ -111,6 +124,14 @@ fn asked(root: &Command, words: &[String]) -> Asked {
             asked.own_only |= matches!(inner.get_name(), "config" | "context");
             command = inner;
         } else if !word.starts_with('-') {
+            match command.get_positionals().nth(positionals) {
+                // The command of `exec` and `run` has options of its own.
+                Some(arg) if arg.is_trailing_var_arg_set() => return asked,
+                Some(arg) if Kind::of(arg) == Some(Kind::Installation) => {
+                    asked.installation = Some(word.clone());
+                }
+                _ => {}
+            }
             positionals += 1;
         }
     }
@@ -184,18 +205,37 @@ struct Own {
     name: Option<String>,
     /// The journal, newest first.
     entries: Vec<Entry>,
+    /// What the manifest declares.
+    services: Vec<LogicalName>,
+    configs: Vec<ConfigName>,
+    copy: WorkingCopy,
 }
 impl Own {
     fn read() -> Option<Self> {
-        let (copy, name) = run::here().ok()?;
+        let found = vsdeploy_project::locate(Path::new(".")).ok()?;
+        let copy = WorkingCopy::new(found.root, found.project_id).ok()?;
         // Asking for the journal would make the directory it is in.
         let has = copy.root().join(".vsd").is_dir();
         let journal = has.then(|| copy.journal().ok()?.read().ok()?).flatten();
         Some(Self {
-            id: copy.project(),
-            name,
+            id: found.project_id,
+            name: found.name,
             entries: journal.map_or_else(Vec::new, |entries| entries.all().to_vec()),
+            services: found.services,
+            configs: found.configs,
+            copy,
         })
+    }
+
+    /// The configs of the copy of an Installation: its Release may have
+    /// others than the manifest declares now.
+    fn copied(&self, target: &Target, installation: &InstallationAt) -> Vec<ConfigName> {
+        // Asking for a copy would write into the directory it is in.
+        if !self.copy.root().join(".vsd").is_dir() {
+            return Vec::new();
+        }
+        let copy = self.copy.copy(target, installation.id, &installation.name);
+        copy.map_or_else(|_| Vec::new(), |copy| copy.known_configs())
     }
 }
 
@@ -252,6 +292,8 @@ impl Known {
             Some(Kind::Release) => self.releases(asked),
             Some(Kind::Revision) => self.revisions(asked),
             Some(Kind::Operation) => self.operations(asked),
+            Some(Kind::Service) => self.services(asked),
+            Some(Kind::Config) => self.configs(asked),
         };
         let fits = all.into_iter().filter(|it| it.starts_with(&asked.typed));
         fits.collect()
@@ -282,10 +324,9 @@ impl Known {
         names
     }
 
-    /// The entries of the journal for the Store the command acts on, and the
-    /// Installation the line or a variable names. Numbers count from one
-    /// in every Store and Installation, so without a place there are none.
-    fn place(&self, asked: &Asked) -> Option<(Vec<&Entry>, Option<InstallationSelector>)> {
+    /// The directory's Project, with the Target and the Installation the
+    /// line or a variable names in it; `None` when they name another Project.
+    fn named(&self, asked: &Asked) -> Option<(&Own, Option<String>, Option<InstallationSelector>)> {
         let own = self.own.as_ref()?;
         let named = address::Own {
             id: own.id,
@@ -309,7 +350,19 @@ impl Known {
                 Some(address.within(&named).ok()??)
             }
         };
-        let target = match target.or_else(|| target_variable.clone()) {
+        Some((
+            own,
+            target.or_else(|| target_variable.clone()),
+            installation,
+        ))
+    }
+
+    /// The entries of the journal for the Store the command acts on, and the
+    /// Installation it names. Numbers count from one in every Store and
+    /// Installation, so without a place there are none.
+    fn place(&self, asked: &Asked) -> Option<(Vec<&Entry>, Option<InstallationSelector>)> {
+        let (own, target, installation) = self.named(asked)?;
+        let target = match target {
             Some(target) => target,
             None => own.entries.first()?.target.to_string(),
         };
@@ -329,15 +382,21 @@ impl Known {
         releases.map(|it| it.number.get().to_string()).collect()
     }
 
-    /// Of the Installation the command acts on: the named one, else the last
-    /// one worked with.
+    /// The Installation the command acts on, the named one, else the last
+    /// one worked with, and the entries of its Store.
+    fn meant(&self, asked: &Asked) -> Option<(Vec<&Entry>, &Target, &InstallationAt)> {
+        let (entries, named) = self.place(asked)?;
+        let meant = entries.iter().find_map(|entry| {
+            let it = entry.installation.as_ref()?;
+            let fits = named.as_ref().is_none_or(|named| names(named, it));
+            fits.then_some((&entry.target, it))
+        });
+        let (target, installation) = meant?;
+        Some((entries, target, installation))
+    }
+
     fn revisions(&self, asked: &Asked) -> Vec<String> {
-        let Some((entries, named)) = self.place(asked) else {
-            return Vec::new();
-        };
-        let mut all = entries.iter().filter_map(|it| it.installation.as_ref());
-        let meant = all.find(|it| named.as_ref().is_none_or(|named| names(named, it)));
-        let Some(meant) = meant else {
+        let Some((entries, _, meant)) = self.meant(asked) else {
             return Vec::new();
         };
         let its = |entry: &&&Entry| {
@@ -349,6 +408,23 @@ impl Known {
         let revisions = entries.iter().filter(its);
         let revisions = revisions.filter_map(|entry| entry.revision.as_ref());
         revisions.map(|it| it.number.get().to_string()).collect()
+    }
+
+    /// What the manifest says now; the running Release may have others.
+    fn services(&self, asked: &Asked) -> Vec<String> {
+        let own = self.named(asked).map(|(own, ..)| own);
+        let services = own.into_iter().flat_map(|own| &own.services);
+        services.map(ToString::to_string).collect()
+    }
+
+    fn configs(&self, asked: &Asked) -> Vec<String> {
+        let Some((own, ..)) = self.named(asked) else {
+            return Vec::new();
+        };
+        let meant = self.meant(asked);
+        let copied = meant.map(|(_, target, meant)| own.copied(target, meant));
+        let configs = own.configs.iter().chain(copied.iter().flatten());
+        configs.map(ToString::to_string).collect()
     }
 
     /// The newest ones that fit: a list of all would fill the screen.

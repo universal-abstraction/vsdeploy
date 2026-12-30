@@ -97,7 +97,8 @@ It also completes what your servers have: `vsd logs my<TAB>` becomes `vsd logs m
 are names that this machine has seen, so TAB answers at once and never asks a server. Run `vsd
 status` outside a Project directory, or `vsd status --all`, to learn everything your servers have. In a
 Project directory TAB also knows the numbers of the Releases and Revisions you worked with there (`vsd
-rollback <TAB>`), and it knows the last operations you started. What TAB does not know works all the same.
+rollback <TAB>`), the services in `deploy/project.toml` (`vsd exec <TAB>`, `--restart`, `logs --service`) and
+the config files (`vsd config edit <TAB>`). It also knows the last operations you started. What TAB does not know works all the same.
 
 Before 0.10 the script came from `vsd completions`, a command that does not exist any more. Remove
 what you set up for it: a line with `vsd completions` in `~/.bashrc`, `~/.zfunc/_vsd`, or

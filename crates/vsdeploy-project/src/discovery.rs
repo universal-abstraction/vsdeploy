@@ -5,9 +5,16 @@ use super::{
 };
 use crate::{ProjectError, ProjectId, Result};
 use rustix::fs::FileType;
-use std::path::{Path, PathBuf};
-use vsdeploy_domain::manifest::{
-    IDENTITY_FILE_LEN, IDENTITY_PATH, MANIFEST_MAX_BYTES, MANIFEST_PATH, parse_identity_file,
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+use toml::de::DeTable;
+use vsdeploy_domain::{
+    ConfigName, LogicalName,
+    manifest::{
+        IDENTITY_FILE_LEN, IDENTITY_PATH, MANIFEST_MAX_BYTES, MANIFEST_PATH, parse_identity_file,
+    },
 };
 
 /// The directory of the identity and the manifest, and their names in it.
@@ -43,6 +50,10 @@ pub struct LocatedProject {
     pub project_id: ProjectId,
     /// The name of the manifest, if there is one that can be read so far.
     pub name: Option<String>,
+    /// The services and the configs the manifest declares, as far as it can
+    /// be read.
+    pub services: Vec<LogicalName>,
+    pub configs: Vec<ConfigName>,
 }
 /// Whether `root` holds an identity or a manifest. Only the right to pass
 /// through the directories is needed, so a parent nobody may list, such as
@@ -116,21 +127,33 @@ fn identity(root: &Path, deploy: &Directory) -> Result<ProjectId> {
 pub fn locate(start: &Path) -> Result<LocatedProject> {
     let (root, deploy) = find(start, false)?;
     let project_id = identity(&root, &deploy)?;
-    let name = project_name(&deploy);
+    let manifest = deploy.read(MANIFEST, MANIFEST_MAX_BYTES as u64);
+    let manifest = manifest.map_or_else(|_| Vec::new(), |(bytes, _)| bytes);
+    // What can be read of a file that is being edited is enough.
+    let text = std::str::from_utf8(&manifest).unwrap_or_default();
+    let (document, _) = DeTable::parse_recoverable(text);
+    let document = document.get_ref();
     Ok(LocatedProject {
         root,
         project_id,
-        name,
+        name: project_name(document),
+        services: declared(document, "services"),
+        configs: declared(document, "configs"),
     })
 }
 /// `project.name` of a manifest that may be wrong everywhere else.
-fn project_name(deploy: &Directory) -> Option<String> {
-    let (bytes, _) = deploy.read(MANIFEST, MANIFEST_MAX_BYTES as u64).ok()?;
-    // What can be read of a file that is being edited is enough.
-    let (document, _) = toml::de::DeTable::parse_recoverable(std::str::from_utf8(&bytes).ok()?);
-    let project = document.get_ref().get("project")?.get_ref();
+fn project_name(document: &DeTable<'_>) -> Option<String> {
+    let project = document.get("project")?.get_ref();
     let name = project.get("name")?.get_ref().as_str()?;
     Some(name.to_owned())
+}
+/// The names in a table of such a manifest, but for the invalid ones.
+fn declared<Name: FromStr>(document: &DeTable<'_>, table: &str) -> Vec<Name> {
+    let table = document.get(table).and_then(|it| it.get_ref().as_table());
+    let names = table.into_iter().flat_map(DeTable::keys);
+    names
+        .filter_map(|name| name.get_ref().parse().ok())
+        .collect()
 }
 pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
     let (root, deploy) = find(start, explicit)?;
