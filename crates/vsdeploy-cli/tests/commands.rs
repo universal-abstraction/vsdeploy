@@ -1523,6 +1523,33 @@ mod tests {
         assert!(bench.ok(&["installation", "list"]).0.contains("web"));
     }
 
+    /// The settings file of a first deploy is read once: a pipe has it once.
+    #[test]
+    fn a_first_deploy_reads_its_settings_file_once() {
+        let bench = scaffolded();
+        bench.deploys(true);
+        let pipe = bench.root().join("once.toml");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let path = pipe.to_str().unwrap().to_owned();
+        let writer = std::thread::spawn(move || {
+            std::fs::write(&pipe, "[ports.app]\nhttp = 18080\n").unwrap();
+            std::fs::remove_file(&pipe).unwrap();
+        });
+        let talk = [("Create web there?", "y\n"), ("Continue? [y/N]", "n\n")];
+        let args = ["prepare", "-i", "web", "--settings", &path];
+        let (code, shown) = talked(&bench, &args, &talk);
+        writer.join().unwrap();
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(!shown.contains("does not exist"), "{shown}");
+        assert!(shown.contains("prepare stopped: "), "{shown}");
+    }
+
     /// A server that does not answer is not a question of which Installation.
     #[test]
     fn a_first_deploy_names_a_connection_that_failed() {

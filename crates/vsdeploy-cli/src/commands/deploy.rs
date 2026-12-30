@@ -618,7 +618,7 @@ async fn next_version(stage: &mut Stage<'_>, content: Content, going: Going) -> 
 /// [`next_version`], with the steps in `made` until the chain has them.
 async fn over_installed(
     stage: &mut Stage<'_>,
-    content: Content,
+    mut content: Content,
     mut going: Going,
     made: &mut Vec<OperationAnswer>,
 ) -> Result<DeployView> {
@@ -645,6 +645,11 @@ async fn over_installed(
     if !content.with_edits && !asking.asks() {
         nothing_unsent(stage.on(&installation), files.as_ref())?;
     }
+    let asks = content.settings.is_none() && !going.yes;
+    if !made.is_empty() {
+        // The first Installation was made with them; a pipe has them once.
+        content.settings = None;
+    }
     let mut input = input(stage, &content, &installation, &detail).await?;
     let copy = stage.copy_here(&installation)?;
     going.before(&asking, left(made)).await?;
@@ -652,7 +657,6 @@ async fn over_installed(
     stage.link.record(recorded);
     let (release, published) = code.published(stage, going.then).await?;
     made.extend(published);
-    let asks = content.settings.is_none() && !going.yes;
     networks(stage, &installation, release, (asks, &mut input)).await?;
     let next = NextRevision {
         before: std::mem::take(made),
