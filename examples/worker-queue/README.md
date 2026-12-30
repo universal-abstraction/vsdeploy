@@ -32,10 +32,7 @@ with a Target set up
 
 ```sh
 vsd context use box/main
-vsd release publish
-vsd installation create jobs --port api.http=8090   # the commands below act on it
-vsd config pull --example
-vsd deploy
+vsd deploy --port api.http=8090   # asks for a name, for example jobs; config files start from their examples
 ```
 
 On the server:

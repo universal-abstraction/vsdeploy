@@ -229,9 +229,9 @@ networks = ["edge"]             # it only calls others
 limits = { memory = "256m" }
 ```
 
-`vsd installation create main` asks which network of the server `edge` is;
-Enter takes the one with the same name. Then put the token of a tunnel managed in the Cloudflare dashboard into
-`tunnel-token` (`vsd config edit tunnel-token`), then `vsd deploy`.
+`vsd deploy` asks for a name (`main`) and which network of the server `edge` is; Enter takes the one with
+the same name. It stops at the `CHANGEME` in `tunnel-token`: put the token of a tunnel managed in the Cloudflare
+dashboard there (`vsd config edit tunnel-token`), then `vsd deploy` again.
 
 Each application says in its manifest what the others call it there:
 
@@ -269,16 +269,25 @@ the administrator lower the limit host-wide:
 One Release, two Installations with their own configuration and ports:
 
 ```sh
-vsd installation create staging
-vsd installation create production
+vsd deploy -i staging                  # the first one: also makes the Installation
+vsd installation create production     # every further one is made by its own command
 # different passwords and hostnames for each; every file starts from its example
-# (with several configs: once for each, as in `vsd config edit app.env -i staging`)
-vsd config edit -i staging
+# (with several configs: once for each, as in `vsd config edit app.env -i production`)
 vsd config edit -i production
-vsd deploy -i staging              # the code here; it says which Release, for example 5
+vsd deploy -i production --release 1
+```
+
+From then on:
+
+```sh
+vsd deploy -i staging                  # the code here; it says which Release, for example 5
 # after testing staging, the Release it named to production:
 vsd deploy -i production --release 5
 ```
+
+**Give production `--release N`, not the directory.** Then it gets the very images that ran on staging. A
+plain `vsd deploy -i production` takes what is in the directory now. When that is unchanged it is the same Release,
+but a file you touched after the test makes a new one that nobody tried.
 
 While you work on one of them for a while, make it the context instead of
 writing `-i` each time: `vsd context use -i staging`, and `vsd context use
@@ -303,7 +312,7 @@ the context holds for staging.
 ## Scripts and CI
 
 - `-o id` (or `-q`) prints only IDs, one per line: the Release a publish
-  created, the Revision a push created, the Plan a Prepare created, the
+  created, the Plan a Prepare created, the
   operation of a command that creates nothing (or of any `--no-wait`), the
   operations of a deploy, the rows of a list, the objects a prune removes.
   A command without one (`logs`, `project files`, …) refuses `-o id` before
@@ -326,11 +335,11 @@ the context holds for staging.
   | the sources are captured or `[prepare]` runs | `interrupted` | nothing was published | the same command again |
   | the archive or configuration uploads | `upload_interrupted` | nothing was submitted | the same command again |
   | the command itself is sent | `submission_interrupted` | the server may or may not have it | `vsd operation show ID --wait` |
-  | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted; a Revision the command itself made is removed again | the same command again; after a plain `deploy`, `vsd promote` runs the prepared Plan ([options](operations.md#confirmation)) |
+  | a chain or a prune is between two operations, or asks | `wait_interrupted` | the steps before it are done, nothing else was submitted; a Revision the command itself made is removed again | the same command again |
 
 - Useful paths (with `-o json`): the new Release of a publish,
-  `.result.operation.state.Succeeded.result.Release`; the new Revision of a
-  push, `.result.operation.state.Succeeded.result.Revision`; the running
+  `.result.operation.state.Succeeded.result.Release`; the steps of a `deploy`,
+  `config apply` or `rollback`, `.result.steps[].operation`, each with its `kind`; the running
   Revision, `.result.summary.active.selection.revision` of `installation
   show`; the Revisions, `.result.revisions[].revision.id` of `revision list`.
 - `vsd run SERVICE COMMAND` and `vsd exec SERVICE COMMAND` exit with the command's own code, and with
@@ -400,10 +409,10 @@ A new server needs these steps once, from a workstation; the file in Git brings 
 ports and networks, you bring the passwords:
 
 ```sh
-vsd release publish
+vsd context use box/main
 vsd network create proxy
-vsd installation create staging    # reads deploy/installations/staging.toml
-vsd config pull --example          # then edit the files in .vsd/config/
+vsd deploy -i staging              # reads deploy/installations/staging.toml, stops at CHANGEME
+vsd config edit CONFIG             # the real values, for each file it names
 vsd deploy
 ```
 

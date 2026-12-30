@@ -135,7 +135,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `the latest Check of Plan … did not pass, or there is none` | run `vsd check` first |
 | `Plan … is not the prepared Plan any more …` / `the Installation has no prepared Plan any more …` | another command replaced it while you looked at the question. Nothing of yours ran: `vsd status` says what runs, then repeat the command |
 | `Release … is older than Release N, the Installation's baseline` | going back: `vsd rollback`; a deliberate deploy of the older Release: `--allow-downgrade` ([downgrades](deploying.md#downgrades)) |
-| `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone pushed while you rolled back: look at it (`vsd revision list`) and repeat the command |
+| `Revision #N of the Installation was created after Revision #M, the newest when this copy was asked for` | someone made a version while you rolled back: look at it (`vsd revision list`) and repeat the command |
 | `volume … of resource … is missing; vsd never recreates a volume empty` | a volume was removed by hand; restore it, or remove the Installation |
 | `busy`: `web is busy with another operation, started 12s ago` | an Installation runs one operation at a time: the `wait` line waits for it, the `or` line cancels it |
 | `submission_unknown` | the connection was lost while the operation was being sent, so it may or may not have started. Do not repeat the command yet: run the `try` line of the error first |

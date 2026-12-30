@@ -44,7 +44,8 @@ vsd deploy
 curl http://127.0.0.1:8080/               # on the server: "Hello from staging (visit 1)"
 ```
 
-The first deploy without a real password fails at Check and starts nothing.
+`vsd deploy` alone does the same for a first Installation: it asks for the name and the port and stops at the
+`CHANGEME` of `db-password`. The check of the Release refuses other passwords that are too short.
 
 ## Try next
 

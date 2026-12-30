@@ -125,7 +125,7 @@ data      volume   created
 | state | what runs, as the server observed it just now: `running`, `not ready` or `degraded 1/2` with what is wrong with which service, `stopped`, `failed`, `unknown` with why |
 | wanted | what the last start, stop or promote asked for, and when |
 | prepared | a Plan prepared and not yet promoted (only when there is one) |
-| latest | the newest Revision (what `deploy` would prepare) |
+| latest | the newest Revision; another than the active one was prepared, or did not start |
 | active, `which did not become ready` | the last Promote started this version, but it did not get ready, or the Promote ended while it started; `attention` says why |
 | attention | set after a Promote that did not finish: why, in which phase and which operation |
 | autostart | whether it comes back after a reboot |
