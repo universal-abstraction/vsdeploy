@@ -853,8 +853,9 @@ stay: `installation remove` asks for the name when volumes go with it, and a
 prune shows what it removes and keeps. A chain that would ask and has no
 terminal fails before its first step, because its question comes after
 Prepare and Check (and a rollback's copy). A Promote that is declined
-leaves nothing of a chain that made a Revision (D58), and leaves a Plan that was
-prepared before it where it is. A stale value fails with the server's error and the CLI adds
+takes back the Revision its chain made (D58); a Release that was published
+(D68) and an Installation that was made (D70) stay. A declined `vsd promote`
+leaves its Plan prepared. A stale value fails with the server's error and the CLI adds
 which values came from where.
 
 **Storage.** `.vsd/context.toml`, schema 1, mode 0600 in a 0700 directory,

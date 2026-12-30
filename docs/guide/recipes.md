@@ -270,11 +270,13 @@ One Release, two Installations with their own configuration and ports:
 
 ```sh
 vsd deploy -i staging                  # the first one: also makes the Installation
+# where it stops at a CHANGEME: `vsd config edit -i staging`, then `vsd deploy -i staging` again
+# test staging, then:
 vsd installation create production     # every further one is made by its own command
 # different passwords and hostnames for each; every file starts from its example
 # (with several configs: once for each, as in `vsd config edit app.env -i production`)
 vsd config edit -i production
-vsd deploy -i production --release 1
+vsd deploy -i production --release N   # N: the Release that the staging deploy named
 ```
 
 From then on:

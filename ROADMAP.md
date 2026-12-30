@@ -67,8 +67,8 @@ The `main` branch is now on the way to 0.10.
   and numbers this machine knows, installed by `install.sh`: done on the main
   branch. Then TAB for Releases and Revisions that others made.
 - **One command to deploy:** `vsd deploy` takes the code in the directory and the edited config files, makes
-  the first Installation too, and keeps a version that was refused; `config apply` for files alone: done on the
-  main branch.
+  the first Installation too, and keeps a version whose check failed or whose Promote was refused before anything
+  stopped; `config apply` for files alone: done on the main branch.
 - **One-off commands:** `vsd exec` inside a running service, with a terminal, and `vsd run` in a
   container of its own, as an operation whose output lands in the operation log: done on the main
   branch.
