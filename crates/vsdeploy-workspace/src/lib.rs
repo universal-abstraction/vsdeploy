@@ -6,7 +6,6 @@
 //! `vsdeploy-client` ([`operations`]). A command opens one [`link::Link`]
 //! and works through it. Front ends (the CLI, a later TUI) call this crate
 //! and never submit through the client directly.
-mod catch_up;
 pub mod config;
 pub mod deploy;
 pub mod edition;

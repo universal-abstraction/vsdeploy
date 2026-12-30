@@ -8,14 +8,10 @@ use crate::{
     remote::{InvalidRemoteName, RemoteError, RemoteLoadError},
     target::{InstallationOn, InvalidTarget, Target},
     user::UserConfigError,
-    workdir::{
-        PrivateError,
-        context::ContextError,
-        copy::{CopyError, LocalChanges},
-    },
+    workdir::{PrivateError, context::ContextError, copy::CopyError},
 };
 use vsdeploy_client::transport::{Failure, Stage};
-use vsdeploy_domain::{IdPrefix, OperationId, operation::OperationKind};
+use vsdeploy_domain::{ConfigName, IdPrefix, OperationId, operation::OperationKind};
 use vsdeploy_protocol::{ErrorCode, OperationView, selector::Candidate};
 
 #[derive(Debug, thiserror::Error)]
@@ -184,33 +180,19 @@ pub enum WorkspaceError {
         #[source]
         source: Box<Self>,
     },
-    /// The local copy differs from the Revision it is based on, and a deploy
-    /// of the newest Revision would not carry the difference (D30).
+    /// Files were edited here, nobody is asked, and the command does not say
+    /// whether they go along.
     #[error(
-        "the local copy of {copy} has changes that were not pushed ({changed}); the newest Revision does not have them"
+        "{} edited here and not on {copy}, and nobody is asked whether that goes along",
+        crate::workdir::copy::were(files)
     )]
-    UnpushedChanges {
+    Unsent {
         copy: Box<InstallationOn>,
-        changed: LocalChanges,
+        files: Vec<ConfigName>,
     },
-    /// An operation this machine sent will change the configuration copy
-    /// once it ends, so what the copy says now is not what it will say.
-    #[error(
-        "`{}` {} still runs and changes the local copy of {copy} when it ends",
-        crate::operations::command_name(.operation.kind),
-        .operation.operation
-    )]
-    CopyAwaits {
-        copy: InstallationOn,
-        operation: Box<OperationView>,
-    },
-    /// The outcome of an operation is known and could not be recorded in
-    /// the configuration copy.
-    #[error("the local copy of {copy} does not have what operation {operation} changed in it")]
-    CopyBehind {
-        copy: InstallationOn,
-        operation: OperationId,
-    },
+    /// A change alone would start an application that was stopped.
+    #[error("{0} is stopped, and this change would start it")]
+    WouldStart(Box<InstallationOn>),
     /// A submission prepared through one link was handed to another: it is
     /// sent only to the Store its ticket names and its content was put in.
     #[error(
@@ -435,11 +417,10 @@ impl WorkspaceError {
             | Self::Context(ContextError::Private(_))
             | Self::Copy(CopyError::Private(_)) => "private_directory",
             Self::Context(_) => "context",
-            Self::Copy(CopyError::Unpushed { .. }) | Self::UnpushedChanges { .. } => {
-                "unpushed_changes"
-            }
-            Self::Copy(_) | Self::CopyBehind { .. } => "configuration_copy",
-            Self::CopyAwaits { .. } => "busy",
+            Self::Copy(CopyError::Edited { .. }) | Self::Unsent { .. } => "unpushed_changes",
+            Self::Copy(CopyError::ChangedOnServer { .. }) => "changed_on_server",
+            Self::Copy(_) => "configuration_copy",
+            Self::WouldStart(_) => "stopped",
             Self::InvalidId(_) => "invalid_id",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
             Self::Transport(_)

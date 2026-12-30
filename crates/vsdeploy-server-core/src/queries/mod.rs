@@ -539,7 +539,7 @@ fn installation_logs(
     })
 }
 
-/// `config pull`: the files of a Revision of the Installation, the one a push
+/// The files of a Revision of the Installation, the one a push
 /// is made over when none is named.
 fn revision_config(
     db: &Connection,
@@ -552,7 +552,7 @@ fn revision_config(
     installation.ensure_active()?;
     let none = || {
         PipelineError::Refused(format!(
-            "Installation {} has no Revision yet; push a configuration first",
+            "Installation {} has no Revision yet",
             installation.id()
         ))
     };

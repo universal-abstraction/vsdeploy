@@ -231,8 +231,7 @@ limits = { memory = "256m" }
 
 `vsd installation create main` asks which network of the server `edge` is;
 Enter takes the one with the same name. Then put the token of a tunnel managed in the Cloudflare dashboard into
-`tunnel-token` (`vsd config edit tunnel-token`), then `vsd config push` and
-`vsd deploy`.
+`tunnel-token` (`vsd config edit tunnel-token`), then `vsd deploy`.
 
 Each application says in its manifest what the others call it there:
 
@@ -242,8 +241,7 @@ Each application says in its manifest what the others call it there:
 networks = { edge = ["shop"] }
 ```
 
-After its next `vsd release publish`, `vsd config push --network edge=edge` and
-`vsd deploy`, enter `http://shop:8080` as the
+After its next `vsd release publish` and `vsd deploy --release @ --network edge=edge`, enter `http://shop:8080` as the
 service of a public hostname in the Cloudflare dashboard, where `8080` is the
 container's port. The tunnel is not restarted, now or at later deploys of the
 application. While the application is stopped the tunnel answers with an
@@ -273,12 +271,12 @@ One Release, two Installations with their own configuration and ports:
 ```sh
 vsd installation create staging
 vsd installation create production
-vsd config init -i staging
-vsd config init -i production
-# edit each copy (vsd config edit -i NAME); different ports, passwords, hostnames
-vsd config push -i staging && vsd deploy -i staging
+# different passwords and hostnames for each; every file starts from its example
+vsd config edit -i staging
+vsd config edit -i production
+vsd deploy -i staging --release 5
 # after testing staging, the same Release to production:
-vsd config push -i production && vsd deploy -i production
+vsd deploy -i production --release 5
 ```
 
 While you work on one of them for a while, make it the context instead of
@@ -402,9 +400,9 @@ ports and networks, you bring the passwords:
 vsd release publish
 vsd network create proxy
 vsd installation create staging    # reads deploy/installations/staging.toml
-vsd config init                    # then edit the files in .vsd/config/
-vsd config push
+vsd config pull --example          # then edit the files in .vsd/config/
 vsd deploy
 ```
 
-The same `config push` is needed when a new Release declares another config file.
+A new Release that declares another required config file needs the same once from a workstation:
+`vsd config edit NEW_CONFIG`, then `vsd deploy --release N`.

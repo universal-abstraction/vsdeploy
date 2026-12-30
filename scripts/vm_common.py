@@ -218,8 +218,15 @@ def runtime_view(vsd, root, name):
     return vsd("installation", "show", name, project=root)["runtime"]
 
 
-def deploy(vsd, root, name, check=True):
-    return vsd("deploy", "-i", name, project=root, check=check, timeout=1800)
+def deploy(vsd, root, name, *options, check=True):
+    """A deploy that takes the files edited here along."""
+    command = ("deploy", "-i", name, "--with-edits", *options)
+    return vsd(*command, project=root, check=check, timeout=1800)
+
+
+def made(view, what):
+    """The Revision a chain made in its first step."""
+    return succeeded(view["steps"][0], what)["Revision"]
 
 
 def scaffold(vsd, root, template):
@@ -229,18 +236,17 @@ def scaffold(vsd, root, template):
 
 
 def first_deploy(vsd, directory, template, name, files, port):
-    """scaffold, publish, create, config, push and deploy, as in the guide."""
+    """scaffold, publish, create, config and deploy, as in the guide."""
     root = Path(directory) / template
     scaffold(vsd, root, template)
     release = succeeded(vsd("release", "publish", project=root, timeout=3600), f"publish {template}")
     created = vsd("installation", "create", name, "--port", port, project=root)
     succeeded(created, f"create {name}")
-    vsd("config", "init", "-i", name, project=root)
+    vsd("config", "pull", "--example", "-i", name, project=root)
     copy = copy_dir(root, name)
     for file, text in files.items():
         (copy / file).write_text(text)
-    revision = succeeded(vsd("config", "push", "-i", name, project=root), f"push {name}")["Revision"]
-    deploy(vsd, root, name)
+    revision = made(deploy(vsd, root, name), f"deploy {name}")
     return root, release["Release"], revision
 
 

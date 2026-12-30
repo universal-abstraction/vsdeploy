@@ -20,7 +20,7 @@ pub use bundle::{Bundle, bundle, directory_digest};
 pub use capture::SourceOptions;
 pub use description::*;
 pub use discovery::{
-    DiscoveredProject, DiscoveryError, LocatedProject, discover, locate, selected_root,
+    DiscoveredProject, DiscoveryError, LocatedProject, discover, examples, locate, selected_root,
 };
 pub use error::{Problems, ProjectError, Result};
 pub use files::save_private;

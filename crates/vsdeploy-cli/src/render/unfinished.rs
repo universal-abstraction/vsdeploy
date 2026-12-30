@@ -74,7 +74,7 @@ impl Unfinished<'_> {
     }
 
     /// The server refused a step, and the Revision the chain made could not
-    /// be removed again: a plain deploy would take it.
+    /// be removed again.
     pub(super) fn refused(self) -> Vec<Line> {
         let Some((plan, on)) = self.plan().filter(|_| self.made().is_some()) else {
             return Vec::new();
@@ -102,8 +102,9 @@ impl Unfinished<'_> {
             },
             Some((plan, on)) if made.is_some() => format!(
                 "{NOT_RUN}; Revision {}, which this command made, is now the newest Revision and \
-                 its Plan is prepared but not checked: `vsd deploy {}{}{}` goes on",
+                 its Plan is prepared but not checked: `vsd deploy --revision {} {}{}{}` goes on",
                 plan.revision_number,
+                plan.revision_number.get(),
                 scope(&on),
                 downgrade(made),
                 restarts(plan)
@@ -128,7 +129,7 @@ impl Unfinished<'_> {
     fn deploys(self) -> bool {
         matches!(
             self.chain,
-            Some(Chain::Deploy | Chain::Rollback | Chain::Configure)
+            Some(Chain::Deploy | Chain::Rollback | Chain::Configure | Chain::Apply)
         )
     }
 
@@ -149,7 +150,9 @@ impl Unfinished<'_> {
                 format!("once it passed, `{promote}` runs it{drops}")
             }
             (OperationKind::RevisionCopy, _) => self.to_the_made(Made::Copy),
-            (OperationKind::InstallationConfigure, _) => self.to_the_made(Made::Next),
+            (OperationKind::InstallationConfigure | OperationKind::RevisionCreate, _) => {
+                self.to_the_made(Made::Next)
+            }
             _ if let Some(made) = self.made() => self.to_the_made(made),
             _ => "this command again".to_owned(),
         })
@@ -175,7 +178,7 @@ impl Unfinished<'_> {
             })
             .map_or_else(|| "NUMBER".to_owned(), |number| number.get().to_string());
         format!(
-            "`vsd deploy {on}{}` deploys it, with the --restart options of this command; \
+            "`vsd deploy --revision {number} {on}{}` deploys it, with the --restart options of this command; \
              `vsd revision rm {number} {on}` drops it",
             downgrade(Some(made))
         )
@@ -211,7 +214,12 @@ impl Unfinished<'_> {
             );
             if view.kind == OperationKind::RevisionCopy {
                 Some(Made::Copy)
-            } else if view.kind == OperationKind::InstallationConfigure && created {
+            } else if created
+                && matches!(
+                    view.kind,
+                    OperationKind::InstallationConfigure | OperationKind::RevisionCreate
+                )
+            {
                 Some(Made::Next)
             } else {
                 None
@@ -225,7 +233,7 @@ impl Unfinished<'_> {
 enum Made {
     /// `rollback`: a copy of an earlier one.
     Copy,
-    /// Another Release or other settings.
+    /// Another Release, other files or other settings.
     Next,
 }
 
@@ -306,8 +314,7 @@ pub(crate) fn not_promoted(plan: &PlanView, on: &InstallationOn) -> String {
     )
 }
 
-/// [`not_promoted`] of a chain that made the newest Revision, which a plain
-/// `vsd deploy` would take.
+/// [`not_promoted`] of a chain that made the newest Revision.
 fn made_not_promoted(plan: &PlanView, on: &InstallationOn, made: Made) -> String {
     let number = plan.revision_number;
     let promote = promote(plan, on, Some(made));

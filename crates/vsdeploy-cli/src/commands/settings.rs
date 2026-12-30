@@ -17,10 +17,12 @@ use vsdeploy_domain::{
 use vsdeploy_project::installations;
 use vsdeploy_protocol::{InstallationDetail, NetworkDetail, PlanView, SettingsView};
 use vsdeploy_workspace::{
-    deploy::{self, Basis, DeployView, NextRevision, PromoteOptions, Standing, Then},
+    config::Carried,
+    deploy::{self, DeployView, NextRevision, PromoteOptions, Standing, Then},
     networks,
     references::BoundInstallation,
     settings::{self, Draft, Edited, text},
+    target::InstallationOn,
 };
 
 /// The settings file of `create`: the one named, which must be there, or
@@ -248,6 +250,8 @@ pub(super) struct Changing {
     pub(super) no_deploy: bool,
     pub(super) restart: Vec<LogicalName>,
     pub(super) yes: bool,
+    /// The files edited here, for `config apply`.
+    pub(super) files: Option<Carried>,
 }
 
 /// Change the values: a new Revision, deployed as [`Then::after_change`]
@@ -259,23 +263,22 @@ pub(super) async fn change(
     input: SettingsInput,
     how: &Changing,
 ) -> Result<DeployView> {
-    let then = Then::after_change(&detail.summary, how.no_deploy);
+    let runs = detail.summary.active.is_some() && !how.no_deploy;
     let action = Action {
         command: how.command,
-        weight: match then {
-            Then::Deploy | Then::DeployChange => Weight::Runs,
-            Then::Keep => Weight::Changes,
-        },
+        weight: if runs { Weight::Runs } else { Weight::Changes },
         installation: Some(installation),
         object: None,
         yes: how.yes,
     };
     eprintln!("{}", stage.acting(&action));
-    let asking = stage.asking(&action);
+    let asking = stage.asking_about(&action, how.files.is_some());
+    let on = stage.on(installation);
+    let then = Then::after_change(&on, &detail.summary, (how.no_deploy, asking.asks()))?;
     match then {
         // The question comes with the table of the Plan.
         Then::Deploy | Then::DeployChange => asking.possible()?,
-        Then::Keep => {
+        Then::Keep | Then::Prepare { .. } | Then::PrepareChange => {
             difference(&detail.settings, &input.change);
             asking.ask().await?;
         }
@@ -283,12 +286,13 @@ pub(super) async fn change(
     let context = stage.context(Some(installation));
     stage.link.record(context);
     let copy = stage.copy_here(installation)?;
-    let (ui, on) = (stage.ui, stage.on(installation));
+    let ui = stage.ui;
     let consent = async |plan: &PlanView, now: &Standing| {
         consent(&asking, ui, &on, Making::Change, (plan, now)).await
     };
     let next = NextRevision {
-        basis: Basis::NEWEST,
+        release: None,
+        files: how.files.clone(),
         settings: input,
         then,
         options: PromoteOptions {
@@ -297,17 +301,20 @@ pub(super) async fn change(
         },
     };
     let link = &mut stage.link;
-    let on = (installation, copy.as_ref());
-    let view = deploy::configure(link, on, next, consent).await?;
+    let of = (installation, copy.as_ref());
+    let view = deploy::configure(link, of, next, consent).await?;
     ui.progress.outcome();
-    changed(stage, installation, &view).await;
-    file_left_behind(stage, installation).await;
-    let made = view
-        .configured()
-        .is_some_and(|done| done.revision.is_some());
-    if then == Then::Keep && made {
-        let on = crate::render::advice::scope(&stage.on(installation));
-        eprintln!("Not deployed yet: `vsd deploy {on}` does it");
+    if how.files.is_none() {
+        changed(stage, installation, (&view, None)).await;
+        file_left_behind(stage, installation).await;
+    }
+    match then {
+        Then::Keep => {
+            let on = crate::render::advice::scope(&on);
+            eprintln!("Nothing is deployed yet: `vsd deploy {on}` does it, with these values");
+        }
+        Then::PrepareChange | Then::Prepare { .. } if view.prepared() => prepared(&on),
+        Then::Deploy | Then::DeployChange | Then::Prepare { .. } | Then::PrepareChange => {}
     }
     Ok(view)
 }
@@ -323,15 +330,46 @@ fn difference(view: &SettingsView, change: &SettingsChange) {
     }
 }
 
+/// How to go on with a version that is only prepared.
+pub(super) fn prepared(on: &InstallationOn) {
+    let on = crate::render::advice::scope(on);
+    eprintln!("Nothing runs differently yet. Next: vsd check {on}, then vsd promote {on}");
+}
+
+/// What a settings file did not bring. The server says it of a change of the
+/// settings alone; a Revision with files is compared with the file `sent`.
+async fn kept(
+    stage: &mut Stage<'_>,
+    installation: &BoundInstallation,
+    (view, sent): (&DeployView, Option<&SettingsInput>),
+) -> Result<Vec<Setting>> {
+    if let Some(done) = view.configured() {
+        return Ok(done.kept.clone());
+    }
+    let Some((file, change)) = sent.and_then(|it| Some((it.file.as_ref()?, &it.change))) else {
+        return Ok(Vec::new());
+    };
+    let link = &mut stage.link;
+    let differ = settings::differing(link, installation.id, &file.values).await?;
+    let now = text::complete(&settings::of(link, installation.id).await?.settings);
+    let differ = differ.iter().filter(|key| change.get(key).is_none());
+    Ok(differ.filter_map(|key| now.get(key).cloned()).collect())
+}
+
 /// After a change: what a file did not bring, and the copy for a lost
 /// server. The change stands whatever this machine could write.
 pub(super) async fn changed(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
-    view: &DeployView,
+    done: (&DeployView, Option<&SettingsInput>),
 ) {
+    let kept = kept(stage, installation, done).await;
+    let kept = kept.unwrap_or_else(|error| {
+        eprintln!("vsd: cannot compare the settings file with the server: {error}");
+        Vec::new()
+    });
     let on = crate::address::shell(stage.on(installation));
-    for setting in view.configured().iter().flat_map(|done| &done.kept) {
+    for setting in kept {
         eprintln!(
             "vsd: {} stays as the server has it: a command or a rollback changed it there since \
              the file brought {}. --overwrite sends the file's value again, `vsd installation \

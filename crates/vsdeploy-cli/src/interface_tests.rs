@@ -10,7 +10,7 @@ fn leaves() -> Vec<(Vec<String>, Command)> {
     fn walk(command: &Command, path: &[String], out: &mut Vec<(Vec<String>, Command)>) {
         for child in command
             .get_subcommands()
-            .filter(|child| child.get_name() != "help")
+            .filter(|child| child.get_name() != "help" && !child.is_hide_set())
         {
             let mut words = path.to_vec();
             words.push(child.get_name().to_owned());
@@ -241,7 +241,7 @@ fn mutations_take_yes_and_lists_take_after() {
         "network create",
         "network remove",
         "config edit",
-        "config push",
+        "config apply",
         "revision copy",
         "revision remove",
         "revision prune",
@@ -335,6 +335,7 @@ fn an_id_is_refused_by_a_command_without_one() {
         &["vsd", "project", "files", "-q"],
         &["vsd", "context", "list", "-q"],
         &["vsd", "version", "-q"],
+        &["vsd", "config", "edit", "-q"],
     ] {
         assert!(parse(args).is_err(), "{args:?}");
     }
@@ -343,10 +344,6 @@ fn an_id_is_refused_by_a_command_without_one() {
             .unwrap()
             .check()
     };
-    assert!(
-        check(&["vsd", "config", "edit", "-q"]).is_err(),
-        "only with --push"
-    );
     // `logs --follow` prints the text as it comes, in no other format.
     for format in ["json", "wide"] {
         let refused = check(&["vsd", "logs", "-f", "-o", format]).unwrap_err();
@@ -354,7 +351,7 @@ fn an_id_is_refused_by_a_command_without_one() {
     }
     assert!(check(&["vsd", "logs", "--follow"]).is_ok());
     for args in [
-        ["vsd", "config", "edit", "--push", "-q"].as_slice(),
+        ["vsd", "config", "apply", "-q"].as_slice(),
         &["vsd", "deploy", "-q"],
         &["vsd", "operation", "list", "--local", "-q"],
         &["vsd", "project", "init", "-q"],
@@ -488,9 +485,6 @@ fn the_help_shows_quiet_exactly_where_the_command_accepts_it() {
                 "backend" => "podman-quadlet".to_owned(),
                 _ => value(&name).to_owned(),
             });
-        }
-        if path == "config edit" {
-            argv.push("--push".into());
         }
         argv.push("-q".into());
         // Where help offers -q, the command takes it at run time too.

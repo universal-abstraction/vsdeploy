@@ -78,30 +78,27 @@ def setting_after_rollback(vsd, booted, root, first_release, report):
     """After a rollback a changed setting goes to the server with the code that runs."""
     app = root / "app.py"
     app.write_text(app.read_text() + "\n# the second version\n")
-    succeeded(vsd("release", "publish", project=root), "publish the second version")
+    second = succeeded(vsd("release", "publish", project=root), "publish the second version")["Release"]
 
     def second_version():
         # The rollback left this code, so it comes back only when asked for.
-        succeeded(vsd("config", "push", "-i", "web", "--allow-rolled-back", project=root), "push")
-        deploy(vsd, root, "web")
+        deploy(vsd, root, "web", "--release", second, "--allow-rolled-back")
 
     second_version()
     vsd("rollback", "-i", "web", project=root)
     write_message(root, "web", "changed after the rollback")
-    pushed = vsd("config", "push", "-i", "web", project=root)
-    require(pushed["release"] == first_release, f"the copy went back with the code: {pushed}")
-    deploy(vsd, root, "web")
+    applied = vsd("config", "apply", "-i", "web", project=root)
+    require(applied["steps"][-1]["operation"]["kind"] == "Promote", f"config apply switches: {applied}")
+    active = vsd("installation", "show", "web", project=root)["summary"]["active"]
+    require(active["release"] == first_release, f"the code that ran stays: {active}")
     require(fetch(booted, WEB_PORT) == "changed after the rollback", "the new setting runs")
 
-    second = vsd("release", "list", project=root)["releases"][0]["id"]
-    vsd("config", "init", "-i", "web", "--release", second, project=root)
     second_version()
     write_message(root, "web", "edited before the rollback")
     vsd("rollback", "-i", "web", project=root)
-    refused = vsd("config", "push", "-i", "web", project=root, check=False)
-    report["push_for_the_code_left"] = failed(refused, "operation_failed", "PushForRelease")
-    vsd("config", "push", "-i", "web", "--release", first_release, project=root)
-    deploy(vsd, root, "web")
+    refused = deploy(vsd, root, "web", "--release", second, check=False)
+    report["the_code_left"] = failed(refused, "operation_failed", "PushForRelease")
+    vsd("config", "apply", "-i", "web", project=root)
     require(fetch(booted, WEB_PORT) == "edited before the rollback", "the kept edit runs")
 
 
@@ -281,7 +278,6 @@ def lost_server(vsd, booted, root, installation, report):
     release = succeeded(vsd("release", "publish", project=root, timeout=3600), "publish")["Release"]
     # Another machine: the configuration comes from the Store.
     vsd("config", "pull", "-i", "shop", "--discard-local", project=root)
-    vsd("config", "push", "-i", "shop", "--release", release, project=root)
     refused = vsd("start", "-i", "shop", project=root, check=False)
     missing = re.search(rf"vsdeploy-({ID})-({ID})-({ID})", str(refused))
     require(missing and names == [missing[0]], f"the missing volume is named: {names}, {refused}")
@@ -289,7 +285,7 @@ def lost_server(vsd, booted, root, installation, report):
     made = runtime(booted, on_server(documented("Make a volume again", **ids)))
     require(made.returncode == 0, f"make the volume: {made.stderr.decode()}")
     require(volumes(booted, installation) == names, "the volume is the one the Store knows")
-    deploy(vsd, root, "shop")
+    deploy(vsd, root, "shop", "--release", release)
     unit = f"vsdeploy-{vsd.store}-{installation}-0"
     commands = documented("Put a database dump back", UNIT=unit, DUMP=f"{dump}.gz", NAME="shop")
     stopped = "\n".join(line for line in commands.splitlines() if line.startswith("$RUN "))

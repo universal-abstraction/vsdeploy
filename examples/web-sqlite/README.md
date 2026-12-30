@@ -25,8 +25,7 @@ with a Target set up ([install](https://github.com/universal-abstraction/vsdeplo
 vsd context use box/main
 vsd release publish
 vsd installation create web --port app.http=8080   # the commands below act on it
-vsd config init
-vsd config push
+vsd config pull --example
 vsd deploy
 curl http://127.0.0.1:8080/         # on the server; the port is on 127.0.0.1
 ```

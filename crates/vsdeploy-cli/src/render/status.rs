@@ -13,13 +13,13 @@ use super::{
 };
 use crate::{commands::status::Status, error::Result};
 use vsdeploy_domain::{
-    LogicalName,
+    ConfigName, LogicalName,
     installation::{Attention, RunIntent},
     status::{Health, RunState},
 };
 use vsdeploy_protocol::{RuntimeView, ServiceView};
 use vsdeploy_workspace::{
-    status::{CopyAnswer, CopySide, RevisionAnswer, ServerSide, Unpushed},
+    status::{CopyAnswer, CopySide, RevisionAnswer, ServerSide},
     target::InstallationOn,
 };
 
@@ -208,57 +208,48 @@ fn server_version(server: &ServerSide, status: &Status, style: &Style<'_>) -> Ro
     )]
 }
 
-fn unpushed(changes: &Unpushed) -> String {
-    let files = changes.files.iter().map(ToString::to_string);
-    let release = changes.release.then(|| "the Release".to_owned());
-    let parts: Vec<String> = files.chain(release).collect();
-    if parts.is_empty() {
-        "nothing to push".to_owned()
-    } else {
-        format!("{} not pushed", parts.join(", "))
+/// The config files here, next to the installed ones.
+fn present(copy: &CopyAnswer, on: Option<&InstallationOn>) -> Rows {
+    let names = |files: &[ConfigName]| {
+        let names: Vec<&str> = files.iter().map(ConfigName::as_str).collect();
+        names.join(", ")
+    };
+    let Some(compared) = &copy.compared else {
+        return vec![row("local files", names(&copy.files))];
+    };
+    let command = |command: &str| match on {
+        Some(on) => format!("vsd config {command} {}", scope(on)),
+        None => format!("vsd config {command}"),
+    };
+    let mut rows = Rows::new();
+    if !compared.edited.is_empty() {
+        let line = format!("{}, edited and not installed", names(&compared.edited));
+        rows.push(row("local files", line));
+        rows.push(row("send them", command("apply")));
     }
-}
-
-fn present(copy: &CopyAnswer, on: Option<&InstallationOn>, style: &Style<'_>) -> Rows {
-    let mut line = unpushed(&copy.unpushed);
-    if style.wide || on.is_none() {
-        let release = copy.release_label.as_ref().map_or_else(
-            || format!("Release {}", style.id(copy.release)),
-            |label| release_name(label.sequence, &label.version),
+    if !compared.conflicts.is_empty() {
+        let line = format!(
+            "{}, edited here and changed on the server since",
+            names(&compared.conflicts)
         );
-        let base = copy.base.map_or_else(
-            || "based on no Revision".to_owned(),
-            |number| format!("based on Revision {number}"),
-        );
-        line = format!("{line} · {base}, for {release}");
+        rows.push(row("local files", line));
+        let pulls = compared.conflicts.iter();
+        let pulls = pulls.map(|file| command(&format!("pull {file}")));
+        rows.push(("take the server's".to_owned(), pulls.collect()));
     }
-    let mut rows = vec![row("local files", line)];
-    let waits = !copy.unpushed.files.is_empty() || copy.unpushed.release;
-    if copy.outdated == Some(true) {
-        rows.push(row(
-            "outdated",
-            "the server has a newer Revision with other files or another Release, so `vsd config push` is refused; see `vsd revision list`",
-        ));
-    } else if let (true, Some(on)) = (waits, on) {
-        rows.push(row("push them", format!("vsd config push {}", scope(on))));
+    if rows.is_empty() {
+        rows.push(row("local files", "no edits"));
     }
-    rows.extend(copy.awaits.iter().map(|operation| {
-        let id = style.id(operation);
-        row(
-            "still running",
-            format!("operation {id}, sent from here, will change the local files"),
-        )
-    }));
     rows
 }
 
-fn copy_rows(status: &Status, style: &Style<'_>) -> Rows {
+fn copy_rows(status: &Status) -> Rows {
     let one = |text: String| vec![row("local files", text)];
     match &status.copy {
         None => one("not looked for: only the server knows which Installation this is".to_owned()),
         Some(CopySide::Absent) => one("none in this directory".to_owned()),
         Some(CopySide::Unusable { reason }) => one(format!("cannot be used: {reason}")),
-        Some(CopySide::Present(copy)) => present(copy, status.on.as_ref(), style),
+        Some(CopySide::Present(copy)) => present(copy, status.on.as_ref()),
     }
 }
 
@@ -299,7 +290,7 @@ impl Render for Status {
             (said, Rows::new())
         };
         if self.own {
-            rows.extend(copy_rows(self, style));
+            rows.extend(copy_rows(self));
         }
         let text = page(format!("{}  {said}", self.place), &rows);
         let server = self.server.as_ref().filter(|_| self.detailed);

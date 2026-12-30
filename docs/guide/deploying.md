@@ -1,41 +1,44 @@
 # How a deploy works
 
-`vsd deploy` runs three operations, each waited for, and stops at the first
-that does not succeed. It deploys the Installation's newest Revision;
-`vsd deploy --revision 4` deploys another one, and to go back to an earlier
-one use [`vsd rollback`](update-and-rollback.md#roll-back). `--revision` is
-never taken from the context: a deploy that names nothing deploys the
-newest.
+`vsd deploy` makes a new Revision when there is something to change, and then runs three
+operations, each waited for: Prepare, Check and Promote. It stops at the first that does not
+succeed.
 
-`vsd deploy --release 5` makes a new Revision first: that Release with the
-config files, ports and networks the server has. `--port`, `--network` and
-`--settings FILE` change the [installation config](configuration.md#the-installation-config)
-in the same step. You can also run the three one by one, for example to look at a
-Plan before promoting it.
+A new Revision is made over the **installed** one. What you name is changed, and the rest stays:
 
-A deploy (or a Prepare) of the newest Revision refuses while the local copy
-of the Installation has changes that were not pushed. The error,
-`unpushed_changes`, names the files or `the Release`. You
-then either:
+| You give | The new Revision has |
+| --- | --- |
+| nothing | the config files you edited here, if any; otherwise the installed Revision is deployed again |
+| `--release 5` | that Release |
+| `--port`, `--network`, `--alias`, `--settings FILE` | those values of the [installation config](configuration.md#the-installation-config) |
 
-- push the changes first; or
-- pass `--allow-unpushed` to deploy the newest Revision as it is.
+They go together in one command. `vsd deploy --revision 4` makes nothing and deploys that
+Revision; to go back to an earlier one use [`vsd rollback`](update-and-rollback.md#roll-back).
+`--revision` is never taken from the context.
 
-With `--revision` the choice is explicit and the copy is not looked at.
+The files you edited are named, and the question comes also when the command names everything
+else. Where nobody is asked (`--yes`, no terminal) an edited file stops the command with
+`unpushed_changes`. You then either:
 
-`vsd deploy` also says when the code in the directory is not the code of the
-Release it deploys, for example after an edit that was not published:
+- take the edits along: `--with-edits`; or
+- leave them here: `--allow-unpushed`.
+
+`vsd deploy` also says when the code in the directory is not the code it deploys, for example
+after an edit that was not published:
 
 ```text
-vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd config push --release N` takes a Release that has it
+vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd deploy --release N` deploys a Release that has it
 ```
 
 This is only a warning: the deploy goes on. It is not given with
-`--revision`, for a Release published with `--git-ref`, or for a Project with
+`--revision` or `--release`, for a Release published with `--git-ref`, or for a Project with
 a `[prepare]` step, which a deploy does not run.
 
+You can also run the three one by one, for example to look at a Plan before promoting it.
+`prepare` takes what `deploy` takes and makes the same Revision:
+
 ```sh
-vsd prepare [--revision REVISION] [--restart SERVICE]...
+vsd prepare [--release RELEASE | --revision REVISION] [--restart SERVICE]...
 vsd check [--plan PLAN]
 vsd promote [--plan PLAN] [--allow-downgrade] [--restart SERVICE]...
 ```
@@ -47,7 +50,7 @@ between Check and Promote.
 
 ## Prepare
 
-Takes a Revision (the newest unless `--revision`) and:
+Takes the new Revision, or the one `--revision` names, and:
 
 - checks Podman is 5.2 or later;
 - renders the native unit files for every service and a fingerprint (digest)

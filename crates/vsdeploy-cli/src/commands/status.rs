@@ -1,6 +1,6 @@
 //! `vsd status`: one answer for what runs and what is pending. For one
-//! Installation it reads the server and the configuration copy; when the
-//! server does not answer, it still says what the copy holds. With no
+//! Installation it reads the server and the config files here; when the
+//! server does not answer, it still says which files those are. With no
 //! Installation to go by, or with `--all`, it is the tree of every Store
 //! (`crate::commands::tree`).
 use crate::{
@@ -125,7 +125,7 @@ async fn one(mut stage: Stage<'_>, detailed: bool) -> Result<()> {
     let copy = stage.copy_here(&installation)?;
     let server = status::server(&mut stage.link, installation.id).await?;
     let copy = match copy {
-        Some(copy) => Some(status::copy(&mut stage.link, &copy, &installation).await?),
+        Some(copy) => Some(status::copy(&mut stage.link, &copy).await?),
         None => None,
     };
     let on = stage.on(&installation);

@@ -78,28 +78,13 @@ naming it. Elsewhere its name works as `-i web`; so does its ID.
 ## 4. Give it a configuration
 
 ```sh
-vsd config init
-```
-
-This copies the Release's example files into a private local copy:
-`.vsd/config/box/main/web/settings.json` (mode 0600, `.vsd/` is excluded
-from Git). Edit it:
-
-```sh
 vsd config edit              # opens $VISUAL, else $EDITOR, else vi
 ```
 
-`settings.json` should read `{"message": "Hello from web"}`. Send it as a
-Revision:
-
-```sh
-vsd config push
-```
-
-The answer names the new Revision by its number:
-`Revision #1 pushed to web · Release 1 (1.0.0) · settings.json`.
-A push sends every file of the copy; the server refuses it if a required
-config is missing or a file is not declared by the Release.
+This starts the file from the example in your code and keeps it here, in
+`.vsd/config/box/main/web/settings.json` (mode 0600, `.vsd/` is excluded
+from Git). `settings.json` should read `{"message": "Hello from web"}`. The file goes to the
+server with the deploy.
 
 ## 5. Deploy
 
@@ -107,9 +92,10 @@ config is missing or a file is not declared by the Release.
 vsd deploy
 ```
 
-`deploy` runs three operations and stops at the first that fails:
+`deploy` makes **Revision #1**, the Release with your files and ports, then runs three
+operations and stops at the first that fails:
 
-1. **Prepare** renders the unit files for the newest Revision, creates
+1. **Prepare** renders the unit files for it, creates
    missing volumes, checks the host port is free among vsd's Installations
    (Promote also checks that nothing else on the host uses it).
 2. **Check** runs `python /app/app.py check` (the manifest's `[[checks]]`)
@@ -123,10 +109,12 @@ Because the Installation came from the context, `deploy` asks before the
 Promote, when the Plan is known and nothing runs differently yet:
 
 ```text
-deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
-  ✓ prepare  starts app                       1.4s
-  ✓ check    1 check passed                   0.9s
-             └ ✓ app                          0.9s
+deploy of box/main/my-app/web (context)
+Takes the files edited here: settings.json
+  ✓ config apply  Revision #1                 0.2s
+  ✓ prepare       starts app                  1.4s
+  ✓ check         1 check passed              0.9s
+                  └ ✓ app                     0.9s
 
 Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
@@ -140,7 +128,8 @@ Deploy of box/main/my-app/web: first start, Revision #1
 Continue? [y/N]
 ```
 
-`vsd deploy -t box/main -i web` names everything and does not ask; `--yes`
+After a "no" your file is still here and the server has nothing of it. `vsd deploy -t box/main
+-i web` names everything and asks only because of the edited file; `--with-edits --yes`
 answers in advance, which a script needs ([confirmation](operations.md#confirmation)).
 
 Each step prints one line on stderr as it finishes, the Check also a line
@@ -169,12 +158,11 @@ Each Revision stays available: `vsd rollback` brings the previous one back
 
 ## 7. Change something
 
-Change the message, push, deploy:
+Change the message:
 
 ```sh
 vsd config edit
-vsd config push
-vsd deploy
+vsd config apply             # shows what changes, asks, switches
 ```
 
 A port changes with one command. It shows what changes, asks, and restarts
@@ -184,9 +172,9 @@ only the service it is about:
 vsd installation set --port app.http=8081
 ```
 
-Now try a bad one: add an unknown key to `settings.json`, push and deploy.
-The check fails, `deploy` stops before Promote and the service keeps answering
-with the previous message. Fix the file, push and deploy again.
+Now try a bad one: add an unknown key to `settings.json` and apply it.
+The check fails, the command stops before Promote and the service keeps answering
+with the previous message. Fix the file and apply again.
 
 ## 8. Stop, start, restart, remove
 

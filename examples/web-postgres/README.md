@@ -38,10 +38,8 @@ with a Target set up
 vsd context use box/main
 vsd release publish               # builds the API, pulls Postgres; the first publish takes a while
 vsd installation create staging --port api.http=8080   # the commands below act on it
-vsd config init
 vsd config edit db-password       # a real password, 12 characters or more
 vsd config edit app.env           # GREETING=Hello from staging
-vsd config push
 vsd deploy
 curl http://127.0.0.1:8080/               # on the server: "Hello from staging (visit 1)"
 ```
@@ -53,11 +51,11 @@ The first deploy without a real password fails at Check and starts nothing.
 - **Update with a migration.** Append `(2, "ALTER TABLE visits ADD COLUMN path text")`
   to `MIGRATIONS` in `app.py`, then follow [update](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/update-and-rollback.md#update-the-code).
   The database keeps running; the new API migrates it on start.
-- **Change only the greeting.** Edit `app.env`, push, deploy: only the API
+- **Change only the greeting.** `vsd config edit app.env --apply`: only the API
   restarts.
 - **Change the password.** Postgres reads `POSTGRES_PASSWORD_FILE` only when
   it creates the database, so a new file alone breaks the login. Change it in
-  the database first, then push the file and deploy with `--restart db`:
+  the database first, then `vsd config apply` with `--restart db`:
   [recipes](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/recipes.md#postgres).
 - **psql.** `vsd exec db psql -U app app` ([operations](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/operations.md#a-shell-or-a-one-off-command)).
 - **Back up.** `vsd exec db pg_dump -U app app > dump.sql`; vsd does not back up volumes.

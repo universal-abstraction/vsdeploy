@@ -124,12 +124,12 @@ fn a_push_names_its_revision_by_number_and_wide_adds_the_id() {
     let (text, wide) = both(&answer(view));
     assert_eq!(
         text,
-        "Revision #3 pushed to staging · Release 5 (1.0.1) · app.env, db-password"
+        "Revision #3 made for staging · Release 5 (1.0.1) · app.env, db-password"
     );
     assert_eq!(
         wide,
         format!(
-            "Revision #3 ({revision}) pushed to staging · Release 5 (1.0.1) · app.env, db-password"
+            "Revision #3 ({revision}) made for staging · Release 5 (1.0.1) · app.env, db-password"
         )
     );
 }

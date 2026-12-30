@@ -4,8 +4,6 @@ use crate::{
     error::Result,
     link::Link,
     operations::{Mutation, OperationAnswer},
-    ticket::LocalEffect,
-    workdir::copy::{LocalCopy, Placement},
 };
 use vsdeploy_domain::{
     Digest, ProjectName, ReleaseId, ReleaseSequence, operation::command::ReleasePublish,
@@ -27,14 +25,9 @@ pub struct Publication<'a> {
 
 /// How a publish is sent.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Publish<'a> {
+pub struct Publish {
     /// Build every artifact again (D24).
     pub no_cache: bool,
-    /// The configuration copy a person works on: once the publish
-    /// succeeded it follows the new Release (the update path, D31). The
-    /// effect is recorded in the ticket, so it is applied by whichever
-    /// command learns the outcome (D33).
-    pub follows: Option<&'a LocalCopy>,
     pub wait: bool,
 }
 
@@ -42,28 +35,16 @@ pub struct Publish<'a> {
 pub async fn publish(
     link: &mut Link,
     publication: Publication<'_>,
-    publish: Publish<'_>,
+    publish: Publish,
 ) -> Result<OperationAnswer> {
     let request = ReleasePublish {
         project_name: publication.project_name,
         package: publication.package,
         no_cache: publish.no_cache,
     };
-    // A working copy without that copy has nothing to move.
-    let followed = match publish.follows {
-        Some(copy) => copy.load()?.map(|state| (copy, Placement::of(&state))),
-        None => None,
-    };
-    let effect = followed.map(|(copy, from)| LocalEffect::Published {
-        root: copy.root().to_path_buf(),
-        installation: copy.installation(),
-        name: copy.name().clone(),
-        from,
-    });
     let mutation = Mutation {
         request: request.into(),
         upload: Some(publication.archive),
-        effect,
     };
     link.run(mutation, publish.wait).await
 }

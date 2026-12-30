@@ -19,13 +19,13 @@ Linux server reached over SSH. Other runtimes and places are planned
 ```text
 $ vsd release publish
 Release 1 (1.0.0) published on box/main · 9f3e1a2b · built app
-$ vsd config push
-Revision #1 pushed to web · Release 1 (1.0.0) · settings.json
 $ vsd deploy
-deploy of box/main/my-app/web (context) · Revision #1 · Release 1 (1.0.0)
-  ✓ prepare  starts app                       1.4s
-  ✓ check    1 check passed                   0.9s
-             └ ✓ app                          0.9s
+deploy of box/main/my-app/web (context)
+Takes the files edited here: settings.json
+  ✓ config apply  Revision #1                 0.2s
+  ✓ prepare       starts app                  1.4s
+  ✓ check         1 check passed              0.9s
+                  └ ✓ app                     0.9s
 
 Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
@@ -37,7 +37,7 @@ Deploy of box/main/my-app/web: first start, Revision #1
   app            starts  first start
 
 Continue? [y/N] y
-  ✓ promote  started app                      2.3s
+  ✓ promote       started app                 2.3s
 
 web runs Revision #1 · Release 1 (1.0.0)
 ```
@@ -48,7 +48,7 @@ web runs Revision #1 · Release 1 (1.0.0)
   anything, vsd checks the new version and shows what happens to each
   service. It asks before it changes what runs when you did not name the
   Target and Installation yourself, and always on a protected Target.
-- **Every step is explicit.** Publish, push, prepare, check and promote are
+- **Every step is explicit.** Publish, prepare, check and promote are
   separate operations with a recorded outcome. An interrupted operation is
   reported as interrupted, never as done.
 - **There is a way back.** A rollback deploys an earlier Revision: exactly
@@ -101,9 +101,8 @@ vsd store init box/main          # once: prints the [stores.main] entry for the 
 vsd context use box/main         # where this working copy's commands act
 vsd release publish              # sources up, images built on the server
 vsd installation create web      # asks for the port; the context now has the Installation
-vsd config init && vsd config edit
-vsd config push                  # the config files become a Revision
-vsd deploy                       # prepare, check, promote
+vsd config edit                  # the config file, from its example
+vsd deploy                       # makes Revision #1, then prepare, check, promote
 ```
 
 [First deploy](docs/guide/first-deploy.md) explains each step and its

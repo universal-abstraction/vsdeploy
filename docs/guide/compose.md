@@ -11,7 +11,7 @@ Revision are in [concepts](concepts.md).
 | In Compose | In vsd |
 | --- | --- |
 | `compose.yaml` | `deploy/project.toml`, for what is the same everywhere |
-| `.env` | a [config](configuration.md) of each Installation, kept out of the sources: `vsd config edit`, `vsd config push` |
+| `.env` | a [config](configuration.md) of each Installation, kept out of the sources: `vsd config edit`, `vsd config apply` |
 | `build: .` | `[artifacts.NAME] build = { context = ".", file = "Dockerfile", … }`; the server builds the image |
 | `image: postgres:17-alpine` | `[artifacts.NAME] image = "docker.io/library/postgres:17-alpine@sha256:…"`, the full name with its digest |
 | `environment:` | `environment` for values without secrets; everything else in a config the service lists in `env_file` |
@@ -155,10 +155,8 @@ vsd project check
 vsd context use box/main
 vsd release publish
 vsd installation create production      # asks for the port of the server
-vsd config init
-vsd config edit web.env                # real values instead of CHANGEME
+vsd config edit web.env                # starts from the example; real values instead of CHANGEME
 vsd config edit db.env
-vsd config push
 vsd deploy
 ```
 
@@ -189,7 +187,7 @@ podman image inspect docker.io/library/postgres:17.9-alpine --format '{{index .R
   ```
 - **The site runs with the password `CHANGEME`.** vsd sends the config as it is
   and only says which line has it.
-  Edit every file `vsd config init` wrote before the first push, and let the
+  Edit every config before the first deploy, and let the
   program refuse such a value at start.
 - **`did not become healthy`, though the log shows answers with 200.**
   The health check itself fails. Most often its program is not in the image: the

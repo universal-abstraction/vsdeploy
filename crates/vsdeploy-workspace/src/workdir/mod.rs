@@ -5,7 +5,6 @@
 //! committed: it is kept out of Git before anything is written there.
 pub mod context;
 pub mod copy;
-pub mod following;
 pub mod git;
 mod old_settings;
 mod replacement;

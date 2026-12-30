@@ -5,7 +5,7 @@
 use super::{remedy::Place, unfinished::Unfinished};
 use crate::{address::shell, error::CliError};
 use vsdeploy_domain::{
-    OperationId, Symptom,
+    ConfigName, Symptom,
     effect::Action,
     installation::RunIntent,
     operation::{ControlPhase, OperationKind, OperationState, Phase, PromotePhase},
@@ -131,23 +131,40 @@ fn unreachable(stage: Stage, trial: &str) -> Vec<(&'static str, String)> {
     vec![("try", remedy)]
 }
 
-fn show(operation: OperationId, then: &str) -> Vec<(&'static str, String)> {
-    vec![("try", format!("vsd operation show {operation}{then}"))]
-}
-
 const UNKNOWN_STORE: &str = "vsd store show -t REMOTE/STORE for a Store that exists, \
                              vsd store init REMOTE/STORE for a new one";
 
-fn unpushed(copy: &InstallationOn) -> Vec<(&'static str, String)> {
+/// Edits nobody said what to do with, in a command that asks nobody.
+fn unsent(copy: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
-    let without = typed
-        .allowing("--allow-unpushed", copy)
-        .unwrap_or_else(|| "--allow-unpushed".to_owned());
+    let with = |option: &str| {
+        typed
+            .allowing(option, copy)
+            .unwrap_or_else(|| option.to_owned())
+    };
     vec![
-        ("try", format!("vsd config push {}", scope(copy))),
+        (
+            "try",
+            format!("{}, which takes them along", with("--with-edits")),
+        ),
         (
             "or",
-            format!("{without}, which takes the newest Revision without them"),
+            format!("{}, which leaves them here", with("--allow-unpushed")),
+        ),
+    ]
+}
+
+/// The two ways to change an application that is stopped.
+fn stopped(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    let held = typed
+        .allowing("--no-deploy", on)
+        .unwrap_or_else(|| "--no-deploy".to_owned());
+    vec![
+        ("try", format!("{held}, which only prepares it")),
+        (
+            "or",
+            format!("vsd deploy {} --yes, which starts it", scope(on)),
         ),
     ]
 }
@@ -170,11 +187,8 @@ fn after(
         WorkspaceError::Remote(RemoteError::UnknownStore(_)) => {
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
-        WorkspaceError::UnpushedChanges { copy, .. } => unpushed(copy),
-        WorkspaceError::CopyAwaits { operation, .. } => {
-            show(operation.operation, " --wait, then this command again")
-        }
-        WorkspaceError::CopyBehind { operation, .. } => show(*operation, ""),
+        WorkspaceError::Unsent { copy, .. } => unsent(copy),
+        WorkspaceError::WouldStart(on) => stopped(on),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),
         // Nothing is left of the Revision; `of` says so.
@@ -269,58 +283,36 @@ fn about_profile(error: &RemoteLoadError) -> Vec<(&'static str, String)> {
 
 fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
     match error {
-        CopyError::Missing(copy) => start(copy),
-        CopyError::Foreign { wanted, .. } => start(wanted),
-        // Never on the server's files: a push is refused as stale when the
-        // server has some.
-        CopyError::Unpushed {
-            copy, based: false, ..
-        } => vec![
-            (
+        CopyError::Edited { .. } => vec![(
+            "try",
+            "--discard-local, which replaces them and keeps what they were beside the others"
+                .to_owned(),
+        )],
+        CopyError::ChangedOnServer { copy, files } => {
+            let file = files.first().map_or("CONFIG", ConfigName::as_str);
+            vec![(
                 "try",
                 format!(
-                    "vsd config pull {} --discard-local, which replaces them with the server's files",
+                    "vsd config pull {file} {} --discard-local, which takes the server's and keeps \
+                     yours beside it, then vsd config edit {file}",
                     scope(copy)
                 ),
-            ),
-            (
-                "or",
-                format!(
-                    "vsd config push {}, when nobody pushed a configuration yet",
-                    scope(copy)
-                ),
-            ),
-        ],
-        CopyError::Unpushed { copy, .. } => vec![
-            ("try", format!("vsd config push {}", scope(copy))),
-            ("or", "--discard-local, which replaces them".to_owned()),
-        ],
-        CopyError::ChangedWhileEdited(copy) => vec![(
+            )]
+        }
+        CopyError::ReplacedWhileEdited { copy, file } => vec![(
             "try",
             format!(
-                "look at what the copy holds now, then vsd config push {}",
+                "vsd config edit {file} {}, and look at what it is now",
                 scope(copy)
             ),
         )],
-        CopyError::Private(_)
+        CopyError::Foreign { .. }
+        | CopyError::Private(_)
         | CopyError::Invalid { .. }
         | CopyError::OldSettings { .. }
         | CopyError::OtherInstallation { .. }
-        | CopyError::Undeclared { .. }
         | CopyError::Io { .. } => Vec::new(),
     }
-}
-
-/// How a copy starts.
-fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
-    let on = scope(copy);
-    vec![
-        (
-            "try",
-            format!("vsd config pull {on}, for its newest Revision"),
-        ),
-        ("or", format!("vsd config init {on}, if it has none yet")),
-    ]
 }
 
 /// What an operation that did not finish left on its Installation, and how to
@@ -502,6 +494,7 @@ impl Before {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::OperationId;
 
     fn on() -> InstallationOn {
         InstallationOn {
@@ -587,16 +580,24 @@ mod tests {
     #[test]
     fn advice_names_where_it_acts() {
         let id = crate::render::fixed_id::<vsdeploy_domain::OperationId>(63);
-        let unpushed = WorkspaceError::UnpushedChanges {
+        let files = vec!["app.env".parse().unwrap()];
+        let changed = WorkspaceError::Copy(CopyError::ChangedOnServer {
             copy: Box::new(on()),
-            changed: vsdeploy_workspace::workdir::copy::LocalChanges::default(),
+            files: files.clone(),
+        });
+        let unsent = WorkspaceError::Unsent {
+            copy: Box::new(on()),
+            files,
         };
-        let missing = WorkspaceError::Copy(CopyError::Missing(on()));
+        let stopped = WorkspaceError::WouldStart(Box::new(on()));
         for (error, wanted) in [
-            (unpushed, "vsd config push -t box/main -i web".to_owned()),
+            (unsent, "--with-edits, which takes them along".to_owned()),
+            (stopped, "--no-deploy, which only prepares it".to_owned()),
             (
-                missing,
-                "vsd config pull -t box/main -i web, for its newest Revision".to_owned(),
+                changed,
+                "vsd config pull app.env -t box/main -i web --discard-local, which takes the \
+                 server's and keeps yours beside it, then vsd config edit app.env"
+                    .to_owned(),
             ),
             (
                 WorkspaceError::SubmissionInterrupted(vsdeploy_workspace::error::Sent {

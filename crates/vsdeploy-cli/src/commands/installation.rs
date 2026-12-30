@@ -158,7 +158,7 @@ pub(crate) enum InstallationCommand {
 /// How a change of an Installation is deployed.
 #[derive(clap::Args)]
 pub(crate) struct Deploying {
-    /// Only make the Revision; `vsd deploy` starts it later
+    /// Only prepare the new version; `vsd check` and `vsd promote` go on
     #[arg(long)]
     no_deploy: bool,
     /// Allow replacing this service with on_change = "confirm" (repeatable)
@@ -172,6 +172,7 @@ impl Deploying {
             no_deploy: self.no_deploy,
             restart: self.restart,
             yes: agreed.yes,
+            files: None,
         }
     }
 }

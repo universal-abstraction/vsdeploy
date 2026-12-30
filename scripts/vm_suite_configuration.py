@@ -1,11 +1,12 @@
 """Native check of the Installation and configuration family.
 
 Cases: a web-sqlite Project (two volumes) published; Installation create, a
-refused second name, list and show through both access modes; `config init`;
-`config edit --push` with a scripted editor; the files on the server (mode
-0600, one directory per Installation, the same bytes); a stale push from a
-second working copy refused and then sent with `--allow-stale`; `config pull`
-refusing unpushed changes and replacing the copy with `--discard-local`; a
+refused second name, list and show through both access modes; `config pull
+--example`; `config edit` with a scripted editor and `config edit --apply`; the
+files on the server (mode 0600, one directory per Installation, the same
+bytes); a file edited in a second working copy after the first one changed it
+refused, and kept beside the server's one by `config pull --discard-local`;
+`config pull` refusing to replace an edit; a
 Release in use refused by
 `release remove`; Installation removal (configuration gone, the name free, the
 Release removable).
@@ -15,6 +16,7 @@ import hashlib
 import os
 import shutil
 import stat
+from pathlib import Path
 
 from vm_common import failed, require, scaffold, succeeded
 
@@ -24,7 +26,7 @@ import json, os, sys
 path = sys.argv[1]
 with open(path) as file:
     data = json.load(file)
-data["mark"] = os.environ["EDIT_MARK"]
+data["message"] = os.environ["EDIT_MARK"]
 with open(path, "w") as file:
     json.dump(data, file)
 """
@@ -65,17 +67,16 @@ def installations(vsd, root, report):
     require([i["summary"]["id"] for i in listed["installations"]] == [installation], f"list: {listed}")
     shown = vsd("installation", "show", "staging", "-t", "vm-direct/main", project=root)
     require(shown["summary"]["id"] == installation, f"show by name: {shown}")
-    require(shown["resources"] == {}, f"resources are reserved by the first push: {shown}")
+    require(shown["resources"] == {}, f"resources are reserved by the first Revision: {shown}")
     return installation
 
 
-def edit(vsd, root, directory, mark, *, push=True):
+def edit(vsd, root, directory, mark, *options):
     editor = directory / "editor.py"
     editor.write_text(EDITOR)
     editor.chmod(0o700)
     env = dict(VISUAL=f"{editor}", EDIT_MARK=mark)
-    args = ["config", "edit", "settings.json", "-i", "staging"] + (["--push"] if push else [])
-    return vsd(*args, project=root, env=env)
+    return vsd("config", "edit", "settings.json", "-i", "staging", *options, project=root, env=env)
 
 
 def local_file(root, name, target="vm-sudo/main"):
@@ -84,36 +85,39 @@ def local_file(root, name, target="vm-sudo/main"):
 
 
 def configuration(vsd, booted, root, directory, installation, report):
-    init = vsd("config", "init", "-i", "staging", project=root)
-    require(init["written"] == ["settings.json"], f"init: {init}")
+    examples = vsd("config", "pull", "--example", "-i", "staging", project=root)
+    require(examples["files"] == ["settings.json"], f"examples: {examples}")
     path = local_file(root, "staging")
     require(mode(path) == 0o600 and mode(path.parent) == 0o700, "the local copy is private")
     first = edit(vsd, root, directory, "first")
-    # The copy is compared with what was pushed after the push: they agree.
-    require(first["push"] and not first["differs_from_pushed"], f"edit --push: {first}")
+    require(first["edited"] and first["started"] is None, f"edit: {first}")
+    vsd("prepare", "-i", "staging", "--with-edits", project=root)
     files = remote_files(booted, installation)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     require(files == [("600", digest)], f"server files {files}, local {digest}")
     report["edit"] = first
     resources = vsd("installation", "show", "staging", project=root)["resources"]
-    reserved = {name: resource["state"] for name, resource in resources.items()}
-    require(reserved == {"audit": "Reserved", "primary": "Reserved"}, f"resources: {resources}")
+    created = {name: "Created" in resource["state"] for name, resource in resources.items()}
+    require(created == {"audit": True, "primary": True}, f"the Prepare made the volumes: {resources}")
 
+    vsd("deploy", "-i", "staging", "--with-edits", project=root, timeout=1800)
     second = directory / "db-second"
     shutil.copytree(root, second, symlinks=True)
-    edit(vsd, root, directory, "second")
-    stale = vsd("config", "push", "-i", "staging", project=second, check=False)
-    report["stale_push"] = failed(
-        stale,
-        "operation_failed",
-        "started from Revision #1, but the Installation has Revision #2 now",
-    )
-    allowed = vsd("config", "push", "-i", "staging", "--allow-stale", project=second)
-    require("Succeeded" in allowed["operation"]["state"], f"push of a stale copy: {allowed}")
+    applied = edit(vsd, root, directory, "second", "--apply")
+    # Compared after it was applied: the file here is the installed one.
+    require(applied["apply"] and not applied["edited"], f"edit --apply: {applied}")
+    theirs = local_file(second, "staging")
+    theirs.write_text('{"theirs": true}')
+    refused = vsd("config", "apply", "-i", "staging", project=second, check=False)
+    report["changed_at_both_ends"] = failed(refused, "changed_on_server", "settings.json")
+    taken = vsd("config", "pull", "settings.json", "-i", "staging", "--discard-local", project=second)
+    require(theirs.read_bytes() == path.read_bytes(), f"the server's file: {taken}")
+    (kept,) = taken["kept"]
+    require(Path(kept).read_text() == '{"theirs": true}' and mode(kept) == 0o600, f"kept: {taken}")
 
-    path.write_text('{"unpushed": true}')
+    path.write_text('{"edited": true}')
     refused = vsd("config", "pull", "-i", "staging", project=root, check=False)
-    report["unpushed_pull"] = failed(refused, "unpushed_changes", "never pushed")
+    report["pull_over_an_edit"] = failed(refused, "unpushed_changes", "settings.json")
     pulled = vsd("config", "pull", "-i", "staging", "--discard-local", project=root)
     require(path.read_bytes() == local_file(second, "staging").read_bytes(), f"pull: {pulled}")
     direct = vsd("config", "pull", "-i", "staging", "-t", "vm-direct/main", project=root)
@@ -125,7 +129,7 @@ def configuration(vsd, booted, root, directory, installation, report):
 def removal(vsd, booted, root, release, installation, report):
     used = vsd("release", "remove", release, "-t", "vm-sudo/main", project=root, check=False)
     report["release_in_use"] = failed(used, "operation_failed", "is used by")
-    removed = vsd("installation", "remove", "staging", "-t", "vm-sudo/main", project=root)
+    removed = vsd("installation", "remove", "staging", "--yes", "-t", "vm-sudo/main", project=root)
     require("Succeeded" in removed["operation"]["state"], f"remove: {removed}")
     gone = f"{STORE}/payloads/configs/{installation}"
     require(not remote_exists(booted, gone), "the configuration is removed with the Installation")

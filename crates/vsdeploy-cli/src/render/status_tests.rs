@@ -9,7 +9,7 @@ use vsdeploy_domain::{
     symptom::{Symptom, Trouble},
 };
 use vsdeploy_protocol::selector::ReleaseLabel;
-use vsdeploy_workspace::status::ReleaseAnswer;
+use vsdeploy_workspace::status::{Compared, ReleaseAnswer};
 
 const MINUTE: u64 = 60_000;
 
@@ -44,12 +44,8 @@ fn running() -> Status {
         }),
         server_error: None,
         copy: Some(CopySide::Present(CopyAnswer {
-            release,
-            release_label: None,
-            base: Some(RevisionNumber::new(3)),
-            unpushed: Unpushed::default(),
-            outdated: Some(false),
-            awaits: Vec::new(),
+            files: vec!["app.env".parse().unwrap()],
+            compared: Some(Compared::default()),
         })),
         place: on().to_string(),
         on: Some(on()),
@@ -71,7 +67,7 @@ fn a_running_installation_takes_a_few_lines() {
         "\
 box/main/shop/staging  running
   version      Release 5 (1.0.1) · Revision #3, started 5 minutes ago
-  local files  nothing to push"
+  local files  no edits"
     );
     let server = status.server.as_mut().unwrap();
     server.version = Version::new("0.9.0").unwrap();
@@ -137,8 +133,30 @@ box/main/shop/staging  not ready: api keeps failing
                ModuleNotFoundError: No module named 'nosuch'
   go back      vsd rollback -i box/main/shop/staging
   reboot       nothing starts after a reboot until `vsd start -i box/main/shop/staging`
-  local files  nothing to push"
+  local files  no edits"
     );
+}
+
+/// Files that wait here are named with the command for each kind.
+#[test]
+fn edited_files_are_named_with_the_way_on() {
+    let mut status = running();
+    let Some(CopySide::Present(copy)) = &mut status.copy else {
+        panic!("no files here");
+    };
+    copy.compared = Some(Compared {
+        edited: vec!["app.env".parse().unwrap()],
+        conflicts: vec!["proxy.conf".parse().unwrap(), "tls.pem".parse().unwrap()],
+        behind: vec!["behind.env".parse().unwrap()],
+    });
+    let text = shown(&status);
+    let wanted = "
+  local files        app.env, edited and not installed
+  send them          vsd config apply -i box/main/shop/staging
+  local files        proxy.conf, tls.pem, edited here and changed on the server since
+  take the server's  vsd config pull proxy.conf -i box/main/shop/staging
+                     vsd config pull tls.pem -i box/main/shop/staging";
+    assert!(text.ends_with(wanted), "{text}");
 }
 
 /// The deploy recorded why the health check failed; it is told while the backend
