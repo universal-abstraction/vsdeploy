@@ -49,9 +49,18 @@ pub struct CopiedFrom {
 /// What the new Revision must follow (D29).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Base {
-    /// A push: the newest Revision number when the client's copy was taken;
-    /// `None` for a copy that did not start from a Revision.
-    Checked(Option<RevisionNumber>),
+    /// A push: the Revision its files started from, `None` for files that
+    /// did not start from one, and the one a new Revision is made over now.
+    Checked {
+        base: Option<RevisionNumber>,
+        now: Option<RevisionNumber>,
+    },
+    /// A push whose files started from a Revision that was made beside the
+    /// one of now and lacks what that one brought, whatever the numbers.
+    Beside {
+        base: RevisionNumber,
+        now: RevisionNumber,
+    },
     /// A copy of an earlier Revision (D36): the newest Revision number the
     /// client saw when it chose what to copy.
     Newest(RevisionNumber),
@@ -68,9 +77,10 @@ pub struct NewRevision<'a> {
     /// Config files by name; payloads are stored separately by digest.
     pub config: BTreeMap<ConfigName, Digest>,
     pub settings: NextSettings,
-    /// The settings of the newest Revision before this one.
+    /// The settings of the Revision it is made over.
     pub settings_before: Option<InstallationSettings>,
     pub base: Base,
+    /// The Revision it is made over ([`Installation::base_revision`]).
     pub derived_from: Option<RevisionId>,
     pub copied_from: Option<CopiedFrom>,
     pub at: Timestamp,
@@ -112,7 +122,7 @@ pub struct NewCopy {
     pub id: RevisionId,
     /// The newest Revision number the client saw (D29).
     pub newest: RevisionNumber,
-    /// The Installation's newest Revision before the copy.
+    /// The Revision the Installation has before the copy.
     pub derived_from: Option<RevisionId>,
     /// Its settings.
     pub settings_before: Option<InstallationSettings>,
@@ -155,7 +165,12 @@ impl Revision {
         let resources = new.release.definition().sections().resources();
         let bindings = candidate.reserve_resources(resources, new_resource_id, new.operation)?;
         let number = candidate.record_revision(new.id, new.base, new.operation)?;
-        candidate.record_settings(new.id, new.settings_before.as_ref(), &new.settings, &asked);
+        candidate.record_settings(
+            (new.id, new.derived_from),
+            new.settings_before.as_ref(),
+            &new.settings,
+            &asked,
+        );
         let revision = Self::restore(RevisionRecord {
             id: new.id,
             installation_id: installation.id(),
@@ -257,12 +272,16 @@ mod tests {
         }
     }
 
+    fn checked(base: Option<RevisionNumber>, now: Option<RevisionNumber>) -> Base {
+        Base::Checked { base, now }
+    }
+
     #[test]
-    fn a_push_follows_the_newest_revision_or_allows_a_stale_copy() {
+    fn files_older_than_the_revision_of_now_are_refused_or_allowed() {
         let mut installation = installation();
         let release = release(1, MANIFEST);
         let first = Revision::create(
-            new(&release, settings(), Base::Checked(None)),
+            new(&release, settings(), checked(None, None)),
             &mut installation,
             ResourceId::generate,
         )
@@ -270,7 +289,7 @@ mod tests {
         assert_eq!(installation.latest_revision(), Some(first.id()));
         assert!(installation.resources().contains_key(&name("data")));
         let stale = Revision::create(
-            new(&release, settings(), Base::Checked(None)),
+            new(&release, settings(), checked(None, Some(first.number()))),
             &mut installation,
             ResourceId::generate,
         )
@@ -278,13 +297,17 @@ mod tests {
         assert_eq!(
             stale,
             RuleError::StaleBase {
-                newest: Some(RevisionNumber::FIRST),
+                now: Some(RevisionNumber::FIRST),
                 base: None
             }
         );
         assert_eq!(first.number(), RevisionNumber::FIRST);
         let second = Revision::create(
-            new(&release, settings(), Base::Checked(Some(first.number()))),
+            new(
+                &release,
+                settings(),
+                checked(Some(first.number()), Some(first.number())),
+            ),
             &mut installation,
             ResourceId::generate,
         )
@@ -312,7 +335,7 @@ mod tests {
         let (old, new_release) = (release(1, MANIFEST), release(2, MANIFEST));
         let push = |installation: &mut Installation, release, base| {
             Revision::create(
-                new(release, settings(), Base::Checked(base)),
+                new(release, settings(), checked(base, None)),
                 installation,
                 ResourceId::generate,
             )
@@ -364,12 +387,15 @@ mod tests {
     fn removed_revisions_do_not_count_against_a_push() {
         let mut installation = installation();
         let release = release(1, MANIFEST);
-        let push = |installation: &mut Installation, base| {
-            Revision::create(
-                new(&release, settings(), Base::Checked(base)),
+        let mut now = None;
+        let mut push = |installation: &mut Installation, base| {
+            let made = Revision::create(
+                new(&release, settings(), checked(base, now)),
                 installation,
                 ResourceId::generate,
-            )
+            )?;
+            now = Some(made.number());
+            Ok::<_, RuleError>(made)
         };
         let first = push(&mut installation, None).unwrap();
         let second = push(&mut installation, Some(first.number())).unwrap();
@@ -388,8 +414,7 @@ mod tests {
         let stale = push(&mut installation, Some(second.number())).unwrap_err();
         assert_eq!(
             stale.to_string(),
-            "this configuration started from Revision #2, but Revision #3 of the Installation \
-             was pushed since"
+            "these files started from Revision #2, but the Installation has Revision #3 now"
         );
         assert_eq!(stale.remedy(), Some(crate::Remedy::PullFirst));
     }
@@ -400,8 +425,8 @@ mod tests {
         let release = release(1, MANIFEST);
         let before = installation.clone();
         for (config, base) in [
-            (BTreeMap::new(), Base::Checked(None)),
-            (settings(), Base::Checked(Some(RevisionNumber::new(7)))),
+            (BTreeMap::new(), checked(None, None)),
+            (settings(), checked(None, Some(RevisionNumber::new(7)))),
         ] {
             assert!(
                 Revision::create(
@@ -417,7 +442,7 @@ mod tests {
         undeclared.insert(ConfigName::new("extra.env").unwrap(), Digest::of(b"x"));
         assert_eq!(
             Revision::create(
-                new(&release, undeclared, Base::Checked(None)),
+                new(&release, undeclared, checked(None, None)),
                 &mut installation,
                 ResourceId::generate
             )

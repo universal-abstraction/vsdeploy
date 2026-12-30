@@ -136,7 +136,7 @@ the Target's profile names now is not used.
 | `exec SERVICE COMMAND…`, `run SERVICE COMMAND…` | context | context; never their argument | the service: required; `exec --history` takes none |
 | `config init` | context | context | `--release`: for a new copy the context's, else the newest; an existing copy keeps its own |
 | `config edit [CONFIG]`, `config push` | context | context | `--release` of `push`: never (the copy's) |
-| `config pull` | context | context | `--revision`: never (the newest) |
+| `config pull` | context | context | `--revision`: never (the installed one, or the newest while nothing is installed) |
 | `revision list`, `revision show [REVISION]` | context | context | `show`: context |
 | `revision copy REVISION`, `revision remove REVISION`, `revision prune` | context | context | required |
 | `release publish` | context | | |

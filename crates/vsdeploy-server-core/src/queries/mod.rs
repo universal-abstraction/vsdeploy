@@ -13,12 +13,8 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use vsdeploy_backend::{LogRequest, Logs, Observation, Work};
 use vsdeploy_domain::{
-    ProjectId, ReleaseId, RuleError,
-    config_set::ConfigSet,
-    installation::Installation,
-    operation::{Operation, OperationResult, OperationState},
-    payload::Payload,
-    release::Release,
+    ProjectId, ReleaseId, RuleError, config_set::ConfigSet, installation::Installation,
+    operation::OperationResult, payload::Payload, release::Release,
 };
 use vsdeploy_protocol::{
     ChangeCursor, ChangePage, ChangeRecord, ConfigDownload, ExamplesDownload, ExecList, ExecPage,
@@ -543,8 +539,8 @@ fn installation_logs(
     })
 }
 
-/// `config pull`: the files of a Revision of the Installation, the newest
-/// when none is named.
+/// `config pull`: the files of a Revision of the Installation, the one a push
+/// is made over when none is named.
 fn revision_config(
     db: &Connection,
     root: &StoreRoot,
@@ -560,11 +556,14 @@ fn revision_config(
             installation.id()
         ))
     };
-    let latest = installation.latest_revision().ok_or_else(none)?;
-    let base = installation.newest_number().ok_or_else(none)?;
-    let id = query.revision.unwrap_or(latest);
-    let revision = scoped::revision(db, installation.id(), id)?
-        .ok_or(PipelineError::NotFound(Missing::Revision(id)))?;
+    let base = installation.base_revision().ok_or_else(none)?;
+    let load = |id| {
+        let found = scoped::revision(db, installation.id(), id)?;
+        found.ok_or(PipelineError::NotFound(Missing::Revision(id)))
+    };
+    let base = load(base)?;
+    let id = query.revision.unwrap_or(base.id());
+    let revision = load(id)?;
     let set = payloads::load_configs(root, installation.id(), revision.config())?;
     let bytes = set
         .encode()
@@ -573,7 +572,7 @@ fn revision_config(
         revision: id,
         release: revision.release_id(),
         settings: revision.settings().clone(),
-        base,
+        base: base.number(),
         payload: payload(&bytes)?,
     };
     Ok(Answered {
@@ -635,13 +634,12 @@ fn plan_show(
     let plan = scoped::plan(db, installation.id(), query.plan)?
         .ok_or(RuleError::NotPrepared(query.plan))?;
     let by = operations::get(db, store.info().id, plan.created_by())?;
-    let created = match by.as_ref().map(Operation::state) {
-        Some(OperationState::Succeeded {
-            result: OperationResult::Prepared(prepared),
-        }) => prepared.created.clone(),
-        Some(_) | None => Vec::new(),
+    let result = by.as_ref().and_then(history::result);
+    let prepared = match result {
+        Some(OperationResult::Prepared(prepared)) => Some(prepared),
+        Some(_) | None => None,
     };
-    views::plan_view(db, &plan, created)
+    views::plan_view(db, &plan, prepared)
 }
 
 /// The networks of the Store that are not removed, by name.

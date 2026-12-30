@@ -298,13 +298,7 @@ impl Server {
     }
     fn take(&mut self, input: &SettingsInput) -> Result<NextSettings, RuleError> {
         let next = self.origin.next(Some(&self.now), input, &self.definition)?;
-        self.origin.revised(
-            RevisionId::generate(),
-            Some(&self.now),
-            &next,
-            &self.declared(),
-        );
-        self.now = next.settings.clone();
+        self.install(&next);
         Ok(next)
     }
     fn declared(&self) -> DeclaredSettings {
@@ -313,11 +307,16 @@ impl Server {
     /// A rollback to a Revision with other settings and another Release.
     fn copy(&mut self, settings: InstallationSettings, definition: ProjectDefinition) {
         self.definition = definition;
+        self.install(&settings.into());
+    }
+    /// A Revision with these settings is made and switched to.
+    fn install(&mut self, next: &NextSettings) {
+        let revision = RevisionId::generate();
         let declared = self.declared();
-        let next = settings.into();
         self.origin
-            .revised(RevisionId::generate(), Some(&self.now), &next, &declared);
-        self.now = next.settings;
+            .revised((revision, None), Some(&self.now), next, &declared);
+        self.origin.switched(revision);
+        self.now = next.settings.clone();
     }
     fn release(&mut self, definition: ProjectDefinition) -> Result<(), RuleError> {
         self.definition = definition;
@@ -445,7 +444,9 @@ fn a_removed_revision_takes_its_delivery_along() {
         )
         .unwrap();
     let declared = server.declared();
-    server.origin.revised(id, Some(&before), &next, &declared);
+    server
+        .origin
+        .revised((id, None), Some(&before), &next, &declared);
     server.origin.removed(id, &next.settings, false);
     server.deliver("2000").unwrap();
     assert_eq!(server.http(), "2000");
@@ -593,4 +594,40 @@ fn a_change_travels_with_each_value_once() {
     let twice = [port("app.http", "1"), port("app.http", "2")];
     let json = serde_json::to_string(&twice).unwrap();
     assert!(serde_json::from_str::<SettingsChange>(&json).is_err());
+}
+
+/// A record of 0.9.0 has the state of the newest Revision and the one before
+/// it. Whether somebody switched to the newest says which one is the Installation's.
+#[test]
+fn a_record_of_an_older_store_keeps_what_the_file_delivered() {
+    let newest = RevisionId::generate();
+    let values = |host: &str| serde_json::to_string(&change([port("app.http", host)])).unwrap();
+    let state = |host| {
+        let values = values(host);
+        format!(r#"{{"values":{values},"commit":null,"touched":[]}}"#)
+    };
+    let (now, before) = (state("2000"), state("1000"));
+    let old =
+        format!(r#"{{"initial":[],"file":{now},"waiting":[],"before":["{newest}",{before},[]]}}"#);
+    let says = |origin: &SettingsOrigin, host| {
+        let server = InstallationSettings::default();
+        let server = server.with(&change([port("app.http", "3000")]), &project(WEB));
+        let input = file([port("app.http", host)]);
+        let next = origin.next(Some(&server.unwrap()), &input, &project(WEB));
+        next.unwrap().file.unwrap().kept.len()
+    };
+    let read = || serde_json::from_str::<SettingsOrigin>(&old).unwrap();
+    let installed = read().upgraded(true);
+    assert_eq!(says(&installed, "2000"), 1, "the file said so last");
+    let mut waits = read().upgraded(false);
+    assert_eq!(says(&waits.of(None), "1000"), 1);
+    assert_eq!(says(&waits.of(Some(newest)), "2000"), 1);
+    assert!(waits.unswitched(newest));
+    let written = serde_json::to_string(&waits).unwrap();
+    assert_eq!(
+        serde_json::from_str::<SettingsOrigin>(&written).unwrap(),
+        waits
+    );
+    waits.switched(newest);
+    assert_eq!(says(&waits, "2000"), 1);
 }

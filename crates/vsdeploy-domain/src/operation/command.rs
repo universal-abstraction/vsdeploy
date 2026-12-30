@@ -13,7 +13,7 @@ use crate::{
     payload::{Content, Payload},
     plan::Strategy,
     reference::Reference,
-    settings::{SettingsChange, SettingsInput},
+    settings::SettingsInput,
     value::{InstallationName, LogicalName, NetworkName, ProjectName, RevisionNumber},
 };
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ impl Command for InstallationCreate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallationConfigure {
     pub installation: InstallationId,
-    /// `None` keeps the Release of the newest Revision.
+    /// `None` keeps the Release of the installed Revision.
     pub release: Option<ReleaseId>,
     pub settings: SettingsInput,
     /// Take a Release whose code a rollback left.
@@ -136,22 +136,22 @@ impl Command for InstallationRemove {
 
 /// Create a Revision from a complete set of configuration files (`config push`).
 /// The encoded [`crate::config_set::ConfigSet`] is put before it (D28).
-/// `base` is the newest Revision number of the Installation when the client's
-/// copy was taken (`None` for a copy that did not start from one); a newer
-/// number refuses the push unless `allow_stale` is set (D29). No Revision is
-/// lost either way.
+/// `base` is the number of the Revision the files started from (`None` for
+/// files that did not start from one); when the one a new Revision is made
+/// over is newer, the push is refused unless `allow_stale` is set (D29).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionCreate {
     pub installation: InstallationId,
     pub release: ReleaseId,
     pub configs: Payload,
-    /// What to change in the Installation's settings with it; the Revision
-    /// has the others already. Requests of schema 13 and older have the whole
-    /// settings instead, under another name.
+    /// What to change in the Installation's settings with it, by a settings
+    /// file, single values or both; the Revision has the others already.
+    /// Requests of schema 17 and older have only values, or whole settings,
+    /// under other names.
     #[serde(default)]
-    pub change: SettingsChange,
+    pub input: SettingsInput,
     pub base: Option<RevisionNumber>,
-    /// Push although a Revision was created since `base`.
+    /// Push although the Installation has a newer Revision than `base`.
     pub allow_stale: bool,
     /// Take a Release whose code a rollback left.
     #[serde(default)]
@@ -393,7 +393,7 @@ mod tests {
             installation,
             release: ReleaseId::generate(),
             configs: Payload::of(b"set").unwrap(),
-            change: SettingsChange::default(),
+            input: SettingsInput::default(),
             base: Some(crate::value::RevisionNumber::FIRST),
             allow_stale: false,
             allow_rolled_back: false,

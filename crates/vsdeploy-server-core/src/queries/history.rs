@@ -8,7 +8,7 @@ use crate::{
 use rusqlite::Connection;
 use vsdeploy_domain::{
     PlanId, ProjectId, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber, StoreId, Version,
-    operation::{Operation, OperationRequest, OperationResult, OperationState},
+    operation::{Operation, OperationRequest, OperationResult, OperationState, RemovedRevision},
     revision::Revision,
 };
 use vsdeploy_protocol::{
@@ -108,7 +108,7 @@ fn ending<'a>(newest: &'a Operation, steps: &'a [Operation]) -> &'a Operation {
 }
 
 /// What a succeeded operation made or did.
-fn result(operation: &Operation) -> Option<&OperationResult> {
+pub(super) fn result(operation: &Operation) -> Option<&OperationResult> {
     match operation.state() {
         OperationState::Succeeded { result } => Some(result),
         OperationState::Accepted
@@ -195,16 +195,22 @@ fn named(sequence: ReleaseSequence, version: &Version) -> ReleaseLabel {
     }
 }
 
-/// The version a removal removed, as it recorded it.
+/// The version a removal or a Prepare removed, as it recorded it.
 fn of_removed(result: &OperationResult) -> Option<OperationAbout> {
     if let OperationResult::RevisionRemoved(removed) = result {
-        let release = named(removed.release_sequence, &removed.release_version);
-        Some(version(removed.number, release))
+        Some(of_removed_revision(removed))
+    } else if let OperationResult::Prepared(prepared) = result {
+        prepared.displaced.as_ref().map(of_removed_revision)
     } else if let OperationResult::ReleaseRemoved(removed) = result {
         Some(version(None, named(removed.sequence, &removed.version)))
     } else {
         None
     }
+}
+
+pub(super) fn of_removed_revision(removed: &RemovedRevision) -> OperationAbout {
+    let release = named(removed.release_sequence, &removed.release_version);
+    version(removed.number, release)
 }
 
 /// The label of a Release, also of one that was removed since.

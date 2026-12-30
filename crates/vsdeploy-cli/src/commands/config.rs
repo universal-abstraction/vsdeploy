@@ -84,7 +84,7 @@ pub(crate) enum ConfigCommand {
         #[command(flatten)]
         on: OnInstallation,
         /// The Revision to pull, by number, ID or ID prefix [default: the
-        /// newest]
+        /// installed one, or the newest while nothing is installed]
         #[arg(long, value_name = "REVISION")]
         revision: Option<Written<RevisionRef>>,
         /// Replace the local copy although it has changes that were never
@@ -268,7 +268,7 @@ async fn send(
         release: sending.release.map(|release| release.value.id),
         allow_stale: sending.allow_stale,
         allow_rolled_back: sending.allow_rolled_back,
-        change: sending.change,
+        input: sending.change.into(),
         edited: sending.edited,
         wait: sending.wait,
     };

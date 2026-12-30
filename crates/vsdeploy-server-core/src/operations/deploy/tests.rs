@@ -202,12 +202,21 @@ impl Deploying {
             b"{\"token\": \"secret\"}".to_vec(),
         )]
         .into();
+        self.push_files(installation, release, files, change)
+    }
+    fn push_files(
+        &mut self,
+        installation: InstallationId,
+        release: ReleaseId,
+        files: std::collections::BTreeMap<vsdeploy_domain::ConfigName, Vec<u8>>,
+        change: SettingsChange,
+    ) -> OperationState {
         let bytes = ConfigSet::new(files).unwrap().encode().unwrap();
         let request = RevisionCreate {
             installation,
             release,
             configs: Payload::of(&bytes).unwrap(),
-            change,
+            input: change.into(),
             base: self.get(installation).newest_number(),
             allow_stale: true,
             allow_rolled_back: false,
@@ -719,7 +728,6 @@ fn a_check_records_each_run_as_it_ends() {
 /// Revision were removed; then only the checks that ran are known.
 #[test]
 fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
-    use vsdeploy_domain::operation::command::RevisionRemove;
     let mut deploying = Deploying::new();
     let release = deploying.publish();
     let id = deploying.installation("main");
@@ -734,15 +742,8 @@ fn a_broken_check_keeps_its_runs_after_its_plan_goes() {
     let check = deploying.last.unwrap();
     deploying.backend.check_breaks.set(false);
     let second = deploying.push(id, release, None);
-    let _ = prepared(&deploying.prepare(id, second, none()));
-    let _: RemovedRevision = output(&deploying.run(
-        RevisionRemove {
-            installation: id,
-            revision: first,
-            prepared: false,
-        },
-        None,
-    ));
+    let next: Prepared = output(&deploying.prepare(id, second, none()));
+    assert_eq!(next.displaced.map(|it| it.revision), Some(first));
     let db = deploying.fixture.store.read().unwrap();
     assert!(
         crate::store::plans::get(&db, plan).unwrap().is_none(),

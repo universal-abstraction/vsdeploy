@@ -512,6 +512,44 @@ fn whichever_command_learns_an_outcome_records_it_in_the_entry_it_was_sent_with(
     assert_eq!(known.awaited().count(), 0);
 }
 
+/// A Prepare removes the version that waited (D66), so the journal must not
+/// offer it any more.
+#[test]
+fn a_prepare_clears_the_version_it_displaced() {
+    use vsdeploy_domain::operation::{Prepared, RemovedRevision};
+    let directory = tempfile::tempdir().unwrap();
+    let journal = journal(directory.path());
+    let prod = Place::new("prod");
+    let web = installation("web");
+    let context = prod.with(Some(&web), 5, 3);
+    let release = context.release.clone().unwrap();
+    journal.apply(&[used(context.clone())], true).unwrap();
+    let result = OperationResult::Prepared(Prepared {
+        plan: vsdeploy_domain::PlanId::generate(),
+        created: Vec::new(),
+        displaced: Some(RemovedRevision {
+            revision: context.revision.clone().unwrap().id,
+            number: None,
+            release: release.id,
+            release_sequence: release.number,
+            release_version: release.version.clone(),
+            configs: 0,
+        }),
+    });
+    let state = OperationState::Succeeded { result };
+    let view = finished(context.store, &web, state, None);
+    let accepted = Change::Use {
+        context: prod.with(Some(&web), 5, 0),
+        operation: Some(view.operation),
+    };
+    journal.apply(&[accepted], true).unwrap();
+    journal.learned(&view).unwrap();
+    let entries = journal.read().unwrap().unwrap();
+    let written = format!("{entries:?}");
+    let gone = context.revision.unwrap().id.to_string();
+    assert!(!written.contains(&gone), "{written}");
+}
+
 #[test]
 fn a_removal_never_makes_its_object_current_and_clears_it_everywhere() {
     use vsdeploy_domain::operation::{RemovedInstallation, RemovedRevision};

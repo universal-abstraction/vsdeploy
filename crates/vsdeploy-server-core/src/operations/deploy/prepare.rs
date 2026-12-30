@@ -1,29 +1,36 @@
 //! Prepare and Check: a new Plan of a Revision, and the checks of the prepared Plan.
 use crate::{
     pipeline::{Deploy, Ports, StepError, Steps},
-    store::{checks, installations, plans},
+    store::{StoreError, Tx, checks, installations, operations, plans, revisions},
 };
+use rusqlite::Connection;
 use std::collections::BTreeMap;
 use vsdeploy_backend::{BackendError, CheckProgress, CheckRequest, PlanInput, VolumeRef};
 use vsdeploy_domain::{
-    NetworkId, NetworkName, PlanId, ProjectId, RuleError,
+    InstallationId, LogicalName, NetworkId, NetworkName, OperationId, PlanId, ProjectId,
+    RevisionId, RuleError,
     attachment::{Attachment, attachments},
     check::{Check, CheckName, CheckRun},
     id::CheckId,
     installation::{Installation, Preparation},
     operation::{
-        CheckOutcome, CheckPhase, PreparePhase, Prepared,
+        CheckOutcome, CheckPhase, PreparePhase, Prepared, RemovedRevision,
         command::{Check as CheckCommand, Prepare},
     },
     plan::{NewPlan, Plan, PublishedPort, ServicePlan, published_ports},
     release::Release,
+    resource::NativeIdentity,
     revision::Revision,
 };
 
 use super::{
     Context, active_plan, context, deploy, gone, plan_of, promote::host_has_room, volumes,
 };
-use crate::operations::{configs::Files, sharing};
+use crate::operations::{
+    configs::{Files, keyed_names},
+    installation::{forget_revision, retain_payloads},
+    sharing,
+};
 
 pub(in crate::operations) fn prepare(
     command: &Prepare,
@@ -68,31 +75,135 @@ pub(in crate::operations) fn prepare(
         ports,
     )?;
     let created = create_resources(&mut steps, deploy, &installation, &revision, ports)?;
-    let by = steps.operation();
-    let prepared = Prepared {
-        plan: plan.id(),
-        created: created.iter().map(|(name, _)| name.clone()).collect(),
+    let waited = steps.read(|db| waited(db, &installation, revision.id()))?;
+    let settling = Settling {
+        command,
+        project,
+        plan: &plan,
+        revision: &revision,
+        release: &release,
+        networks: &networks,
+        created,
+        waited,
+        by: steps.operation(),
     };
-    steps.record(|tx| {
+    settling.finish(steps, deploy, ports)
+}
+
+/// A Plan that is rendered and whose volumes exist: what is left to write.
+struct Settling<'a> {
+    command: &'a Prepare,
+    project: ProjectId,
+    plan: &'a Plan,
+    revision: &'a Revision,
+    release: &'a Release,
+    networks: &'a BTreeMap<NetworkName, NetworkId>,
+    created: Vec<(LogicalName, NativeIdentity)>,
+    /// The Revision that waited and goes ([`waited`]).
+    waited: Option<RevisionId>,
+    by: OperationId,
+}
+impl Settling<'_> {
+    /// Write the Plan with its outcome. When another version waited, its files
+    /// go in between, while the Installation is still busy: nobody else
+    /// stores files then that no Revision has yet.
+    fn finish(
+        self,
+        mut steps: Steps<'_, '_, Prepare>,
+        deploy: Deploy<'_>,
+        ports: &mut Ports<'_>,
+    ) -> Result<(), StepError> {
+        let mut prepared = Prepared {
+            plan: self.plan.id(),
+            created: self.created.iter().map(|(name, _)| name.clone()).collect(),
+            displaced: None,
+        };
+        let Some(waited) = self.waited else {
+            return steps.record(|tx| self.store(tx).map(|_| prepared));
+        };
+        steps.progress(|tx| {
+            prepared.displaced = self.store(tx)?;
+            Ok(())
+        })?;
+        // The log says it also when the worker is stopped before the result.
+        if let Some(number) = prepared.displaced.as_ref().and_then(|gone| gone.number) {
+            ports.work.note(&format!(
+                "Revision {number}, which was prepared and never started, was removed"
+            ));
+        }
+        let id = self.command.installation;
+        let configs = forget_files(&steps, deploy, (id, waited), ports);
+        if let Some(displaced) = &mut prepared.displaced {
+            displaced.configs = configs;
+        }
+        steps.record(|_| Ok(prepared))
+    }
+
+    /// Make the Plan the prepared one, in one transaction with the removal of
+    /// the version that waited.
+    fn store(&self, tx: &mut Tx<'_>) -> Result<Option<RemovedRevision>, StepError> {
+        let id = self.command.installation;
+        let (settings, definition) = (self.revision.settings(), self.release.definition());
         let mut current = installations::get(tx, id)?.ok_or_else(|| gone(id))?;
         // Another Installation may have been prepared since the first look,
         // or a network removed; an equal name made again is another network.
-        if sharing::check(tx, id, settings, definition)?? != networks {
+        if sharing::check(tx, id, settings, definition)?? != *self.networks {
             return Err(StepError::Refused(NETWORK_REPLACED.to_owned()));
         }
-        admit(command, &revision, &release, &mut current)?;
-        for (name, native) in created {
-            current.record_resource_created(&name, native, by)?;
+        admit(self.command, self.revision, self.release, &mut current)?;
+        for (name, native) in &self.created {
+            current.record_resource_created(name, native.clone(), self.by)?;
         }
-        plans::insert(tx, project, &plan)?;
+        plans::insert(tx, self.project, self.plan)?;
         let preparation = Preparation {
-            plan: &plan,
-            revision: &revision,
+            plan: self.plan,
+            revision: self.revision,
         };
-        current.prepare(preparation, by)?;
+        current.prepare(preparation, self.by)?;
         installations::update(tx, &current)?;
-        Ok(prepared)
-    })
+        self.waited
+            .map(|waited| forget_revision(tx, self.project, &mut current, (waited, false), self.by))
+            .transpose()
+    }
+}
+
+/// The prepared version that goes when `next` takes its place: one that
+/// nobody ever switched to (D66).
+fn waited(
+    db: &Connection,
+    installation: &Installation,
+    next: RevisionId,
+) -> Result<Option<RevisionId>, StoreError> {
+    match installation.displaced_by(next) {
+        Some(waited) if !operations::has_run(db, installation.id(), waited)? => Ok(Some(waited)),
+        Some(_) | None => Ok(None),
+    }
+}
+
+/// Remove the files only the displaced Revision used, while the Installation
+/// is still busy. The new version is prepared, so what fails here is only
+/// noted: the next removal of a Revision finishes it.
+fn forget_files(
+    steps: &Steps<'_, '_, Prepare>,
+    deploy: Deploy<'_>,
+    (id, waited): (InstallationId, RevisionId),
+    ports: &mut Ports<'_>,
+) -> u32 {
+    let mut configs = 0;
+    let mut forget = || -> Result<(), StepError> {
+        let mut remaining = steps.read(|db| revisions::of_installation(db, id))?;
+        remaining.retain(|revision| revision.id() != waited);
+        let mounted = keyed_names(steps.root(), steps.key(), &remaining)?;
+        configs = retain_payloads(steps.root(), id, &remaining, ports.work)?;
+        deploy.lifecycle.retain_configs(id, &mounted, ports.work)?;
+        Ok(())
+    };
+    if let Err(error) = forget() {
+        ports.work.note(&format!(
+            "not all files of the version that waited were removed: {error}"
+        ));
+    }
+    crate::operations::count(configs)
 }
 
 /// Refuse code a rollback left, unless the command allows it. The copy a
@@ -182,13 +293,7 @@ fn create_resources(
     installation: &Installation,
     revision: &Revision,
     ports: &mut Ports<'_>,
-) -> Result<
-    Vec<(
-        vsdeploy_domain::LogicalName,
-        vsdeploy_domain::resource::NativeIdentity,
-    )>,
-    StepError,
-> {
+) -> Result<Vec<(LogicalName, NativeIdentity)>, StepError> {
     let pending: Vec<_> = volumes(installation, revision)
         .into_iter()
         .filter(|volume| volume.native.is_none())

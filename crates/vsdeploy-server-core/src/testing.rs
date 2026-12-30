@@ -651,8 +651,7 @@ impl vsdeploy_backend::Lifecycle for FakeDeploy {
         keep: &std::collections::BTreeSet<vsdeploy_domain::Digest>,
         _: &mut dyn Work,
     ) -> Result<(), BackendError> {
-        self.call(format!("retain {} configs", keep.len()));
-        Ok(())
+        self.act(format!("retain {} configs", keep.len()))
     }
 }
 impl vsdeploy_backend::Observation for FakeDeploy {

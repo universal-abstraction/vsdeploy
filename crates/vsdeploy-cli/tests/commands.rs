@@ -848,6 +848,7 @@ mod tests {
         support::deploy_with(&home, support::CheckMode::Fail);
         let failed = a_failed_check_ends_the_chain(&bench);
         a_failed_check_is_read_again_as_failed(&bench, &failed);
+        a_failed_check_ends_a_rollback(&bench);
         support::deploy_with(&home, support::CheckMode::Error);
         a_check_that_could_not_run_has_no_verdict(&bench);
     }
@@ -969,14 +970,23 @@ mod tests {
         history_of_the_refused_deploy(bench, &failed);
         let (stdout, _) = bench.ok(&["installation", "show"]);
         assert!(stdout.contains("Revision #1"), "{stdout}");
+        failed
+    }
 
+    /// It takes the place of the version whose Check failed before, says so,
+    /// and is removed itself.
+    fn a_failed_check_ends_a_rollback(bench: &Bench) {
         let (code, stdout, stderr) = outcome(bench, &["rollback", "1", "--yes"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+        let ran = "  ✗ check          app-2 failed · 2 of 3 ran  ";
+        assert!(stderr.contains(ran), "{stderr}");
         assert!(
-            stderr.contains(&format!("  ✗ check          {ran}  ")),
+            stderr.contains("removed Revision #2, which never started"),
             "{stderr}"
         );
-        failed
+        let (stdout, _) = bench.ok(&["revision", "list", "-q"]);
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        bench.ok(&["prepare"]);
     }
 
     /// Read again, the failed Check says so in text and wide; a plain read
@@ -999,7 +1009,6 @@ mod tests {
         let (stdout, _) = bench.ok(&["operation", "show", failed, "-o", "json"]);
         assert_eq!(recorded_check(&stdout), (Some(false), None), "{stdout}");
 
-        // The refused rollback took its copy and the Plan of it away.
         bench.ok(&["prepare"]);
         let (code, stdout, stderr) = outcome(bench, &["check", "-o", "json"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
@@ -1955,6 +1964,40 @@ mod tests {
         status_without_a_server(&bench);
     }
 
+    /// D66: files that were pushed and not deployed go along with nobody's
+    /// change, not with a port and not with a Release of a CI job.
+    #[test]
+    fn a_push_that_waits_goes_along_with_no_change() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        support::deploy_with(&bench.root().join("server"), support::CheckMode::Pass);
+        bench.ok(&["deploy", "--yes"]);
+        let config = bench.app().join(".vsd/config/box/main/web/settings.json");
+        std::fs::write(&config, "{\"changed\": true}").unwrap();
+        bench.ok(&["config", "push", "--yes"]);
+        let set = ["installation", "set", "--port", "app.http=4001", "--yes"];
+        let (_, stderr) = bench.ok(&set);
+        assert!(stderr.contains("Revision #1 → #3"), "{stderr}");
+        assert!(!stderr.contains("settings.json"), "{stderr}");
+        let ci = bench.root().join("ci");
+        let state = [("XDG_STATE_HOME", ci.to_str().unwrap())];
+        bench.ok_with(&["release", "publish"], &state);
+        let release = [
+            "deploy",
+            "--release",
+            "2",
+            "-t",
+            "box/main",
+            "-i",
+            "web",
+            "--allow-unpushed",
+            "--yes",
+        ];
+        let (_, stderr) = bench.ok_with(&release, &state);
+        assert!(stderr.contains("Revision #3 → #4"), "{stderr}");
+        assert!(!stderr.contains("settings.json"), "{stderr}");
+    }
+
     /// A change of a port leaves the files alone, so a push still goes.
     #[test]
     fn a_port_somebody_else_changed_does_not_make_the_copy_outdated() {
@@ -1973,8 +2016,9 @@ mod tests {
         bench.ok(&["config", "push"]);
     }
 
-    /// D29: a Revision somebody else pushed makes the copy outdated; this
-    /// machine's own copy of a Revision does not, since a push goes over it.
+    /// D29, D66: files somebody else installed make the copy outdated. A
+    /// Revision that only waits does not, and neither does one with the files
+    /// the copy started from.
     fn a_copy_behind_the_server_is_outdated(bench: &Bench) {
         bench.ok(&["revision", "copy", "1"]);
         let (stdout, _) = bench.ok(&["status"]);
@@ -1985,14 +2029,27 @@ mod tests {
                 "                Release 2 (1.0.0)",
             ],
         );
-        assert!(!stdout.contains("  outdated "), "{stdout}");
-        // The same Revision as another machine sees it: without its ticket.
-        let elsewhere = bench.root().join("elsewhere");
-        let state = [("XDG_STATE_HOME", elsewhere.to_str().unwrap())];
-        let (stdout, _) = bench.ok_with(&["status"], &state);
+        assert!(!stdout.contains("  outdated "), "it only waits: {stdout}");
+        // Another person's push, whose copy this one is not.
+        let copies = bench.app().join(".vsd/config/box/main");
+        let read = |name: &str| std::fs::read(copies.join(name)).unwrap();
+        let files = ["web.toml", "web/settings.json"];
+        let mine = files.map(read);
+        std::fs::write(copies.join("web/settings.json"), "{\"theirs\": true}").unwrap();
+        bench.ok(&["config", "push", "--yes"]);
+        for (name, bytes) in files.iter().zip(&mine) {
+            std::fs::write(copies.join(name), bytes).unwrap();
+        }
+        let (stdout, _) = bench.ok(&["status"]);
+        assert!(!stdout.contains("  outdated "), "it only waits: {stdout}");
+        bench.ok(&["deploy", "--revision", "4", "--yes"]);
+        let (stdout, _) = bench.ok(&["status"]);
         assert!(stdout.contains("  outdated "), "{stdout}");
-        let output = bench.run(&["-C", "app", "config", "push"], &state);
-        assert_eq!(output.status.code(), Some(1), "{:?}", texts(&output));
+        let stderr = bench.refused(&["config", "push"]);
+        assert!(
+            stderr.contains("but the Installation has Revision #4 now"),
+            "{stderr}"
+        );
     }
 
     /// Without the server the local side is still told, and the exit status

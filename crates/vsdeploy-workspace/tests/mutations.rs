@@ -719,7 +719,7 @@ mod tests {
             .await
             .unwrap();
         let state = format!("{:?}", answer.operation.operation.state);
-        assert!(state.contains("was pushed since"), "{state}");
+        assert!(state.contains("but the Installation has"), "{state}");
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }

@@ -94,7 +94,7 @@ about each problem ([install](install.md#5-create-a-store)).
 | `NAME.settings.toml has ports that were never sent` | an earlier vsd kept them in this file. Run the command of the message, then delete the file |
 | `port S.P was changed meanwhile and is … now` | somebody changed it while your editor was open; nothing of yours was sent. Run `vsd installation edit` again |
 | `the server has a value the file did not bring (…)` | somebody changed it on the server: [keep it in Git](configuration.md#keep-it-in-git) says how to choose |
-| `this configuration started from Revision #…, but Revision #… of the Installation was pushed since` | someone pushed meanwhile: [team workflow](configuration.md#working-in-a-team) |
+| `these files started from Revision #…, but the Installation has Revision #… now` | someone deployed other files meanwhile, or pushed them before the first deploy: [team workflow](configuration.md#working-in-a-team) |
 | `Revision … is active and cannot be removed` / `… is prepared …` | deploy or prepare another Revision first, or keep it |
 | `not_confirmed`: `this prune removes N …(s); pass --yes to confirm or --dry-run to see them` | prune runs without a terminal: add `--yes`, or look first with `--dry-run`; a removal that deletes volumes asks the same; answering no on a terminal is `not_confirmed` too, nothing was changed |
 | `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |

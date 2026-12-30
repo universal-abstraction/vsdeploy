@@ -4,19 +4,22 @@
 use super::sharing;
 use crate::{
     pipeline::{Ports, StepError, Steps},
-    store::{StoreError, installations, payloads, projects, releases, revisions, scoped},
+    store::{
+        StoreError, StoreRoot, Tx, installations, payloads, projects, releases, revisions, scoped,
+    },
 };
 use rusqlite::Connection;
 use std::collections::BTreeSet;
-use vsdeploy_backend::VolumeRef;
+use vsdeploy_backend::{VolumeRef, Work};
 use vsdeploy_domain::{
-    InstallationId, ProjectId, RuleError,
+    InstallationId, OperationId, ProjectId, RevisionId, RuleError,
     installation::Installation,
     operation::{
         RemovalPhase, RemovedInstallation, RemovedRevision,
         command::{InstallationCreate, InstallationRemove, RevisionRemove},
     },
     resource::ResourceState,
+    revision::Revision,
 };
 
 /// Create an Installation of a registered Project under a name no other
@@ -154,36 +157,11 @@ pub(super) fn remove_revision(
     let mut removed = None;
     steps.intend(|tx| {
         let mut current = load(tx, id)?;
-        let revision = scoped::revision(tx, id, command.revision)?.ok_or_else(|| {
-            StepError::Refused(format!(
-                "Revision {} of Installation {id} does not exist",
-                command.revision
-            ))
-        })?;
-        let newest = revisions::newest_other(tx, id, revision.id())?;
-        let release = releases::get(tx, revision.release_id())?
-            .ok_or_else(|| StepError::Failed("the Revision's Release is missing".to_owned()))?;
-        current.remove_revision(&revision, newest, command.prepared, by)?;
-        installations::update(tx, &current)?;
-        revisions::delete(tx, project, id, revision.id(), by)?;
-        removed = Some(RemovedRevision {
-            revision: revision.id(),
-            number: Some(revision.number()),
-            release: release.id(),
-            release_sequence: release.sequence(),
-            release_version: release.definition().version().clone(),
-            configs: 0,
-        });
+        let forgotten = (command.revision, command.prepared);
+        removed = Some(forget_revision(tx, project, &mut current, forgotten, by)?);
         Ok(())
     })?;
-    let stored = remaining
-        .iter()
-        .flat_map(|revision| revision.config().values().copied())
-        .collect();
-    let configs = payloads::retain_configs(steps.root(), id, &stored)?;
-    ports.work.note(&format!(
-        "removed {configs} configuration payloads no Revision uses"
-    ));
+    let configs = retain_payloads(steps.root(), id, &remaining, ports.work)?;
     if let Some(deploy) = ports.deploy {
         deploy.lifecycle.retain_configs(id, &mounted, ports.work)?;
     }
@@ -194,6 +172,55 @@ pub(super) fn remove_revision(
             ..removed
         })
     })
+}
+
+/// Remove a Revision and its rows from an Installation, a prepared one only
+/// with `prepared`; the files stay for the caller to clean.
+pub(super) fn forget_revision(
+    tx: &mut Tx<'_>,
+    project: ProjectId,
+    current: &mut Installation,
+    (revision, prepared): (RevisionId, bool),
+    by: OperationId,
+) -> Result<RemovedRevision, StepError> {
+    let id = current.id();
+    let revision = scoped::revision(tx, id, revision)?.ok_or_else(|| {
+        StepError::Refused(format!(
+            "Revision {revision} of Installation {id} does not exist"
+        ))
+    })?;
+    let newest = revisions::newest_other(tx, id, revision.id())?;
+    let release = releases::get(tx, revision.release_id())?
+        .ok_or_else(|| StepError::Failed("the Revision's Release is missing".to_owned()))?;
+    current.remove_revision(&revision, newest, prepared, by)?;
+    installations::update(tx, current)?;
+    revisions::delete(tx, project, id, revision.id(), by)?;
+    Ok(RemovedRevision {
+        revision: revision.id(),
+        number: Some(revision.number()),
+        release: release.id(),
+        release_sequence: release.sequence(),
+        release_version: release.definition().version().clone(),
+        configs: 0,
+    })
+}
+
+/// Remove the configuration payloads that no Revision of `remaining` uses.
+pub(super) fn retain_payloads(
+    root: &StoreRoot,
+    id: InstallationId,
+    remaining: &[Revision],
+    work: &mut dyn Work,
+) -> Result<usize, StoreError> {
+    let stored = remaining
+        .iter()
+        .flat_map(|revision| revision.config().values().copied())
+        .collect();
+    let configs = payloads::retain_configs(root, id, &stored)?;
+    work.note(&format!(
+        "removed {configs} configuration payloads no Revision uses"
+    ));
+    Ok(configs)
 }
 
 /// Native objects exist only once Prepare created them.

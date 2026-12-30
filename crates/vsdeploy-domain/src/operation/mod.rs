@@ -402,6 +402,10 @@ pub struct CheckOutcome {
 pub struct Prepared {
     pub plan: PlanId,
     pub created: Vec<LogicalName>,
+    /// The version that waited, nobody ever switched to and this one
+    /// replaced: it is removed (D66).
+    #[serde(default)]
+    pub displaced: Option<RemovedRevision>,
 }
 
 /// The selection a Promote made active and what it did to each service
@@ -424,7 +428,7 @@ pub struct RemovedRelease {
     pub images: u32,
 }
 
-/// What a `revision remove` removed.
+/// A Revision that is removed: by `revision remove`, or by a Prepare.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovedRevision {
     pub revision: RevisionId,

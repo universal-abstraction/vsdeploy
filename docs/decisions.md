@@ -644,6 +644,14 @@ it was pulled or last pushed (none for a new copy). A push names that number
 and is refused unless it is still the newest number given or the person
 pushing chooses `--allow-stale` (D34).
 
+Changed by [D66](#d66-a-new-version-is-made-over-the-installed-one): the push is
+compared with the Revision it is made over, the installed one, and not with the
+newest number given. A push that nobody deployed makes no copy stale.
+A pull takes the installed Revision, and its number is the base.
+A push may also go on from one that waits, when that one was made over the installed files. A
+Revision with a newer number that was made beside the installed one lacks what that one brought, so its push is
+refused.
+
 - The guard asks what it means to ask: did anybody push since this copy was
   taken? Removing Revisions (`revision rm`, `revision prune`, a rollback and a
   prune) no longer makes a copy stale, and a push after another push still is
@@ -1650,7 +1658,8 @@ which ports and networks there are to set.
   server and which network of the Store each one is. The values are in every
   Revision, so the server has them and a Revision still says everything that
   runs.
-- **A change is a new Revision**, made on the server from the newest one: the
+- **A change is a new Revision**, made on the server from the installed one
+  ([D66](#d66-a-new-version-is-made-over-the-installed-one)): the
   same Release, the same config files, other values. `installation edit`, `set`
   and `deploy --port` say what changes and nothing else, so nobody sends a
   value they did not touch. `edit` also sends the values it showed, and the
@@ -1661,8 +1670,8 @@ which ports and networks there are to set.
   "none"; without it no Revision is made. A port without an answer is closed.
   A value that is missing in a text or a command stays as it is; closing takes
   `false`.
-- **A change starts no other code.** While a newer Release waits for its first
-  deploy, a change of a port is refused instead of taking that Release along.
+- **A change starts no other code.** A newer Release that waits for its first
+  deploy stays where it is: the change is made over what is installed.
 - **A change that does not happen leaves nothing.** The Revision that
   `rollback`, `deploy --release`, `installation set` or `edit` made for itself is
   removed again when a person says no, or when the server refuses it before
@@ -1907,3 +1916,27 @@ says that it is no place for a password.
 
 Rejected: `exec` for both with an option to detach, two lifetimes behind one word; a log of raw bytes, which no
 other reader of an operation log could print.
+
+## D66. A new version is made over the installed one
+
+**Accepted**. Changes D29 and D58.
+
+Until 0.9.0 a new Revision was made over the newest one. A `config push` that somebody had not deployed was
+then part of the next change of anybody: a colleague's change of a port, or the `vsd deploy --release N` of a
+CI job, put those files into production without naming them. When the newest Revision had a Release that never
+ran, a change of a port was refused, and the person had to settle something they had not begun.
+
+- **A new Revision is made over the Revision that is installed,** also while the application is stopped. While
+  nothing is installed yet, it is made over the newest one. The same holds for the settings a person is shown
+  before a change: they are the installed ones.
+- **What waits does not count** until it is switched to: not as the source of files, ports or a Release, not as a
+  reason to call a copy stale, and not in what a settings file delivered.
+- **One prepared version waits for each Installation.** The next Prepare takes its place. The server removes the
+  one that waited together with its Revision and the files only that one had, and the result names it: nobody ever
+  switched to it, so it is no part of the history of what ran. A Revision that was switched to stays, also
+  when it did not become ready, and a Prepare that fails leaves the one before.
+- **Two changes that wait do not add up.** Of two `installation set --no-deploy`, both are made over the installed
+  version, so the second does not have the value of the first.
+
+Rejected: a draft on the server that several people add to, which needs an author for every value or takes along
+what somebody else left; a deadline for what waits, which removes the work of a person who only went to ask.

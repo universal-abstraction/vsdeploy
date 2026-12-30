@@ -119,6 +119,8 @@ pub struct PlanView {
     pub restart: BTreeSet<LogicalName>,
     /// The volumes its Prepare created.
     pub created: Vec<LogicalName>,
+    /// The version that waited and was removed for it (D66).
+    pub displaced: Option<OperationAbout>,
     pub created_at: Timestamp,
 }
 

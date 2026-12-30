@@ -20,7 +20,7 @@ use std::{
 use vsdeploy_domain::{
     InstallationId, InstallationName, OperationId, ProjectId, ReleaseId, ReleaseSequence,
     RevisionId, RevisionNumber, StoreId, Version,
-    operation::{Configured, OperationResult, OperationState},
+    operation::{Configured, OperationResult, OperationState, Prepared},
 };
 use vsdeploy_protocol::{OperationDetail, OperationView};
 
@@ -469,7 +469,9 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
             revision: Some(_), ..
         }) => advance(revised(from, view)),
         // What runs is the server's to tell, never the journal's (D30).
-        OperationResult::Prepared(_)
+        OperationResult::Prepared(Prepared {
+            displaced: None, ..
+        })
         | OperationResult::Check(_)
         | OperationResult::Ran(_)
         | OperationResult::Selection(_)
@@ -479,7 +481,13 @@ pub fn outcome(from: &Context, view: &OperationView) -> Option<Vec<Change>> {
         | OperationResult::Configured(Configured { revision: None, .. })
         | OperationResult::Done => Some(Vec::new()),
         OperationResult::ReleaseRemoved(removed) => forget(Forgotten::Release(removed.release)),
-        OperationResult::RevisionRemoved(removed) => forget(Forgotten::Revision(removed.revision)),
+        OperationResult::Prepared(Prepared {
+            displaced: Some(removed),
+            ..
+        })
+        | OperationResult::RevisionRemoved(removed) => {
+            forget(Forgotten::Revision(removed.revision))
+        }
         OperationResult::InstallationRemoved(removed) => {
             forget(Forgotten::Installation(removed.installation))
         }

@@ -8,7 +8,7 @@ use crate::{
     history, installations,
     link::Link,
     references::BoundInstallation,
-    releases,
+    releases, settings,
     workdir::copy::{Base, LocalChanges, LocalCopy},
 };
 use serde::Serialize;
@@ -218,7 +218,10 @@ pub async fn copy(
     if let CopySide::Present(answer) = &mut side {
         answer.awaits = running.operations().collect();
         let (named, _) = config::base_to_name(link, installation, base).await?;
-        answer.outdated = Some(named < installation.newest_number);
+        let now = settings::of(link, installation.id).await?;
+        let newest = now.latest_revision.map(|newest| newest.number);
+        let active = now.summary.active.map(|active| active.revision_number);
+        answer.outdated = Some(active.or(newest) > named);
         answer.release_label = release_label(link, answer.release).await?;
     }
     Ok(side)

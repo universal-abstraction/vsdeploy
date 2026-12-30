@@ -65,6 +65,7 @@ fn plan_view(effects: Effects) -> PlanView {
         neighbours: std::collections::BTreeMap::new(),
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
+        displaced: None,
         created_at: Timestamp::from_unix_millis(0),
     }
 }

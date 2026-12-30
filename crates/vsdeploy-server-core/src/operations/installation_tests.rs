@@ -18,7 +18,7 @@ use vsdeploy_domain::{
     },
     payload::Payload,
     revision::Revision,
-    settings::{SettingsChange, SettingsInput},
+    settings::SettingsInput,
 };
 use vsdeploy_protocol::{
     ConfigDownload, ErrorCode, ExamplesDownload, InstallationList, InstallationSelector,
@@ -155,7 +155,7 @@ impl Push<'_> {
             installation: self.installation,
             release: self.release,
             configs: Payload::of(&bytes).unwrap(),
-            change: SettingsChange::default(),
+            input: SettingsInput::default(),
             base: self.base,
             allow_stale: self.allow_stale,
             allow_rolled_back: false,
@@ -251,7 +251,7 @@ fn a_push_creates_revisions_with_private_files_and_reserved_resources() {
 
     let stale = family.push(push);
     assert!(
-        failure(&stale).contains("but the Installation has Revision #1 already"),
+        failure(&stale).contains("but the Installation has Revision #1 now"),
         "{stale:?}"
     );
     let second = family.pushed(Push {
@@ -918,11 +918,11 @@ fn removing_the_newest_revision_does_not_make_its_copy_stale() {
     assert_eq!(
         stored.derived_from(),
         Some(first),
-        "the newest Revision before it"
+        "the Revision it is made over"
     );
     let stale = family.push(push(Some(RevisionNumber::new(2))));
     assert!(
-        failure(&stale).contains("started from Revision #2, but Revision #3"),
+        failure(&stale).contains("started from Revision #2, but the Installation has Revision #3"),
         "{stale:?}"
     );
 }

@@ -679,7 +679,11 @@ fn summary(view: &OperationView) -> String {
     }
     match view.detail.as_deref() {
         Some(OperationDetail::Prepared(plan)) => {
-            crate::render::operations::effects(&plan.effects, false, false)
+            let effects = crate::render::operations::effects(&plan.effects, false, false);
+            match crate::render::operations::displaced(plan) {
+                Some(displaced) => format!("{effects} · {displaced}"),
+                None => effects,
+            }
         }
         Some(OperationDetail::Started { effects, .. }) => {
             crate::render::operations::went(view, effects, false)

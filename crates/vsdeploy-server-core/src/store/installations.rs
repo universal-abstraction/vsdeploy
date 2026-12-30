@@ -1,12 +1,13 @@
 //! Installations with their resources. The repository loads and saves the
 //! aggregate as a whole; every rule is in `vsdeploy_domain::installation`.
-use super::{StoreError, Tx, encoding};
+use super::{StoreError, Tx, encoding, operations};
 use rusqlite::{Connection, OptionalExtension, Row};
 use vsdeploy_domain::{
     InstallationId, InstallationName, ProjectId,
     change::ChangedObject,
     installation::{Installation, InstallationRecord, Lifecycle, Selection},
     resource::ResourceRecord,
+    settings::SettingsOrigin,
 };
 
 const RECORD: &str = "installation";
@@ -288,14 +289,22 @@ impl Stored {
     }
 
     fn restore(self, db: &Connection) -> Result<Installation, StoreError> {
+        let id = encoding::parse(RECORD, &self.id)?;
+        let active = selection(self.active)?;
+        let mut settings: SettingsOrigin = encoding::from_json(RECORD, &self.settings)?;
+        if let Some(newest) = settings.outdated() {
+            let switched = active.is_some_and(|active| active.revision() == newest)
+                || operations::has_run(db, id, newest)?;
+            settings = settings.upgraded(switched);
+        }
         let record = InstallationRecord {
-            id: encoding::parse(RECORD, &self.id)?,
+            id,
             project_id: encoding::parse(RECORD, &self.project)?,
             name: encoding::parse(RECORD, &self.name)?,
             lifecycle: encoding::from_json(RECORD, &self.lifecycle)?,
             resources: resources(db, &self.id)?,
             prepared: selection(self.prepared)?,
-            active: selection(self.active)?,
+            active,
             run_intent: encoding::from_variant(RECORD, &self.run_intent)?,
             baseline: self
                 .baseline
@@ -315,7 +324,7 @@ impl Stored {
                 .as_deref()
                 .map(|attention| encoding::from_json(RECORD, attention))
                 .transpose()?,
-            settings: encoding::from_json(RECORD, &self.settings)?,
+            settings,
             rolled_back: encoding::from_json(RECORD, &self.rolled_back)?,
             created_by: encoding::parse(RECORD, &self.created_by)?,
             updated_by: encoding::parse(RECORD, &self.updated_by)?,

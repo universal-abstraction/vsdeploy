@@ -98,6 +98,7 @@ fn first_plan() -> PlanView {
         neighbours: BTreeMap::new(),
         restart: BTreeSet::new(),
         created: Vec::new(),
+        displaced: None,
         created_at: Timestamp::from_unix_millis(0),
     }
 }
