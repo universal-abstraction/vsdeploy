@@ -45,11 +45,12 @@ const INDENT: &str = "  ";
 const GAP: &str = "  ";
 
 /// The table of a Plan; `command` is what the person ran ("Deploy"),
-/// `earlier` whether the commit of its Release came before the one that runs.
+/// `down` the services that do not run now, `earlier` whether the commit of
+/// its Release came before the one that runs.
 pub(crate) fn table(
     (command, on): (&str, &InstallationOn),
     plan: &PlanView,
-    earlier: bool,
+    (down, earlier): (&BTreeSet<LogicalName>, bool),
     canvas: Canvas,
 ) -> String {
     let columns = canvas.columns;
@@ -67,7 +68,7 @@ pub(crate) fn table(
     } else {
         lines.extend(drawn(&[changes, services], columns).into_iter().map(plain));
     }
-    let notes = notes(plan, on, earlier);
+    let notes = notes(plan, on, (down, earlier));
     if !notes.is_empty() {
         lines.push(plain(String::new()));
     }
@@ -418,7 +419,11 @@ fn changed(
 
 /// The lines under the table: who is met on a network, then what is easy to
 /// regret, then what goes down.
-fn notes(plan: &PlanView, on: &InstallationOn, earlier: bool) -> Vec<(Tone, String)> {
+fn notes(
+    plan: &PlanView,
+    on: &InstallationOn,
+    (down, earlier): (&BTreeSet<LogicalName>, bool),
+) -> Vec<(Tone, String)> {
     let mut notes: Vec<(Tone, String)> = met(plan).into_iter().map(plain).collect();
     if let Some(number) = plan.other_code {
         notes.push(plain(format!(
@@ -431,16 +436,26 @@ fn notes(plan: &PlanView, on: &InstallationOn, earlier: bool) -> Vec<(Tone, Stri
         let line = format!("! {line}");
         (Tone::Warning, line)
     }));
-    let down = those(plan, &[Action::Replace, Action::Restart]);
-    let kept = those(plan, &[Action::Keep]);
+    let switched = those(plan, &[Action::Replace, Action::Restart]);
+    // The Plan leaves them as they are; what does not run, a Promote starts.
+    let (started, kept): (Vec<LogicalName>, Vec<LogicalName>) = those(plan, &[Action::Keep])
+        .into_iter()
+        .partition(|name| down.contains(name));
     if stopped(plan) {
         let line = format!("{} is stopped now, and this starts it", on.name);
         notes.push((Tone::Strong, line));
-    } else if !down.is_empty() {
-        let line = format!("Down during the switch: {}", some(&down));
+    } else if !switched.is_empty() {
+        let line = format!("Down during the switch: {}", some(&switched));
         notes.push((Tone::Strong, line));
-    } else if plan.prepared_against.is_some() && those(plan, &[Action::Stop]).is_empty() {
+    } else if plan.prepared_against.is_some()
+        && started.is_empty()
+        && those(plan, &[Action::Stop]).is_empty()
+    {
         notes.push(plain("Nothing goes down".to_owned()));
+    }
+    if !started.is_empty() {
+        let line = format!("Not running now, and this starts it: {}", some(&started));
+        notes.push((Tone::Strong, line));
     }
     if !kept.is_empty() {
         notes.push(plain(format!("Keeps running: {}", some(&kept))));

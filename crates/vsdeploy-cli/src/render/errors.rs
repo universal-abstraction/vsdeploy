@@ -17,7 +17,7 @@ use vsdeploy_project::ProjectError;
 use vsdeploy_protocol::{OperationDetail, OperationView};
 use vsdeploy_workspace::{
     WorkspaceError,
-    deploy::Chain,
+    deploy::{Chain, Standing},
     operations::{
         OperationAnswer, description, failed_command, failed_run, failed_text, failure,
         negative_check, outcome_text,
@@ -34,9 +34,12 @@ pub(crate) fn human(error: &CliError) -> String {
         .chain()
         .map_or_else(String::new, |chain| format!("{chain} stopped: "));
     let head = match (error, error.cause()) {
-        (_, Some((WorkspaceError::OperationFailed { target, operation }, steps))) => {
-            of_operation(operation, target, (error.chain(), steps), &stopped)
-        }
+        (_, Some((WorkspaceError::OperationFailed { target, operation }, steps))) => of_operation(
+            operation,
+            target,
+            (error.chain(), steps, error.standing()),
+            &stopped,
+        ),
         (CliError::Project(ProjectError::Configuration(report)), _) => {
             format!("the Project's manifest is {}", report.status)
         }
@@ -45,7 +48,7 @@ pub(crate) fn human(error: &CliError) -> String {
         }
         (_, Some((cause, steps))) => match error.ruled_out() {
             Some((target, last)) if let Some(on) = InstallationOn::of(last, target) => {
-                format!("{}: {cause}", untouched(steps, on.name))
+                format!("{}: {cause}", untouched(steps, error.standing(), on.name))
             }
             Some(_) | None => format!("{stopped}{cause}"),
         },
@@ -122,7 +125,7 @@ fn symptoms(state: &OperationState) -> &[Symptom] {
 fn of_operation(
     view: &OperationView,
     target: &Target,
-    (chain, steps): (Option<Chain>, &[OperationAnswer]),
+    (chain, steps, standing): (Option<Chain>, &[OperationAnswer], Option<&Standing>),
     stopped: &str,
 ) -> String {
     if let Some(on) = InstallationOn::of(view, target) {
@@ -131,7 +134,7 @@ fn of_operation(
             && chain != Chain::Prune
             && view.state.left_what_runs(view.kind)
         {
-            return format!("{}: {}", untouched(steps, name), refusal(view));
+            return format!("{}: {}", untouched(steps, standing, name), refusal(view));
         }
         let symptoms = symptoms(&view.state);
         if !symptoms.is_empty() {
@@ -170,9 +173,17 @@ fn of_operation(
     }
 }
 
-/// What a chain that stopped nothing leaves, as far as its steps tell.
-fn untouched(steps: &[OperationAnswer], name: impl std::fmt::Display) -> String {
+/// What a chain that stopped nothing leaves, as far as its steps tell; that
+/// it runs is not said of an Installation with a service that is down.
+fn untouched(
+    steps: &[OperationAnswer],
+    standing: Option<&Standing>,
+    name: impl std::fmt::Display,
+) -> String {
     match Before::of(steps) {
+        Before::AVersion if standing.is_some_and(|now| !now.down.is_empty()) => {
+            format!("nothing changed on {name}")
+        }
         Before::Nothing => format!("{name} was not deployed"),
         Before::AVersion => format!("{name} runs as before"),
         Before::Stopped => format!("{name} stays stopped"),

@@ -15,6 +15,7 @@ mod connection;
 mod exec;
 
 use crate::{
+    host::STORE_MIN_FREE_BYTES,
     pipeline::{Accepted, Clock, Missing, Pipeline, PipelineError, Recovery, WorkFor},
     queries,
     store::{
@@ -68,7 +69,10 @@ impl SessionError {
 
 /// How often a client that waits for an operation makes the session look
 /// whether its worker is gone.
+#[cfg(not(test))]
 const RECOVER_EVERY: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const RECOVER_EVERY: Duration = Duration::ZERO;
 
 /// What one session serves with.
 pub struct Session<'a> {
@@ -116,12 +120,18 @@ impl From<StoreError> for Refusal {
 impl Refusal {
     /// What the client is told. An error that may name files of the host
     /// stays in this process's own report.
-    fn told(&self, name: &StoreName) -> String {
+    /// `full`: the file system of the Store has no space left.
+    fn told(&self, name: &StoreName, full: bool) -> String {
         match self {
             Self::Client(reason) => reason.clone(),
             Self::Store(error) => {
                 if let StoreError::NotFound(_) | StoreError::Schema { .. } = error {
                     error.to_string()
+                } else if full {
+                    format!(
+                        "Store {name} cannot be opened: the file system it is on is full. What \
+                         runs goes on; remove other files there first, a few MiB are enough"
+                    )
                 } else {
                     format!("Store {name} cannot be opened; the check of the host says why")
                 }
@@ -151,11 +161,18 @@ pub fn open<W: Write>(
     let found = FoundStore::open(stores, name);
     let store = found.as_ref().ok().map(|store| store.info().id);
     let admitted = admit(&hello, version, found);
+    let full = stores
+        .root(name)
+        .available_bytes()
+        .is_ok_and(|available| available < STORE_MIN_FREE_BYTES);
     connection.send(&HelloReply {
         protocol: PROTOCOL,
         server_version: version.clone(),
         store,
-        refused: admitted.as_ref().err().map(|refusal| refusal.told(name)),
+        refused: admitted
+            .as_ref()
+            .err()
+            .map(|refusal| refusal.told(name, full)),
     })?;
     match admitted {
         Ok(store) => Ok(Some((store, connection))),
@@ -272,7 +289,12 @@ impl<W: Write> Server<'_, W> {
     /// (D28); a failed collection leaves files for the next session and blocks
     /// nothing.
     fn recover(&mut self) {
-        self.interrupt_abandoned();
+        if self.session.mutations.is_ok()
+            && let Err(error) = self.interrupt_abandoned()
+        {
+            self.session.mutations =
+                Err(format!("recovery of abandoned operations failed: {error}"));
+        }
         if self.session.mutations.is_ok() {
             let _ = content::collect(self.session.store, std::time::SystemTime::now());
             exec::recover(&mut self.session);
@@ -280,40 +302,39 @@ impl<W: Write> Server<'_, W> {
     }
 
     /// Interrupt abandoned operations. One that cannot be ended keeps its own
-    /// Installation busy; if the Store does not even list them, reads stay
-    /// available and submissions are refused with the reason.
-    fn interrupt_abandoned(&mut self) {
+    /// Installation busy; if the Store does not even list them, a session that
+    /// starts keeps reads available and refuses submissions with the reason.
+    fn interrupt_abandoned(&mut self) -> Result<(), PipelineError> {
         let session = &mut self.session;
-        if session.mutations.is_err() {
-            return;
-        }
         let mut pipeline = Pipeline::new(session.store, session.clock, session.version.clone());
         let recovered = pipeline.recover(&mut Recovery {
             launcher: session.launcher,
             quiescence: session.quiescence,
             work_for: &mut *session.work_for,
-        });
-        match recovered {
-            Ok(recovered) => self.left = recovered.left,
-            Err(error) => {
-                session.mutations =
-                    Err(format!("recovery of abandoned operations failed: {error}"));
-            }
-        }
+        })?;
+        self.left = recovered.left;
+        Ok(())
     }
 
     /// The state of an operation. A client that waits asks again and again: an
     /// operation whose worker died gets its outcome then, not only when the
-    /// next session starts.
+    /// next session starts. One that cannot be ended (a full disk) keeps its
+    /// state, which would be waited for without end: when a second look finds
+    /// it so again, the client is told why.
     fn status(&mut self, id: OperationId) -> Result<OperationView, PipelineError> {
         let view = self.operation_view(id)?;
         let due = self.looked.is_none_or(|at| at.elapsed() >= RECOVER_EVERY);
-        if view.finished_at.is_some() || !due {
+        if view.finished_at.is_some() || !due || self.session.mutations.is_err() {
             return Ok(view);
         }
+        let again = self.looked.is_some() && self.left.contains_key(&id);
         self.looked = Some(Instant::now());
-        self.interrupt_abandoned();
-        self.operation_view(id)
+        // What keeps the Store from being read fails the next lines too.
+        let _ = self.interrupt_abandoned();
+        match self.left.get(&id) {
+            Some(reason) if again => Err(PipelineError::Abandoned(reason.clone())),
+            Some(_) | None => self.operation_view(id),
+        }
     }
 
     /// The refusal of a submission; one for an Installation that an operation

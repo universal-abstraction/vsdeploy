@@ -17,7 +17,8 @@ use vsdeploy_domain::{
 /// Remove the Store's images that no record names and no unfinished
 /// operation built (D22): what a failed, interrupted or deduplicated publish
 /// or a removed Release left. The native list is read first, so an image
-/// recorded meanwhile is in the records read after it. Answers the images
+/// recorded meanwhile is in the records read after it. The images that
+/// records do name are protected from other cleanups. Answers the images
 /// left on the host with the operations that built them.
 pub(super) fn collect<C: Command>(
     steps: &Steps<'_, '_, C>,
@@ -29,6 +30,12 @@ pub(super) fn collect<C: Command>(
     let (unused, kept): (Vec<&StoredImage>, Vec<&StoredImage>) = listed
         .iter()
         .partition(|image| !recorded.contains(&image.image) && !running.contains(&image.operation));
+    let used: Vec<Digest> = kept
+        .iter()
+        .map(|image| image.image)
+        .filter(|image| recorded.contains(image))
+        .collect();
+    ports.artifacts.protect(&used, ports.work)?;
     let kept = kept
         .into_iter()
         .map(|image| (image.image, image.operation))

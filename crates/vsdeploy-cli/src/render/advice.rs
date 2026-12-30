@@ -14,7 +14,7 @@ use vsdeploy_domain::{
 use vsdeploy_protocol::{ErrorCode, OperationDetail, OperationView, PlanView, ReplacedPlan};
 use vsdeploy_workspace::{
     Stage, WorkspaceError,
-    deploy::Chain,
+    deploy::{Chain, Standing},
     operations::OperationAnswer,
     remote::{RemoteError, RemoteLoadError},
     target::{InstallationOn, Target},
@@ -50,7 +50,11 @@ pub(super) fn of(error: &CliError) -> Vec<(&'static str, String)> {
         return Vec::new();
     };
     let mut lines = remedy(error, cause);
-    lines.extend(after(cause, (error.chain(), error.withdrawn()), steps));
+    lines.extend(after(
+        cause,
+        (error.chain(), error.withdrawn(), error.standing()),
+        steps,
+    ));
     // A "no" says it in its own words, and a step that failed says what runs
     // and shows the removal among the steps.
     let told = error.ruled_out().is_some()
@@ -102,7 +106,9 @@ fn ended_early(
         ..
     } = cause
     {
-        ended.accepted(operation)
+        let answer = matches!(cause, WorkspaceError::WaitLost { source, .. }
+            if matches!(**source, WorkspaceError::Server { .. }));
+        ended.accepted(operation, answer)
     } else if let WorkspaceError::SubmissionUnknown { sent, .. }
     | WorkspaceError::SubmissionInterrupted(sent) = cause
     {
@@ -148,7 +154,7 @@ fn unpushed(copy: &InstallationOn) -> Vec<(&'static str, String)> {
 
 fn after(
     cause: &WorkspaceError,
-    (chain, withdrawn): (Option<Chain>, bool),
+    (chain, withdrawn, standing): (Option<Chain>, bool, Option<&Standing>),
     steps: &[OperationAnswer],
 ) -> Vec<(&'static str, String)> {
     match cause {
@@ -185,7 +191,7 @@ fn after(
                 chain,
                 steps,
             };
-            failed(operation, &ended, withdrawn)
+            failed(operation, &ended, (withdrawn, standing))
         }
         WorkspaceError::Profile(profile) => about_profile(profile),
         // What failed says it all.
@@ -220,9 +226,9 @@ fn after(
 fn failed(
     operation: &OperationView,
     ended: &Unfinished<'_>,
-    withdrawn: bool,
+    (withdrawn, standing): (bool, Option<&Standing>),
 ) -> Vec<(&'static str, String)> {
-    let mut lines = way_on(operation, ended.target, ended.steps);
+    let mut lines = way_on(operation, ended.target, (ended.steps, standing));
     if operation.state.left_what_runs(operation.kind) && !withdrawn {
         lines.extend(ended.refused());
     }
@@ -323,7 +329,7 @@ fn start(copy: &InstallationOn) -> Vec<(&'static str, String)> {
 fn way_on(
     view: &OperationView,
     target: &Target,
-    steps: &[OperationAnswer],
+    (steps, standing): (&[OperationAnswer], Option<&Standing>),
 ) -> Vec<(&'static str, String)> {
     let (OperationState::Failed {
         phase: Some(phase), ..
@@ -349,7 +355,7 @@ fn way_on(
         (
             Phase::Promote(PromotePhase::StartingApplication | PromotePhase::WaitingForReadiness),
             _,
-        ) => after_the_switch(&on, before, (&view.state, steps)),
+        ) => after_the_switch(&on, before, (&view.state, steps, standing)),
         (Phase::Promote(PromotePhase::EnablingAutostart), _) => vec![
             ("try", format!("vsd start {on}")),
             (
@@ -375,19 +381,23 @@ fn way_on(
 fn after_the_switch(
     on: &str,
     before: Before,
-    (state, steps): (&OperationState, &[OperationAnswer]),
+    (state, steps, standing): (&OperationState, &[OperationAnswer], Option<&Standing>),
 ) -> Vec<(&'static str, String)> {
     let back = format!("vsd rollback {on}{}", restarts(steps));
     let fix = "fix the code, publish it and deploy again".to_owned();
     let mut lines = match before {
         Before::Nothing => vec![("try", fix)],
+        // A version was installed, but none ever became ready.
+        Before::AVersion | Before::Stopped if standing.is_some_and(|now| now.back.is_none()) => {
+            vec![("try", fix)]
+        }
         Before::AVersion | Before::Stopped => vec![("go back", back), ("or", fix)],
         Before::Unknown => vec![
             ("go back", format!("{back}, if a version ran before")),
             ("or", fix),
         ],
     };
-    let mut now: Vec<String> = down_and_up(state, steps);
+    let mut now: Vec<String> = down_and_up(state, steps, standing);
     now.push(format!(
         "nothing starts after a reboot until `vsd start {on}`"
     ));
@@ -396,8 +406,13 @@ fn after_the_switch(
 }
 
 /// "api is down, db and worker run": the services that did not come up, those
-/// that came up and did not stay, and those the deploy did not touch.
-fn down_and_up(state: &OperationState, steps: &[OperationAnswer]) -> Vec<String> {
+/// that came up and did not stay, and those the deploy did not touch, unless
+/// they do not run either.
+fn down_and_up(
+    state: &OperationState,
+    steps: &[OperationAnswer],
+    standing: Option<&Standing>,
+) -> Vec<String> {
     let OperationState::Failed { symptoms, .. } = state else {
         return Vec::new();
     };
@@ -410,6 +425,7 @@ fn down_and_up(state: &OperationState, steps: &[OperationAnswer]) -> Vec<String>
         .into_iter()
         .flat_map(|plan| &plan.effects)
         .filter(|(_, effect)| effect.action == Action::Keep)
+        .filter(|(name, _)| standing.is_none_or(|now| !now.down.contains(*name)))
         .map(|(name, _)| name.as_str())
         .filter(|name| !symptoms.iter().any(|it| it.subject.as_str() == *name))
         .collect();
@@ -511,6 +527,7 @@ mod tests {
             target: on().target,
             steps: Vec::new(),
             withdrawn: false,
+            standing: None,
             source: Box::new(refused()),
         };
         for error in [refused(), stopped] {
@@ -526,6 +543,43 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// The server answered that it cannot record how the operation ended, so
+    /// nothing says that it goes on there.
+    #[test]
+    fn a_wait_the_server_ended_does_not_say_that_the_operation_goes_on() {
+        let left = |source: WorkspaceError| {
+            let operation = Box::new(crate::render::tests::promote_accepted());
+            let lost = WorkspaceError::WaitLost {
+                target: on().target,
+                operation,
+                source: Box::new(source),
+            };
+            let stopped = WorkspaceError::ChainStopped {
+                chain: Chain::Deploy,
+                target: on().target,
+                steps: Vec::new(),
+                withdrawn: false,
+                standing: None,
+                source: Box::new(lost),
+            };
+            let lines = of(&CliError::from(stopped));
+            lines.into_iter().find(|(label, _)| *label == "left")
+        };
+        let answered = left(WorkspaceError::Server {
+            code: ErrorCode::Internal,
+            message: "its worker on the server is gone".to_owned(),
+            candidates: Vec::new(),
+            remedy: None,
+        });
+        let untold = "the Promote was started, and the server cannot say whether it goes on";
+        assert_eq!(answered.unwrap().1, untold);
+        let lost = left(WorkspaceError::Transport("the connection was lost".into()));
+        assert_eq!(
+            lost.unwrap().1,
+            "the Promote was started and goes on at the server"
+        );
     }
 
     /// Advice names Target and Installation: run as printed, it acts on

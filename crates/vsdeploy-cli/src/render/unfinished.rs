@@ -23,11 +23,17 @@ pub(super) struct Unfinished<'a> {
 }
 
 impl Unfinished<'_> {
-    /// The server has the operation, and it goes on there.
-    pub(super) fn accepted(self, view: &OperationView) -> Vec<Line> {
+    /// The server has the operation, and it goes on there, unless the wait
+    /// ended with an `answer` of the server: that is what it could not say.
+    pub(super) fn accepted(self, view: &OperationView, answer: bool) -> Vec<Line> {
         let mut lines = Vec::new();
         if self.deploys() {
-            lines.push(("left", promote_of_a_running(view.kind)));
+            let left = if answer {
+                promote_of_an_untold(view.kind)
+            } else {
+                promote_of_a_running(view.kind)
+            };
+            lines.push(("left", left));
         }
         lines.push(("try", follow(view.operation)));
         lines.extend(self.next(view.kind).map(|next| ("then", next)));
@@ -242,6 +248,17 @@ fn promote_of_a_running(kind: OperationKind) -> String {
     }
     format!(
         "the {} goes on at the server; the Promote was not started and nothing runs differently",
+        command_name(kind)
+    )
+}
+
+fn promote_of_an_untold(kind: OperationKind) -> String {
+    if kind == OperationKind::Promote {
+        return "the Promote was started, and the server cannot say whether it goes on".to_owned();
+    }
+    format!(
+        "the server cannot say whether the {} goes on; the Promote was not started and nothing \
+         runs differently",
         command_name(kind)
     )
 }

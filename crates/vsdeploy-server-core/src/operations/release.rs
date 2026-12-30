@@ -15,10 +15,7 @@ use vsdeploy_domain::{
     },
     release::{ArtifactIdentity, ProjectRegistration, Release, ReleaseRecord},
 };
-
-/// Publication refuses when the Store's file system has less free space:
-/// sources, the build and the new images all need room.
-pub(crate) const PUBLISH_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+use vsdeploy_protocol::PUBLISH_MIN_FREE_BYTES;
 
 /// Publish a Release: collect the images no record names, check and extract
 /// the received archive, build every artifact, then store the Release

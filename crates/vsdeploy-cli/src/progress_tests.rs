@@ -137,6 +137,7 @@ fn an_interrupted_command_exits_with_130() {
             target: "box/main".parse().unwrap(),
             steps: Vec::new(),
             withdrawn: false,
+            standing: None,
             source: Box::new(end(id)),
         };
         for error in [end(id), chain] {
@@ -171,6 +172,7 @@ fn a_negative_check_keeps_its_successful_server_state_and_returns_exit_three() {
         target: "box/main".parse().unwrap(),
         steps: vec![OperationAnswer { operation: check }],
         withdrawn: false,
+        standing: None,
         source: Box::new(error),
     });
     assert_eq!(chain.code(), "check_failed");

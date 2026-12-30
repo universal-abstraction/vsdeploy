@@ -7,6 +7,7 @@
 use crate::{
     config,
     error::{Result, WorkspaceError},
+    installations,
     interrupt::Interrupt,
     link::Link,
     operations::{Mutation, OperationAnswer, into_outcome},
@@ -31,10 +32,11 @@ use vsdeploy_domain::{
     plan::Strategy,
     release::{GitCommit, SourceProvenance},
     settings::SettingsInput,
+    status::RunState,
 };
 use vsdeploy_protocol::{
     InstallationLogs, InstallationSelector, InstallationSummary, LogLines, LogsDownload,
-    OperationDetail, PlanShow, PlanView, RevisionSummary,
+    OperationDetail, PlanShow, PlanView, RevisionSummary, RuntimeView,
     selector::{Lookup, RevisionLookup},
 };
 
@@ -56,7 +58,7 @@ pub(crate) fn stopped(
     target: &crate::target::Target,
     mut steps: Vec<OperationAnswer>,
     withdrawn: bool,
-    error: WorkspaceError,
+    (error, standing): (WorkspaceError, Option<Standing>),
 ) -> WorkspaceError {
     if let Some(view) = error.operation() {
         steps.push(OperationAnswer {
@@ -68,7 +70,50 @@ pub(crate) fn stopped(
         target: target.clone(),
         steps,
         withdrawn,
+        standing: standing.map(Box::new),
         source: Box::new(error),
+    }
+}
+
+/// How an Installation stands: what the records of a Plan do not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// The services of the active Plan that do not run; empty also when the
+    /// server could not observe them.
+    pub down: BTreeSet<LogicalName>,
+    /// The Revision `vsd rollback` goes back to, looked for while the
+    /// Installation needs attention.
+    pub back: Option<RevisionNumber>,
+}
+impl Standing {
+    /// How it stands before the Promote of `plan`.
+    pub async fn before(link: &mut Link, installation: InstallationId, plan: &PlanView) -> Self {
+        if plan.prepared_against.is_none() {
+            return Self::default();
+        }
+        Self::of(link, installation).await.unwrap_or_default()
+    }
+
+    /// `None` when the server does not answer: it only makes what is shown
+    /// more exact, so it never ends a chain.
+    async fn of(link: &mut Link, installation: InstallationId) -> Option<Self> {
+        let detail = installations::show(link, installation).await.ok()?;
+        let down = match detail.runtime {
+            Some(RuntimeView::Observed { services, .. }) => services
+                .into_iter()
+                .filter(|(_, service)| {
+                    !matches!(service.state, RunState::Running | RunState::Unknown)
+                })
+                .map(|(name, _)| name)
+                .collect(),
+            Some(RuntimeView::NothingActive | RuntimeView::Unavailable { .. }) | None => {
+                BTreeSet::new()
+            }
+        };
+        Some(Self {
+            down,
+            back: detail.fallback,
+        })
     }
 }
 
@@ -170,10 +215,10 @@ pub async fn plan(link: &mut Link, installation: InstallationId, plan: PlanId) -
 
 /// Asked once the Plan is prepared and checked and nothing runs differently
 /// yet: go on to the Promote, or stop the chain with an error
-/// (`NotConfirmed`). The Plan says what the Promote does to each service.
-/// The chain stops waiting for the answer when it is interrupted.
-pub trait Consent: AsyncFnMut(&PlanView) -> Result<()> {}
-impl<F: AsyncFnMut(&PlanView) -> Result<()>> Consent for F {}
+/// (`NotConfirmed`). The Plan says what the Promote does to each service, and
+/// the [`Standing`] what runs before it. The chain stops waiting for the answer when it is interrupted.
+pub trait Consent: AsyncFnMut(&PlanView, &Standing) -> Result<()> {}
+impl<F: AsyncFnMut(&PlanView, &Standing) -> Result<()>> Consent for F {}
 
 fn prepare_request(
     installation: InstallationId,
@@ -340,7 +385,7 @@ pub async fn deploy(
     };
     link.begin_chain(Chain::Deploy);
     let result = view.run(link, revision.id, options, consent).await;
-    view.finish(link, Chain::Deploy, result)
+    view.finish(link, Chain::Deploy, result).await
 }
 
 /// What a new Revision is made from. A `deploy` has it only once nothing of
@@ -461,7 +506,7 @@ pub async fn configure(
     let result = view
         .make_and_run(link, (installation, copy), next, consent)
         .await;
-    view.finish(link, chain, result)
+    view.finish(link, chain, result).await
 }
 
 /// Go back to an earlier Revision (D36): it is copied as the Installation's
@@ -489,7 +534,7 @@ pub async fn rollback(
     };
     link.begin_chain(Chain::Rollback);
     let result = view.roll_back(link, source, options, consent).await;
-    view.finish(link, Chain::Rollback, result)
+    view.finish(link, Chain::Rollback, result).await
 }
 
 impl DeployView {
@@ -521,7 +566,7 @@ impl DeployView {
 
     /// A step that did not succeed is the chain's last step and its error.
     /// One that changed nothing does not make its context the current one.
-    fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
+    async fn finish(self, link: &mut Link, chain: Chain, result: Result<()>) -> Result<Self> {
         link.end_chain();
         let Err(error) = result else {
             return Ok(self);
@@ -531,12 +576,24 @@ impl DeployView {
         {
             link.left_nothing(last.operation.operation);
         }
+        // After these the session still answers.
+        let answered = matches!(
+            &error,
+            WorkspaceError::OperationFailed { .. }
+                | WorkspaceError::NotAccepted { .. }
+                | WorkspaceError::Rule(_)
+        );
+        let standing = if answered {
+            Standing::of(link, self.installation).await
+        } else {
+            None
+        };
         Err(stopped(
             chain,
             link.target(),
             self.steps,
             self.withdrawn,
-            error,
+            (error, standing),
         ))
     }
 
@@ -709,9 +766,10 @@ impl DeployView {
             plan: plan.plan,
         };
         self.step(link, check).await?;
+        let standing = Standing::before(link, installation, &plan).await;
         // Nothing runs differently yet, and the Plan says what will.
         link.interrupt
-            .or(consent(&plan))
+            .or(consent(&plan, &standing))
             .await
             .unwrap_or_else(|| Err(link.interrupted()))?;
         let promote = Promote {

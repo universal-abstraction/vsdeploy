@@ -112,6 +112,9 @@ schema = 2
                 reused: false,
             })
         }
+        fn protect(&self, _: &[Digest], _: &mut dyn Work) -> Result<(), BackendError> {
+            Ok(())
+        }
         fn list(&self, _: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError> {
             Ok(Vec::new())
         }

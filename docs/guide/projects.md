@@ -121,7 +121,7 @@ Field by field, with what is different from Compose:
 | --- | --- |
 | `on_change` | `restart` (default) or `confirm`. A deploy replaces only services whose definition changed (and restarts those that depend on them); with `confirm` (a database, a queue) it refuses to stop this one until you name it with `--restart SERVICE`. See [deploying](deploying.md#services-that-need-confirmation). |
 | `command` | an argument list, no shell. The image's `ENTRYPOINT` stays; to replace it, use the backend option `Entrypoint`. |
-| `user` | `"UID:GID"` numbers. Needed when the image's `USER` is a name and the service mounts configs, env files or volumes; vsd then maps the runtime account to that UID so mounted files and volumes are readable and writable. |
+| `user` | `"UID:GID"` numbers. Needed when the image's `USER` is a name and the service mounts configs, env files or volumes; vsd then maps the runtime account to that UID so mounted files are readable. A volume is writable only when the image's directory at its path has that owner: [below](#volumes-and-user). |
 | `environment` | literal values in the manifest, the same for every Installation. Not for secrets: they would be in the published sources. |
 | `env_file` | config files read as environment, one `KEY=VALUE` per line, values unquoted. Per Installation, private. |
 | `configs` | config files mounted read-only at an absolute path. A service sees only the configs it lists. |
@@ -150,6 +150,13 @@ that fails (exits with an error, or its health check fails) is restarted after
 other by service name (`db:5432`). Other Installations reach neither the names
 nor the addresses, unless a service names a
 [shared network](configuration.md#shared-networks) in `networks`.
+
+### Volumes and `user`
+
+A new volume takes over the files and the owner of the image's directory at its
+path. When that directory belongs to root, a service with `user = "1000:1000"` gets "Permission denied"
+there. Create it with the right owner in the Containerfile, before the first deploy:
+`RUN mkdir -p /data && chown 1000:1000 /data`. A volume that exists already keeps its owner.
 
 ### A health check also kills
 

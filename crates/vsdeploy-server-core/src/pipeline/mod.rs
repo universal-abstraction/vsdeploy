@@ -79,6 +79,9 @@ pub enum PipelineError {
     /// What an operation left at work could not be ended.
     #[error("ending what the operation left running: {0}")]
     Unsettled(vsdeploy_backend::BackendError),
+    /// The worker of an operation is gone, and recovery cannot end it.
+    #[error("its worker on the server is gone, and the server cannot record how it ended: {0}")]
+    Abandoned(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -224,7 +227,9 @@ impl PipelineError {
             Self::Rule(RuleError::RequestMismatch(_)) => ErrorCode::RequestMismatch,
             Self::Rule(_) | Self::Finished(_) | Self::Refused(_) => ErrorCode::Refused,
             Self::Store(StoreError::Busy(_)) => ErrorCode::Busy,
-            Self::Store(_) | Self::Launcher(_) | Self::Unsettled(_) => ErrorCode::Internal,
+            Self::Store(_) | Self::Launcher(_) | Self::Unsettled(_) | Self::Abandoned(_) => {
+                ErrorCode::Internal
+            }
         }
     }
 }

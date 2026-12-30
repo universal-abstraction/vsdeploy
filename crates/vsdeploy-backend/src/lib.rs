@@ -188,6 +188,11 @@ pub trait Artifacts {
     /// `request.operation`, and answer its ID and content.
     fn build(&self, request: &BuildRequest<'_>, work: &mut dyn Work)
     -> Result<Built, BackendError>;
+    /// Mark these images, each one of this Store's that a Release uses, so
+    /// that a general cleanup of the host does not take them for unused ones.
+    /// [`Artifacts::build`] does it for a new image; this is for those an
+    /// earlier version made. An image that cannot be marked is only noted.
+    fn protect(&self, images: &[Digest], work: &mut dyn Work) -> Result<(), BackendError>;
     /// Every native image labelled with this Store.
     fn list(&self, work: &mut dyn Work) -> Result<Vec<StoredImage>, BackendError>;
     /// Remove these images, each only after checking its Store label

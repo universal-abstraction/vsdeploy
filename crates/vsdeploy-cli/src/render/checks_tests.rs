@@ -124,6 +124,7 @@ fn error_of(view: OperationView, chain: bool) -> crate::error::CliError {
             target: "box/main".parse().unwrap(),
             steps: vec![OperationAnswer { operation: view }],
             withdrawn: false,
+            standing: None,
             source: Box::new(failed),
         }
     } else {

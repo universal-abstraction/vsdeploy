@@ -1293,6 +1293,7 @@ fn way_on(view: OperationView, steps: Vec<OperationAnswer>) -> Vec<String> {
             target: "box/main".parse().unwrap(),
             steps,
             withdrawn: false,
+            standing: None,
             source: Box::new(failed),
         }
     };
@@ -1307,6 +1308,10 @@ fn ended(kind: OperationKind, state: OperationState) -> OperationView {
         state,
         ..succeeded(kind, OperationResult::Done)
     }
+}
+
+pub(super) fn promote_accepted() -> OperationView {
+    ended(OperationKind::Promote, OperationState::Accepted)
 }
 
 /// The Prepared step of a chain, on an Installation that ran `against`.
@@ -1370,6 +1375,50 @@ fn a_failed_promote_says_what_is_installed_and_how_to_go_on() {
     );
 }
 
+/// A version was installed but never came up, or a kept service is down too:
+/// what the server says of now counts, not what the Plan expected.
+#[test]
+fn a_failed_promote_offers_no_way_back_where_there_is_none() {
+    use vsdeploy_domain::operation::{Phase, PromotePhase};
+    use vsdeploy_workspace::{WorkspaceError, deploy::Standing};
+    let told = |standing: Standing| {
+        let promote = ended(
+            OperationKind::Promote,
+            OperationState::Failed {
+                phase: Some(Phase::Promote(PromotePhase::StartingApplication)),
+                error: vsdeploy_domain::Reason::new("api did not start").unwrap(),
+                remedy: None,
+                symptoms: vec![api_did_not_start().symptoms()[0].clone()],
+            },
+        );
+        let error = WorkspaceError::ChainStopped {
+            chain: vsdeploy_workspace::deploy::Chain::Deploy,
+            target: "box/main".parse().unwrap(),
+            steps: vec![prepared_step(Some(fixed_id(6)))],
+            withdrawn: false,
+            standing: Some(Box::new(standing)),
+            source: Box::new(WorkspaceError::OperationFailed {
+                target: "box/main".parse().unwrap(),
+                operation: Box::new(promote),
+            }),
+        };
+        super::errors::human(&crate::error::CliError::from(error))
+    };
+    let nowhere = told(Standing {
+        down: [LogicalName::new("db").unwrap()].into(),
+        back: None,
+    });
+    assert!(!nowhere.contains("rollback"), "{nowhere}");
+    assert!(nowhere.contains("  try        fix the code"), "{nowhere}");
+    assert!(nowhere.contains("  now        api is down; "), "{nowhere}");
+    let earlier = told(Standing {
+        down: std::collections::BTreeSet::new(),
+        back: Some(RevisionNumber::new(4)),
+    });
+    assert!(earlier.contains("  go back    vsd rollback "), "{earlier}");
+    assert!(earlier.contains("api is down, db runs; "), "{earlier}");
+}
+
 /// The error of a deploy whose service did not start: what is not ready, what
 /// it printed, how to go back, and the operation's ID once.
 #[test]
@@ -1394,6 +1443,7 @@ fn a_service_that_did_not_start_is_told_with_what_it_printed() {
             target: "box/main".parse().unwrap(),
             steps: vec![prepared_step(Some(fixed_id(6)))],
             withdrawn: false,
+            standing: None,
             source: Box::new(WorkspaceError::OperationFailed {
                 target: "box/main".parse().unwrap(),
                 operation: Box::new(promote(symptom)),
