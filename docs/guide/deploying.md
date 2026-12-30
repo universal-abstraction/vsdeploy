@@ -1,44 +1,73 @@
 # How a deploy works
 
-`vsd deploy` makes a new Revision when there is something to change, and then runs three
-operations, each waited for: Prepare, Check and Promote. It stops at the first that does not
-succeed.
+`vsd deploy` takes what you have in the Project's directory, makes a new Revision of it when
+something changed, and then runs three operations, each waited for: Prepare, Check and Promote. It
+stops at the first that does not succeed.
 
-A new Revision is made over the **installed** one. What you name is changed, and the rest stays:
+A new Revision is made over the **installed** one. What you change is changed, and the rest stays:
 
 | You give | The new Revision has |
 | --- | --- |
-| nothing | the config files you edited here, if any; otherwise the installed Revision is deployed again |
-| `--release 5` | that Release |
-| `--port`, `--network`, `--alias`, `--settings FILE` | those values of the [installation config](configuration.md#the-installation-config) |
+| nothing | the code in the directory, and the config files you edited here |
+| `--release 5` | the code of that Release, and the config files you edited here |
+| `--port`, `--network`, `--alias`, `--settings FILE` | those values of the [installation config](configuration.md#the-installation-config) too |
 
-They go together in one command. `vsd deploy --revision 4` makes nothing and deploys that
-Revision; to go back to an earlier one use [`vsd rollback`](update-and-rollback.md#roll-back).
-`--revision` is never taken from the context.
+If no Release has the code in the directory, the deploy publishes one first, exactly as `vsd release
+publish` does. If one has it, that one is taken and nothing is built. The first lines say which code it
+is:
 
-The files you edited are named, and the question comes also when the command names everything
-else. Where nobody is asked (`--yes`, no terminal) an edited file stops the command with
-`unpushed_changes`. You then either:
+```text
+deploy of box/main/my-app/web (context)
+Takes the code here: a new Release, main 3f2a1bc4, 2 files not committed
+  ✓ release publish   Release 6 (1.1.0)       12.4s
+```
+
+The table before the question shows it again, next to the code that runs now. After a "no" what runs is
+as before and the new Revision is gone. The Release stays, and the next deploy of the same code finds
+it.
+
+`vsd deploy --revision 4` deploys an earlier Revision again. It makes a copy of it, as
+[`vsd rollback`](update-and-rollback.md#roll-back) does, unless that Revision runs now or waits
+prepared. `--revision` is never taken from the context.
+
+## Without a question
+
+A deploy of the directory's code always asks, also when you wrote the whole address. Where nobody
+is asked (`--yes`, no terminal, `confirm = "never"`) the command has to say what it takes, or it is
+refused with `code_not_named`:
+
+- `--release N` deploys that Release: the usual form in CI;
+- `--publish` takes the code in the directory.
+
+An edited config file stops such a command with `unpushed_changes`. You then either:
 
 - take the edits along: `--with-edits`; or
 - leave them here: `--allow-unpushed`.
 
-`vsd deploy` also says when the code in the directory is not the code it deploys, for example
-after an edit that was not published:
+`promote` without a question needs `--plan ID` (`plan_not_named`): the prepared version may be
+another one by then. Outside the Project's directory there is no code to take, so
+`deploy` and `prepare` need `--release N` or `--revision N`. To start what is
+installed, use `vsd start`.
 
-```text
-vsd: the code in /home/me/shop is not the code of Release 5 (1.0.1), which this deploys; `vsd release publish` publishes it, `vsd deploy --release N` deploys a Release that has it
-```
+## Code that is older, or that a rollback left
 
-This is only a warning: the deploy goes on. It is not given with
-`--revision` or `--release`, for a Release published with `--git-ref`, or for a Project with
-a `[prepare]` step, which a deploy does not run.
+Two mistakes are easy to make with the code in a directory: it is an old checkout, or it is the
+version you just rolled back from. The table marks both, and your answer to the question allows
+them. Without a question they need an option: `--allow-downgrade` for a Release older than the
+[baseline](#downgrades), `--allow-rolled-back` for code [a rollback
+left](update-and-rollback.md#roll-back).
+
+A Project with a [`[prepare]` step](projects.md) makes a part of its code when it is packed, so the same
+directory can give other bytes each time. Such code can get a new Release although nothing changed, and
+after a rollback vsd says that it cannot tell whether this is the code you left.
+
+## The steps
 
 You can also run the three one by one, for example to look at a Plan before promoting it.
 `prepare` takes what `deploy` takes and makes the same Revision:
 
 ```sh
-vsd prepare [--release RELEASE | --revision REVISION] [--restart SERVICE]...
+vsd prepare [--release RELEASE | --publish | --revision REVISION] [--restart SERVICE]...
 vsd check [--plan PLAN]
 vsd promote [--plan PLAN] [--allow-downgrade] [--restart SERVICE]...
 ```
@@ -250,7 +279,8 @@ each makes the Release it deploys the new baseline once it is ready; one
 that fails its readiness leaves the baseline as it was. After going back from
 Release 3 to Release 2, a deploy of Release 2 or of a new Release needs no flag, a
 deploy of Release 1 is refused again, and Release 3 needs
-`--allow-rolled-back` ([roll back](update-and-rollback.md#roll-back)). Order is publication order, not the `version`
+`--allow-rolled-back` ([roll back](update-and-rollback.md#roll-back)). An answer to the question of a
+`vsd deploy` allows both. Order is publication order, not the `version`
 string. `vsd installation list -o wide` shows the baseline.
 
 ## One operation at a time

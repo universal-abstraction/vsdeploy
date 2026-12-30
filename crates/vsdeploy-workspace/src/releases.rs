@@ -6,8 +6,10 @@ use crate::{
     operations::{Mutation, OperationAnswer},
 };
 use vsdeploy_domain::{
-    Digest, ProjectName, ReleaseId, ReleaseSequence, operation::command::ReleasePublish,
-    payload::Payload, release::SourceProvenance,
+    Digest, ProjectName, ReleaseId, ReleaseSequence,
+    operation::command::ReleasePublish,
+    payload::Payload,
+    release::{GitCommit, SourceProvenance},
 };
 use vsdeploy_protocol::{
     ArtifactView, PageLimit, ReleaseDetail, ReleaseList, ReleasePage, ReleaseShow, ReleaseSummary,
@@ -64,13 +66,49 @@ pub async fn show(link: &mut Link, release: ReleaseId) -> Result<ReleaseDetail> 
     Ok(*detail)
 }
 
-/// Whether a Release was published from other code than the archive of a
-/// directory with the digest `directory` holds. `None` for a Release of a Git
-/// commit, whose archive names the commit: it cannot be compared.
-pub fn differs_from(release: &ReleaseSummary, directory: Digest) -> Option<bool> {
-    match release.source {
-        SourceProvenance::Directory => Some(release.package != directory),
-        SourceProvenance::Git { .. } => None,
+/// The code in a directory, as an archive that is not published yet.
+#[derive(Clone, Copy)]
+pub struct CodeHere<'a> {
+    /// The digest of its archive.
+    pub package: Digest,
+    /// The digest the archive would have as the source of a commit: a
+    /// Release of a Git commit names the commit in its archive.
+    pub as_commit: &'a (dyn Fn(&GitCommit) -> Option<Digest> + Sync),
+}
+impl CodeHere<'_> {
+    fn is_of(&self, release: &ReleaseSummary) -> bool {
+        match &release.source {
+            SourceProvenance::Directory => release.package == self.package,
+            SourceProvenance::Git { commit } => (self.as_commit)(commit) == Some(release.package),
+        }
+    }
+}
+
+/// The Release that has the code `here` already: the `installed` one, else the
+/// newest of them. The same code gets no second Release: under a new number
+/// nothing would say that a rollback left it, or that it is older than what
+/// runs.
+pub async fn with_code(
+    link: &mut Link,
+    here: CodeHere<'_>,
+    installed: Option<ReleaseId>,
+) -> Result<Option<ReleaseSummary>> {
+    let mut found: Option<ReleaseSummary> = None;
+    let mut before = None;
+    loop {
+        let page = list(link, PageLimit::FULL, before).await?;
+        for release in page.releases {
+            if (found.is_none() || Some(release.id) == installed) && here.is_of(&release) {
+                if installed.is_none() || Some(release.id) == installed {
+                    return Ok(Some(release));
+                }
+                found = Some(release);
+            }
+        }
+        before = page.next;
+        if before.is_none() {
+            return Ok(found);
+        }
     }
 }
 

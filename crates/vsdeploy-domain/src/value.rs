@@ -542,7 +542,7 @@ impl FromStr for Digest {
 }
 
 /// Incremental SHA-256 of a payload that arrives or is written in pieces.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Hasher(sha2::Sha256);
 impl Hasher {
     pub fn update(&mut self, data: &[u8]) {

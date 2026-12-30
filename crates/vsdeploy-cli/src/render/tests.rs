@@ -66,6 +66,7 @@ fn plan_view(effects: Effects) -> PlanView {
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }
 }
@@ -480,6 +481,7 @@ pub(super) fn staging() -> InstallationDetail {
         }),
         failed_check: None,
         fallback: None,
+        went_back: false,
         created_by: fixed_id::<OperationId>(17),
         updated_by: fixed_id::<OperationId>(18),
     }
@@ -1170,70 +1172,6 @@ fn the_observed_state_is_told_from_what_was_wanted() {
         let state = super::state::State::of(&staging().summary, &runtime);
         assert_eq!(state.line(false), said);
     }
-}
-
-/// After `deploy --revision` of an earlier Revision the newest is another
-/// one; after `vsd rollback` what runs is the newest and nothing is said.
-#[test]
-fn deploying_an_earlier_revision_says_how_to_continue_from_what_runs() {
-    use vsdeploy_domain::installation::{Lifecycle, RunIntent, Selection};
-    use vsdeploy_protocol::{ActiveView, InstallationSummary};
-    let running = fixed_id::<RevisionId>(26);
-    let newest = fixed_id::<RevisionId>(27);
-    let summary = |latest| InstallationSummary {
-        id: fixed_id::<InstallationId>(28),
-        name: InstallationName::new("staging").unwrap(),
-        lifecycle: Lifecycle::Active,
-        latest_revision: Some(latest),
-        run_intent: RunIntent::Started,
-        active: Some(ActiveView {
-            selection: Selection::new(running, fixed_id::<PlanId>(29)),
-            revision_number: RevisionNumber::new(6),
-            release: fixed_id::<ReleaseId>(30),
-            release_sequence: ReleaseSequence::new(2),
-            release_version: Version::new("1.1.0").unwrap(),
-        }),
-        prepared: None,
-        attention: None,
-        since: None,
-        created_at: None,
-        baseline: Some(ReleaseSequence::new(3)),
-    };
-    let mut view = succeeded(OperationKind::Promote, OperationResult::Done);
-    view.detail = Some(Box::new(OperationDetail::Started {
-        installation: summary(newest),
-        effects: BTreeMap::new(),
-    }));
-    let text = Style::new(false);
-    let target: vsdeploy_workspace::target::Target = "stage/main".parse().unwrap();
-    let hint = operations::continuation(&view, &target, &text).unwrap();
-    let short = |id: RevisionId| Style::new(false).id(id);
-    assert!(
-        hint.starts_with(&format!(
-            "The newest Revision of staging is still {}, which a plain `vsd deploy` deploys",
-            short(newest)
-        )),
-        "{hint}"
-    );
-    assert!(
-        hint.ends_with(
-            "To continue from Revision #6, make a copy of it the newest:\n  \
-             vsd revision copy 6 -t stage/main -i staging"
-        ),
-        "{hint}"
-    );
-    view.kind = OperationKind::Start;
-    assert_eq!(
-        operations::continuation(&view, &target, &text),
-        None,
-        "no rollback"
-    );
-    view.kind = OperationKind::Promote;
-    view.detail = Some(Box::new(OperationDetail::Started {
-        installation: summary(running),
-        effects: BTreeMap::new(),
-    }));
-    assert_eq!(operations::continuation(&view, &target, &text), None);
 }
 
 /// A start says what ran before instead of "started", and a service that had

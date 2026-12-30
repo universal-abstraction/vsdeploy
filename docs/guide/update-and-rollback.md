@@ -3,8 +3,8 @@
 | You changed | Steps |
 | --- | --- |
 | configuration only | `config edit` → `config apply` |
-| code, Containerfile or manifest | `release publish` → `deploy --release @` |
-| code and configuration together | `release publish` → `config edit` → `deploy --release @` |
+| code, Containerfile or manifest | `deploy` |
+| code and configuration together | `config edit` → `deploy` |
 | the image of a database (`on_change = "confirm"`) | as code, then `deploy --restart db` |
 | your mind | roll back to an earlier Revision |
 
@@ -23,8 +23,23 @@ If the check refuses the new configuration, nothing is replaced, and your edit i
 ## Update the code
 
 ```sh
-vsd release publish        # builds the changed images on the server
-vsd deploy --release @     # the Release just published, with the files and settings the server has
+vsd deploy
+```
+
+This takes the code in the directory with the config files you edited, builds the changed images on the
+server and shows what changes before it asks ([how a deploy works](deploying.md)):
+
+```text
+Takes the code here: a new Release, main 3f2a1bc4
+  ✓ release publish   Release 6 (1.1.0)       12.4s
+```
+
+To build first and deploy later, or to deploy on another Installation what you tested on this
+one, do it in two steps:
+
+```sh
+vsd release publish        # builds the changed images on the server; changes nothing that runs
+vsd deploy --release @     # the Release just published
 ```
 
 `@` is [the last one of the context](concepts.md#the-context); a number from
@@ -36,15 +51,6 @@ Next: vsd deploy --release 6
 
 That command takes the Installation from the context, so it asks before it changes anything. With
 `VSD_TARGET` or `VSD_INSTALLATION` set the line has the whole address.
-
-Publishing alone changes nothing else: not what runs, and not the files here. When a config file
-changes with the code, edit it before the deploy, which takes it along:
-
-```sh
-vsd release publish
-vsd config edit app.env
-vsd deploy --release @
-```
 
 If the new Release declares a config you do not have, `vsd config edit NEW_CONFIG` starts it from
 its example. If the new Release drops a config, its file stays here and is not sent.
@@ -60,10 +66,17 @@ What runs now and what ran before: `vsd revision list -i production`.
 
 A Release that names the same database image as the one before shares that
 image on the server, so the database keeps running through the update.
-To change it on purpose, put the new digest into its `image =` line (or let
-`refresh` pull a newer base image of a built one) and publish, then:
+To change it on purpose, put the new digest into its `image =` line, then:
 
 ```sh
+vsd deploy --restart db
+```
+
+A newer base image of a service you build with `pull = "refresh"` changes no
+code, so `deploy` finds the Release it has. Publish a new one to pull it:
+
+```sh
+vsd release publish
 vsd deploy --release @ --restart db
 ```
 
@@ -127,9 +140,9 @@ If you say no to the question, or the server refuses the rollback before it stop
 anything (a port that is taken now), what runs keeps running and the copy is
 removed again.
 
-The code you went back from does not come back by accident: a deploy
-of that Release is refused, also when you only wanted to change a port or a
-network. Publish the fix as a new Release; `--allow-rolled-back` runs the code
+The code you went back from does not come back by accident, although it is still in your directory. The
+table of the next `vsd deploy` warns `A rollback went back from this code`; where nobody is asked the
+deploy is refused. Fix the code and deploy again; `--allow-rolled-back` runs the code
 you left on purpose. The server remembers the ports and networks that only the newer
 Release has, so the fix does not ask for them again. A port that both Releases have
 stays as the rollback set it.

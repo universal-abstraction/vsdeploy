@@ -76,10 +76,10 @@ everywhere, `--version` on `vsd` itself.
   switched to a version without the files edited here says so (`Edited here and not installed: …`,
   with the two commands). A publish
   ends with `Next: vsd deploy --release 6`, with `-t` and `-i` where the context
-  alone does not name that Installation. A `deploy` of the
-  newest Revision warns when the directory has other code than the Release
-  it deploys (`vsd: the code in … is not the code of Release 5 (1.0.1),
-  which this deploys; …`). None of them changes the
+  alone does not name that Installation. A `deploy` or `prepare` of
+  the directory's code says which it is (`Takes the code here: Release 5 (1.0.1), main 3f2a1bc4, 2
+  files not committed`, `a new Release` when none has it, `not in Git` without a commit,
+  `Git did not say of which commit` when it took over ten seconds). None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
@@ -437,7 +437,8 @@ Continue? [y/N]
 
 - **What changes** against the version that runs: the Release (`same code`
   when it is the same one), then only the ports, networks and configuration
-  files that differ. A port without a host address is `closed`. Of a file
+  files that differ. When the code came from the directory, `Code` has the branch, the commit and how many
+  files are not committed. A port without a host address is `closed`. Of a file
   the table says which Revision has it, or `changed`, `new` or `none`, never
   what is in it. Another `command` or backend setting of a service, such as
   `container.Entrypoint`, is shown before and after as `project.toml` has it
@@ -448,7 +449,7 @@ Continue? [y/N]
   runs it` when nothing of the Project changed, as after an upgrade of vsd.
 - **`!` marks what is easy to regret:** a port that opens to other hosts, a
   service that stops for good, older code over newer (published before it, from
-  an earlier commit or with a lower version), an older Release, whose volumes
+  an earlier commit or with a lower version), code a rollback left, an older Release, whose volumes
   keep the data they have now, and config files a rollback brings back beside such
   volumes.
 - **`Same code as now`** under the table of a rollback names the command for the

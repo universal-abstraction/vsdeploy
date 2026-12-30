@@ -173,6 +173,8 @@ pub(crate) struct Asking {
     /// The Project's directory: its Git may know which of two commits came
     /// first.
     pub(crate) root: Option<std::path::PathBuf>,
+    /// The code of the directory when the command takes it: "main 4a91092b".
+    pub(crate) code: Option<String>,
 }
 
 /// What a refusal leaves when the question comes before anything is done.

@@ -11,7 +11,10 @@ use crate::{
     workdir::copy::{Installed, LocalCopy, Opened, Standing, Taking},
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 use vsdeploy_domain::{
     ConfigName, InstallationId, ReleaseId, RevisionId, RevisionNumber, config_set::ConfigSet,
 };
@@ -98,15 +101,27 @@ pub async fn refresh(link: &mut Link, copy: &LocalCopy) -> Result<Files> {
     Ok(Files { over, standing })
 }
 
+/// The configs the code of a new version declares.
+#[derive(Clone, Debug, Default)]
+pub struct Declared(pub BTreeSet<ConfigName>);
+impl Declared {
+    /// Those of a Release.
+    pub async fn by(link: &mut Link, release: ReleaseId) -> Result<Self> {
+        let (detail, _) = link.ask(ReleaseShow { release }).await?;
+        Ok(Self(detail.configs.keys().cloned().collect()))
+    }
+}
+
 /// Edits on their way into a new version, with the files nobody edited.
 #[derive(Clone, Debug)]
 pub struct Carried {
-    pub release: ReleaseId,
+    /// The Release of the Revision it is made over.
+    pub(crate) release: Option<ReleaseId>,
     /// What the new version is made over; one installed since refuses it.
     pub(crate) base: Option<RevisionNumber>,
     pub(crate) set: ConfigSet,
     pub edited: Vec<ConfigName>,
-    /// Files here that this Release does not declare: they stay here.
+    /// Files here that its code does not declare: they stay here.
     pub left: Vec<ConfigName>,
 }
 
@@ -134,18 +149,12 @@ fn has_placeholder(line: &[u8]) -> bool {
         && line.windows(8).any(|window| window == b"CHANGEME")
 }
 
-/// The edits among `files` as a new version with `release` has them. A file
-/// that was changed at both ends is an error: neither text has the other's
-/// change.
-pub async fn carry(
-    link: &mut Link,
-    copy: &LocalCopy,
-    files: &Files,
-    release: ReleaseId,
-) -> Result<Carried> {
+/// The edits among `files` as a new version has them whose code has the
+/// `configs`. A file that was changed at both ends is an error: neither text
+/// has the other's change.
+pub fn carry(copy: &LocalCopy, files: &Files, configs: &Declared) -> Result<Carried> {
     copy.no_conflicts(&files.standing)?;
-    let (detail, _) = link.ask(ReleaseShow { release }).await?;
-    let declared = |name: &ConfigName| detail.configs.contains_key(name);
+    let declared = |name: &ConfigName| configs.0.contains(name);
     let mut set = files.over.installed.files.clone();
     let (mut edited, mut left) = (Vec::new(), Vec::new());
     for (name, bytes) in &files.standing.edited {
@@ -164,7 +173,7 @@ pub async fn carry(
     }
     set.retain(|name, _| declared(name));
     Ok(Carried {
-        release,
+        release: files.over.release,
         base: files.over.installed.number,
         set: ConfigSet::new(set).map_err(input)?,
         edited,

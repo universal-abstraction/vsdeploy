@@ -41,6 +41,7 @@ fn plan() -> PlanView {
         restart: ["db".parse().unwrap()].into(),
         created: Vec::new(),
         displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }
 }

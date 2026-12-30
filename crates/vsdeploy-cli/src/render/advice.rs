@@ -154,6 +154,62 @@ fn unsent(copy: &InstallationOn) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The list with the numbers of the Releases that can go there.
+fn releases(on: &InstallationOn) -> String {
+    match &on.project {
+        Some(project) => {
+            let address = shell(format!("{}/{project}", on.target));
+            format!("vsd release list -p {address}")
+        }
+        None => format!("vsd release list -t {}", on.target),
+    }
+}
+
+/// The two ways to say which code a command takes that asks nobody.
+fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    let with = |option: &str| {
+        typed
+            .allowing(option, on)
+            .unwrap_or_else(|| option.to_owned())
+    };
+    vec![
+        (
+            "try",
+            format!("{}, which takes the code here", with("--publish --yes")),
+        ),
+        (
+            "or",
+            format!(
+                "{}, with N from `{}`",
+                with("--release N --yes"),
+                releases(on)
+            ),
+        ),
+    ]
+}
+
+/// Where the Plan is that a Promote names.
+fn unnamed_plan(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let shown = format!("vsd installation show {}, then --plan ID", scope(on));
+    vec![("try", shown)]
+}
+
+/// What a command without the Project's directory can deploy.
+fn no_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
+    let typed = &crate::output::presentation().typed;
+    let release = typed
+        .allowing("--release N", on)
+        .unwrap_or_else(|| "--release N".to_owned());
+    vec![
+        ("try", format!("{release}, with N from `{}`", releases(on))),
+        (
+            "or",
+            format!("vsd start {}, which starts what is installed", scope(on)),
+        ),
+    ]
+}
+
 /// The two ways to change an application that is stopped.
 fn stopped(on: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
@@ -189,6 +245,9 @@ fn after(
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
         WorkspaceError::Unsent { copy, .. } => unsent(copy),
+        WorkspaceError::CodeNotNamed(on) => unnamed_code(on),
+        WorkspaceError::NoCodeHere(on) => no_code(on),
+        WorkspaceError::PlanNotNamed(on) => unnamed_plan(on),
         WorkspaceError::WouldStart(on) => stopped(on),
         WorkspaceError::Copy(copy) => about_copy(copy),
         WorkspaceError::Unreachable { failure, trial, .. } => unreachable(failure.stage, trial),

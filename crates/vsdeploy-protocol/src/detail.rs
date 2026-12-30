@@ -84,6 +84,8 @@ pub struct PlanView {
     /// The Installation's baseline when its Release is older: a Promote then
     /// needs to say so (D36).
     pub baseline: Option<ReleaseSequence>,
+    /// A rollback left this code, and it did not run since.
+    pub rolled_back: bool,
     /// Of a copy with the code that runs already: the Revision that ran last
     /// with other code.
     pub other_code: Option<RevisionNumber>,

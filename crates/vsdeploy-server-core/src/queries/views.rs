@@ -545,9 +545,8 @@ pub(super) fn plan_view(
         release: &release,
     };
     let installation = load_installation(db, plan.installation_id())?;
-    let reasons = plan
-        .effects()
-        .keys()
+    let names = plan.effects().keys();
+    let reasons = names
         .map(|name| (name.clone(), reasons(name, &after, compared)))
         .collect();
     Ok(PlanView {
@@ -562,6 +561,7 @@ pub(super) fn plan_view(
         baseline: installation
             .baseline()
             .filter(|it| *it > release.sequence()),
+        rolled_back: installation.went_back_from(&release),
         other_code: ran_with_other_code(db, &installation, &after, before.as_ref())?,
         configs: revision.config().keys().cloned().collect(),
         volumes: revision.bindings().keys().cloned().collect(),

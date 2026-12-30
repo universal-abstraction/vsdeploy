@@ -129,8 +129,8 @@ the Target's profile names now is not used.
 
 | Commands | Target | Installation | Object |
 | --- | --- | --- | --- |
-| `deploy`, `prepare` | context | context | `--release`: never (the installed one; where nothing is installed yet the newest); `--revision`: never |
-| `check`, `promote` | context | context | `--plan`: never (the prepared) |
+| `deploy`, `prepare` | context | context | `--release`: never (the code in the directory, which `--publish` says; outside it an error); `--revision`: never |
+| `check`, `promote` | context | context | `--plan`: never (the prepared; `promote` then asks) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
 | `status`, `start`, `stop`, `restart`, `logs` | context | context; also their argument | |
 | `exec SERVICE COMMAND…`, `run SERVICE COMMAND…` | context | context; never their argument | the service: required; `exec --history` takes none |
@@ -187,6 +187,12 @@ Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
   is asked, the question is about them too; where none is, one of `--with-edits` and
   `--allow-unpushed` is needed as soon as a file was edited. `--revision N` takes that Revision as it is and none
   of the files here, so it has neither option.
+- A command that takes what it does not name asks about it, also when its scope was written: `deploy` and
+  `prepare` about the code in the directory, `promote` about the prepared version. Where no question is
+  asked, for whatever reason, they need `--release N` or `--publish` (`code_not_named`) and `--plan ID`
+  (`plan_not_named`). An answer to the question of `deploy` also means `--allow-downgrade` and
+  `--allow-rolled-back`, because the table before it warns
+  ([decision 68](../decisions.md#d68-deploy-takes-the-code-in-the-directory)).
 - `config push` and `config init` are gone. They are refused with exit code 2 and the commands that do
   the same now, and the help does not list them.
 - Every list of the server continues with `--after ROW`, where `ROW` is

@@ -52,7 +52,7 @@ pub(in crate::operations) fn prepare(
         release,
     } = found?;
     installation.ensure_active()?;
-    admit(command, &revision, &release, &mut installation.clone())?;
+    admit(command, &revision, &release, &installation)?;
     let (settings, definition) = (revision.settings(), release.definition());
     let networks = steps.read(|db| sharing::check(db, id, settings, definition))??;
     let attachments = attachments(&settings.membership(definition).networks, &networks)?;
@@ -150,7 +150,7 @@ impl Settling<'_> {
         if sharing::check(tx, id, settings, definition)?? != *self.networks {
             return Err(StepError::Refused(NETWORK_REPLACED.to_owned()));
         }
-        admit(self.command, self.revision, self.release, &mut current)?;
+        admit(self.command, self.revision, self.release, &current)?;
         for (name, native) in &self.created {
             current.record_resource_created(name, native.clone(), self.by)?;
         }
@@ -212,7 +212,7 @@ fn admit(
     command: &Prepare,
     revision: &Revision,
     release: &Release,
-    installation: &mut Installation,
+    installation: &Installation,
 ) -> Result<(), RuleError> {
     if revision.copied_from().is_some() {
         return Ok(());

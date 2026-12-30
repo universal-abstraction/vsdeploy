@@ -19,10 +19,7 @@ mod tests {
     use vsdeploy_domain::{
         ConfigName, OperationId, ProjectId, ReleaseId, RevisionNumber,
         installation::RunIntent,
-        operation::{
-            OperationKind, OperationResult, OperationState,
-            command::{RevisionRemove, Stop},
-        },
+        operation::{OperationKind, OperationResult, OperationState, command::Stop},
         payload::Payload,
         settings::{Setting, SettingsChange, SettingsInput},
     };
@@ -32,7 +29,7 @@ mod tests {
     };
     use vsdeploy_workspace::{
         WorkspaceError,
-        config::{self, Source},
+        config::{self, Declared, Source},
         deploy::{self, NextRevision, PromoteOptions, Then},
         history, installations,
         interrupt::Interrupt,
@@ -271,8 +268,10 @@ mod tests {
             Some(release) => release,
             None => config::newest_release(link).await?,
         };
-        let carried = config::carry(link, copy, &files, release).await?;
+        let declared = Declared::by(link, release).await?;
+        let carried = config::carry(copy, &files, &declared)?;
         Ok(NextRevision {
+            published: None,
             release: Some(release),
             files: Some(carried),
             settings: settings(None),
@@ -615,6 +614,7 @@ mod tests {
     /// A change without files, of `release` or the installed one.
     fn next(release: Option<ReleaseId>, port: &str, then: Then) -> NextRevision {
         NextRevision {
+            published: None,
             release,
             files: None,
             settings: settings(Some(port)),
@@ -698,7 +698,8 @@ mod tests {
                 None => Interrupt::default(),
             });
             let files = config::refresh(&mut link, &copy).await.unwrap();
-            let files = config::carry(&mut link, &copy, &files, second).await;
+            let declared = Declared::by(&mut link, second).await.unwrap();
+            let files = config::carry(&copy, &files, &declared);
             let next = NextRevision {
                 files: Some(files.unwrap()),
                 ..next(Some(second), "8080", Then::Deploy)
@@ -731,6 +732,52 @@ mod tests {
         assert_eq!(edits(&mut link, &copy).await, []);
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
+    }
+
+    /// The Release a deploy names is what runs after it, whoever switched to
+    /// another one since the command looked, and what is there already is
+    /// not made again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_release_is_the_one_deployed() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        deploy_with(&machine.home(), CheckMode::Pass);
+        send(&mut link, &copy, Then::Deploy).await.unwrap();
+        let named = || NextRevision {
+            settings: settings(None),
+            options: PromoteOptions {
+                allow_downgrade: true,
+                allow_rolled_back: true,
+                ..PromoteOptions::default()
+            },
+            ..next(Some(first), "8080", Then::Deploy)
+        };
+        let done = offered(&mut link, None, named(), Answered::Yes).await;
+        let kinds: Vec<_> = done.unwrap().steps.iter().map(kind).collect();
+        let again = [
+            OperationKind::Prepare,
+            OperationKind::Check,
+            OperationKind::Promote,
+        ];
+        assert_eq!(kinds, again);
+        let second = machine.published(&mut link).await;
+        let other = next(Some(second), "8081", Then::Deploy);
+        offered(&mut link, None, other, Answered::Yes)
+            .await
+            .unwrap();
+        offered(&mut link, None, named(), Answered::Yes)
+            .await
+            .unwrap();
+        let id = bound(&mut link).await.id;
+        let detail = vsdeploy_workspace::settings::of(&mut link, id).await;
+        assert_eq!(detail.unwrap().summary.active.unwrap().release, first);
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    fn kind(step: &vsdeploy_workspace::operations::OperationAnswer) -> OperationKind {
+        step.operation.kind
     }
 
     /// A chain interrupted at its question ends there with the steps that
@@ -807,37 +854,6 @@ mod tests {
             .unwrap();
         assert_eq!(top().revision.unwrap().number, RevisionNumber::new(2));
         assert!(top().learned);
-        assert!(link.close().await.is_ok());
-        thread.join().unwrap();
-    }
-
-    /// A Revision where there is none has the Project's newest Release, the
-    /// next ones that of the installed Revision, and a Release that is named
-    /// counts for all.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_deploy_knows_what_it_makes_its_revision_from() {
-        let machine = Machine::new();
-        let (mut link, thread) = machine.link().await;
-        let (first, copy) = machine.installed(&mut link).await;
-        let id = bound(&mut link).await.id;
-        let of = async |link: &mut Link, named| deploy::release_of(link, id, named).await.unwrap();
-        assert_eq!(of(&mut link, None).await, Some(first));
-        send(&mut link, &copy, Then::Keep).await.unwrap();
-        let second = machine.published(&mut link).await;
-        for named in [None, Some(first), Some(second)] {
-            assert_eq!(of(&mut link, named).await, named);
-        }
-        // Its number stays when the only Revision is removed (D29), and the
-        // files it had are edits again.
-        let removal = RevisionRemove {
-            installation: id,
-            revision: newest_revision(&mut link).await,
-            prepared: false,
-        };
-        let removed = link.run(removal, true).await.unwrap();
-        assert!(operations::succeeded(&removed.operation));
-        assert_eq!(of(&mut link, None).await, Some(second));
-        assert_eq!(edits(&mut link, &copy).await, [app_env()]);
         assert!(link.close().await.is_ok());
         thread.join().unwrap();
     }

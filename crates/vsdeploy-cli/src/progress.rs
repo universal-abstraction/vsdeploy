@@ -657,9 +657,12 @@ fn summary(view: &OperationView) -> String {
             None => format!("Revision {}", entry.revision.number),
         },
         Some(OperationDetail::Settled(_)) => "nothing to change".to_owned(),
+        Some(OperationDetail::Published(release)) => {
+            let release = &release.summary;
+            crate::render::operations::release_name(release.sequence, &release.version)
+        }
         Some(
-            OperationDetail::Published(_)
-            | OperationDetail::InstallationCreated(_)
+            OperationDetail::InstallationCreated(_)
             | OperationDetail::Checked(_)
             | OperationDetail::Checking(_)
             | OperationDetail::Stopped(_)

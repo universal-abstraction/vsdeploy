@@ -219,14 +219,17 @@ def runtime_view(vsd, root, name):
 
 
 def deploy(vsd, root, name, *options, check=True):
-    """A deploy that takes the files edited here along."""
-    command = ("deploy", "-i", name, "--with-edits", *options)
+    """A deploy of the code here, or of a named version, with the files edited here."""
+    code = () if {"--release", "--revision"} & set(options) else ("--publish",)
+    command = ("deploy", "-i", name, *code, "--with-edits", *options)
     return vsd(*command, project=root, check=check, timeout=1800)
 
 
 def made(view, what):
-    """The Revision a chain made in its first step."""
-    return succeeded(view["steps"][0], what)["Revision"]
+    """The Revision a chain made."""
+    steps = [step for step in view["steps"] if step["operation"]["kind"] == "RevisionCreate"]
+    require(len(steps) == 1, f"{what} makes one Revision: {view}")
+    return succeeded(steps[0], what)["Revision"]
 
 
 def scaffold(vsd, root, template):

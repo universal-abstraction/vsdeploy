@@ -256,17 +256,21 @@ Then, once per server and Store:
 
     /// Make a new version and switch to it
     ///
-    /// The new Revision is made over the installed one: the Release named
-    /// with --release, else the installed one, with the config files edited
-    /// here and what --port, --network, --alias and --settings change. It
-    /// renders its Plan, runs the Release's checks against it and, once they
+    /// The new Revision is made over the installed one: with the code in the
+    /// directory, or the Release named with --release, the config files
+    /// edited here and what --port, --network, --alias and --settings change.
+    /// Code that no Release has yet is published first. The command renders
+    /// the Plan, runs the Release's checks against it and, once they
     /// pass, stops the running version and starts the new one. Nothing runs
     /// differently before the Promote, and that is where a confirmation is
     /// asked.
-    #[command(after_help = "Examples:\n  vsd deploy --release 5\n  \
+    #[command(
+        after_help = "Examples:\n  vsd deploy                                  (the code here)\n  \
                             vsd deploy -i staging --restart db\n  \
-                            vsd deploy --release 5 -t prod/main -i web --yes\n\n\
-                            To go back to an earlier Revision use `vsd rollback`.")]
+                            vsd deploy --release 5 -t prod/main -i web --yes\n  \
+                            vsd deploy --publish --yes                  (the code here, in a script)\n\n\
+                            To go back to an earlier Revision use `vsd rollback`."
+    )]
     Deploy(DeployArgs),
 
     /// Go back to an earlier Revision: deploy a copy of it as the newest

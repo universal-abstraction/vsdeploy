@@ -291,6 +291,7 @@ pub(super) async fn change(
         consent(&asking, ui, &on, Making::Change, (plan, now)).await
     };
     let next = NextRevision {
+        published: None,
         release: None,
         files: how.files.clone(),
         settings: input,

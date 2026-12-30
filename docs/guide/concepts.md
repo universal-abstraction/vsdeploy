@@ -134,8 +134,9 @@ vsd deploy --release 5
 
 Everything about what the server has works this way. The directory of the Project is
 needed for its files: `vsd release publish`, `vsd config`, `vsd installation create`, `vsd
-project` and `vsd context`. A deploy from elsewhere takes the config files the server has and does not
-see what you edited in the directory; it says so.
+project` and `vsd context`. A deploy from elsewhere needs `--release N` or
+`--revision N`. It takes the config files the server has and does not see
+what you edited in the directory; it says so.
 
 [TAB](install.md#shell-completion) completes the addresses that this machine has seen, without
 asking a server. `vsd status` learns all of them.
@@ -150,7 +151,7 @@ project directory -- vsd release publish -->  Release R1 (sources, images built 
                                               Plan P1 (unit files, volumes created)
                       vsd check ----------->  Check of P1 (the Release's checks, offline)
                       vsd promote --------->  old version stopped, P1 started, readiness awaited
-                      (vsd deploy = prepare + check + promote)
+                      (vsd deploy = publish when needed + prepare + check + promote)
 ```
 
 - **publish** sends the sources, never images; the server builds them.

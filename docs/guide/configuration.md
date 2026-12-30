@@ -85,7 +85,7 @@ asks before it deploys it. If you say no, or the server refuses the change (a
 port that is taken), the Revision is removed again. `--no-deploy` only prepares the change:
 `vsd check` and `vsd promote` go on with it. Before the first deploy the values wait for it.
 A stopped application is started by the change, so without a terminal the command refuses and
-gives both ways: `--no-deploy`, or `vsd deploy`.
+gives both ways: `--no-deploy`, or `vsd start` first.
 
 `set` changes the values you name and leaves the others. Its options also work
 on `installation create`, `deploy` and `prepare`:

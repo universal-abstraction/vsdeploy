@@ -11,6 +11,7 @@ use vsdeploy_domain::{
     effect::{Action, Cause, Difference, ServiceEffect},
     installation::RunIntent,
     network::NetworkMember,
+    release::SourceProvenance,
     settings::HostBinding,
 };
 use vsdeploy_protocol::{PlanView, ReplacedPlan};
@@ -44,13 +45,22 @@ const LAST_COLUMN: usize = 16;
 const INDENT: &str = "  ";
 const GAP: &str = "  ";
 
-/// The table of a Plan; `command` is what the person ran ("Deploy"),
-/// `down` the services that do not run now, `earlier` whether the commit of
-/// its Release came before the one that runs.
+/// What the server does not know about a Plan.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Known<'a> {
+    /// The services that do not run now.
+    pub(crate) down: Option<&'a BTreeSet<LogicalName>>,
+    /// The commit of its Release came before the one that runs.
+    pub(crate) earlier: bool,
+    /// Which code of the directory it is.
+    pub(crate) code: Option<&'a str>,
+}
+
+/// The table of a Plan; `command` is what the person ran ("Deploy").
 pub(crate) fn table(
     (command, on): (&str, &InstallationOn),
     plan: &PlanView,
-    (down, earlier): (&BTreeSet<LogicalName>, bool),
+    known: Known<'_>,
     canvas: Canvas,
 ) -> String {
     let columns = canvas.columns;
@@ -60,7 +70,7 @@ pub(crate) fn table(
     let hanging = format!("{INDENT}{INDENT}");
     lines.extend(wrapped(&title, "", &hanging, columns).map(plain));
 
-    let changes = changes(plan);
+    let changes = changes(plan, known.code);
     let services = services(plan);
     if changes.is_empty() && services.is_empty() {
         let same = "The Release, ports, networks and configuration files are the same";
@@ -68,7 +78,7 @@ pub(crate) fn table(
     } else {
         lines.extend(drawn(&[changes, services], columns).into_iter().map(plain));
     }
-    let notes = notes(plan, on, (down, earlier));
+    let notes = notes(plan, on, known);
     if !notes.is_empty() {
         lines.push(plain(String::new()));
     }
@@ -112,10 +122,10 @@ fn step(plan: &PlanView) -> String {
 /// What the new version has that the old one has not, or otherwise, under a
 /// header; the Release always, as the one thing everybody looks for. Nothing
 /// when all of it is the same.
-fn changes(plan: &PlanView) -> Vec<Row> {
+fn changes(plan: &PlanView, code: Option<&str>) -> Vec<Row> {
     let new = release_number(plan.release_sequence, &plan.release_version);
     let Some(old) = &plan.replaces else {
-        return first(plan, new);
+        return first(plan, new, code);
     };
     let same_release = old.release == plan.release;
     let release = [
@@ -136,6 +146,16 @@ fn changes(plan: &PlanView) -> Vec<Row> {
     if rows.is_empty() && same_release {
         return rows;
     }
+    if let Some(code) = code.filter(|_| !same_release) {
+        let now = match &old.source {
+            SourceProvenance::Git { commit } => {
+                let commit = commit.as_str();
+                format!("commit {}", commit.get(..8).unwrap_or(commit))
+            }
+            SourceProvenance::Directory => "a directory".to_owned(),
+        };
+        rows.insert(0, vec!["Code".to_owned(), now, code.to_owned()]);
+    }
     rows.insert(0, release.into());
     let now = match old.run_intent {
         RunIntent::Started => "NOW",
@@ -150,11 +170,12 @@ fn header<const N: usize>(names: [&str; N]) -> Row {
 }
 
 /// A first start has nothing to compare with.
-fn first(plan: &PlanView, release: String) -> Vec<Row> {
+fn first(plan: &PlanView, release: String, code: Option<&str>) -> Vec<Row> {
     let mut rows = vec![
         header(["STARTS WITH", ""]),
         vec!["Release".to_owned(), release],
     ];
+    rows.extend(code.map(|code| vec!["Code".to_owned(), code.to_owned()]));
     rows.extend(plan.published.iter().map(|published| {
         let name = port_name(&published.service, &published.port);
         vec![name, published.binding.to_string()]
@@ -419,11 +440,7 @@ fn changed(
 
 /// The lines under the table: who is met on a network, then what is easy to
 /// regret, then what goes down.
-fn notes(
-    plan: &PlanView,
-    on: &InstallationOn,
-    (down, earlier): (&BTreeSet<LogicalName>, bool),
-) -> Vec<(Tone, String)> {
+fn notes(plan: &PlanView, on: &InstallationOn, known: Known<'_>) -> Vec<(Tone, String)> {
     let mut notes: Vec<(Tone, String)> = met(plan).into_iter().map(plain).collect();
     if let Some(number) = plan.other_code {
         notes.push(plain(format!(
@@ -432,7 +449,7 @@ fn notes(
             super::advice::scope(on)
         )));
     }
-    notes.extend(warnings(plan, earlier).into_iter().map(|line| {
+    notes.extend(warnings(plan, known.earlier).into_iter().map(|line| {
         let line = format!("! {line}");
         (Tone::Warning, line)
     }));
@@ -440,7 +457,7 @@ fn notes(
     // The Plan leaves them as they are; what does not run, a Promote starts.
     let (started, kept): (Vec<LogicalName>, Vec<LogicalName>) = those(plan, &[Action::Keep])
         .into_iter()
-        .partition(|name| down.contains(name));
+        .partition(|name| known.down.is_some_and(|down| down.contains(name)));
     if stopped(plan) {
         let line = format!("{} is stopped now, and this starts it", on.name);
         notes.push((Tone::Strong, line));
@@ -527,6 +544,9 @@ fn warnings(plan: &PlanView, earlier: bool) -> Vec<String> {
             release_number(old.release_sequence, &old.release_version),
             release_number(plan.release_sequence, &plan.release_version)
         ));
+    }
+    if plan.rolled_back {
+        warnings.push("A rollback went back from this code".to_owned());
     }
     let files = old.filter(|_| plan.copied_from.is_some() && !plan.volumes.is_empty());
     if let Some(files) = files.map(|old| &old.changed_configs)

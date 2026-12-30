@@ -134,7 +134,7 @@ impl Command for InstallationRemove {
     }
 }
 
-/// Create a Revision from a complete set of configuration files (`config push`).
+/// Create a Revision from a complete set of configuration files.
 /// The encoded [`crate::config_set::ConfigSet`] is put before it (D28).
 /// `base` is the number of the Revision the files started from (`None` for
 /// files that did not start from one); when the one a new Revision is made

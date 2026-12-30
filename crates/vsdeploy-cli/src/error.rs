@@ -10,7 +10,8 @@ use vsdeploy_protocol::{OperationView, selector::Candidate};
 use vsdeploy_setup::{ServerBinaryError, SetupError};
 use vsdeploy_workspace::{
     WorkspaceError,
-    deploy::{Chain, Standing},
+    deploy::{self, Chain, Standing, Then},
+    link::Link,
     operations::OperationAnswer,
     target::InstallationOn,
 };
@@ -150,6 +151,15 @@ through_workspace!(
 );
 
 impl CliError {
+    /// This error of a chain that ended after `steps` and before `then`: the
+    /// steps are shown with it.
+    pub(crate) fn after(self, link: &mut Link, then: Then, steps: Vec<OperationAnswer>) -> Self {
+        let Self::Workspace(error) = self else {
+            return self;
+        };
+        deploy::ended_early(link, then, steps, error).into()
+    }
+
     /// The error's code in the JSON document and after `Error [`.
     pub(crate) fn code(&self) -> &str {
         match self {

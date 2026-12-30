@@ -618,6 +618,7 @@ impl<'a> Stage<'a> {
                 .work
                 .as_ref()
                 .map(|work| work.copy.root().to_path_buf()),
+            code: None,
         }
     }
 

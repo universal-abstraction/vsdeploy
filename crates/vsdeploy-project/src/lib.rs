@@ -16,7 +16,7 @@ mod policy;
 mod prepare;
 mod templates;
 
-pub use bundle::{Bundle, bundle, directory_digest};
+pub use bundle::{Bundle, bundle};
 pub use capture::SourceOptions;
 pub use description::*;
 pub use discovery::{
@@ -24,7 +24,7 @@ pub use discovery::{
 };
 pub use error::{Problems, ProjectError, Result};
 pub use files::save_private;
-pub use history::came_before;
+pub use history::{Checkout, NoAnswer, came_before, checkout};
 pub use inspection::{Inspection, inspect};
 pub use templates::{Initialization, InitializationStatus, TEMPLATES, Template, init, scaffold};
 

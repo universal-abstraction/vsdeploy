@@ -19,7 +19,6 @@ use vsdeploy_protocol::{
 use vsdeploy_workspace::{
     operations::outcome_text,
     releases::{self, ArtifactOrigin},
-    target::Target,
 };
 
 pub(crate) use vsdeploy_workspace::operations::command_name;
@@ -370,40 +369,6 @@ pub(crate) fn started(
         line.push_str(&effects(done, true, style.wide));
     }
     line
-}
-
-/// After a Promote of an earlier Revision by name (`deploy --revision`) the
-/// newest Revision is still the later one, which a plain `deploy` takes: the
-/// command that makes what runs the newest (D36). `None` when what runs is
-/// the newest, as after `vsd rollback`.
-pub(crate) fn continuation(
-    view: &OperationView,
-    target: &Target,
-    style: &Style<'_>,
-) -> Option<String> {
-    // Only a Promote chose what runs; a start or restart of an older
-    // Revision while a newer one waits to be deployed is no rollback.
-    let (OperationKind::Promote, Some(OperationDetail::Started { installation, .. })) =
-        (view.kind, view.detail.as_deref())
-    else {
-        return None;
-    };
-    let active = installation.active.as_ref()?;
-    let latest = installation.latest_revision?;
-    let running = active.selection.revision();
-    if latest == running || !matches!(view.state, OperationState::Succeeded { .. }) {
-        return None;
-    }
-    let name = &installation.name;
-    let number = active.revision_number;
-    Some(format!(
-        "The newest Revision of {name} is still {}, which a plain `vsd deploy` deploys. \
-         To continue from Revision {number}, make a copy of it the newest:\n  \
-         vsd revision copy {} {}",
-        style.id(latest),
-        number.get(),
-        super::advice::scope_of(view, target),
-    ))
 }
 
 fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {

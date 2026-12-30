@@ -234,6 +234,7 @@ fn a_finished_deploy_step_is_one_readable_line() {
         restart: std::collections::BTreeSet::new(),
         created: Vec::new(),
         displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }))));
     let mut out = Vec::new();

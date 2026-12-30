@@ -21,6 +21,7 @@ $ vsd release publish
 Release 1 (1.0.0) published on box/main · 9f3e1a2b · built app
 $ vsd deploy
 deploy of box/main/my-app/web (context)
+Takes the code here: Release 1 (1.0.0), main 3f2a1bc4
 Takes the files edited here: settings.json
   ✓ config apply  Revision #1                 0.2s
   ✓ prepare       starts app                  1.4s
@@ -30,6 +31,7 @@ Takes the files edited here: settings.json
 Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
   Release        1 (1.0.0)
+  Code           main 3f2a1bc4
   Port app.http  127.0.0.1:8080
   Files          settings.json
 
@@ -46,8 +48,9 @@ web runs Revision #1 · Release 1 (1.0.0)
 
 - **You see what runs and what will change.** Before a deploy stops
   anything, vsd checks the new version and shows what happens to each
-  service. It asks before it changes what runs when you did not name the
-  Target and Installation yourself, and always on a protected Target.
+  service. It asks before it changes what runs when it takes the code in
+  your directory, when you did not name the Target and Installation yourself,
+  and always on a protected Target.
 - **Every step is explicit.** Publish, prepare, check and promote are
   separate operations with a recorded outcome. An interrupted operation is
   reported as interrupted, never as done.
