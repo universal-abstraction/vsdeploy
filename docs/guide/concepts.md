@@ -14,7 +14,7 @@ rootless Podman container under systemd (Quadlet). Other backends are
 | **Release** | an immutable published version: the source archive, the images built from it, the parsed manifest | a built image tag plus the chart that uses it |
 | **Installation** | one running copy of a Project on a server, with its own name, configuration, ports and volumes | a Compose project, a Helm release |
 | **Revision** | an immutable pair "this Release + this configuration" for one Installation | a Helm release revision (chart + values) |
-| **Operation** | one change (publish, push, prepare, promote, start, …) with an ID chosen by the client and a recorded outcome | a deployment job |
+| **Operation** | one change (publish, prepare, promote, start, …) with an ID chosen by the client and a recorded outcome | a deployment job |
 | **Remote** | a local profile: how to reach one server account over SSH | an Ansible inventory host |
 | **Store** | the directory on the server where vsd keeps Releases, Installations and operations | a cluster's state |
 | **Target** | one Store on one Remote, written `REMOTE/STORE`, for example `box/main` | a kube context |

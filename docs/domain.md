@@ -143,7 +143,7 @@ Installation
       Selection { revision: RevisionId, plan: PlanId }
   run_intent: RunIntent::{Started, Stopped}      last requested by an operation
   baseline: Option<ReleaseSequence>              the Release a Promote is compared with
-  latest_revision: Option<RevisionId>            the newest Revision not removed (deploy's default)
+  latest_revision: Option<RevisionId>            the newest Revision not removed
   newest_number: Option<RevisionNumber>          the newest number given
   attention: Option<Attention { operation, phase, reason }>
   created_by, updated_by: OperationId
@@ -247,8 +247,7 @@ Revision
 A Revision means exactly "this Release with this configuration, these settings
 and these resource bindings, for this Installation". It is never edited; a change
 is a new Revision. A Revision that is not active may be removed, a prepared one
-only by its name (`revision remove`); when it was the newest, the newest of the others takes its
-place for `deploy`. Its number is never given again, and the Installation's
+only by its name (`revision remove`); when it was the newest, the newest of the others is it then. Its number is never given again, and the Installation's
 newest number does not go down. A removed Revision
 cannot be rolled back to; operations that named it keep its ID.
 

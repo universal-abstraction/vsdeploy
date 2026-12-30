@@ -35,7 +35,7 @@ Takes the code here: a new Release, main 3f2a1bc4
 ```
 
 To build first and deploy later, or to deploy on another Installation what you tested on this
-one, do it in two steps:
+one ([staging and production](recipes.md#staging-and-production)), do it in two steps:
 
 ```sh
 vsd release publish        # builds the changed images on the server; changes nothing that runs
@@ -225,4 +225,4 @@ are your rollback window.
 | `Release … is older than Release …, the Installation's baseline` | you are deploying an older Release | `vsd rollback` to go back; `--allow-downgrade` if this deploy is meant |
 | `… whose code this Installation went back from` | the Release you deploy is one a rollback left | publish the fix as a new Release; `--allow-rolled-back` if this deploy is meant ([after a rollback](#roll-back)) |
 | `the installed definition of … was changed on the server by something other than vsd` | somebody edited a unit file; nothing was stopped | `vsd restart`, then deploy again ([by hand](operations.md#on-the-server-by-hand)) |
-| `unpushed_changes`: `app.env was edited here and not sent` | a deploy without a question found an edited file | `--with-edits` takes it along, `--allow-unpushed` leaves it here |
+| `unpushed_changes`: `app.env was edited here and not on web on box/main, …` | a deploy without a question found an edited file | `--with-edits` takes it along, `--allow-unpushed` leaves it here |
