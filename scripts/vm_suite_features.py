@@ -190,7 +190,9 @@ def f2(c):
     prepare = ("prepare", "-i", NAME, "--release", c.second)
     _, err = c.cli(*prepare, expected=1)
     matches(err, "Error [unpushed_changes]", "settings.json was edited here")
-    result(c.cli(*prepare, "--with-edits"), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+")
+    result(
+        c.cli(*prepare, "--with-edits"), rf"Plan {SHORT} prepared for {NAME} · Revision #2 · Release \d+ .+"
+    )
     # The result line, then a line per check that ran (D40).
     result(c.cli("check", "-i", NAME), rf"Check of Plan {SHORT} passed · 1 check\n  ✓ app +\d+\.\ds")
     for action in ("promote", "start", "restart"):
