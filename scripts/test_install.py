@@ -49,6 +49,17 @@ case "$1 $2" in
 esac
 """
 
+# The bash of a new terminal without the configuration of this machine
+# (/etc/bash.bashrc), which on some systems loads completion scripts by itself:
+# only what the test wrote decides. Any other call is the real bash.
+BASH = """#!/bin/sh
+if [ "$1" = -ic ]; then
+    exec /bin/bash --norc -ic 'if [[ -e ~/.bashrc ]]; then . ~/.bashrc; fi; SYSTEM
+eval "$1"' bash "$2"
+fi
+exec /bin/bash "$@"
+"""
+
 SCRIPTS = {
     "bash": "share/bash-completion/completions/vsd",
     "fish": "share/fish/vendor_completions.d/vsd.fish",
@@ -83,6 +94,11 @@ class Install(unittest.TestCase):
         for path in (self.source, self.home, self.bin):
             path.mkdir()
         shutil.copy2(PROJECT / "install.sh", self.source)
+        self.bash()
+
+    def bash(self, system: str = "") -> None:
+        """New terminals run bash on a machine whose own configuration is `system`."""
+        script(self.bin / "bash", BASH.replace("SYSTEM", system))
 
     def archive(self, version: str) -> None:
         """The source is an unpacked release archive of `version`."""
@@ -104,7 +120,11 @@ class Install(unittest.TestCase):
 
     def install_at_a_terminal(self, answer: str, *args: str) -> str:
         """Run install.sh for bash with a terminal, and answer its question."""
-        environment = {"PATH": os.defpath, "HOME": str(self.home), "SHELL": "/bin/bash"}
+        environment = {
+            "PATH": f"{self.bin}:{os.defpath}",
+            "HOME": str(self.home),
+            "SHELL": "/bin/bash",
+        }
         master, terminal = os.openpty()
         with subprocess.Popen(
             [str(self.source / "install.sh"), *args],
@@ -234,6 +254,14 @@ class Install(unittest.TestCase):
         self.assertIn("TAB completes vsd in a new terminal", shown)
         self.assertNotIn("Add it now?", shown)
         self.assertEqual(rc.read_text(), text)
+
+    def test_a_system_that_loads_the_script_itself_needs_no_line(self):
+        self.archive("1.0.0")
+        self.bash(f". ~/.local/{SCRIPTS['bash']}")
+        shown = self.install_at_a_terminal("")
+        self.assertIn("TAB completes vsd in a new terminal", shown)
+        self.assertNotIn("Add it now?", shown)
+        self.assertFalse((self.home / ".bashrc").exists())
 
     def test_an_input_that_ends_is_not_a_yes(self):
         self.archive("1.0.0")
