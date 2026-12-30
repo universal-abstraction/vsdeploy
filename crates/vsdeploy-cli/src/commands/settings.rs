@@ -351,9 +351,11 @@ async fn kept(
     };
     let link = &mut stage.link;
     let differ = settings::differing(link, installation.id, &file.values).await?;
-    let now = text::complete(&settings::of(link, installation.id).await?.settings);
     let differ = differ.iter().filter(|key| change.get(key).is_none());
-    Ok(differ.filter_map(|key| now.get(key).cloned()).collect())
+    // What the file has, as the server answers it for a change of its own.
+    Ok(differ
+        .filter_map(|key| file.values.get(key).cloned())
+        .collect())
 }
 
 /// After a change: what a file did not bring, and the copy for a lost

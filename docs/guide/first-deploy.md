@@ -1,7 +1,9 @@
 # First deploy
 
 The `single` example from scaffold to a running service. It assumes a Target
-`box/main` from [Install](install.md).
+`box/main` from [Install](install.md), and the version of the `main` branch
+([`vsd-dev`](install.md#a-development-version-beside-it)). For the released 0.9.0 read
+[its own page](https://github.com/universal-abstraction/vsdeploy/blob/v0.9.0/docs/guide/first-deploy.md).
 
 ## 1. Create the Project
 

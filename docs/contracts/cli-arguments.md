@@ -185,7 +185,8 @@ Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
   `--force`.
 - `deploy` and `prepare --with-edits` say that the files edited here go along. Where a question
   is asked, the question is about them too; where none is, one of `--with-edits` and
-  `--allow-unpushed` is needed as soon as a file was edited.
+  `--allow-unpushed` is needed as soon as a file was edited. `--revision N` takes that Revision as it is and none
+  of the files here, so it has neither option.
 - `config push` and `config init` are gone. They are refused with exit code 2 and the commands that do
   the same now, and the help does not list them.
 - Every list of the server continues with `--after ROW`, where `ROW` is

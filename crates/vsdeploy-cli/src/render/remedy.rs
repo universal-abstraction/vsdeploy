@@ -192,9 +192,14 @@ fn restart(on: &str) -> Lines {
 }
 
 fn add_config(config: &ConfigName, on: &str) -> Lines {
-    one(format!(
-        "vsd config edit {config}{on}, which starts it from its example, then this command again"
-    ))
+    two(
+        format!(
+            "vsd config edit {config}{on}, which starts it from its example, then this command again"
+        ),
+        format!(
+            "vsd config pull {config}{on} --example --release N first, when only that Release has it"
+        ),
+    )
 }
 
 fn move_port((service, port): (&LogicalName, &LogicalName), host: HostBinding) -> Lines {

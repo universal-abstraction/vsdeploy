@@ -293,18 +293,16 @@ pub async fn edit(
     examples: &BTreeMap<ConfigName, Vec<u8>>,
 ) -> Result<Editing> {
     let Files { over, standing } = refresh(link, copy).await?;
-    let mut known: Vec<ConfigName> = over
-        .installed
-        .files
-        .keys()
-        .chain(examples.keys())
-        .cloned()
-        .collect();
+    // A pull may have brought a file of a Release that is not here.
+    let here = copy.read()?;
+    let installed = over.installed.files.keys();
+    let known = installed.chain(examples.keys()).chain(here.keys());
+    let mut known: Vec<ConfigName> = known.cloned().collect();
     known.sort();
     known.dedup();
     let file = choose(name, &known)?;
     let installed = over.installed.files.get(&file);
-    let (from, bytes) = match (installed, examples.get(&file)) {
+    let (from, bytes) = match (installed, examples.get(&file).or(here.get(&file))) {
         (Some(bytes), _) => (StartedFrom::Installed, bytes),
         (None, Some(bytes)) => (StartedFrom::Example, bytes),
         (None, None) => return Err(unknown(&file, known.iter())),
@@ -326,7 +324,7 @@ pub async fn edit(
 /// one from before.
 pub fn edited(copy: &LocalCopy, editing: &Editing) -> Result<bool> {
     let server = &editing.over.installed;
-    copy.closed(&editing.opened, server)?;
+    copy.closed(&editing.opened)?;
     let standing = copy.look(server)?.unwrap_or_default();
     Ok(standing.edits().contains(&editing.file))
 }

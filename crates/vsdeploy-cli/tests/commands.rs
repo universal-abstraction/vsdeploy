@@ -312,6 +312,7 @@ mod tests {
             ),
             "{stderr}"
         );
+        assert!(stderr.contains("✓ config apply  Revision #1"), "{stderr}");
         assert!(stdout.contains("Revision #1"), "{stdout}");
         let (stdout, _) = bench.ok(&["context"]);
         assert!(stdout.contains("installation  web\n"), "{stdout}");
@@ -1259,6 +1260,59 @@ mod tests {
         );
     }
 
+    /// A rollback to other files makes an edit from before a conflict, which
+    /// `config apply` does not send.
+    #[test]
+    fn an_edit_of_a_file_a_rollback_changed_is_named_as_a_conflict() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        bench.ok(&["deploy", "--yes"]);
+        write_settings(&bench, "{\"token\": \"second\"}\n");
+        bench.ok(&["config", "apply", "--yes"]);
+        write_settings(&bench, "{\"token\": \"mine\"}\n");
+        let (_, stderr) = bench.ok(&["rollback", "--yes"]);
+        assert!(
+            stderr.contains(
+                "Edited here, and changed on the server since: settings.json; \
+                 `vsd config pull settings.json -i "
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("vsd config apply"), "{stderr}");
+    }
+
+    /// A config only another Release has: its example comes with a pull, and
+    /// is edited like any other file.
+    #[test]
+    fn a_config_of_another_release_can_be_edited_after_a_pull() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        let manifest = bench.app().join("deploy/project.toml");
+        let old = std::fs::read_to_string(&manifest).unwrap();
+        let more = "\n[configs.\"extra.json\"]\nexample = \"config/settings.json.example\"\nrequired = false\n";
+        std::fs::write(&manifest, format!("{old}{more}")).unwrap();
+        bench.ok(&["release", "publish"]);
+        std::fs::write(&manifest, old).unwrap();
+        let edit = ["config", "edit", "extra.json"];
+        assert!(
+            bench
+                .refused(&edit)
+                .contains("there is no config extra.json")
+        );
+        let pull = [
+            "config",
+            "pull",
+            "extra.json",
+            "--example",
+            "--release",
+            "2",
+        ];
+        bench.ok(&pull);
+        let (stdout, stderr) = bench.ok_with(&edit, &[("EDITOR", "true")]);
+        assert!(stdout.contains("extra.json"), "{stdout}");
+        assert!(!stderr.contains("starts from"), "{stderr}");
+    }
+
     /// `config apply` sends the files edited here, with the table and the
     /// question; a "no" leaves the edit here and nothing on the server.
     #[test]
@@ -1267,13 +1321,18 @@ mod tests {
         first_revision(&bench);
         write_settings(&bench, "{\"token\": \"new\"}\n");
         let stderr = bench.refused(&["config", "apply", "--yes"]);
-        assert!(stderr.starts_with("Error [changed_on_server]") || stderr.contains("Error ["));
+        assert!(stderr.contains("Error [invalid_input]: "), "{stderr}");
+        assert!(
+            stderr.contains("nothing is deployed to web yet; `vsd deploy "),
+            "{stderr}"
+        );
         bench.ok(&["deploy", "--with-edits", "--yes"]);
         let (stdout, _) = bench.ok(&["config", "apply"]);
         assert_eq!(
             stdout,
             "Nothing to apply: no config file here has an edit\n"
         );
+        assert_eq!(bench.ok(&["config", "apply", "-q"]).0, "");
         let edited = "{\"token\": \"newer\"}\n";
         write_settings(&bench, edited);
         let before = bench.revisions();
@@ -1427,7 +1486,7 @@ mod tests {
         let set = ["installation", "set", "--port", "app.http=4001", "--yes"];
         let stderr = bench.refused(&set);
         assert!(stderr.contains("Error [stopped]: "), "{stderr}");
-        for way in ["--no-deploy", "vsd deploy "] {
+        for way in ["--no-deploy", "vsd start "] {
             assert!(stderr.contains(way), "{stderr}");
         }
         assert_eq!(bench.revisions(), ["#1"]);
@@ -1605,6 +1664,13 @@ mod tests {
         let (_, stderr) = bench.ok(&send);
         assert!(
             stderr.contains("port app.http stays as the server has it"),
+            "{stderr}"
+        );
+        // Also with an edited file, which the command compares by itself.
+        write_settings(&bench, "{\"token\": \"with the file\"}\n");
+        let (_, stderr) = bench.ok(&[&send[..], &["--with-edits"]].concat());
+        assert!(
+            stderr.contains("since the file brought 127.0.0.1:3457."),
             "{stderr}"
         );
         write(3458);

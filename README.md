@@ -86,6 +86,9 @@ web runs Revision #1 · Release 1 (1.0.0)
 
 ## Quick start
 
+This page and the [guide](docs/guide/) describe the `main` branch. For the released 0.9.0, whose commands differ,
+read [its own pages](https://github.com/universal-abstraction/vsdeploy/tree/v0.9.0#quick-start).
+
 First install vsd, then create the runtime account on the server and the
 `box` Remote profile on your machine ([install](docs/guide/install.md),
 sections 1 to 3). When

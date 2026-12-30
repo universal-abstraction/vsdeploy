@@ -42,8 +42,8 @@ limits = { memory = "512m" }
 - **The password** is read from the file only when the database is created.
   To change it later: set it inside the database first (`ALTER ROLE app
   PASSWORD '…'` through [psql](operations.md#a-shell-or-a-one-off-command)),
-  then put the same value into `db-password`, push and `vsd deploy
-  --restart db` (the database mounts the file, so it restarts, and the API
+  then put the same value into the file (`vsd config edit db-password`) and send
+  it with `vsd config apply --restart db` (the database mounts the file, so it restarts, and the API
   that depends on it with it).
 - **Migrations** belong to the application, at start, under a lock
   (`pg_advisory_lock`), as in the example's `app.py`. A long one can run by itself with
@@ -272,6 +272,7 @@ One Release, two Installations with their own configuration and ports:
 vsd installation create staging
 vsd installation create production
 # different passwords and hostnames for each; every file starts from its example
+# (with several configs: once for each, as in `vsd config edit app.env -i staging`)
 vsd config edit -i staging
 vsd config edit -i production
 vsd deploy -i staging --release 5

@@ -44,7 +44,8 @@ They act on the context's Installation; `-i NAME` names another one.
 - `vsd deploy` and `vsd prepare` take your edits along too, with another Release or other ports.
   Where nobody is asked, as in a script, they stop and name the edited files:
   `--with-edits` takes them along, `--allow-unpushed` leaves them here.
-- A "no" at the question leaves your edits as they are, and nothing at the server.
+- A "no" at the question leaves your edits as they are and switches to nothing: the Revision made for
+  it is removed again. A volume that its Prepare created stays ([Prepare](deploying.md#prepare)).
 - `config pull` never replaces an edit without a question. What the file was is kept beside the
   others, in `.vsd/config/box/main/web.before/`. In a script, `--discard-local` says yes.
 - A file the Release does not declare stays here, and the command says so. A required config that

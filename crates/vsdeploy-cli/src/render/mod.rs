@@ -510,6 +510,10 @@ impl Render for Initialization {
 }
 
 impl Render for NothingToApply {
+    /// Nothing was made, which is no error: a script can apply again.
+    fn ids(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
     fn text(&self, _: &Style<'_>) -> Result<String> {
         Ok("Nothing to apply: no config file here has an edit".to_owned())
     }

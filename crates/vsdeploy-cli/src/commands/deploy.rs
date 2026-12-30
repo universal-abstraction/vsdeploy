@@ -103,6 +103,13 @@ pub(crate) struct PrepareArgs {
     #[command(flatten)]
     agreed: Agreed,
 }
+impl PrepareArgs {
+    /// Whether a new Revision comes before the Prepare; `--revision` names
+    /// one that is there.
+    pub(crate) fn makes_a_version(&self) -> bool {
+        self.content.revision.is_none()
+    }
+}
 
 #[derive(clap::Args)]
 pub(crate) struct PlanArgs {

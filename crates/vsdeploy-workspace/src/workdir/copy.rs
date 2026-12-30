@@ -563,9 +563,12 @@ impl LocalCopy {
     /// compared with. After another command replaced that file meanwhile it
     /// was not: the edit then counts as made on the older one, so it does not
     /// undo what the server has.
-    pub fn closed(&self, opened: &Opened, server: &Installed) -> Result<(), CopyError> {
+    pub fn closed(&self, opened: &Opened) -> Result<(), CopyError> {
         let copy = self.lock()?;
-        let mut state = self.current(server)?;
+        // As it is recorded: what the server had when the editor opened says
+        // nothing about now.
+        let state = self.recorded()?;
+        let mut state = state.unwrap_or_else(|| CopyState::new(self.installation));
         let present = self.read()?;
         let saved = present.get(&opened.name).map(|bytes| Digest::of(bytes));
         let from = state.installed.get(&opened.name).copied();
@@ -657,19 +660,16 @@ impl LocalCopy {
             files.clear();
         }
         files.extend(taking.files.clone());
-        let replaced: BTreeSet<&ConfigName> = present
-            .iter()
-            .filter(|(name, bytes)| files.get(*name) != Some(*bytes))
-            .map(|(name, _)| name)
-            .collect();
+        // A file deleted here is an edit too, which the pull would undo.
         let mut edits = Standing::of(&state, &present, server).edits();
-        edits.retain(|name| replaced.contains(name));
+        edits.retain(|name| present.get(name) != files.get(name));
         if !edits.is_empty() && !taking.over_edits {
             return Err(CopyError::Edited {
                 copy: Box::new(self.of_installation()),
                 files: edits,
             });
         }
+        edits.retain(|name| present.contains_key(name));
         for name in &edits {
             private_files::create_dir(&self.before)
                 .map_err(|source| io("create", &self.before, source))?;
@@ -835,29 +835,38 @@ impl Locked<'_> {
     }
 
     /// Replace the files, then the state. A file edited since stays. Where
-    /// the replacement changes such a file, the state stays too: the edit was
-    /// made on the older file, so it does not undo what the server has.
+    /// the replacement changes such a file, what it was compared with stays
+    /// too: the edit was made on the older file, so it does not undo what the
+    /// server has.
     fn do_steps(&self, replacement: &Replacement) -> Result<(), CopyError> {
         let copy = self.copy;
         let present = copy.read()?;
-        let mut conflict = replacement.conflicts(&present);
+        let mut conflicts = replacement.conflicts(&present);
         for (name, bytes) in replacement.steps(&present) {
             let path = copy.path(name);
             // An editor does not take the lock: look again right before.
             if read_if_there(&path, CONFIG_SET_MAX_BYTES)?.as_ref() == present.get(name) {
                 self.put_back(&path, bytes)?;
             } else {
-                conflict = true;
+                conflicts.insert(name.clone());
             }
         }
         // A pull that stopped may have renamed a file and not synced it.
         private_files::sync_directory(&copy.files)
             .map_err(|source| io("sync", &copy.files, source))?;
-        if !conflict {
+        if conflicts.is_empty() {
             return self.replace_file(&copy.state, replacement.state());
         }
+        let mut state = copy.decoded(replacement.state().to_vec())?;
         let recorded = copy.recorded()?;
-        self.store(&recorded.unwrap_or_else(|| CopyState::new(copy.installation)))
+        let older = recorded.map_or_default(|state| state.installed);
+        for name in conflicts {
+            match older.get(&name) {
+                Some(digest) => state.installed.insert(name, *digest),
+                None => state.installed.remove(&name),
+            };
+        }
+        self.store(&state)
     }
 
     fn replace_file(&self, path: &Path, bytes: &[u8]) -> Result<(), CopyError> {

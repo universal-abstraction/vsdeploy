@@ -973,7 +973,10 @@ profiles and stores are given to it.
   Where D7 and D27c say "the client", this module is meant. The client never
   retries on its own: another attempt is another call from `operations`,
   with the same ID. Front ends do not submit through the client directly.
-- **Local effects of an outcome are of two kinds.** What an operation
+- **Local effects of an outcome are of two kinds.** (Of a copy's files and its
+  Release only until 0.9.0: [D67](#d67-an-edited-config-file-goes-with-the-next-change)
+  leaves them to the next comparison. The journal follows these rules still.)
+  What an operation
   changes in the state of this machine (the base of a copy after a push,
   D29) is recorded in its ticket when it is sent and applied when its
   outcome becomes known, whichever command learns it (the waiting push, a
@@ -1952,7 +1955,7 @@ what somebody else left; a deadline for what waits, which removes the work of a 
 
 ## D67. An edited config file goes with the next change
 
-**Accepted**. Changes D29, D30, D31, D58 and D60.
+**Accepted**. Changes D29, D30, D31, D33, D58 and D60.
 
 Until 0.9.0 an edit went through `config push`, which made a Revision that ran nowhere, and then through
 `vsd deploy`. The number of that Revision was the base of the local copy, and the copy also had a Release, which
@@ -1973,7 +1976,8 @@ else's deploy.
   same with the files alone. `prepare` takes what `deploy` takes.
 - **Where nobody is asked, a script says it.** With `--yes`, `confirm = "never"` or no terminal an edited
   file stops the command unless it has `--with-edits` or `--allow-unpushed`. A forgotten edit in a working copy
-  must not reach production from a script, and must not be left out in silence.
+  must not reach production from a script, and must not be left out in silence. `--revision N` takes no files
+  from here, so it stops for none.
 - **What does not happen leaves the edits here.** After a "no" or a failed check the
   Revision is removed, and the files here are still edits, because only what is installed counts.
 - **An outcome changes no local file.** Tickets have no effects on the files; the next command compares again.

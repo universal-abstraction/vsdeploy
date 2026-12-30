@@ -6,7 +6,10 @@
 //! half old and half new, which looked like changes nobody made.
 use super::copy::{CopyError, digests, read_if_there};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use vsdeploy_domain::{
     ConfigName, Digest,
     config_set::{CONFIG_SET_MAX_BYTES, ConfigSet},
@@ -113,16 +116,21 @@ impl Replacement {
         self.head.state_before != Some(new) && state == Some(self.state())
     }
 
-    /// Whether `present` has an edit of a file that the replacement changes:
-    /// the edit was not made on the new file.
-    pub(super) fn conflicts(&self, present: &BTreeMap<ConfigName, Vec<u8>>) -> bool {
+    /// The files of `present` with an edit that the replacement changes: the
+    /// edit was not made on the new file.
+    pub(super) fn conflicts(
+        &self,
+        present: &BTreeMap<ConfigName, Vec<u8>>,
+    ) -> BTreeSet<ConfigName> {
         let present = digests(present);
         let new = digests(self.files.files());
         let before = &self.head.before;
-        before.keys().chain(new.keys()).any(|name| {
+        let names = before.keys().chain(new.keys());
+        let edited = names.filter(|&name| {
             let (was, now, becomes) = (before.get(name), present.get(name), new.get(name));
             was != becomes && now != was && now != becomes
-        })
+        });
+        edited.cloned().collect()
     }
 
     pub(super) fn state(&self) -> &[u8] {

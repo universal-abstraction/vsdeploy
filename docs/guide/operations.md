@@ -222,11 +222,11 @@ variable is named. When all of it came from one place, that is said once. Then:
 what happens to each service and nothing runs differently yet. If you answer no:
 
 - what runs stays as it is;
-- after `vsd deploy` the Plan stays prepared and checked, and `vsd promote` runs
+- after a `vsd deploy` that made no Revision the Plan stays prepared and checked, and `vsd promote` runs
   it later, with the `--restart` names you gave to `deploy`; vsd prints the whole
   command;
 - a command that made a Revision itself (`rollback`, `installation set`, `config apply`,
-  `deploy --release`) removes it again. Config files you edited stay edited here.
+  `deploy` with `--release`, edited files or other settings) removes it again. Config files you edited stay edited here.
 
 Ctrl-C at the question does the same as a no. Ctrl-C while Prepare or Check
 runs leaves everything as it is, because the server is still working on it: vsd

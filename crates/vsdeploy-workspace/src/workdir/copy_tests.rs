@@ -340,7 +340,7 @@ fn a_file_replaced_while_it_was_open_is_a_conflict() {
     let newer = installed(3, &[("app.env", "A=2\n")]);
     copy.refresh(&newer).unwrap();
     edit(&copy, "app.env", b"A=1\nMINE=1\n");
-    let refused = copy.closed(&opened, &newer).unwrap_err();
+    let refused = copy.closed(&opened).unwrap_err();
     assert!(
         matches!(&refused, CopyError::ReplacedWhileEdited { file, .. } if *file == app),
         "{refused}"
@@ -353,8 +353,73 @@ fn a_file_replaced_while_it_was_open_is_a_conflict() {
     take(&copy, &newer, &newer, true).unwrap();
     let opened = copy.opened(&app).unwrap();
     edit(&copy, "app.env", b"A=3\n");
-    copy.closed(&opened, &newer).unwrap();
+    copy.closed(&opened).unwrap();
     assert_eq!(edits(&copy, &newer), [app]);
+}
+
+/// The same before anything was installed: the file came to the server while
+/// the editor was open.
+#[test]
+fn a_first_version_installed_while_a_file_was_open_is_a_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let copy = copy(root.path());
+    let (app, nothing) = (name("app.env"), Installed::default());
+    copy.start(&app, b"A=example\n", &nothing).unwrap();
+    let opened = copy.opened(&app).unwrap();
+    let first = installed(1, A1);
+    take(&copy, &first, &first, true).unwrap();
+    edit(&copy, "app.env", b"A=mine\n");
+    let refused = copy.closed(&opened).unwrap_err();
+    assert!(
+        matches!(&refused, CopyError::ReplacedWhileEdited { .. }),
+        "{refused}"
+    );
+    assert_eq!(copy.look(&first).unwrap().unwrap().conflicts, [app]);
+}
+
+/// A file deleted here is an edit: a pull does not bring it back unasked.
+#[test]
+fn a_pull_does_not_undo_a_deletion_without_a_word() {
+    let root = tempfile::tempdir().unwrap();
+    let copy = pulled(root.path());
+    let server = installed(2, A1);
+    fs::remove_file(copy.path(&name("app.env"))).unwrap();
+    let refused = pull(&copy, &server).unwrap_err();
+    assert!(
+        matches!(&refused, CopyError::Edited { files, .. } if *files == [name("app.env")]),
+        "{refused}"
+    );
+    assert_eq!(copy.read().unwrap(), files(&[]));
+    // There is no text of it to keep.
+    assert_eq!(take(&copy, &server, &server, true).unwrap(), []);
+    assert_eq!(copy.read().unwrap(), server.files);
+    assert!(!copy.before(&name("app.env")).exists());
+}
+
+/// Only the file edited since keeps what it was compared with before.
+#[test]
+fn a_finished_pull_records_the_files_it_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let copy = copy(root.path());
+    let both = |a, b| files(&[("a", a), ("b", b)]);
+    let of = |number, files| Installed {
+        number: Some(RevisionNumber::new(number)),
+        files,
+    };
+    pull(&copy, &of(2, both("1", "1"))).unwrap();
+    let newer = of(3, both("2", "2"));
+    let becomes = CopyState {
+        installed: digests(&newer.files),
+        ..state(&copy)
+    };
+    let (older, before) = (copy.read().unwrap(), copy.state_bytes().unwrap());
+    let text = copy.text(&becomes).unwrap();
+    let left = Replacement::new(&older, before.as_deref(), &newer.files, text).unwrap();
+    write(&copy, &copy.replacement, &left.encode().unwrap());
+    edit(&copy, "a", b"mine");
+    let standing = copy.look(&of(4, both("2", "3"))).unwrap().unwrap();
+    assert_eq!(standing.conflicts, [name("a")]);
+    assert_eq!(standing.behind, [name("b")]);
 }
 
 /// A pull changes nothing before it has the copy's lock, and looks for edits

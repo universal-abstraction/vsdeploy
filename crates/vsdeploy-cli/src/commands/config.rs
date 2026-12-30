@@ -267,12 +267,17 @@ pub(super) async fn files_follow(stage: &mut Stage<'_>, installation: &BoundInst
     match config::refresh(&mut stage.link, &copy).await {
         Ok(Files { standing, .. }) => {
             say_refreshed(installation, &standing);
-            let edits = standing.edits();
-            if !edits.is_empty() {
+            if !standing.edited.is_empty() {
                 eprintln!(
                     "Edited here and not installed: {}; `vsd config apply {on}` sends that, \
                      `vsd config pull {on}` takes the installed files",
-                    names(&edits)
+                    names(standing.edited.keys())
+                );
+            }
+            for file in &standing.conflicts {
+                eprintln!(
+                    "Edited here, and changed on the server since: {file}; `vsd config pull {file} \
+                     {on}` takes the server's and keeps yours beside it"
                 );
             }
         }

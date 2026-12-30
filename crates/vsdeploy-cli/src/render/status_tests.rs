@@ -157,6 +157,16 @@ fn edited_files_are_named_with_the_way_on() {
   take the server's  vsd config pull proxy.conf -i box/main/shop/staging
                      vsd config pull tls.pem -i box/main/shop/staging";
     assert!(text.ends_with(wanted), "{text}");
+
+    // `config apply` needs an installed version.
+    let installation = &mut status.server.as_mut().unwrap().installation;
+    installation.summary.active = None;
+    let text = shown(&status);
+    let deploy = "vsd deploy -i box/main/shop/staging";
+    assert!(
+        text.contains(&format!("send them          {deploy}")),
+        "{text}"
+    );
 }
 
 /// The deploy recorded why the health check failed; it is told while the backend

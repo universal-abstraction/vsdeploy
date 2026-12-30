@@ -209,7 +209,7 @@ fn server_version(server: &ServerSide, status: &Status, style: &Style<'_>) -> Ro
 }
 
 /// The config files here, next to the installed ones.
-fn present(copy: &CopyAnswer, on: Option<&InstallationOn>) -> Rows {
+fn present(copy: &CopyAnswer, (on, active): (Option<&InstallationOn>, bool)) -> Rows {
     let names = |files: &[ConfigName]| {
         let names: Vec<&str> = files.iter().map(ConfigName::as_str).collect();
         names.join(", ")
@@ -225,7 +225,12 @@ fn present(copy: &CopyAnswer, on: Option<&InstallationOn>) -> Rows {
     if !compared.edited.is_empty() {
         let line = format!("{}, edited and not installed", names(&compared.edited));
         rows.push(row("local files", line));
-        rows.push(row("send them", command("apply")));
+        // The first version is a deploy: there is no code to keep yet.
+        let send = match on {
+            Some(on) if !active => format!("vsd deploy {}", scope(on)),
+            Some(_) | None => command("apply"),
+        };
+        rows.push(row("send them", send));
     }
     if !compared.conflicts.is_empty() {
         let line = format!(
@@ -244,12 +249,14 @@ fn present(copy: &CopyAnswer, on: Option<&InstallationOn>) -> Rows {
 }
 
 fn copy_rows(status: &Status) -> Rows {
+    let server = status.server.as_ref();
+    let active = server.is_none_or(|it| it.installation.summary.active.is_some());
     let one = |text: String| vec![row("local files", text)];
     match &status.copy {
         None => one("not looked for: only the server knows which Installation this is".to_owned()),
         Some(CopySide::Absent) => one("none in this directory".to_owned()),
         Some(CopySide::Unusable { reason }) => one(format!("cannot be used: {reason}")),
-        Some(CopySide::Present(copy)) => present(copy, status.on.as_ref()),
+        Some(CopySide::Present(copy)) => present(copy, (status.on.as_ref(), active)),
     }
 }
 

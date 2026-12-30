@@ -157,14 +157,15 @@ fn unsent(copy: &InstallationOn) -> Vec<(&'static str, String)> {
 /// The two ways to change an application that is stopped.
 fn stopped(on: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
+    // `config edit --apply` has no such option, and the edit is saved.
     let held = typed
         .allowing("--no-deploy", on)
-        .unwrap_or_else(|| "--no-deploy".to_owned());
+        .unwrap_or_else(|| format!("vsd config apply {} --no-deploy", scope(on)));
     vec![
         ("try", format!("{held}, which only prepares it")),
         (
             "or",
-            format!("vsd deploy {} --yes, which starts it", scope(on)),
+            format!("vsd start {}, then this command again", scope(on)),
         ),
     ]
 }
@@ -290,12 +291,12 @@ fn about_copy(error: &CopyError) -> Vec<(&'static str, String)> {
         )],
         CopyError::ChangedOnServer { copy, files } => {
             let file = files.first().map_or("CONFIG", ConfigName::as_str);
+            let on = scope(copy);
             vec![(
                 "try",
                 format!(
-                    "vsd config pull {file} {} --discard-local, which takes the server's and keeps \
-                     yours beside it, then vsd config edit {file}",
-                    scope(copy)
+                    "vsd config pull {file} {on} --discard-local, which takes the server's and keeps \
+                     yours beside it, then vsd config edit {file} {on}"
                 ),
             )]
         }
@@ -592,11 +593,14 @@ mod tests {
         let stopped = WorkspaceError::WouldStart(Box::new(on()));
         for (error, wanted) in [
             (unsent, "--with-edits, which takes them along".to_owned()),
-            (stopped, "--no-deploy, which only prepares it".to_owned()),
+            (
+                stopped,
+                "vsd config apply -t box/main -i web --no-deploy, which only prepares it".to_owned(),
+            ),
             (
                 changed,
                 "vsd config pull app.env -t box/main -i web --discard-local, which takes the \
-                 server's and keeps yours beside it, then vsd config edit app.env"
+                 server's and keeps yours beside it, then vsd config edit app.env -t box/main -i web"
                     .to_owned(),
             ),
             (

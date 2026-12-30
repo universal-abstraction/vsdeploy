@@ -467,8 +467,8 @@ impl Command {
             | Self::Revision {
                 command: RevisionCommand::Prune { .. },
             } => Some(Chain::Prune),
-            Self::Prepare(_)
-            | Self::Check(_)
+            Self::Prepare(args) => args.makes_a_version().then_some(Chain::Prepare),
+            Self::Check(_)
             | Self::Promote(_)
             | Self::Start(_)
             | Self::Stop(_)
