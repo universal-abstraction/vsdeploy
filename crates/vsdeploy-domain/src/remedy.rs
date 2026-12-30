@@ -44,9 +44,9 @@ pub enum Remedy {
     AllowDowngrade,
     /// Allow the deploy to stop and start this service.
     AllowRestart(LogicalName),
-    /// Fill in the config the Release requires and push it.
+    /// Fill in the config the Release requires and send it.
     AddConfig(ConfigName),
-    /// Take the installed Revision's files first, or keep these over them.
+    /// Compare the files with what is installed now.
     PullFirst,
     /// Wait for the operation that keeps the Installation busy, or cancel it.
     WaitFor(OperationId),
@@ -56,7 +56,7 @@ pub enum Remedy {
     PublishRelease,
     PushConfig,
     Prepare,
-    /// Send the configuration for this Release, which is deployed, or allow
+    /// Take this Release, which is deployed, or allow
     /// the code that was left.
     PushForRelease(ReleaseSequence),
     /// Stop the application and start it again as it was deployed.

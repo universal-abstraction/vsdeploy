@@ -361,6 +361,8 @@ fn command(row: &HistoryEntry) -> &'static str {
         None => command_name(row.operation.kind),
         Some(Chain::Deploy) => "deploy",
         Some(Chain::Configure) => "installation set",
+        Some(Chain::Apply) => "config apply",
+        Some(Chain::Prepare) => "prepare",
         Some(Chain::Rollback) => "rollback",
         Some(Chain::Prune) if of_releases(row) => "release prune",
         Some(Chain::Prune) => "revision prune",

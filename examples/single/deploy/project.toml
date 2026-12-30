@@ -22,8 +22,8 @@ pull = "refresh"
 memory = "512m"
 cpus = 1
 
-# A file each Installation provides: `vsd config init` starts from this
-# example, `vsd config edit` changes it, `vsd config push` sends it.
+# A file each Installation provides: `vsd config edit` starts from this
+# example, `vsd config apply` or `vsd deploy` sends it.
 [configs."settings.json"]
 example = "config/settings.json.example"
 

@@ -24,7 +24,7 @@ mod tree;
 pub(crate) mod unfinished;
 
 use crate::commands::{
-    config::ConfigEditView,
+    config::{ConfigEditView, NothingToApply},
     context::{ContextList, ContextView},
     installation::{ExportView, Unchanged},
 };
@@ -38,7 +38,7 @@ use vsdeploy_protocol::{
 };
 use vsdeploy_setup::{Installation, StoreAnswer};
 use vsdeploy_workspace::{
-    config::{ConfigInitView, ConfigPullView, ConfigPushView},
+    config::ConfigPullView,
     deploy::{DeployView, LogsView},
     link::Answer,
     operations::OperationAnswer,
@@ -468,24 +468,12 @@ impl Pruneable for vsdeploy_domain::ReleaseId {
 impl Pruneable for vsdeploy_domain::RevisionId {
     const WHAT: &'static str = "Revision";
 }
-impl Render for ConfigPushView {
-    fn ids(&self) -> Option<Vec<String>> {
-        self.operation.ids()
-    }
-    fn text(&self, style: &Style<'_>) -> Result<String> {
-        self.operation.text(style)
-    }
-}
 impl Render for ConfigEditView {
-    fn ids(&self) -> Option<Vec<String>> {
-        self.push.as_ref().and_then(Render::ids)
-    }
     fn text(&self, style: &Style<'_>) -> Result<String> {
-        let push = self
-            .push
-            .as_ref()
-            .map(|push| operations::line(&push.operation.operation, style));
-        Ok(details::config_edit(self, push))
+        match &self.apply {
+            Some(apply) => apply.text(style),
+            None => Ok(details::config_edit(self)),
+        }
     }
 }
 impl Render for ExportView {
@@ -521,9 +509,13 @@ impl Render for Initialization {
     }
 }
 
-impl Render for ConfigInitView {
-    fn text(&self, style: &Style<'_>) -> Result<String> {
-        Ok(details::config_init(self, style))
+impl Render for NothingToApply {
+    /// Nothing was made, which is no error: a script can apply again.
+    fn ids(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+    fn text(&self, _: &Style<'_>) -> Result<String> {
+        Ok("Nothing to apply: no config file here has an edit".to_owned())
     }
 }
 impl Render for ConfigPullView {

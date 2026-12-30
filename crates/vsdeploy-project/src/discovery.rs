@@ -6,12 +6,14 @@ use super::{
 use crate::{ProjectError, ProjectId, Result};
 use rustix::fs::FileType;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     str::FromStr,
 };
 use toml::de::DeTable;
 use vsdeploy_domain::{
     ConfigName, LogicalName,
+    config_set::CONFIG_SET_MAX_BYTES,
     manifest::{
         IDENTITY_FILE_LEN, IDENTITY_PATH, MANIFEST_MAX_BYTES, MANIFEST_PATH, parse_identity_file,
     },
@@ -154,6 +156,26 @@ fn declared<Name: FromStr>(document: &DeTable<'_>, table: &str) -> Vec<Name> {
     names
         .filter_map(|name| name.get_ref().parse().ok())
         .collect()
+}
+/// The example of every config the manifest at `root` declares, as the files
+/// are in the directory now; one that `[prepare]` still has to make is left
+/// out.
+pub fn examples(root: &Path, checks: Checks) -> Result<BTreeMap<ConfigName, Vec<u8>>> {
+    let directory = Directory::open(root)?;
+    let (document, _) = directory.read(MANIFEST_PATH, MANIFEST_MAX_BYTES as u64)?;
+    let project = Authoring::parse(&document, checks)?;
+    let mut examples = BTreeMap::new();
+    for (name, config) in project.manifest().sections().configs() {
+        match directory.read(config.example().as_str(), CONFIG_SET_MAX_BYTES) {
+            Ok((bytes, _)) => {
+                examples.insert(name.clone(), bytes);
+            }
+            Err(ProjectError::File { error, .. })
+                if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(examples)
 }
 pub fn discover(start: &Path, explicit: bool, checks: Checks) -> Result<DiscoveredProject> {
     let (root, deploy) = find(start, explicit)?;

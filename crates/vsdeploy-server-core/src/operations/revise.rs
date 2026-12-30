@@ -1,4 +1,4 @@
-//! Handlers that make a Revision: `config push` (`RevisionCreate`), a change
+//! Handlers that make a Revision: files sent with it (`RevisionCreate`), a change
 //! of the settings or the Release (`InstallationConfigure`) and `revision
 //! copy` (`RevisionCopy`). Each assembles what its command says over the
 //! Revision that is installed (D66); the rule that makes it is the domain's
@@ -99,7 +99,7 @@ struct Next<'a> {
     base: Base,
 }
 
-/// `config push`: store the received files under their digests, then create
+/// `RevisionCreate`: store the received files under their digests, then create
 /// the Revision and record it with the Installation's new resources and
 /// newest Revision in one transaction.
 pub(super) fn push(

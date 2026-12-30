@@ -57,9 +57,9 @@ directory's:
 - `release list|show|remove|prune`, `installation list` and `operation list`, with `-p`.
 
 There is no context then, and the one of this directory is neither read nor changed: an `@`
-form for another Project is an error. There is no configuration copy either, so
-`deploy` and `prepare` take what the server has and say that they did not look for changes
-that were not pushed, and `rollback` leaves a copy elsewhere as it is. The Store
+form for another Project is an error. There are no config files here either, so
+`deploy` and `prepare` take what the server has and say that they did not look for edited
+files, and `rollback` leaves files elsewhere as they are. The Store
 is the one written, else `VSD_TARGET`, else the only one the Remote profiles list.
 With several:
 
@@ -129,14 +129,13 @@ the Target's profile names now is not used.
 
 | Commands | Target | Installation | Object |
 | --- | --- | --- | --- |
-| `deploy`, `prepare` | context | context | `--revision`: never (the newest); `--release` of `deploy`: never (the newest Revision's) |
+| `deploy`, `prepare` | context | context | `--release`: never (the installed one; where nothing is installed yet the newest); `--revision`: never |
 | `check`, `promote` | context | context | `--plan`: never (the prepared) |
 | `rollback [REVISION]` | context | context | never (the Revision that ran before) |
 | `status`, `start`, `stop`, `restart`, `logs` | context | context; also their argument | |
 | `exec SERVICE COMMAND…`, `run SERVICE COMMAND…` | context | context; never their argument | the service: required; `exec --history` takes none |
-| `config init` | context | context | `--release`: for a new copy the context's, else the newest; an existing copy keeps its own |
-| `config edit [CONFIG]`, `config push` | context | context | `--release` of `push`: never (the copy's) |
-| `config pull` | context | context | `--revision`: never (the installed one, or the newest while nothing is installed) |
+| `config edit [CONFIG]`, `config apply` | context | context | |
+| `config pull [CONFIG]` | context | context | `--revision`: never (the installed one, or the newest while nothing is installed); `--release` of `--example`: never (the code in the directory) |
 | `revision list`, `revision show [REVISION]` | context | context | `show`: context |
 | `revision copy REVISION`, `revision remove REVISION`, `revision prune` | context | context | required |
 | `release publish` | context | | |
@@ -175,16 +174,21 @@ Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
 
 ## Overrides, pages, sources
 
-- An override is named after the guard it lifts: `config push --allow-stale`
-  (a Revision with other files was pushed, [decision 29](../decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)), `config pull --discard-local`
-  (unpushed changes of the copy), `deploy` and `promote --allow-downgrade`
-  (an older Release, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)), `prepare` and `deploy --allow-unpushed` (deploy
-  the newest Revision although the copy has changes, [decision 30](../decisions.md#d30-the-client-keeps-as-little-state-as-it-can)), `deploy`,
-  `prepare` and `config push --allow-rolled-back` (code a rollback left) and `deploy
-  --overwrite` (values of a settings file over the server's, both [decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)), `server
+- An override is named after the guard it lifts: `config pull --discard-local`
+  (config files edited here), `deploy` and `promote --allow-downgrade`
+  (an older Release, [decision 36](../decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)), `prepare` and `deploy --allow-unpushed` (go
+  on without the files edited here, [decision 67](../decisions.md#d67-an-edited-config-file-goes-with-the-next-change)), `deploy` and
+  `prepare --allow-rolled-back` (code a rollback left) and `--overwrite` (values of a settings file
+  over the server's, both [decision 58](../decisions.md#d58-the-server-keeps-the-installation-config)), `server
   install` and `server upgrade --allow-downgrade` (a server of a newer protocol
   than this client, [decision 43](../decisions.md#d43-the-older-side-is-the-one-to-upgrade)). No command has
   `--force`.
+- `deploy` and `prepare --with-edits` say that the files edited here go along. Where a question
+  is asked, the question is about them too; where none is, one of `--with-edits` and
+  `--allow-unpushed` is needed as soon as a file was edited. `--revision N` takes that Revision as it is and none
+  of the files here, so it has neither option.
+- `config push` and `config init` are gone. They are refused with exit code 2 and the commands that do
+  the same now, and the help does not list them.
 - Every list of the server continues with `--after ROW`, where `ROW` is
   what the first column shows for the last row printed; standard error names it (`More:
   --after 4`).

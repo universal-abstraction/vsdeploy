@@ -390,7 +390,7 @@ pub struct InstallationSummary {
     pub id: InstallationId,
     pub name: InstallationName,
     pub lifecycle: Lifecycle,
-    /// What the next `config push` must name as its base.
+    /// The newest Revision, also one that was only prepared.
     pub latest_revision: Option<RevisionId>,
     /// Whether the active selection should run.
     pub run_intent: RunIntent,
@@ -515,15 +515,15 @@ pub struct RevisionEntry {
     pub active: bool,
     /// The prepared Plan is of this Revision.
     pub prepared: bool,
-    /// The newest Revision: what `deploy` prepares and the next push names.
+    /// The newest Revision, also one that was only prepared.
     pub latest: bool,
     /// A Promote, start or restart of it succeeded at least once: a known-good
     /// version that `revision prune` keeps before the others.
     pub has_run: bool,
     /// Why its newest Promote did not bring it up, unless it ran since.
     pub trouble: Option<vsdeploy_domain::symptom::Trouble>,
-    /// What it changed against the Revision that was newest when it was
-    /// pushed; `None` without one or when that Revision was removed.
+    /// What it changed against the Revision it was made over;
+    /// `None` without one or when that Revision was removed.
     pub changes: Option<ConfigChanges>,
 }
 

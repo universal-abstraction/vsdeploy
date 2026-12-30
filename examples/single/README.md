@@ -25,19 +25,17 @@ with a Target set up
 vsd context use box/main
 vsd release publish
 vsd installation create web --port app.http=8080   # the commands below act on it
-vsd config init
 vsd config edit                 # settings.json: {"message": "Hello"}
-vsd config push
 vsd deploy
 curl http://127.0.0.1:8080/         # on the server; the port is on 127.0.0.1
 ```
 
 ## Try next
 
-- Put an unknown key into `settings.json`, push and deploy: the check fails (exit 3),
+- Put an unknown key into `settings.json` and deploy: the check fails (exit 3),
   `deploy` stops before Promote, prints what the check said under the error,
   and the old version keeps answering.
-- Change the message, push and deploy: a new Revision of the same Release.
+- Change the message and run `vsd config apply`: a new Revision of the same Release.
 - `vsd stop`, `vsd start`, `vsd logs`.
 
 Step by step with explanations: [first deploy](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/first-deploy.md).

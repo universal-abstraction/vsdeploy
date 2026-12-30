@@ -110,22 +110,27 @@ fn line<'a>(lines: &'a [Line], label: &str) -> &'a str {
         .map_or("", |(_, text)| text)
 }
 
+/// How a chain goes on that made Revision 3, or one whose number the answer
+/// did not say.
+const MADE: &str = "`vsd deploy --revision 3 -t box/main -i web` deploys it";
+const MADE_UNSEEN: &str = "`vsd deploy --revision NUMBER -t box/main -i web` deploys it";
+const COPIED: &str =
+    "`vsd deploy --revision NUMBER -t box/main -i web --allow-downgrade` deploys it";
+
 #[test]
 fn a_lost_wait_says_whether_the_promote_was_started_and_how_to_go_on() {
     use OperationKind::{Check, InstallationConfigure, Prepare, Promote, RevisionCopy};
     let again = "this command again";
-    let copy = "`vsd deploy -t box/main -i web --allow-downgrade` deploys it";
-    let made = "`vsd deploy -t box/main -i web` deploys it";
     let checked = format!("once it passed, `{PROMOTE}` runs it");
     let checked_back = format!("once it passed, `{PROMOTE_BACK}` runs it");
     for (chain, ran, at, then) in [
         (Chain::Deploy, &[][..], Prepare, again),
         (Chain::Deploy, &[Prepare], Check, &checked),
         (Chain::Deploy, &[Prepare, Check], Promote, ""),
-        (Chain::Configure, &[], InstallationConfigure, made),
-        (Chain::Configure, &[InstallationConfigure], Prepare, made),
-        (Chain::Rollback, &[], RevisionCopy, copy),
-        (Chain::Rollback, &[RevisionCopy], Prepare, copy),
+        (Chain::Configure, &[], InstallationConfigure, MADE_UNSEEN),
+        (Chain::Configure, &[InstallationConfigure], Prepare, MADE),
+        (Chain::Rollback, &[], RevisionCopy, COPIED),
+        (Chain::Rollback, &[RevisionCopy], Prepare, COPIED),
         (
             Chain::Rollback,
             &[RevisionCopy, Prepare],
@@ -230,7 +235,7 @@ fn a_chain_ended_between_prepare_and_check_does_not_call_its_plan_checked() {
         (
             Chain::Rollback,
             &[OperationKind::RevisionCopy, OperationKind::Prepare],
-            "`vsd deploy -t box/main -i web --allow-downgrade --restart db` goes on",
+            "`vsd deploy --revision 4 -t box/main -i web --allow-downgrade --restart db` goes on",
         ),
     ] {
         let steps: Vec<_> = ran.iter().map(|kind| step(*kind, true)).collect();

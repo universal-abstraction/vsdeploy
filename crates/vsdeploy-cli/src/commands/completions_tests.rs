@@ -19,7 +19,7 @@ fn commands() -> Vec<(Vec<String>, Command)> {
         out.push((path.to_vec(), command.clone()));
         for child in command
             .get_subcommands()
-            .filter(|child| child.get_name() != "help")
+            .filter(|child| child.get_name() != "help" && !child.is_hide_set())
         {
             let mut words = path.to_vec();
             words.push(child.get_name().to_owned());
@@ -332,7 +332,7 @@ fn zsh_and_fish_name_every_option_with_what_its_value_can_be() {
     for (words, command) in commands() {
         let at = words.join(" ");
         for arg in command.get_arguments() {
-            let Some(long) = arg.get_long() else {
+            let Some(long) = arg.get_long().filter(|_| !arg.is_hide_set()) else {
                 continue;
             };
             if !arg.get_action().takes_values() {

@@ -144,7 +144,7 @@ Installation
   run_intent: RunIntent::{Started, Stopped}      last requested by an operation
   baseline: Option<ReleaseSequence>              the Release a Promote is compared with
   latest_revision: Option<RevisionId>            the newest Revision not removed (deploy's default)
-  newest_number: Option<RevisionNumber>          the newest number given; a push names it as its base
+  newest_number: Option<RevisionNumber>          the newest number given
   attention: Option<Attention { operation, phase, reason }>
   created_by, updated_by: OperationId
 ```
@@ -206,7 +206,7 @@ Resource
 
 ## Draft (aggregate, next stage)
 
-Not in the first release: configuration arrives as a whole set (`config push`);
+Not in the first release: configuration arrives as a whole set (`RevisionCreate`);
 see [extensions](extensions.md#configuration-editing-in-a-server-draft).
 
 ```text
@@ -249,12 +249,12 @@ and these resource bindings, for this Installation". It is never edited; a chang
 is a new Revision. A Revision that is not active may be removed, a prepared one
 only by its name (`revision remove`); when it was the newest, the newest of the others takes its
 place for `deploy`. Its number is never given again, and the Installation's
-newest number, which guards pushes, does not go down. A removed Revision
+newest number does not go down. A removed Revision
 cannot be rolled back to; operations that named it keep its ID.
 
 A **copy** (`RevisionCopy { installation, from, newest }`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) is a new
 Revision with the Release, configuration and settings of an earlier one of the
-same Installation, made by the same rule as a push (`NewRevision::copy_of`):
+same Installation, made by the same rule (`NewRevision::copy_of`):
 it gets the next number and becomes the newest. Nothing is uploaded, because
 configuration is addressed by digest within the Installation, and its bindings
 are its source's, because an Installation keeps resources by name.
@@ -292,7 +292,7 @@ by then is refused, so nobody undoes a change they did not see.
 
 **What a new Revision is made over** ([decision 66](decisions.md#d66-a-new-version-is-made-over-the-installed-one)):
 the installed Revision (`active`), or the newest while nothing is installed.
-For a push and a change its settings come from there, and for a change also its
+For a Revision with files and a change its settings come from there, and for a change also its
 files and Release, never from a Revision that waits. A copy has all of these from the
 Revision it repeats, and only what it is compared with is the installed one.
 
@@ -319,12 +319,13 @@ The Installation keeps two things between its Revisions:
 One rule creates every Revision from a complete set of configuration files, in one
 transaction: every required config is present, every file is declared by the
 Release, Resources for new names are reserved. In the first release the set comes
-from `config push` (`RevisionCreate { installation, release, configs, input, base,
-allow_stale, allow_rolled_back }`): `base` is the number of the Revision that was installed when the
-user's copy was taken, or of the last push from it (none for a copy that did not start from
-a Revision), and the push is refused if the Revision it is made over is newer and has another
-Release or other files, unless `allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)); the new Revision gets the next number. A later server Draft commits through the
-same rule. The files of a push travel as a configuration set, a typed value in
+from `RevisionCreate { installation, release, configs, input, base, allow_stale,
+allow_rolled_back }`, which `config apply`, `deploy` and `prepare` send when files were edited:
+`base` is the number of the installed Revision the client compared the files with (none when nothing
+is installed), and the request is refused if the Revision it is made over is newer and has another
+Release or other files, unless `allow_stale` ([decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number));
+the new Revision gets the next number. A later server Draft commits through the
+same rule. The files travel as a configuration set, a typed value in
 `vsdeploy-domain` ([protocol](contracts/protocol.md#configuration-set));
 `derived_from` is the Revision it was made over.
 
@@ -477,7 +478,7 @@ submitting the operation again after an interruption is safe.
 | `network create` | M | Store | NetworkId | refused: the name is taken |
 | `network list`, `show` | R | Store | views | — |
 | `network remove` | M | Store | — | yes, while Deleting |
-| `config push` (`RevisionCreate`; `--allow-stale` stays M: no Revision is lost) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
+| `RevisionCreate` (the first step of `config apply`, `deploy` and `prepare` with edited files) | M | Installation | RevisionId | yes (base number guard, [decision 29](decisions.md#d29-a-push-is-guarded-by-the-installations-revision-number)) |
 | `revision copy` (`RevisionCopy`, [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | M | Installation | RevisionId | a repeat makes another copy; the newest-number guard refuses one that did not see the first |
 | `rollback` | client shortcut: `revision copy` of the Revision named (default: the one that ran before the active one), then Prepare, Check and a Promote that allows the downgrade ([decision 11](decisions.md#d11-only-the-client-chains-operations), [decision 36](decisions.md#d36-a-rollback-is-a-copy-of-an-earlier-revision)) | | | |
 | `revision remove` (`RevisionRemove { prepared }`; not the active one, and the prepared one only with `prepared`) | M | Installation | — | refused once it is gone; its files go with the next removal |

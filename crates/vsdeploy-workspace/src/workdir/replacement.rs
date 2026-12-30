@@ -6,7 +6,10 @@
 //! half old and half new, which looked like changes nobody made.
 use super::copy::{CopyError, digests, read_if_there};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use vsdeploy_domain::{
     ConfigName, Digest,
     config_set::{CONFIG_SET_MAX_BYTES, ConfigSet},
@@ -107,21 +110,27 @@ impl Replacement {
     }
 
     /// Whether the state file is the new one: all files were replaced
-    /// before it.
+    /// before it. A state that stays the same says nothing about the files.
     pub(super) fn is_done(&self, state: Option<&[u8]>) -> bool {
-        state == Some(self.state())
+        let new = Digest::of(self.state());
+        self.head.state_before != Some(new) && state == Some(self.state())
     }
 
-    /// Whether `present` has an edit of a file that the replacement changes:
-    /// the edit was not made on the new file.
-    pub(super) fn conflicts(&self, present: &BTreeMap<ConfigName, Vec<u8>>) -> bool {
+    /// The files of `present` with an edit that the replacement changes: the
+    /// edit was not made on the new file.
+    pub(super) fn conflicts(
+        &self,
+        present: &BTreeMap<ConfigName, Vec<u8>>,
+    ) -> BTreeSet<ConfigName> {
         let present = digests(present);
         let new = digests(self.files.files());
         let before = &self.head.before;
-        before.keys().chain(new.keys()).any(|name| {
+        let names = before.keys().chain(new.keys());
+        let edited = names.filter(|&name| {
             let (was, now, becomes) = (before.get(name), present.get(name), new.get(name));
             was != becomes && now != was && now != becomes
-        })
+        });
+        edited.cloned().collect()
     }
 
     pub(super) fn state(&self) -> &[u8] {
@@ -131,7 +140,7 @@ impl Replacement {
     /// What is left to do for a copy with the files `present`: each file
     /// with its new bytes, or `None` to remove it. A file that is neither
     /// what it was nor what it becomes was edited since the command
-    /// stopped: it stays, and is then a change that was not pushed.
+    /// stopped: it stays.
     pub(super) fn steps(
         &self,
         present: &BTreeMap<ConfigName, Vec<u8>>,
@@ -162,14 +171,14 @@ mod tests {
     #[test]
     fn a_written_replacement_reads_back_and_a_damaged_one_is_refused() {
         let new = files(&[("app.env", "A=\n2\n"), ("empty", "")]);
-        let state = "schema = 6\n".to_owned();
+        let state = "schema = 7\n".to_owned();
         let made = Replacement::new(&files(&[("old", "x")]), Some(b"s"), &new, state).unwrap();
         let bytes = made.encode().unwrap();
         assert_eq!(Replacement::decode(&bytes).unwrap(), made);
         assert!(Replacement::decode(&bytes[..bytes.len() - 1]).is_err());
         assert!(Replacement::decode(b"").is_err());
         assert!(made.is_of(Some(b"s")));
-        assert!(made.is_of(Some(b"schema = 6\n")));
+        assert!(made.is_of(Some(b"schema = 7\n")));
         assert!(!made.is_of(None));
     }
 

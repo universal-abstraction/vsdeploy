@@ -124,19 +124,13 @@ def postgres_image(vsd, root, release):
 def remove_first_release(vsd, booted, root, installation, first_release, case):
     """D22: a third Release, then the first one goes while the database runs."""
     db_started = started_at(booted, installation, "db")
-    # The rollback's copy is the newest Revision: continue from what runs,
-    # before the publish moves the copy to the new Release (D31).
-    vsd("config", "pull", "-i", "staging", project=root)
     third = succeeded(vsd("release", "publish", project=root, timeout=3600), "publish third")["Release"]
     require(postgres_image(vsd, root, third) == case["postgres_image"], "the third Release shares the image")
     # Its sources are the ones the rollback left: back only when asked for.
-    refused = vsd("config", "push", "-i", "staging", project=root, check=False)
+    refused = deploy(vsd, root, "staging", "--release", third, check=False)
     case["rolled_back_refused"] = refused.get("error", refused)
-    require("PushForRelease" in json.dumps(refused), f"code a rollback left stays away: {refused}")
-    pushed = vsd("config", "push", "-i", "staging", "--allow-rolled-back", project=root)
-    succeeded(pushed, "push third")
-    require(pushed["release"] == third, f"the copy followed the third Release: {pushed}")
-    deploy(vsd, root, "staging")
+    require("AllowRolledBack" in json.dumps(refused), f"code a rollback left stays away: {refused}")
+    deploy(vsd, root, "staging", "--release", third, "--allow-rolled-back")
     require(started_at(booted, installation, "db") == db_started, "the database kept running")
     # Visits so far: 2 first, 1 update, 1 rollback, 1 restart, 1 after the prune.
     third_body = http(booted, 18103)[2]
@@ -169,21 +163,15 @@ def web_postgres(vsd, booted, directory, report):
     installation = vsd("installation", "show", "staging", project=root)["summary"]["id"]
     db_started = started_at(booted, installation, "db")
     require(db_started, "the database runs")
-    # Update the code: a new migration and a new Release; the publish moves
-    # the copy of the context's Installation to it (the update path, D31).
+    # Update the code: a new migration and a new Release.
     app = root / "app.py"
     migration = '    (2, "ALTER TABLE visits ADD COLUMN note text"),\n'
     app.write_text(app.read_text().replace("]\nLOCK", migration + "]\nLOCK", 1))
     release = succeeded(vsd("release", "publish", project=root, timeout=3600), "publish update")["Release"]
     case["postgres_image"] = postgres_image(vsd, root, first_release)
     require(postgres_image(vsd, root, release) == case["postgres_image"], "both Releases share one image")
-    refused = vsd("deploy", "-i", "staging", project=root, check=False, timeout=1800)
-    case["unpushed_release"] = refused.get("error", refused)
-    require(refused["error"]["code"] == "unpushed_changes", f"a deploy before the push is refused: {refused}")
-    pushed = vsd("config", "push", "-i", "staging", project=root)
-    require(pushed["release"] == release, f"the push sends the new Release: {pushed}")
-    update = succeeded(pushed, "push update")["Revision"]
-    deploy(vsd, root, "staging")
+    changed = deploy(vsd, root, "staging", "--release", release)
+    update = succeeded(changed["steps"][0], "the new Release")["Configured"]["revision"]
     after = http(booted, 18103)[2]
     case["after_update"] = after
     require(after == "Hello from staging (visit 3)\n", f"the data survives the update: {after}")
@@ -285,7 +273,6 @@ def static_site(vsd, booted, directory, report):
     require(built.startswith("built "), f"the prepare step's output is served: {built}")
     copy = copy_dir(root, "www")
     (copy / "site.conf").write_text(conf.replace("location / {", "location / "))
-    succeeded(vsd("config", "push", "-i", "www", project=root), "push a broken configuration")
     failed = deploy(vsd, root, "www", check=False)
     case["broken_config"] = failed.get("error", failed)
     require(failed["error"]["code"] == "check_failed", f"nginx -t refuses it: {failed}")

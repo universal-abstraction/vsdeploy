@@ -15,7 +15,7 @@ use crate::{
     scope::{Chosen, Origin, Place, Scope, ScopeError, Sources, Variables, Wanted},
 };
 use std::path::Path;
-use vsdeploy_domain::{ReleaseId, RevisionId};
+use vsdeploy_domain::RevisionId;
 use vsdeploy_project::{self as project, DiscoveryError, ProjectError};
 use vsdeploy_protocol::{
     InstallationSelector, OperationView,
@@ -27,7 +27,6 @@ use vsdeploy_workspace::{
     link::{Endpoint, Link},
     operations::{self, OperationAnswer},
     references::{self, BoundInstallation, BoundRelease, BoundRevision},
-    releases,
     remote::Remotes,
     target::{InstallationOn, project_part},
     user::UserConfig,
@@ -288,7 +287,7 @@ pub(crate) fn on_target(on: &OnTarget) -> OnInstallation {
 /// What a mutating command does, for the line it prints and the question
 /// it may ask.
 pub(crate) struct Action<'a> {
-    /// The command as a person types it: "deploy", "config push".
+    /// The command as a person types it: "deploy", "config apply".
     pub(crate) command: &'static str,
     pub(crate) weight: Weight,
     /// The Installation it acts on, if it is a command of one.
@@ -590,6 +589,12 @@ impl<'a> Stage<'a> {
     /// The question the command asks, by the person's setting, the Target
     /// and where the command's values came from.
     pub(crate) fn asking(&self, action: &Action<'_>) -> Asking {
+        self.asking_about(action, false)
+    }
+
+    /// [`Stage::asking`]; `content` when the command takes what is in the
+    /// directory along.
+    pub(crate) fn asking_about(&self, action: &Action<'_>, content: bool) -> Asking {
         let origins = [
             Some(self.place.target.origin),
             self.place.installation.as_ref().map(|chosen| chosen.origin),
@@ -600,6 +605,7 @@ impl<'a> Stage<'a> {
             setting: self.site.user.confirm,
             protected: self.link.endpoint().protected(),
             explicit: origins.into_iter().flatten().all(Origin::explicit),
+            content,
             yes: action.yes,
         };
         Asking {
@@ -616,7 +622,7 @@ impl<'a> Stage<'a> {
     }
 
     /// Make `context` the current one without an operation: what `config
-    /// init` and `config pull` do, which choose what the local copy holds.
+    /// pull` does, which chooses what the files here are.
     /// A journal that cannot be written warns and fails nothing.
     pub(crate) fn chose(&self, context: Context) {
         let change = Change::Use {
@@ -681,24 +687,6 @@ impl<'a> Stage<'a> {
         close(self.link).await;
         Ok(())
     }
-
-    /// A Release as the journal keeps it; `known` saves asking the server
-    /// when it already names this Release.
-    pub(crate) async fn release_at(
-        &mut self,
-        id: ReleaseId,
-        known: Option<ReleaseAt>,
-    ) -> Result<ReleaseAt> {
-        if let Some(known) = known.filter(|known| known.id == id) {
-            return Ok(known);
-        }
-        let detail = releases::show(&mut self.link, id).await?;
-        Ok(ReleaseAt {
-            id,
-            number: detail.summary.sequence,
-            version: detail.summary.version,
-        })
-    }
 }
 
 /// End the session of a command whose answer is printed: nothing the person
@@ -707,15 +695,6 @@ impl<'a> Stage<'a> {
 pub(crate) async fn close(link: Link) {
     if let Err(error) = link.close().await {
         eprintln!("vsd: the session did not end cleanly after its last answer: {error}");
-    }
-}
-
-/// A resolved Release as the journal keeps it.
-pub(crate) fn release_at(release: &BoundRelease) -> ReleaseAt {
-    ReleaseAt {
-        id: release.id,
-        number: release.label.sequence,
-        version: release.label.version.clone(),
     }
 }
 

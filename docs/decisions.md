@@ -96,9 +96,9 @@ statements, and no pluggable middleware chain.
 
 **Accepted**. Keep the full
 Project / Release / Installation / Revision / Config / Resource model.
-Configuration is sent as a whole set from the working copy (`config push`,
-`RevisionCreate`). One domain rule creates every Revision and guards its base
-number (D29, `--allow-stale`). Deploy keeps separate Prepare, Check and Promote
+Configuration is sent as a whole set from the working copy
+(`RevisionCreate`). One domain rule creates every Revision and guards its base
+number (D29). Deploy keeps separate Prepare, Check and Promote
 with one strategy (Replace). Check and Promote refer to the prepared Plan ID.
 Promoting a Release older than the Installation's baseline requires an explicit
 downgrade (D36, `--allow-downgrade`). Live log follow is included.
@@ -109,7 +109,7 @@ The reduced server Draft (create, put, remove, show, list,
 private get, commit; Draft generation) moved to the next stage. Why: a whole set
 from the working copy needs no server-side editing state and no Draft commands
 in the protocol, and gives the same immutable Revisions; the Draft, when it
-comes, commits through the same rule and `config push` stays.
+comes, commits through the same rule.
 
 ## D10. SQLite for Store metadata
 
@@ -644,6 +644,10 @@ it was pulled or last pushed (none for a new copy). A push names that number
 and is refused unless it is still the newest number given or the person
 pushing chooses `--allow-stale` (D34).
 
+Changed by [D67](#d67-an-edited-config-file-goes-with-the-next-change): there is no
+`config push` any more, the client compares file by file, and this guard covers only what happens
+between that comparison and the request. `--allow-stale` is gone.
+
 Changed by [D66](#d66-a-new-version-is-made-over-the-installed-one): the push is
 compared with the Revision it is made over, the installed one, and not with the
 newest number given. A push that nobody deployed makes no copy stale.
@@ -681,6 +685,9 @@ fail); comparing creation times (two pushes can share a millisecond).
 
 
 ## D30. The client keeps as little state as it can
+
+Changed by [D67](#d67-an-edited-config-file-goes-with-the-next-change): the local config files have no
+base Revision, only the digest of the installed file each was last compared with.
 
 **Accepted**. What a command shows
 about objects of the server, the server answers: their state, history and
@@ -773,8 +780,8 @@ with a default from the context; optional and never from the context
 (`deploy --revision`, default the newest). Which argument is which: D34.
 
 **What moves the journal.** A read never does: looking at production must not
-make it current. `vsd context use` does; so do `config init` and `config
-pull`, which choose what the local copy holds; and so does every accepted
+make it current. `vsd context use` does; so does `config
+pull`, which chooses what the local files hold; and so does every accepted
 mutation: its context becomes the top, also when its values were written or
 came from the environment (the journal records where the person worked
 last). The context of a command is where it acts and, under that, what the
@@ -805,7 +812,9 @@ context use` create the journal's file: a working copy without it (a CI
 checkout) stays without it, and its commands name their scope or take it
 from the environment.
 
-**The copy owns the Release of a push.** The local copy of an Installation
+**The copy owns the Release of a push** (until 0.9.0; since
+[D67](#d67-an-edited-config-file-goes-with-the-next-change) the files have no Release, and a publish
+moves nothing). The local copy of an Installation
 records the Release its files are for, next to its base (D29), and `config
 push` sends that Release unless one is written; the journal is never read
 for it. A value that decides what a push sends cannot live where a failed
@@ -964,7 +973,10 @@ profiles and stores are given to it.
   Where D7 and D27c say "the client", this module is meant. The client never
   retries on its own: another attempt is another call from `operations`,
   with the same ID. Front ends do not submit through the client directly.
-- **Local effects of an outcome are of two kinds.** What an operation
+- **Local effects of an outcome are of two kinds.** (Of a copy's files and its
+  Release only until 0.9.0: [D67](#d67-an-edited-config-file-goes-with-the-next-change)
+  leaves them to the next comparison. The journal follows these rules still.)
+  What an operation
   changes in the state of this machine (the base of a copy after a push,
   D29) is recorded in its ticket when it is sent and applied when its
   outcome becomes known, whichever command learns it (the waiting push, a
@@ -1048,8 +1060,7 @@ gets a second owner).
   push` (the copy's, D31), the Installation filter of `operation list`. The
   table per command is the [CLI arguments
   contract](contracts/cli-arguments.md).
-- **An override names its guard.** There is no `--force`: `config push
-  --allow-stale` (D29), `config pull --discard-local`, `deploy` and `promote
+- **An override names its guard.** There is no `--force`: `config pull --discard-local`, `deploy` and `promote
   --allow-downgrade` (D36), `prepare` and `deploy --allow-unpushed` (D30).
   One word had three meanings, and the next guard on a command would have
   given it a fourth.
@@ -1663,8 +1674,8 @@ which ports and networks there are to set.
   same Release, the same config files, other values. `installation edit`, `set`
   and `deploy --port` say what changes and nothing else, so nobody sends a
   value they did not touch. `edit` also sends the values it showed, and the
-  server refuses one that somebody else changed meanwhile. A push takes the
-  newest values along, and a change of a value does not make another person's
+  server refuses one that somebody else changed meanwhile. A Revision with files takes the
+  installed values along, and a change of a value does not make another person's
   files stale.
 - **Nothing is guessed.** A network the Release declares needs an answer, also
   "none"; without it no Revision is made. A port without an answer is closed.
@@ -1675,9 +1686,8 @@ which ports and networks there are to set.
 - **A change that does not happen leaves nothing.** The Revision that
   `rollback`, `deploy --release`, `installation set` or `edit` made for itself is
   removed again when a person says no, or when the server refuses it before
-  anything stopped. It stays when the server may still be working on it; the
-  error then says how to remove it. A Revision from `config push` always
-  stays: the push was the command. A Check asks the host for the ports and
+  anything stopped, also one with edited config files (D67). It stays when the server may still be
+  working on it; the error then says how to remove it. A Check asks the host for the ports and
   networks before the question, so nobody agrees to what cannot happen.
 - **A rollback is whole.** It repeats one earlier Revision: Release, config
   files, ports and networks. The table before the question says what goes back.
@@ -1729,7 +1739,9 @@ the remedy would use; advice the CLI finds by reading the text.
 
 ## D60. The local copy goes back with a rollback
 
-**Accepted**. Amends D36.
+**Accepted**. Amends D36. Its rule for a copy with changes is replaced by
+[D67](#d67-an-edited-config-file-goes-with-the-next-change): after a rollback each file without an edit
+follows, and each edited one stays.
 
 The local copy of an Installation holds files and the Release they are for (D31).
 D36 left both as they were, so after a rollback the copy stood on the code that had
@@ -1940,3 +1952,42 @@ ran, a change of a port was refused, and the person had to settle something they
 
 Rejected: a draft on the server that several people add to, which needs an author for every value or takes along
 what somebody else left; a deadline for what waits, which removes the work of a person who only went to ask.
+
+## D67. An edited config file goes with the next change
+
+**Accepted**. Changes D29, D30, D31, D33, D58 and D60.
+
+Until 0.9.0 an edit went through `config push`, which made a Revision that ran nowhere, and then through
+`vsd deploy`. The number of that Revision was the base of the local copy, and the copy also had a Release, which
+a publish moved. So one directory had three things that could be behind (the files, the base, the
+Release), a colleague's push made all files stale, and what a push had left waiting went along with somebody
+else's deploy.
+
+- **An edit is a file here that is not the installed one.** Nothing else decides it: not who wrote the
+  file, not which Revision it came from. Every command that uses the files asks the server for the installed ones
+  first. The client keeps one digest per file, of the installed file it was last compared with; it tells an
+  edit from a file that is only behind.
+- **A file that is only behind is brought up to date, and named.** Nobody has work in it. An edited file
+  is never replaced without a question, and its text is then kept in `NAME.before/`.
+- **Files are compared one by one.** A colleague's change of another file is no conflict: the new version has
+  both. The same file changed at both ends is refused (`changed_on_server`), and a person chooses.
+- **`deploy` takes the edits along,** with the Release, ports and networks the command names, in
+  one Revision. It names the files, and it asks, also when the whole address was written. `config apply` is the
+  same with the files alone. `prepare` takes what `deploy` takes.
+- **Where nobody is asked, a script says it.** With `--yes`, `confirm = "never"` or no terminal an edited
+  file stops the command unless it has `--with-edits` or `--allow-unpushed`. A forgotten edit in a working copy
+  must not reach production from a script, and must not be left out in silence. `--revision N` takes no files
+  from here, so it stops for none.
+- **What does not happen leaves the edits here.** After a "no" or a failed check the
+  Revision is removed, and the files here are still edits, because only what is installed counts.
+- **An outcome changes no local file.** Tickets have no effects on the files; the next command compares again.
+  So a wait that was cut off, a rollback from another machine and a restored Store need no repair here.
+- **`config push` and `config init` are refused with the new command.** They are not aliases: a `config push`
+  that switched at once, or an `init` that did nothing, would surprise the script that has them.
+- **A stopped application is not started by a change** unless a person says yes to that. Without
+  a question `config apply` and `installation set` are refused with the two commands: prepare only,
+  or `vsd deploy`.
+
+Rejected: sending every file of the directory, which undoes a colleague's change of a file one never
+opened; a merge inside a file, which vsd cannot check for an unknown format; drafts on the server, which need
+an author for every value; edits that go along without a word when nobody is asked.

@@ -431,7 +431,7 @@ pub(crate) fn prints_ids(path: &str) -> bool {
         "release" | "installation" | "revision" | "prepare" | "check" | "promote" | "deploy"
         | "rollback" | "start" | "stop" | "restart" | "store" => true,
         "project" => matches!(path, "project init" | "project scaffold"),
-        "config" => matches!(path, "config push" | "config edit"),
+        "config" => path == "config apply",
         "operation" => path != "operation log",
         _ => false,
     }
@@ -446,7 +446,6 @@ fn shows_ids(path: &str) -> bool {
                 | "network list"
                 | "network show"
                 | "network remove"
-                | "config init"
                 | "config pull"
                 | "status"
                 | "context show"

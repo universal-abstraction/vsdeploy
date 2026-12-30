@@ -433,7 +433,7 @@ fn published(release: &ReleaseDetail, style: &Style<'_>) -> String {
     parts.join(" · ")
 }
 
-/// A push names its files; a copy names the Revision it repeats (D36).
+/// One that came with files names them; a copy names the Revision it repeats (D36).
 fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'_>) -> String {
     let revision = &entry.revision;
     let name = revision_name(revision.number, revision.id, style);
@@ -461,8 +461,8 @@ fn revision_created(view: &OperationView, entry: &RevisionEntry, style: &Style<'
         let names: Vec<String> = revision.configs.iter().map(ToString::to_string).collect();
         names.join(", ")
     };
-    let pushed = format!("{name} pushed to {}", installation(view));
-    [pushed, release, configs].join(" · ")
+    let made = format!("{name} made for {}", installation(view));
+    [made, release, configs].join(" · ")
 }
 
 /// "port app.http: 127.0.0.1:3456 → 127.0.0.1:3457".

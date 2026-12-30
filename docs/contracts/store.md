@@ -38,7 +38,7 @@ stores/NAME/
   payloads/sources/SHA256    verified source archives, read-only after writing
   payloads/sets/INSTALLATION_ID/SHA256
                              configuration sets put for that Installation and not yet
-                             taken by a push, mode 0600, never shared between
+                             taken by a Revision, mode 0600, never shared between
                              Installations
   payloads/configs/INSTALLATION_ID/SHA256
                              configuration files of that Installation's Revisions,
@@ -55,7 +55,7 @@ stores/NAME/
                              one left by a killed session is collected after a day
   tmp/OPERATION_ID/…         private workspace of one operation from its acceptance
                              (a build's tmp/OPERATION_ID/ARTIFACT/, the configuration
-                             set of a push, configuration files being stored), mode
+                             set of a new Revision, configuration files being stored), mode
                              0700; removed when the operation ends
   tmp/backup-UUID/           the copy of the database a running `store backup` reads
 ```
@@ -84,7 +84,7 @@ the recovery of a later session, after what the operation left running has ended
   that the content is stored ([decision 28](../decisions.md#d28-content-before-intent)). A crash can
   leave an unreferenced payload, never a reference without a payload. Each session
   collects, under the write lock, sources no Release and no unfinished publish
-  refers to and configuration sets no push took, once they are a day old
+  refers to and configuration sets no Revision took, once they are a day old
   ([decision 28](../decisions.md#d28-content-before-intent)). It also removes
   what a killed `store init`, `store backup` or `store restore` left a day ago:
   `stores/.init-NAME-UUID`, `tmp/backup-UUID` and `stores/.restore-NAME-UUID`.
@@ -127,7 +127,7 @@ deferred). Invariants, each covered by a test:
 - Configuration contents never enter an operation log, an error message or a
   change record; command output that may echo them (checks) is logged only as the
   application writes it, and the person is told so.
-- A configuration set lives no longer than its push: acceptance moves it into
+- A configuration set lives no longer than its operation: acceptance moves it into
   the operation's workspace, which goes at every outcome. A set of an
   Installation that is being removed or was removed is refused
   ([decision 44](../decisions.md#d44-a-configuration-set-goes-with-its-push)).
@@ -289,7 +289,7 @@ CREATE TABLE installations (
   created_by TEXT NOT NULL REFERENCES operations(id),
   updated_by TEXT NOT NULL REFERENCES operations(id),
   newest_number INTEGER CHECK (newest_number >= 1),  -- the newest RevisionNumber given;
-                                   -- removals do not lower it; a push names it
+                                   -- removals do not lower it
   settings TEXT NOT NULL DEFAULT …,  -- JSON SettingsOrigin: the first values, what a file delivered
   rolled_back TEXT NOT NULL DEFAULT '[]',  -- JSON: package digests older code replaced
   CHECK (latest_revision IS NULL OR newest_number IS NOT NULL),
@@ -516,8 +516,8 @@ Lifecycles kept by these tables:
   other Release references in the transaction that checks that no Revision
   uses it (invariant 7); the collection then removes those images natively. An
   interruption or a failed native removal leaves them to the next collection.
-- **Revision.** `config push` checks every rule on a read snapshot first, so a
-  refused push stores nothing; it then stores each file under
+- **Revision.** `RevisionCreate` checks every rule on a read snapshot first, so a
+  refused one stores nothing; it then stores each file under
   `payloads/configs/INSTALLATION_ID/` before the transaction that inserts the
   resources it reserves, the Revision with its configs and bindings, and the
   Installation's new `latest_revision`, in that order.
@@ -535,7 +535,7 @@ Lifecycles kept by these tables:
   state is stored. Resources stay: their data belongs to the Installation.
 - **Installation removal.** `Deleting` is recorded first and blocks every other
   operation and every `Put` of a configuration set. Then the Installation's
-  native objects, its configuration directory and the sets no push took are
+  native objects, its configuration directory and the sets no Revision took are
   removed (already absent counts as done), and the last
   transaction deletes its Revisions and resources and keeps the row as
   `Removed`, so its Releases can be removed and no configuration stays on disk.

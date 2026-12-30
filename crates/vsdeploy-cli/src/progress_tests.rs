@@ -244,47 +244,13 @@ fn a_finished_deploy_step_is_one_readable_line() {
     );
 }
 
-/// What the outcome of an operation did to this machine's state, and what
-/// it could not do, is said; a push's own answer already names its Revision.
+/// What could not be done with this machine's own state is said.
 #[test]
-fn local_notes_are_told_unless_the_answer_says_them() {
+fn local_trouble_is_told() {
     let id = crate::render::fixed_id::<OperationId>(70);
-    let web = vsdeploy_workspace::target::InstallationOn {
-        target: "box/main".parse().unwrap(),
-        project: None,
-        name: "web".parse().unwrap(),
-    };
-    let pushed = LocalNote::Pushed {
-        copy: web.clone(),
-        number: vsdeploy_domain::RevisionNumber::new(3),
-    };
-    assert_eq!(note_line(id, &pushed), None);
-    let followed = LocalNote::Followed {
-        copy: web.clone(),
-        release: vsdeploy_domain::ReleaseSequence::new(6),
-        version: Version::new("1.1.0").unwrap(),
-    };
-    assert_eq!(
-        note_line(id, &followed).unwrap(),
-        "The local files of web go with Release 6 (1.1.0) now"
-    );
-    let open = LocalNote::Placeholders {
-        copy: web.clone(),
-        left: vec![("app.env".parse().unwrap(), 3)],
-    };
-    let line = note_line(id, &open).unwrap();
-    assert!(line.contains("of web still has the example value CHANGEME: app.env line 3;"));
-    let moved = LocalNote::MovedOn {
-        copy: web,
-        kind: OperationKind::ReleasePublish,
-    };
-    let line = note_line(id, &moved).unwrap();
-    assert!(line.contains("moved on since `release publish`"), "{line}");
-    let unapplied = LocalNote::Unapplied {
-        reason: "disk full".to_owned(),
-    };
-    let line = note_line(id, &unapplied).unwrap();
-    assert!(line.contains("disk full") && line.contains(&format!("`vsd operation show {id}`")));
+    let reason = "disk full".to_owned();
+    let line = note_line(id, &LocalNote::TicketNotUpdated { reason });
+    assert!(line.contains("disk full") && line.contains(&id.to_string()));
 }
 
 /// Plain output of a deploy's Check (D40): no spinner and no redraw; a

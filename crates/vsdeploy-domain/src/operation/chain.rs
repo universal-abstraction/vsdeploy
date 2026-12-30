@@ -13,6 +13,10 @@ pub enum Chain {
     Rollback,
     /// Remove what retention drops, one operation each (D11).
     Prune,
+    /// Make a Revision with edited config files, then deploy it.
+    Apply,
+    /// Make a Revision and prepare it, for a later Promote.
+    Prepare,
 }
 impl std::fmt::Display for Chain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -21,6 +25,8 @@ impl std::fmt::Display for Chain {
             Self::Configure => "change of the installation config",
             Self::Rollback => "rollback",
             Self::Prune => "prune",
+            Self::Apply => "change of the config files",
+            Self::Prepare => "prepare",
         })
     }
 }
