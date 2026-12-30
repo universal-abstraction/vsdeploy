@@ -84,8 +84,9 @@ everywhere, `--version` on `vsd` itself.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit
   code.
-- An installed config file that has the `CHANGEME` of an example is named with its line by `deploy` and
-  `prepare`. A new or edited one is an error (`example_value`) unless the command has `--allow-changeme`.
+- An installed config file that has the `CHANGEME` of an example is named with its line by a `deploy` or
+  `prepare` that compares the files here (not with `--revision` or `--allow-unpushed`, and not outside of
+  the Project's directory). A new or edited one is an error (`example_value`) unless the command has `--allow-changeme`.
 - Control sequences of an application (colors, cursor movement, titles) are taken out of
   `vsd logs` when standard output is a terminal, so a log line cannot redraw the screen. A
   file or a pipe gets the text as the application wrote it.

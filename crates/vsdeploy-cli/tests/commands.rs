@@ -1498,6 +1498,65 @@ mod tests {
         assert!(shown.contains("✓ release publish  Release 2"), "{shown}");
     }
 
+    /// What cannot be read is found before anything is made, and a "no" after
+    /// that does not say that nothing was.
+    #[test]
+    fn a_first_prepare_says_what_it_leaves() {
+        let bench = scaffolded();
+        bench.deploys(true);
+        let missing = ["prepare", "-i", "web", "--settings", "none.toml"];
+        let (code, shown) = on_terminal(&bench, &missing, "y");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("none.toml does not exist"), "{shown}");
+        assert!(!bench.ok(&["release", "list"]).0.contains("1.0.0"));
+        let talk = [
+            ("Create web there?", "y\n"),
+            ("Port app.http", "\n"),
+            ("Continue? [y/N]", "n\n"),
+        ];
+        let (code, shown) = talked(&bench, &["prepare", "-i", "web"], &talk);
+        assert_eq!(code, Some(1), "{shown}");
+        for part in ["✓ installation create", "prepare stopped: ", "stays"] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("nothing was changed"), "{shown}");
+        assert!(bench.ok(&["installation", "list"]).0.contains("web"));
+    }
+
+    /// A server that does not answer is not a question of which Installation.
+    #[test]
+    fn a_first_deploy_names_a_connection_that_failed() {
+        let bench = scaffolded();
+        unreachable(&bench);
+        let (code, shown) = on_terminal(&bench, &["deploy"], "");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("cannot reach the server on "), "{shown}");
+        assert!(!shown.contains("installation_not_selected"), "{shown}");
+    }
+
+    /// `config apply` says of a new file that it is still the example, too.
+    #[test]
+    fn an_applied_example_is_named() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let example = "example = \"config/settings.json.example\"\n";
+        assert!(text.contains(example), "{text}");
+        let more = format!("{example}\n[configs.\"more.json\"]\nrequired = false\n{example}");
+        let mount = "configs = { \"settings.json\"";
+        let both = "configs = { \"more.json\" = \"/config/more.json\", \"settings.json\"";
+        let text = text.replacen(example, &more, 1).replacen(mount, both, 1);
+        std::fs::write(&manifest, text).unwrap();
+        bench.ok(&["deploy", "--publish", "--with-edits", "--yes"]);
+        bench.ok(&["config", "pull", "--example", "more.json"]);
+        let (_, stderr) = bench.ok(&["config", "apply", "--yes"]);
+        assert!(
+            stderr.contains("more.json  none       new, from the example, not edited"),
+            "{stderr}"
+        );
+    }
+
     /// A mistyped name is no new Installation once there is one.
     #[test]
     fn a_mistyped_installation_is_told_the_ones_there_are() {
@@ -1533,7 +1592,9 @@ mod tests {
         assert_eq!(code, Some(1), "{shown}");
         for part in [
             "Create web there?",
-            "Error [example_value]",
+            "✓ release publish",
+            "✓ installation create",
+            "deploy stopped: ",
             "settings.json still has the example value CHANGEME in line 1",
             "vsd config edit settings.json",
         ] {

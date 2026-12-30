@@ -13,22 +13,20 @@ use crate::{
     error::{CliError, Result},
     options::{At, OnInstallation},
     progress::Ui,
-    run::{Action, Stage, on_target},
+    run::{Action, Site, Stage, on_target},
     scope::{Chosen, Field, Origin, Scope, ScopeError, Unwritten},
 };
-use vsdeploy_domain::{InstallationName, Remedy, settings::SettingsInput};
+use std::path::PathBuf;
+use vsdeploy_domain::{
+    InstallationName, Remedy,
+    settings::{SettingsChange, SettingsInput},
+};
 use vsdeploy_project::installations::delivery;
 use vsdeploy_protocol::{InstallationSelector, PageLimit, selector::Lookup};
 use vsdeploy_workspace::{
     WorkspaceError, deploy, installations, operations::OperationAnswer, references,
     settings::of_new,
 };
-
-/// What was made before the deploy goes on.
-pub(super) struct First {
-    pub(super) code: Code,
-    pub(super) steps: Vec<OperationAnswer>,
-}
 
 /// Where a `deploy` or `prepare` acts. In the directory of a Project that may
 /// have no Installation yet, the place may name none.
@@ -50,7 +48,13 @@ pub(super) async fn reach<'a>(
     let target = on_target(&on.on);
     let scope = Scope::target(&target).object(object, Field::Release);
     // Outside of every Project the first error says what is missing.
-    Stage::open(ui, scope).await.map_err(|_| error)
+    let Ok(site) = Site::find() else {
+        return Err(error);
+    };
+    let Ok(place) = site.place(&scope) else {
+        return Err(error);
+    };
+    Stage::at(ui, site, place).await
 }
 
 /// The name of the one to make, when the Installation the command names is not
@@ -87,14 +91,13 @@ async fn name(stage: &Stage<'_>, named: Option<InstallationName>) -> Result<Inst
     }
 }
 
-/// The values it starts with: the options, the settings file, and answers.
+/// The values it starts with: the options (`change`), the settings `file`, and
+/// answers.
 async fn values(
     stage: &mut Stage<'_>,
-    name: &InstallationName,
-    content: &Content,
+    file: Option<(PathBuf, SettingsChange)>,
+    mut change: SettingsChange,
 ) -> Result<SettingsInput> {
-    let file = settings::file_of_new(stage, name, content.settings.as_deref())?;
-    let mut change = content.values.change()?;
     if let Some(view) = of_new(&mut stage.link).await? {
         let mut given = change.clone();
         given.extend(file.iter().flat_map(|(_, values)| values.iter().cloned()));
@@ -131,13 +134,15 @@ async fn none_there(stage: &mut Stage<'_>) -> Result<()> {
 }
 
 /// Make the first Installation, with the code it gets. `named` is what the
-/// command calls it; `missing` is the error of a command that asks nobody.
+/// command calls it; `missing` is the error of a command that asks nobody. Its
+/// steps are added to `made`.
 pub(super) async fn make(
     stage: &mut Stage<'_>,
     named: Option<InstallationName>,
     missing: Option<CliError>,
     (content, going): (&Content, &Going),
-) -> Result<First> {
+    made: &mut Vec<OperationAnswer>,
+) -> Result<Code> {
     if named.is_none() {
         none_there(stage).await?;
     }
@@ -150,6 +155,9 @@ pub(super) async fn make(
         return Err(missing);
     }
     let name = name(stage, named).await?;
+    // A mistake in them is found before anything is made.
+    let file = settings::file_of_new(stage, &name, content.settings.as_deref())?;
+    let change = content.values.change()?;
     let chosen = stage
         .place
         .release(content.release.as_ref(), Unwritten::Default);
@@ -164,22 +172,20 @@ pub(super) async fn make(
     let place = stage.context(None);
     stage.link.record(place);
     let (_, published) = code.published(stage, going.then).await?;
-    let steps = Vec::from_iter(published);
+    made.extend(published);
     // Ctrl-C at a question ends the chain with what it published.
     let interrupt = &stage.ui.interrupt;
-    let values = match interrupt.or(values(stage, &name, content)).await {
-        Some(Ok(values)) => values,
-        Some(Err(error)) => return Err(error.after(&mut stage.link, going.then, steps)),
-        None => {
-            let error = CliError::from(stage.link.interrupted());
-            return Err(error.after(&mut stage.link, going.then, steps));
-        }
+    let values = match interrupt.or(values(stage, file, change)).await {
+        Some(values) => values?,
+        None => return Err(stage.link.interrupted().into()),
     };
+    let steps = std::mem::take(made);
     let (id, steps) = deploy::install(&mut stage.link, going.then, steps, (name, values)).await?;
+    *made = steps;
     settings::keep_copy(stage, id).await;
     stage.place.installation = Some(Chosen {
         value: InstallationSelector::Id(id),
         origin: Origin::Written,
     });
-    Ok(First { code, steps })
+    Ok(code)
 }

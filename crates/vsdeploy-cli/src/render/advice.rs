@@ -171,18 +171,21 @@ fn example_value(
     files: &[(ConfigName, usize)],
 ) -> Vec<(&'static str, String)> {
     let file = files.first().map_or("CONFIG", |(file, _)| file.as_str());
+    let typed = &crate::output::presentation().typed;
+    // `config edit --apply` has no such option, and the edit is saved.
+    let meant = typed
+        .allowing("--allow-changeme", on)
+        .unwrap_or_else(|| format!("vsd config apply {} --allow-changeme", scope(on)));
     vec![
         (
             "try",
             format!(
-                "vsd config edit {file} {}, then this command again",
+                "vsd config edit {} {}, then this command again",
+                shell(file),
                 scope(on)
             ),
         ),
-        (
-            "or",
-            "--allow-changeme with it, if the word is meant".to_owned(),
-        ),
+        ("or", format!("{meant}, if the word is meant")),
     ]
 }
 
@@ -607,6 +610,20 @@ mod tests {
             project: None,
             name: "web".parse().unwrap(),
         }
+    }
+
+    /// The name of a config may have a space, and `config edit --apply` has no
+    /// option that takes the word.
+    #[test]
+    fn an_example_value_is_answered_with_commands_that_run() {
+        let files = [("app settings.json".parse().unwrap(), 1)];
+        let lines = example_value(&on(), &files);
+        let expected = [
+            "vsd config edit 'app settings.json' -t box/main -i web, then this command again",
+            "vsd config apply -t box/main -i web --allow-changeme, if the word is meant",
+        ];
+        let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(lines, expected);
     }
 
     /// The operation that keeps an Installation busy may be of another

@@ -10,8 +10,7 @@ use super::{
     at,
     code::Code,
     config::{files_follow, no_example_values, say_carried, say_refreshed},
-    first::{self, First},
-    settings,
+    first, settings,
 };
 use crate::{
     confirm::{Asking, Question, UNCHANGED, Weight},
@@ -432,7 +431,8 @@ impl Going {
     /// What a person is asked before anything is made. A deploy asks after
     /// Prepare and Check, so without a terminal its chain must not start; its
     /// table says what is easy to regret, so an answer allows that too.
-    async fn before(&mut self, asking: &Asking) -> Result<()> {
+    /// `left` says what is there already when the answer is no.
+    async fn before(&mut self, asking: &Asking, left: &str) -> Result<()> {
         match self.then {
             Then::Deploy => {
                 asking.possible()?;
@@ -441,7 +441,7 @@ impl Going {
                 Ok(())
             }
             Then::Prepare { .. } | Then::DeployChange | Then::PrepareChange | Then::Keep => {
-                Ok(asking.ask().await?)
+                Ok(asking.ask_after(left).await?)
             }
         }
     }
@@ -516,6 +516,15 @@ async fn networks(
     }
 }
 
+/// What a "no" leaves after the steps in `made`.
+fn left(made: &[OperationAnswer]) -> &'static str {
+    if made.is_empty() {
+        UNCHANGED
+    } else {
+        "what was made so far stays"
+    }
+}
+
 /// A version nobody switched to goes when another one is prepared: said
 /// before anything is made, for it may be another person's. `next` is the
 /// Revision the command names; prepared again, it displaces nothing.
@@ -533,12 +542,12 @@ pub(super) fn say_displaced(detail: &InstallationDetail, next: Option<RevisionId
 /// the first one of the Project is made here.
 async fn installed_or_first(
     stage: &mut Stage<'_>,
-    content: &Content,
-    going: &Going,
+    (content, going): (&Content, &Going),
+    made: &mut Vec<OperationAnswer>,
 ) -> Result<(
     BoundInstallation,
     Option<Chosen<BoundRelease>>,
-    Option<First>,
+    Option<Code>,
 )> {
     let (named, missing) = if stage.place.installation.is_some() {
         let chosen = stage
@@ -554,12 +563,12 @@ async fn installed_or_first(
     } else {
         (None, None)
     };
-    let first = first::make(stage, named, missing, (content, going)).await?;
+    let code = first::make(stage, named, missing, (content, going), made).await?;
     let chosen = stage
         .place
         .release(content.release.as_ref(), Unwritten::Default);
     let (installation, release) = stage.release(chosen).await?;
-    Ok((installation, release, Some(first)))
+    Ok((installation, release, Some(code)))
 }
 
 /// What a new version is made for and of.
@@ -569,47 +578,56 @@ struct Subject {
     named: Option<Chosen<BoundRelease>>,
     detail: InstallationDetail,
     code: Code,
-    /// The steps that were made already.
-    before: Vec<OperationAnswer>,
 }
 
-/// Find it, and say what the command acts on.
-async fn subject(stage: &mut Stage<'_>, content: &Content, going: &Going) -> Result<Subject> {
-    let (installation, named, first) = installed_or_first(stage, content, going).await?;
+/// Find it, and say what the command acts on. What had to be made for it is
+/// added to `made`.
+async fn subject(
+    stage: &mut Stage<'_>,
+    (content, going): (&Content, &Going),
+    made: &mut Vec<OperationAnswer>,
+) -> Result<Subject> {
+    let (installation, named, first) = installed_or_first(stage, (content, going), made).await?;
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
     let action = going.action(Some(&installation), named.as_ref());
     eprintln!("{}", stage.acting(&action));
     say_displaced(&detail, None);
-    let (code, before) = if let Some(First { code, steps }) = first {
-        (code, steps)
+    let code = if let Some(code) = first {
+        code
     } else {
         let named = named.as_ref().map(|release| &release.value);
         let of = (going, content.publish);
-        let code = Code::of(stage, of, &installation, named, &detail).await?;
-        (code, Vec::new())
+        Code::of(stage, of, &installation, named, &detail).await?
     };
     Ok(Subject {
         installation,
         named,
         detail,
         code,
-        before,
     })
 }
 
 /// Make a new version over the installed one, and go on with it.
-async fn next_version(
+async fn next_version(stage: &mut Stage<'_>, content: Content, going: Going) -> Result<DeployView> {
+    let (then, mut made) = (going.then, Vec::new());
+    let version = Box::pin(over_installed(stage, content, going, &mut made)).await;
+    // What was made before an error is there, and the error names it.
+    version.map_err(|error| error.after(&mut stage.link, then, made))
+}
+
+/// [`next_version`], with the steps in `made` until the chain has them.
+async fn over_installed(
     stage: &mut Stage<'_>,
     content: Content,
     mut going: Going,
+    made: &mut Vec<OperationAnswer>,
 ) -> Result<DeployView> {
     let Subject {
         installation,
         named,
         detail,
         mut code,
-        mut before,
-    } = Box::pin(subject(stage, &content, &going)).await?;
+    } = Box::pin(subject(stage, (&content, &going), made)).await?;
     let action = going.action(Some(&installation), named.as_ref());
     let installed = detail.summary.active.as_ref().map(|active| active.release);
     let files = if content.allow_unpushed {
@@ -629,18 +647,15 @@ async fn next_version(
     }
     let mut input = input(stage, &content, &installation, &detail).await?;
     let copy = stage.copy_here(&installation)?;
-    going.before(&asking).await?;
+    going.before(&asking, left(made)).await?;
     let recorded = stage.context(Some(&installation));
     stage.link.record(recorded);
     let (release, published) = code.published(stage, going.then).await?;
-    before.extend(published);
+    made.extend(published);
     let asks = content.settings.is_none() && !going.yes;
-    let asked = networks(stage, &installation, release, (asks, &mut input));
-    if let Err(error) = asked.await {
-        return Err(error.after(&mut stage.link, going.then, before));
-    }
+    networks(stage, &installation, release, (asks, &mut input)).await?;
     let next = NextRevision {
-        before,
+        before: std::mem::take(made),
         release: Some(release),
         files,
         settings: input.clone(),
