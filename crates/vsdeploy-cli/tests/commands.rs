@@ -2467,6 +2467,42 @@ lab  ssh lab.invalid · vsd-server {version}
         assert_eq!(offered(), "");
     }
 
+    /// Services and configs come from the directory, the configs also from
+    /// the copy, whose Release may have others; TAB changes nothing there.
+    #[test]
+    fn tab_knows_the_services_and_configs_of_the_directory() {
+        let bench = scaffolded();
+        let offered = |words: &[&str]| completed(&bench, &[&["-C", "app"], words].concat());
+        assert_eq!(offered(&["exec", ""]), "app\n");
+        assert_eq!(offered(&["config", "edit", ""]), "settings.json\n");
+        bench.ok(&["release", "publish"]);
+        bench.ok(&["installation", "create", "web"]);
+        bench.ok(&["config", "init"]);
+        bench.ok(&["config", "push"]);
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text
+            .replace("[configs.\"settings.json\"]", "[configs.\"new.json\"]")
+            .replace("[services.app]", "[services.api]");
+        std::fs::write(&manifest, text).unwrap();
+        // An editor's backup is no config.
+        let copy = bench.app().join(".vsd/config/box/main/web");
+        std::fs::write(copy.join("settings.json~"), "{}").unwrap();
+        assert_eq!(offered(&["deploy", "--restart", ""]), "api\n");
+        let both = "new.json\nsettings.json\n";
+        assert_eq!(offered(&["config", "edit", ""]), both);
+        assert_eq!(
+            offered(&["config", "edit", "-i", "web", "s"]),
+            "settings.json\n"
+        );
+        assert_eq!(
+            offered(&["config", "edit", "-i", "other", ""]),
+            "new.json\n"
+        );
+        // Outside of the directory nothing is known.
+        assert_eq!(completed(&bench, &["exec", ""]), "");
+    }
+
     /// What TAB offers for the last word.
     fn completed(bench: &Bench, words: &[&str]) -> String {
         texts(&bench.run(&[&["__complete"], words].concat(), &[])).0

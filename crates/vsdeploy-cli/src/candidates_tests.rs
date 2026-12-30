@@ -34,6 +34,20 @@ fn the_word_being_typed_is_known_by_the_type_of_its_value() {
         ("server upgrade b", Some(Kind::Remote), "b"),
         ("context use b", Some(Kind::Target), "b"),
         ("project scaffold d", None, "d"),
+        ("config edit ", Some(Kind::Config), ""),
+        ("config edit -i web ap", Some(Kind::Config), "ap"),
+        ("config edit app.env ", None, ""),
+        ("exec ", Some(Kind::Service), ""),
+        ("exec -T -i web a", Some(Kind::Service), "a"),
+        ("run --timeout 5m a", Some(Kind::Service), "a"),
+        ("deploy --restart d", Some(Kind::Service), "d"),
+        ("rollback 4 --restart ", Some(Kind::Service), ""),
+        ("logs --service a", Some(Kind::Service), "a"),
+        ("installation set web --restart ", Some(Kind::Service), ""),
+        ("exec -t bo", Some(Kind::Target), "bo"),
+        // From here on it is the line of another program.
+        ("exec app psql -t ", None, ""),
+        ("run app tool -i we", None, "we"),
         ("rel", None, "rel"),
         ("nonsense a", None, "a"),
     ] {
@@ -83,6 +97,11 @@ fn working(id: ProjectId, entries: Vec<Entry>) -> Own {
         id,
         name: Some("app".into()),
         entries,
+        services: ["db", "web"].map(|it| it.parse().unwrap()).into(),
+        configs: ["app.env", "db-password"]
+            .map(|it| it.parse().unwrap())
+            .into(),
+        copy: WorkingCopy::new("/no/such/project".into(), id).unwrap(),
     }
 }
 
@@ -198,6 +217,33 @@ fn a_number_is_one_the_journal_has_for_the_place_the_command_acts_on() {
     assert_eq!(offered(&known, "release show "), ["2"]);
     known.own = None;
     assert_eq!(offered(&known, "release show "), [""; 0]);
+}
+
+#[test]
+fn services_and_configs_are_the_ones_the_directory_s_project_declares() {
+    let app = project("app", &["web"]);
+    let id = app.id;
+    let mut known = known(vec![("box/main", vec![app, project("wiki", &["prod"])])]);
+    assert_eq!(offered(&known, "exec "), [""; 0]);
+    // No command has run in the directory yet.
+    known.own = Some(working(id, Vec::new()));
+    assert_eq!(offered(&known, "exec "), ["db", "web"]);
+    assert_eq!(offered(&known, "run w"), ["web"]);
+    assert_eq!(offered(&known, "deploy --restart=d"), ["db"]);
+    assert_eq!(offered(&known, "config edit "), ["app.env", "db-password"]);
+    assert_eq!(offered(&known, "config edit a"), ["app.env"]);
+    assert_eq!(offered(&known, "exec -i box/main/app/web "), ["db", "web"]);
+    // What another Project declares is not known here.
+    for line in [
+        "exec -i wiki/prod ",
+        "logs wiki/prod --service ",
+        "installation set wiki/prod --restart ",
+    ] {
+        assert_eq!(offered(&known, line), [""; 0], "{line}");
+    }
+    known.variables = (None, Some("wiki/prod".into()));
+    assert_eq!(offered(&known, "exec "), [""; 0]);
+    assert_eq!(offered(&known, "exec -i web "), ["db", "web"]);
 }
 
 #[test]

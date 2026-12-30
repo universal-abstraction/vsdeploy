@@ -399,6 +399,14 @@ impl LocalCopy {
         self.decoded(data).map(Some)
     }
 
+    /// The configs of the Revision the copy last pulled or pushed, for
+    /// completion: nothing is waited for, finished or written, and a copy that
+    /// cannot be read has none.
+    pub fn known_configs(&self) -> Vec<ConfigName> {
+        let state = self.recorded().ok().flatten();
+        state.map_or_else(Vec::new, |state| state.pushed.into_keys().collect())
+    }
+
     /// The state in the bytes of a state file.
     fn decoded(&self, data: Vec<u8>) -> Result<CopyState, CopyError> {
         let text = String::from_utf8(data).map_err(|_| self.invalid("not UTF-8"))?;

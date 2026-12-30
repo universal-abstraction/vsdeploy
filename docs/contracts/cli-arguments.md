@@ -279,11 +279,12 @@ whose type is a path is completed as a file name (`--file`,
 other value is marked as no file name, so a shell does not offer the
 current directory's files for a Target, a name or a number.
 
-Remotes, Targets, Projects, Installations, Releases, Revisions and operations are completed by `vsd` itself. The
+Remotes, Targets, Projects, Installations, Releases, Revisions, operations, services and configs are
+completed by `vsd` itself. The
 script first runs the hidden `vsd __complete WORD…` with the words up to the cursor.
 With exit status 0 each line of the output is a name that fits. With 1 (no name belongs there,
 or none is known), or without `vsd`, the script completes the word itself. The call reads the Remote profiles, the
-identity and the journal of the Project directory, the operation tickets and `names.json`
+identity, the manifest, the journal and the configuration copies of the Project directory, the operation tickets and `names.json`
 ([client-side models](../domain.md#client-side-models)). It asks no server.
 
 - The commands that learn names keep them: `vsd status` over all servers replaces what is
@@ -302,8 +303,15 @@ identity and the journal of the Project directory, the operation tickets and `na
 - Releases and Revisions are offered by number, in their Project's directory: those in the
   journal for the Store and Installation that the line, the variables or the context name.
 - Of the operations sent from this machine the last ten that fit are offered.
+- Services are offered in their Project's directory: those that `deploy/project.toml` declares now, also
+  while it is being edited and has errors. The active Release may have others. For an Installation of
+  another Project none are offered.
+- Configs are offered the same way, with those of the Revision that the Installation's local copy last pulled or
+  pushed.
+- Behind the service of `vsd exec` and `vsd run` the line belongs to the command that is run, so `vsd` completes
+  nothing of its own there.
 
-Releases and Revisions outside a Project directory, `--plan` and the `@` forms are not completed yet; that is
+Releases, Revisions, services and configs outside a Project directory, `--plan` and the `@` forms are not completed yet; that is
 [planned](../../ROADMAP.md#010) ([extensions](../extensions.md#completion-of-object-names)).
 The tests compare what bash offers with the command tree, for every command
 and option, and read the zsh and fish scripts for the same.

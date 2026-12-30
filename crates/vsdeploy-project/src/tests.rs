@@ -799,6 +799,14 @@ async fn a_project_is_located_by_its_identity_whatever_its_manifest_says() {
     std::fs::write(root.path().join("deploy/project.toml"), edited).unwrap();
     let named = project::locate(&below).unwrap().name;
     assert_eq!(named.as_deref(), Some("located"));
+    // So it does what it declares, but for names nothing can have.
+    let edited = "schema = \n[services.web]\nartifact = \n[services.\"a b\"]\n[services.db]\n\
+                  [configs.\"app.env\"]\n[configs.\"a/b\"]\n";
+    std::fs::write(root.path().join("deploy/project.toml"), edited).unwrap();
+    let found = project::locate(&below).unwrap();
+    assert_eq!(found.name, None);
+    assert_eq!(found.services, ["db", "web"].map(|it| it.parse().unwrap()));
+    assert_eq!(found.configs, ["app.env".parse().unwrap()]);
     std::fs::remove_file(root.path().join("deploy/project.toml")).unwrap();
     assert_eq!(project::locate(&below).unwrap().project_id, id);
     std::fs::remove_file(root.path().join("deploy/.project-id")).unwrap();
