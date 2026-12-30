@@ -275,8 +275,8 @@ vsd installation create production
 # (with several configs: once for each, as in `vsd config edit app.env -i staging`)
 vsd config edit -i staging
 vsd config edit -i production
-vsd deploy -i staging              # the code here: Release 5
-# after testing staging, the same Release to production:
+vsd deploy -i staging              # the code here; it says which Release, for example 5
+# after testing staging, the Release it named to production:
 vsd deploy -i production --release 5
 ```
 

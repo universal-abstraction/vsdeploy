@@ -2020,8 +2020,8 @@ warned about it. Whoever edited the code, ran `vsd deploy` and saw it succeed ha
   and for code a rollback left stay on, which `rollback` lifts by its name.
 - **The mark of a rollback lasts until the code runs again.** Allowing it for one command no longer removes it, so
   after a "no" the next deploy warns again.
-- **Outside the directory there is no code.** `deploy` and `prepare` are refused without `--release N` and name
-  `vsd start` for whoever wanted what is installed to run.
+- **Outside the directory there is no code.** `deploy` and `prepare` are refused without `--release N` or
+  `--revision N` and name `vsd start` for whoever wanted what is installed to run.
 
 A Release that was published for a deploy which then was declined or failed stays. It is what `release publish` would
 have made, the next deploy of the same code finds it, and `release prune` removes it with the others.

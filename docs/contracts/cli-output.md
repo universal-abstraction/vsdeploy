@@ -78,7 +78,8 @@ everywhere, `--version` on `vsd` itself.
   ends with `Next: vsd deploy --release 6`, with `-t` and `-i` where the context
   alone does not name that Installation. A `deploy` or `prepare` of
   the directory's code says which it is (`Takes the code here: Release 5 (1.0.1), main 3f2a1bc4, 2
-  files not committed`, `a new Release` when none has it, `not in Git` without a commit). None of them changes the
+  files not committed`, `a new Release` when none has it, `not in Git` without a commit,
+  `Git did not say of which commit` when it took over ten seconds). None of them changes the
   exit code: the server's answer stands.
 - `vsd: the session did not end cleanly, after the answer below was
   received: …` is a warning too: the answer is printed and decides the exit

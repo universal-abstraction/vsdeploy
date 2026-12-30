@@ -154,6 +154,17 @@ fn unsent(copy: &InstallationOn) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The list with the numbers of the Releases that can go there.
+fn releases(on: &InstallationOn) -> String {
+    match &on.project {
+        Some(project) => {
+            let address = shell(format!("{}/{project}", on.target));
+            format!("vsd release list -p {address}")
+        }
+        None => format!("vsd release list -t {}", on.target),
+    }
+}
+
 /// The two ways to say which code a command takes that asks nobody.
 fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
@@ -170,8 +181,9 @@ fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
         (
             "or",
             format!(
-                "{}, with N from `vsd release list`",
-                with("--release N --yes")
+                "{}, with N from `{}`",
+                with("--release N --yes"),
+                releases(on)
             ),
         ),
     ]
@@ -190,7 +202,7 @@ fn no_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
         .allowing("--release N", on)
         .unwrap_or_else(|| "--release N".to_owned());
     vec![
-        ("try", format!("{release}, with N from `vsd release list`")),
+        ("try", format!("{release}, with N from `{}`", releases(on))),
         (
             "or",
             format!("vsd start {}, which starts what is installed", scope(on)),

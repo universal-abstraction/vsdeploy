@@ -46,7 +46,8 @@ An edited config file stops such a command with `unpushed_changes`. You then eit
 
 `promote` without a question needs `--plan ID` (`plan_not_named`): the prepared version may be
 another one by then. Outside the Project's directory there is no code to take, so
-`deploy` and `prepare` need `--release N`. To start what is installed, use `vsd start`.
+`deploy` and `prepare` need `--release N` or `--revision N`. To start what is
+installed, use `vsd start`.
 
 ## Code that is older, or that a rollback left
 

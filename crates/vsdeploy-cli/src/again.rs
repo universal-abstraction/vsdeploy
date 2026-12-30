@@ -101,8 +101,14 @@ impl Again {
         } else {
             self.agreed
         };
+        // One way to name the code takes the place of the other.
+        let rest = if name == "release" {
+            self.rest.replacen(" --publish", "", 1)
+        } else {
+            self.rest.clone()
+        };
         let more = Self {
-            rest: format!("{}{agreed} {option}", self.rest),
+            rest: format!("{rest}{agreed} {option}"),
             ..self.clone()
         };
         Some(match on.project {
@@ -200,6 +206,12 @@ mod tests {
         assert_eq!(
             deploy.allowing("--restart db", &on).unwrap(),
             "vsd deploy --release 3 --yes --restart db -i box/main/shop/web"
+        );
+        // It takes the place of the other way to name the code.
+        let publish = Again::typed(&["vsd", "deploy", "--publish", "--yes", "-i", "web"]);
+        assert_eq!(
+            publish.allowing("--release N", &on).unwrap(),
+            "vsd deploy --yes --release N -i box/main/shop/web"
         );
         let shown = Again::typed(&["vsd", "operation", "show", "5970"]);
         assert_eq!(shown.allowing("--restart db", &on), None);

@@ -66,11 +66,18 @@ What runs now and what ran before: `vsd revision list -i production`.
 
 A Release that names the same database image as the one before shares that
 image on the server, so the database keeps running through the update.
-To change it on purpose, put the new digest into its `image =` line (or let
-`refresh` pull a newer base image of a built one), then:
+To change it on purpose, put the new digest into its `image =` line, then:
 
 ```sh
 vsd deploy --restart db
+```
+
+A newer base image of a service you build with `pull = "refresh"` changes no
+code, so `deploy` finds the Release it has. Publish a new one to pull it:
+
+```sh
+vsd release publish
+vsd deploy --release @ --restart db
 ```
 
 Without `--restart db`, Prepare refuses because the service has `on_change =

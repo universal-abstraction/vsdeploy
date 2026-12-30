@@ -166,13 +166,15 @@ impl Deployable {
     }
 }
 
-/// The Release of what a new version is made over: naming it is no change.
-pub fn base_release(detail: &InstallationDetail) -> Option<ReleaseId> {
+/// The Revision a new version is made over, if it is of `release`: there is
+/// nothing to make for a deploy of that alone.
+fn standing_with(detail: &InstallationDetail, release: ReleaseId) -> Option<RevisionId> {
     let active = detail.summary.active.as_ref();
     let newest = detail.latest_revision.as_ref();
-    active
-        .map(|active| active.release)
-        .or(newest.map(|newest| newest.release))
+    let (revision, of) = active
+        .map(|active| (active.selection.revision(), active.release))
+        .or(newest.map(|newest| (newest.id, newest.release)))?;
+    (of == release).then_some(revision)
 }
 
 /// Whether this Revision is installed or waits as the prepared version: a
@@ -428,6 +430,7 @@ pub async fn publish(
 pub struct NextRevision {
     /// The step that published `release` just now.
     pub published: Option<OperationAnswer>,
+    /// The one that runs afterwards, also when it is installed already;
     /// `None`: the one of the installed Revision.
     pub release: Option<ReleaseId>,
     /// The edits it takes along; `None` leaves the files
@@ -498,6 +501,22 @@ pub fn of_earlier_commit(
         }
         _ => false,
     }
+}
+
+/// The error of a chain that `error` ended after `steps`, before
+/// [`configure`] went on with them.
+pub fn ended_early(
+    link: &mut Link,
+    then: Then,
+    steps: Vec<OperationAnswer>,
+    error: WorkspaceError,
+) -> WorkspaceError {
+    if steps.is_empty() {
+        return error;
+    }
+    link.end_chain();
+    let error = (error, None);
+    stopped(then.chain(), link.target(), steps, false, error)
 }
 
 /// Make a Revision and go on with it as `next.then` says. When `consent`
@@ -687,6 +706,63 @@ impl DeployView {
         self.unless_it_ran(link, revision, run).await
     }
 
+    /// The Revision `next` is about and whether it was made for it; `None` when
+    /// it is only about a change and there was none.
+    async fn made_or_standing(
+        &mut self,
+        link: &mut Link,
+        (installation, copy): (&BoundInstallation, Option<&LocalCopy>),
+        next: &NextRevision,
+    ) -> Result<Option<(RevisionId, bool)>> {
+        let unchanged = next.files.is_none() && next.settings.is_empty();
+        let stands = async |link: &mut Link, release| {
+            let detail = settings::of(link, installation.id).await?;
+            Ok::<_, WorkspaceError>(standing_with(&detail, release))
+        };
+        // Looked for now: somebody may have switched to another Release since
+        // the command began.
+        if unchanged && let Some(release) = next.release {
+            if let Some(revision) = stands(link, release).await? {
+                return Ok(Some((revision, false)));
+            }
+        } else if unchanged {
+            return self.standing(link, installation, next.then).await;
+        }
+        if let Some(made) = self.make(link, copy, next).await? {
+            return Ok(Some((made, true)));
+        }
+        let Some(release) = next.release else {
+            return self.standing(link, installation, next.then).await;
+        };
+        match stands(link, release).await? {
+            Some(revision) => Ok(Some((revision, false))),
+            None => Err(WorkspaceError::Input(format!(
+                "somebody switched {} to another Release meanwhile; run the command again",
+                installation.name
+            ))),
+        }
+    }
+
+    /// The installed Revision, for a command that names no Release and
+    /// changes nothing.
+    async fn standing(
+        &self,
+        link: &mut Link,
+        installation: &BoundInstallation,
+        then: Then,
+    ) -> Result<Option<(RevisionId, bool)>> {
+        if matches!(then, Then::DeployChange | Then::PrepareChange | Then::Keep) {
+            return Ok(None);
+        }
+        let summary = settings::of(link, installation.id).await?.summary;
+        let revision = match summary.active {
+            Some(active) => active.selection.revision(),
+            // Where nothing can be deployed, the error says so.
+            None => Deployable::latest(link, installation).await?.0.id,
+        };
+        Ok(Some((revision, false)))
+    }
+
     /// Make the Revision `next` says; the answer is its ID, or `None` when
     /// there was nothing to change.
     async fn make(
@@ -695,9 +771,6 @@ impl DeployView {
         copy: Option<&LocalCopy>,
         next: &NextRevision,
     ) -> Result<Option<RevisionId>> {
-        if next.files.is_none() && next.release.is_none() && next.settings.is_empty() {
-            return Ok(None);
-        }
         let installation = self.installation;
         let allow_rolled_back = next.options.allow_rolled_back;
         let made = if let (Some(files), Some(copy)) = (&next.files, copy) {
@@ -760,19 +833,13 @@ impl DeployView {
         next: NextRevision,
         consent: impl Consent,
     ) -> Result<()> {
-        let made = self.make(link, copy, &next).await?;
-        let revision = match (made, next.then) {
-            (_, Then::Keep) | (None, Then::DeployChange | Then::PrepareChange) => return Ok(()),
-            (Some(made), _) => made,
-            (None, Then::Deploy | Then::Prepare { .. }) => {
-                let summary = settings::of(link, installation.id).await?.summary;
-                match summary.active {
-                    Some(active) => active.selection.revision(),
-                    // Where nothing can be deployed, the error says so.
-                    None => Deployable::latest(link, installation).await?.0.id,
-                }
-            }
+        let found = self.made_or_standing(link, (installation, copy), &next);
+        let Some((revision, made)) = found.await? else {
+            return Ok(());
         };
+        if next.then == Then::Keep {
+            return Ok(());
+        }
         let run = match next.then {
             Then::Prepare { wait } => self.only_prepare(link, revision, &next.options, wait).await,
             Then::PrepareChange => self.only_prepare(link, revision, &next.options, true).await,
@@ -780,7 +847,7 @@ impl DeployView {
                 self.run(link, revision, next.options, consent).await
             }
         };
-        if made.is_none() {
+        if !made {
             return run;
         }
         self.unless_it_ran(link, revision, run).await

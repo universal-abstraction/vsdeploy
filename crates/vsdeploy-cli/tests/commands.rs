@@ -1327,6 +1327,61 @@ mod tests {
         );
     }
 
+    /// The first deploy of an Installation asks too, though its whole address
+    /// was written and no Release has the code of the directory yet.
+    #[test]
+    fn a_first_deploy_of_new_code_asks() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        edit_code(&bench, "# 2");
+        let whole = ["deploy", "-i", "box/main/example-service/web"];
+        let (code, shown) = on_terminal(&bench, &whole, "n");
+        assert_eq!(code, Some(1), "{shown}");
+        assert!(shown.contains("Continue? [y/N]"), "{shown}");
+        let (shown, _) = bench.ok(&["installation", "show"]);
+        assert!(shown.contains("not deployed"), "{shown}");
+    }
+
+    /// An older version that is prepared needs no option from a person who
+    /// answers for it.
+    #[test]
+    fn a_prepared_older_version_is_deployed_by_an_answer() {
+        let bench = scaffolded();
+        second_version(&bench);
+        bench.ok(&["prepare", "--release", "1", "--yes"]);
+        let (code, shown) = on_terminal(&bench, &["deploy", "--revision", "3"], "y");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(shown.contains("Older code replaces newer"), "{shown}");
+        assert!(shown.contains("web runs Revision #3"), "{shown}");
+    }
+
+    /// A settings file that cannot be read stops the command before it
+    /// publishes, and what stops it after that names the Release it left.
+    #[test]
+    fn a_deploy_publishes_only_what_it_can_go_on_with() {
+        let bench = scaffolded();
+        with_a_network(&bench);
+        let create = ["installation", "create", "web", "--port", "app.http=3456"];
+        bench.ok(&[&create[..], &["--network", "edge=proxy"]].concat());
+        configs(&bench);
+        bench.ok(&["deploy", "--publish", "--yes"]);
+        let manifest = bench.app().join("deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("[\"shop\"] }", "[\"shop\"], mail = [\"shop\"] }");
+        std::fs::write(&manifest, text).unwrap();
+        let missing = ["deploy", "--publish", "--settings", "none.toml", "--yes"];
+        let stderr = bench.refused(&missing);
+        assert!(stderr.contains("none.toml does not exist"), "{stderr}");
+        assert!(!bench.ok(&["release", "list"]).0.contains("\n2 "));
+        // Ctrl-C at the question for the new network.
+        let asked = "Network mail: which network of the server is it?";
+        let (code, shown) = on_terminal_after(&bench, &["deploy"], asked, "\x03");
+        assert_eq!(code, Some(130), "{shown}");
+        assert!(shown.contains("✓ release publish  Release 2"), "{shown}");
+        assert!(shown.contains("deploy stopped: interrupted"), "{shown}");
+        assert!(bench.ok(&["release", "list"]).0.contains("\n2 "));
+    }
+
     /// D68: a rollback went back from the code that is still in the directory.
     /// A person reads it in the table; a script has to say it means it.
     #[test]
@@ -2837,6 +2892,9 @@ lab  ssh lab.invalid · vsd-server {version}
         let expected = format!("vsd prepare --yes --release N -i {web}");
         assert!(stderr.contains("Error [code_not_named]"), "{stderr}");
         assert!(stderr.contains(&expected), "{stderr}");
+        let project = web.rsplit_once('/').unwrap().0;
+        let list = format!("`vsd release list -p {project}`");
+        assert!(stderr.contains(&list), "{stderr}");
         // Nor in the directory of another Project.
         let scaffold = ["project", "scaffold", "other", "--template", "single"];
         done(&[&scaffold[..], &["--backend", "podman-quadlet"]].concat());

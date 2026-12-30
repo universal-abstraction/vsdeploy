@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use vsdeploy_domain::{
     RelativePath,
@@ -38,9 +39,35 @@ pub struct Checkout {
     pub uncommitted: usize,
 }
 
+/// How long Git may take to say it. It answers from its own files, but a
+/// partial clone fetches what it lacks, and what it says is for a person only.
+const GIT_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Git did not say in time what it knows of a directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoAnswer;
+
+/// What `work` answers within `limit`. One that hangs is left on a thread of
+/// its own, which does not keep the process from ending.
+async fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, NoAnswer> {
+    let (send, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || drop(send.send(work())));
+    match tokio::time::timeout(limit, answer).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(_)) | Err(_) => Err(NoAnswer),
+    }
+}
+
 /// Which commit the sources in `bundle`, captured from the directory `root`,
 /// are of. `None` without a repository or a commit.
-pub async fn checkout(root: PathBuf, bundle: &Bundle, checks: Checks) -> Option<Checkout> {
+pub async fn checkout(
+    root: PathBuf,
+    bundle: &Bundle,
+    checks: Checks,
+) -> Result<Option<Checkout>, NoAnswer> {
     let generated = bundle.inventory.generated();
     let here: BTreeMap<RelativePath, InventoryEntry> = bundle
         .inventory
@@ -49,8 +76,10 @@ pub async fn checkout(root: PathBuf, bundle: &Bundle, checks: Checks) -> Option<
         .filter(|(path, _)| !generated.contains(*path))
         .map(|(path, entry)| (path.clone(), *entry))
         .collect();
-    let read = tokio::task::spawn_blocking(move || checkout_sync(&root, &here, checks));
-    read.await.ok().flatten()
+    within(GIT_ANSWERS_WITHIN, move || {
+        checkout_sync(&root, &here, checks)
+    })
+    .await
 }
 
 fn checkout_sync(
@@ -157,6 +186,17 @@ mod tests {
 
     fn last(path: &Path, delivered: Option<&GitCommit>) -> Option<LastDelivered> {
         commit_of(path, delivered).map(|commit| commit.last)
+    }
+
+    /// A Git that hangs does not hold the deploy.
+    #[tokio::test]
+    async fn an_answer_is_waited_for_only_so_long() {
+        let limit = Duration::from_millis(50);
+        let (blocks, waits) = std::sync::mpsc::channel::<()>();
+        let silent = within(limit, move || waits.recv().is_ok()).await;
+        assert_eq!(silent, Err(NoAnswer));
+        drop(blocks);
+        assert_eq!(within(Duration::from_mins(1), || 1).await, Ok(1));
     }
 
     #[test]

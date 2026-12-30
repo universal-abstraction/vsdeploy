@@ -24,7 +24,7 @@ pub use discovery::{
 };
 pub use error::{Problems, ProjectError, Result};
 pub use files::save_private;
-pub use history::{Checkout, came_before, checkout};
+pub use history::{Checkout, NoAnswer, came_before, checkout};
 pub use inspection::{Inspection, inspect};
 pub use templates::{Initialization, InitializationStatus, TEMPLATES, Template, init, scaffold};
 

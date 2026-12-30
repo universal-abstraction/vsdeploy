@@ -5,7 +5,7 @@ use super::deploy::Going;
 use crate::{error::Result, render::operations::release_name, run::Stage};
 use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{ReleaseId, payload::Payload};
-use vsdeploy_project::{self as project, Bundle, Checkout};
+use vsdeploy_project::{self as project, Bundle, Checkout, NoAnswer};
 use vsdeploy_protocol::{InstallationDetail, ReleaseSummary};
 use vsdeploy_workspace::{
     WorkspaceError,
@@ -16,11 +16,14 @@ use vsdeploy_workspace::{
     releases::{self, CodeHere, Publication},
 };
 
+/// `None` for a directory that is not in Git.
+type GitSays = std::result::Result<Option<Checkout>, NoAnswer>;
+
 /// The code of a directory, captured once: what is checked, compared and
 /// published are the same bytes.
 pub(super) struct Here {
     bundle: Bundle,
-    checkout: Option<Checkout>,
+    checkout: GitSays,
     /// The Release that has this code already.
     published: Option<ReleaseSummary>,
 }
@@ -32,9 +35,11 @@ pub(super) enum Code {
 }
 
 /// "main 4a91092b, 2 files not committed".
-fn described(checkout: Option<&Checkout>) -> String {
-    let Some(checkout) = checkout else {
-        return "not in Git".to_owned();
+fn described(checkout: &GitSays) -> String {
+    let checkout = match checkout {
+        Ok(Some(checkout)) => checkout,
+        Ok(None) => return "not in Git".to_owned(),
+        Err(NoAnswer) => return "Git did not say of which commit".to_owned(),
     };
     let commit = checkout.commit.as_str();
     let commit = commit.get(..8).unwrap_or(commit);
@@ -70,7 +75,7 @@ impl Here {
 
     /// What a person is told before anything is done with it.
     fn say(&self, detail: &InstallationDetail) {
-        let described = described(self.checkout.as_ref());
+        let described = described(&self.checkout);
         let release = match &self.published {
             Some(release) => release_name(release.sequence, &release.version),
             None => "a new Release".to_owned(),
@@ -121,6 +126,13 @@ impl Code {
         }
     }
 
+    /// Whether it is the code of `installed`. Code without a Release is new,
+    /// also where nothing is installed.
+    pub(super) fn is_of(&self, installed: Option<ReleaseId>) -> bool {
+        let release = self.release();
+        release.is_some() && release == installed
+    }
+
     /// The configs it declares.
     pub(super) async fn declared(&self, stage: &mut Stage<'_>) -> Result<Declared> {
         match self {
@@ -137,7 +149,7 @@ impl Code {
     pub(super) fn described(&self) -> Option<String> {
         match self {
             Self::Named(_) => None,
-            Self::Here(here) => Some(described(here.checkout.as_ref())),
+            Self::Here(here) => Some(described(&here.checkout)),
         }
     }
 

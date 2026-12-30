@@ -454,21 +454,15 @@ async fn edits(
     Ok(Some(carried).filter(|carried| !carried.edited.is_empty()))
 }
 
-/// The settings a new version gets, with a question for each network that
-/// `release` declares and nobody named.
+/// The settings a new version gets, as far as the command says them. Read
+/// before anything is published: a mistake here is found first.
 async fn input(
     stage: &mut Stage<'_>,
-    (content, going): (&Content, &Going),
-    (installation, release): (&BoundInstallation, Option<ReleaseId>),
+    content: &Content,
+    installation: &BoundInstallation,
     detail: &InstallationDetail,
 ) -> Result<SettingsInput> {
-    let mut change = content.values.change()?;
-    if let Some(release) = release
-        && content.settings.is_none()
-        && !going.yes
-    {
-        settings::ask_new_networks(stage, installation, release, &mut change).await?;
-    }
+    let change = content.values.change()?;
     let (file, overwrite) = (content.settings.as_deref(), content.overwrite);
     let input = settings::input(file, overwrite, change, &detail.settings)?;
     unseen_edits_hint(stage, content.allow_unpushed);
@@ -476,6 +470,22 @@ async fn input(
         settings::other_file_hint(stage, installation).await?;
     }
     Ok(input)
+}
+
+/// Ask for each network that `release` declares and nobody named: they are
+/// known once it is published. An interrupt ends the question.
+async fn networks(
+    stage: &mut Stage<'_>,
+    installation: &BoundInstallation,
+    release: ReleaseId,
+    input: &mut SettingsInput,
+) -> Result<()> {
+    let interrupt = &stage.ui.interrupt;
+    let asked = settings::ask_new_networks(stage, installation, release, &mut input.change);
+    match interrupt.or(asked).await {
+        Some(asked) => asked,
+        None => Err(stage.link.interrupted().into()),
+    }
 }
 
 /// Make a new version over the installed one, and go on with it.
@@ -500,27 +510,33 @@ async fn next_version(
     } else {
         edits(stage, &installation, &code).await?
     };
-    let unnamed = named.is_none() && !content.publish && code.release() != installed;
+    let unnamed = named.is_none() && !content.publish && !code.is_of(installed);
     let mut asking = stage.asking_about(&action, unnamed || files.is_some());
     asking.code = code.described();
     if !content.with_edits && !asking.asks() {
         nothing_unsent(stage.on(&installation), files.as_ref())?;
     }
+    let mut input = input(stage, &content, &installation, &detail).await?;
+    let copy = stage.copy_here(&installation)?;
     going.before(&asking).await?;
     let recorded = stage.context(Some(&installation));
     stage.link.record(recorded);
     let (release, published) = code.published(stage, going.then).await?;
-    let of = (&installation, Some(release));
-    let input = input(stage, (&content, &going), of, &detail).await?;
+    if content.settings.is_none()
+        && !going.yes
+        && let Err(error) = networks(stage, &installation, release, &mut input).await
+    {
+        let steps = Vec::from_iter(published);
+        return Err(error.after(&mut stage.link, going.then, steps));
+    }
     let next = NextRevision {
         published,
-        release: Some(release).filter(|release| Some(*release) != deploy::base_release(&detail)),
+        release: Some(release),
         files,
         settings: input.clone(),
         then: going.then,
         options: going.options,
     };
-    let copy = stage.copy_here(&installation)?;
     let (ui, on) = (stage.ui, stage.on(&installation));
     let agreed = async |plan: &PlanView, now: &Standing| {
         // With nothing to change the Revision is one that was there.
@@ -604,6 +620,8 @@ async fn deploy_revision(
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
     let on = stage.on(&installation);
     let ui = stage.ui;
+    options.allow_downgrade |= asking.asks();
+    options.allow_rolled_back |= asking.asks();
     let view = if deploy::stands(&detail, revision.id) {
         let context = with_revision(context, revision.id, &revision.label);
         stage.link.record(context);
@@ -612,8 +630,6 @@ async fn deploy_revision(
         };
         deploy::deploy(&mut stage.link, &deployable, options, consent).await?
     } else {
-        options.allow_downgrade |= asking.asks();
-        options.allow_rolled_back |= asking.asks();
         stage.link.record(context);
         let source = CopyOf::seen(&installation, revision)?;
         let consent = async |plan: &PlanView, now: &Standing| {

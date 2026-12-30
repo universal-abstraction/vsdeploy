@@ -322,21 +322,30 @@ async fn a_directory_says_which_commit_it_is_and_what_is_not_in_it() {
         app.write(name, name);
     }
     let bundle = app.bundle().await.unwrap();
-    assert_eq!(project::checkout(app.root(), &bundle, checks()).await, None);
+    assert_eq!(
+        project::checkout(app.root(), &bundle, checks()).await,
+        Ok(None)
+    );
     let app = app.committed();
     git(&app.root(), &["checkout", "-q", "-b", "feature/x"]);
     app.write("notes", "not published");
-    let clean = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    let clean = project::checkout(app.root(), &app.bundle().await.unwrap(), checks())
+        .await
+        .unwrap();
     let clean = clean.unwrap();
     assert_eq!(clean.branch.as_deref(), Some("feature/x"));
     assert_eq!(clean.uncommitted, 0);
     app.write("a", "edited");
     fs::remove_file(app.at("c")).unwrap();
-    let edited = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    let edited = project::checkout(app.root(), &app.bundle().await.unwrap(), checks())
+        .await
+        .unwrap();
     assert_eq!(edited.unwrap().uncommitted, 2);
     commit(&app.root());
     git(&app.root(), &["checkout", "-q", "--detach"]);
-    let detached = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    let detached = project::checkout(app.root(), &app.bundle().await.unwrap(), checks())
+        .await
+        .unwrap();
     let detached = detached.unwrap();
     assert_eq!((detached.branch, detached.uncommitted), (None, 0));
     assert_ne!(detached.commit, clean.commit);

@@ -734,6 +734,52 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// The Release a deploy names is what runs after it, whoever switched to
+    /// another one since the command looked, and what is there already is
+    /// not made again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_release_is_the_one_deployed() {
+        let machine = Machine::new();
+        let (mut link, thread) = machine.link().await;
+        let (first, copy) = machine.installed(&mut link).await;
+        deploy_with(&machine.home(), CheckMode::Pass);
+        send(&mut link, &copy, Then::Deploy).await.unwrap();
+        let named = || NextRevision {
+            settings: settings(None),
+            options: PromoteOptions {
+                allow_downgrade: true,
+                allow_rolled_back: true,
+                ..PromoteOptions::default()
+            },
+            ..next(Some(first), "8080", Then::Deploy)
+        };
+        let done = offered(&mut link, None, named(), Answered::Yes).await;
+        let kinds: Vec<_> = done.unwrap().steps.iter().map(kind).collect();
+        let again = [
+            OperationKind::Prepare,
+            OperationKind::Check,
+            OperationKind::Promote,
+        ];
+        assert_eq!(kinds, again);
+        let second = machine.published(&mut link).await;
+        let other = next(Some(second), "8081", Then::Deploy);
+        offered(&mut link, None, other, Answered::Yes)
+            .await
+            .unwrap();
+        offered(&mut link, None, named(), Answered::Yes)
+            .await
+            .unwrap();
+        let id = bound(&mut link).await.id;
+        let detail = vsdeploy_workspace::settings::of(&mut link, id).await;
+        assert_eq!(detail.unwrap().summary.active.unwrap().release, first);
+        assert!(link.close().await.is_ok());
+        thread.join().unwrap();
+    }
+
+    fn kind(step: &vsdeploy_workspace::operations::OperationAnswer) -> OperationKind {
+        step.operation.kind
+    }
+
     /// A chain interrupted at its question ends there with the steps that
     /// ran, and a prune with what it removed; neither submits more.
     #[tokio::test(flavor = "multi_thread")]

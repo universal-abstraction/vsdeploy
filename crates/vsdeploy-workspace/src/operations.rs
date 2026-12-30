@@ -352,7 +352,8 @@ impl Link {
         }
     }
 
-    pub(crate) fn interrupted(&self) -> WorkspaceError {
+    /// The error of a command that a signal ended between its operations.
+    pub fn interrupted(&self) -> WorkspaceError {
         WorkspaceError::Interrupted {
             target: self.target().clone(),
         }
