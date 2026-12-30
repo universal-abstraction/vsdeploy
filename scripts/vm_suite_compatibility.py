@@ -54,7 +54,7 @@ def seed(c):
     c.data("context", "use", TARGET, "-i", NAME)
     c.data("config", "pull", "--example", "-i", NAME)
     write_message(c.root, NAME, LIVE)
-    revision = made(c.data("deploy", "-i", NAME, "--with-edits"), "first deploy")
+    revision = made(c.data("deploy", "-i", NAME, "--publish", "--with-edits"), "first deploy")
     sql(c, installation, f"db.execute('INSERT INTO entries VALUES (?, ?)', {ROW!r})")
     return c.vsd.store, installation, release, revision
 
@@ -187,7 +187,7 @@ def verify_local(c, store, installation, check, failed):
         )
     profile = (c.directory / "config/vsdeploy/remotes/vm-sudo.toml").read_text()
     require(tomllib.loads(profile)["stores"]["main"]["id"] == store, "Remote profile must pin the Store ID")
-    dirty = error(c, "deploy", "-i", NAME, status=1, code="unpushed_changes")
+    dirty = error(c, "deploy", "-i", NAME, "--publish", status=1, code="unpushed_changes")
     require("settings.json" in json.dumps(dirty), f"dirty file not named: {dirty}")
     return {
         "context": context,

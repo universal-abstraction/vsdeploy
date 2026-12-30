@@ -709,13 +709,13 @@ any ticket of the machine); a whole ID without `-t` is first looked up
 operations and marks which this machine sent, with the tickets the server
 has not confirmed apart. A command that would act on stale local state
 says so before it acts (a deploy with unpushed local changes). Code is
-different: an edited directory is the normal state of work, so a deploy of
-the newest Revision only warns when the directory's archive is not the one
-its Release was published from, and never refuses.
+different: an edited directory is the normal state of work, and a deploy takes it
+([D68](#d68-deploy-takes-the-code-in-the-directory)).
 
 ## D31. The local context of a working copy
 
-**Accepted**. D30 holds: the context keeps choices, never the
+**Accepted**. When a command asks also about what it does not name:
+[D68](#d68-deploy-takes-the-code-in-the-directory). D30 holds: the context keeps choices, never the
 state of a server object. Outside a Project: [D61](#d61-one-address-for-an-installation-in-any-directory).
 
 **What it is.** A journal of the contexts commands of one working copy ran
@@ -1150,9 +1150,8 @@ D9. The local copy after a rollback: [D60](#d60-the-local-copy-goes-back-with-a-
   Release once that is ready; any other raises it when it becomes active. Otherwise every deploy after a rollback would need
   the flag until a newer Release ran, and a flag passed every time guards
   nothing.
-- **`deploy --revision` stays** as the exact form: a job deploys the Revision
-  it pushed, not whichever is newest by then. It refuses a downgrade and
-  names `vsd rollback`.
+- **`deploy --revision` stays** as the exact form. It copies an earlier Revision too
+  ([D68](#d68-deploy-takes-the-code-in-the-directory)), refuses a downgrade and names `vsd rollback`.
 
 A rollback that is declined, or refused before anything stops, removes its
 copy again (D58). A downgrade sets the
@@ -1991,3 +1990,41 @@ else's deploy.
 Rejected: sending every file of the directory, which undoes a colleague's change of a file one never
 opened; a merge inside a file, which vsd cannot check for an unknown format; drafts on the server, which need
 an author for every value; edits that go along without a word when nobody is asked.
+
+## D68. Deploy takes the code in the directory
+
+**Accepted**. Changes D30, D31, D36 and D58.
+
+A plain `vsd deploy` used to deploy the installed Release again, whatever had changed in the directory, and
+warned about it. Whoever edited the code, ran `vsd deploy` and saw it succeed had deployed the old code. After a
+`release publish` the same command had one of three outcomes, by what the local copy remembered.
+
+- **What a person has in the directory is what `deploy` and `prepare` take:** the code and the edited config files
+  (D67), over the installed Revision (D66). The Release stays an object of its own. The command names it, publishes
+  it as the first operation of its chain when it is new, and `release publish` does the same step alone.
+- **The same code gets no second Release.** The directory is packed as a publish packs it and compared by digest
+  with the Releases of the Project, the installed one first. A Release of a commit has the commit in its manifest
+  and so another digest; the directory is packed with that commit too and compared again. So code that CI
+  published is recognised, and so is code a rollback left. With a `[prepare]` step the bytes can differ
+  each time: no such comparison is certain, and after a rollback the command says so.
+- **It says which code:** the branch, the commit and how many files of the package are not in it. This is for the
+  person and is not recorded: a Release of a directory still has the source `Directory`.
+- **It always asks,** also when the whole address was written, because the address does not say which code. The
+  answer covers what the table warns about: an older Release, and code a rollback left. Where nobody is asked, for
+  whatever reason, the command names the code with `--release N` or `--publish`, or it is refused
+  (`code_not_named`), and the two warnings need their options.
+- **`promote` follows the same rule:** without `--plan` it asks, and where nobody is asked it needs the Plan
+  (`plan_not_named`). The prepared version may be another one than the script checked.
+- **`deploy --revision N` is a rollback without the choice of words:** it copies the Revision, so what runs is the
+  newest one (D36). Only the installed and the prepared Revision are taken as they are. The guards for older code
+  and for code a rollback left stay on, which `rollback` lifts by its name.
+- **The mark of a rollback lasts until the code runs again.** Allowing it for one command no longer removes it, so
+  after a "no" the next deploy warns again.
+- **Outside the directory there is no code.** `deploy` and `prepare` are refused without `--release N` and name
+  `vsd start` for whoever wanted what is installed to run.
+
+A Release that was published for a deploy which then was declined or failed stays. It is what `release publish` would
+have made, the next deploy of the same code finds it, and `release prune` removes it with the others.
+
+Rejected: a warning only, as before; a refusal that asks for `--publish` in a terminal too, since the question already
+shows the code; a new command `ship` beside `deploy`; matching code by commit alone, which misses uncommitted files.

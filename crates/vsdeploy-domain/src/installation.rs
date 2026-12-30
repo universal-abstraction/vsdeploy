@@ -449,14 +449,22 @@ impl Installation {
         Ok(())
     }
 
+    /// Whether a rollback left this code, and it did not run since.
+    pub fn went_back_from(&self, release: &Release) -> bool {
+        self.rolled_back.contains(&release.package())
+    }
+
+    /// Whether a rollback left any code that did not run since.
+    pub fn went_back(&self) -> bool {
+        !self.rolled_back.is_empty()
+    }
+
     /// Code a rollback left runs again only when somebody says so, which
-    /// `allow` does; then it is code like any other.
-    pub fn admit(&mut self, release: &Release, allow: bool) -> Result<(), RuleError> {
-        if self.rolled_back.contains(&release.package()) {
-            if !allow {
-                return Err(RuleError::RolledBack(release.sequence()));
-            }
-            self.rolled_back.remove(&release.package());
+    /// `allow` does. It is code like any other once it is switched to
+    /// ([`Installation::switch_promotion`]); after a "no" it is not.
+    pub fn admit(&self, release: &Release, allow: bool) -> Result<(), RuleError> {
+        if self.went_back_from(release) && !allow {
+            return Err(RuleError::RolledBack(release.sequence()));
         }
         Ok(())
     }

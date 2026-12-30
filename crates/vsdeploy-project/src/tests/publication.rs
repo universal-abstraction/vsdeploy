@@ -292,18 +292,54 @@ async fn a_warning_shows_the_control_characters_of_a_name() {
     );
 }
 
+/// A Release that CI published from a commit has the very package a clean
+/// directory at that commit has, once the archive names the commit.
 #[tokio::test]
-async fn the_digest_of_a_directory_is_that_of_its_bundle() {
-    let app = App::new("\"a\"", "");
+async fn a_directory_is_recognised_as_the_code_of_a_commit() {
+    let app = App::new("\"a\", \"b\"", "");
     app.write("a", "a");
-    let digest = project::directory_digest(app.root(), checks());
-    let digest = digest.await.unwrap();
-    assert_eq!(digest, Some(app.bundle().await.unwrap().digest));
-    let mark = app.at("mark").display().to_string();
-    let app = App::new("\"a\"", &prepared("\"out\"", &format!("touch {mark}")));
-    let digest = project::directory_digest(app.root(), checks());
-    assert_eq!(digest.await.unwrap(), None);
-    assert!(!Path::new(&mark).exists());
+    app.write("b", "b");
+    let app = app.committed();
+    let released = project::bundle(app.root(), head(), checks()).await.unwrap();
+    let vsdeploy_domain::release::SourceProvenance::Git { commit } = released.inventory.source()
+    else {
+        panic!("the bundle of a commit names it");
+    };
+    let here = app.bundle().await.unwrap();
+    assert_ne!(here.digest, released.digest);
+    assert_eq!(here.digest_as_commit(commit).unwrap(), released.digest);
+    app.write("b", "other");
+    let here = app.bundle().await.unwrap();
+    assert_ne!(here.digest_as_commit(commit).unwrap(), released.digest);
+}
+
+/// Only what is published counts: neither a file no pattern selects nor the
+/// output of a preparation is an uncommitted change of the code.
+#[tokio::test]
+async fn a_directory_says_which_commit_it_is_and_what_is_not_in_it() {
+    let app = App::new("\"a\", \"b\", \"c\"", "");
+    for name in ["a", "b", "c"] {
+        app.write(name, name);
+    }
+    let bundle = app.bundle().await.unwrap();
+    assert_eq!(project::checkout(app.root(), &bundle, checks()).await, None);
+    let app = app.committed();
+    git(&app.root(), &["checkout", "-q", "-b", "feature/x"]);
+    app.write("notes", "not published");
+    let clean = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    let clean = clean.unwrap();
+    assert_eq!(clean.branch.as_deref(), Some("feature/x"));
+    assert_eq!(clean.uncommitted, 0);
+    app.write("a", "edited");
+    fs::remove_file(app.at("c")).unwrap();
+    let edited = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    assert_eq!(edited.unwrap().uncommitted, 2);
+    commit(&app.root());
+    git(&app.root(), &["checkout", "-q", "--detach"]);
+    let detached = project::checkout(app.root(), &app.bundle().await.unwrap(), checks()).await;
+    let detached = detached.unwrap();
+    assert_eq!((detached.branch, detached.uncommitted), (None, 0));
+    assert_ne!(detached.commit, clean.commit);
 }
 
 #[tokio::test]

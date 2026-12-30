@@ -41,7 +41,7 @@ impl Payload {
 pub enum Content {
     /// A source archive (`release publish`), stored once per Store.
     SourceArchive(Payload),
-    /// An encoded configuration set (`config push`), stored for one
+    /// An encoded configuration set (`config apply`), stored for one
     /// Installation only, because it holds its secrets.
     ConfigSet {
         installation: InstallationId,

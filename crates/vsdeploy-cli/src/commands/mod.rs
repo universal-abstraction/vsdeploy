@@ -1,6 +1,7 @@
 //! The handlers of the command tree (`crate::cli`), one module per family.
 //! A handler reads its arguments, opens its [`crate::run::Stage`] and runs
 //! commands of `vsdeploy-workspace`; what it prints is `crate::render`.
+mod code;
 pub(crate) mod completions;
 pub(crate) mod config;
 pub(crate) mod context;

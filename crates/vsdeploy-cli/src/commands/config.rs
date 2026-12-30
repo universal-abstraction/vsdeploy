@@ -31,7 +31,7 @@ use vsdeploy_domain::{
 use vsdeploy_project as project;
 use vsdeploy_workspace::{
     WorkspaceError,
-    config::{self, Carried, Files, Source, StartedFrom},
+    config::{self, Carried, Declared, Files, Source, StartedFrom},
     deploy::DeployView,
     references::BoundInstallation,
     workdir::copy::{CopyError, LocalCopy, Standing},
@@ -320,7 +320,8 @@ async fn apply(
             advice::scope(&stage.on(installation))
         )));
     };
-    let carried = config::carry(&mut stage.link, &copy, &files, release).await?;
+    let declared = Declared::by(&mut stage.link, release).await?;
+    let carried = config::carry(&copy, &files, &declared)?;
     say_carried(&carried);
     if carried.edited.is_empty() {
         return Ok(None);

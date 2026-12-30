@@ -374,6 +374,7 @@ fn installation_show(
         runtime,
         failed_check,
         fallback,
+        went_back: installation.went_back(),
         created_by: installation.created_by(),
         updated_by: installation.updated_by(),
     })

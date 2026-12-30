@@ -241,7 +241,7 @@ Each application says in its manifest what the others call it there:
 networks = { edge = ["shop"] }
 ```
 
-After its next `vsd release publish` and `vsd deploy --release @ --network edge=edge`, enter `http://shop:8080` as the
+After its next `vsd deploy --network edge=edge`, enter `http://shop:8080` as the
 service of a public hostname in the Cloudflare dashboard, where `8080` is the
 container's port. The tunnel is not restarted, now or at later deploys of the
 application. While the application is stopped the tunnel answers with an
@@ -275,7 +275,7 @@ vsd installation create production
 # (with several configs: once for each, as in `vsd config edit app.env -i staging`)
 vsd config edit -i staging
 vsd config edit -i production
-vsd deploy -i staging --release 5
+vsd deploy -i staging              # the code here: Release 5
 # after testing staging, the same Release to production:
 vsd deploy -i production --release 5
 ```

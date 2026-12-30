@@ -190,6 +190,20 @@ pub enum WorkspaceError {
         copy: Box<InstallationOn>,
         files: Vec<ConfigName>,
     },
+    /// The code of the directory is taken only when a person sees it or the
+    /// command says it.
+    #[error(
+        "nobody is asked whether the code in this directory goes to {0}, and the command does not say so"
+    )]
+    CodeNotNamed(Box<InstallationOn>),
+    /// Neither the command nor the directory has the code.
+    #[error("the code to deploy is not named, and this is not the directory of the Project of {0}")]
+    NoCodeHere(Box<InstallationOn>),
+    /// What waits may be somebody else's: without a question it is named.
+    #[error(
+        "nobody is asked whether the prepared version of {0} is the right one, and the command does not name its Plan"
+    )]
+    PlanNotNamed(Box<InstallationOn>),
     /// A change alone would start an application that was stopped.
     #[error("{0} is stopped, and this change would start it")]
     WouldStart(Box<InstallationOn>),
@@ -420,6 +434,8 @@ impl WorkspaceError {
             Self::Copy(CopyError::Edited { .. }) | Self::Unsent { .. } => "unpushed_changes",
             Self::Copy(CopyError::ChangedOnServer { .. }) => "changed_on_server",
             Self::Copy(_) => "configuration_copy",
+            Self::CodeNotNamed(_) | Self::NoCodeHere(_) => "code_not_named",
+            Self::PlanNotNamed(_) => "plan_not_named",
             Self::WouldStart(_) => "stopped",
             Self::InvalidId(_) => "invalid_id",
             Self::Io(_) | Self::LocalIo { .. } => "local_io",
@@ -442,12 +458,10 @@ impl WorkspaceError {
             Self::OperationFailed { operation, .. } if negative_check(&operation.state) => {
                 "check_failed"
             }
-            Self::OperationFailed { operation, .. }
-                if failed_command(&operation.state).is_some() =>
-            {
-                "command_failed"
-            }
-            Self::OperationFailed { .. } => "operation_failed",
+            Self::OperationFailed { operation, .. } => match failed_command(&operation.state) {
+                Some(_) => "command_failed",
+                None => "operation_failed",
+            },
             Self::Server { code, .. } | Self::NotAccepted { code, .. } => server_code(*code),
             Self::AmbiguousTicket { .. } => "ambiguous_prefix",
         }

@@ -91,7 +91,7 @@ def configuration(vsd, booted, root, directory, installation, report):
     require(mode(path) == 0o600 and mode(path.parent) == 0o700, "the local copy is private")
     first = edit(vsd, root, directory, "first")
     require(first["edited"] and first["started"] is None, f"edit: {first}")
-    vsd("prepare", "-i", "staging", "--with-edits", project=root)
+    vsd("prepare", "-i", "staging", "--publish", "--with-edits", project=root)
     files = remote_files(booted, installation)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     require(files == [("600", digest)], f"server files {files}, local {digest}")
@@ -100,7 +100,7 @@ def configuration(vsd, booted, root, directory, installation, report):
     created = {name: "Created" in resource["state"] for name, resource in resources.items()}
     require(created == {"audit": True, "primary": True}, f"the Prepare made the volumes: {resources}")
 
-    vsd("deploy", "-i", "staging", "--with-edits", project=root, timeout=1800)
+    vsd("deploy", "-i", "staging", "--publish", "--with-edits", project=root, timeout=1800)
     second = directory / "db-second"
     shutil.copytree(root, second, symlinks=True)
     applied = edit(vsd, root, directory, "second", "--apply")

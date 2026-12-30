@@ -1,6 +1,6 @@
 //! Immutable Revisions: one Release with one configuration and its resource
 //! bindings, for one Installation. [`Revision::create`] is the one rule that
-//! makes them, whoever assembled the files (`config push` now, a server Draft
+//! makes them, whoever assembled the files (`config apply` now, a server Draft
 //! later).
 use crate::{
     attachment,

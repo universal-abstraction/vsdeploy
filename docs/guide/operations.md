@@ -212,10 +212,10 @@ variable is named. When all of it came from one place, that is said once. Then:
 
 | Command | Asks |
 | --- | --- |
-| `deploy`, `config apply`, `installation set`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment, and when it takes config files you edited |
+| `deploy`, `config apply`, `installation set`, `promote`, `rollback`, `start`, `stop`, `restart` (they change what runs) | when a value came from the context or the environment, and when it takes config files you edited; `deploy` also when it takes the code in the directory, and `promote` when it does not name the Plan |
 | `release remove`, `revision remove`, `installation remove` (they remove) | when a value came from the context or the environment; `installation remove` asks for the name whenever volumes go with it (on a protected Target for the whole address) |
 | `release prune`, `revision prune` | always: they list what goes and what stays first; `--dry-run` only lists |
-| `release publish`, `installation create`, `revision copy`, `prepare`, `check`, `exec`, `run` | never; `prepare` when it takes config files you edited |
+| `release publish`, `installation create`, `revision copy`, `prepare`, `check`, `exec`, `run` | never; `prepare` when it takes the code in the directory or config files you edited |
 | any of them on a protected Target (`protected = true` in the Store's entry of the [Remote profile](install.md#5-create-a-store)) | always; a command of one Installation asks you to type its whole address, such as `prod/main/shop/web` |
 
 `deploy` and `rollback` ask between Check and Promote, when the Plan says
@@ -226,7 +226,8 @@ what happens to each service and nothing runs differently yet. If you answer no:
   it later, with the `--restart` names you gave to `deploy`; vsd prints the whole
   command;
 - a command that made a Revision itself (`rollback`, `installation set`, `config apply`,
-  `deploy` with `--release`, edited files or other settings) removes it again. Config files you edited stay edited here.
+  `deploy`) removes it again. Config files you edited stay edited here, and a Release that the deploy
+  published stays on the server.
 
 Ctrl-C at the question does the same as a no. Ctrl-C while Prepare or Check
 runs leaves everything as it is, because the server is still working on it: vsd

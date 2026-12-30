@@ -48,4 +48,4 @@ of `127.0.0.1:8081`: [recipes](https://github.com/universal-abstraction/vsdeploy
 
 - Break `site.conf` (remove a `}`), deploy: `nginx -t` fails at
   Check and the running site is untouched.
-- Change a page, publish and `vsd deploy --release @`: [update](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/update-and-rollback.md#update-the-code).
+- Change a page and `vsd deploy`: [update](https://github.com/universal-abstraction/vsdeploy/blob/main/docs/guide/update-and-rollback.md#update-the-code).

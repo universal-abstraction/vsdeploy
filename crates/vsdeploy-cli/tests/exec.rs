@@ -86,7 +86,7 @@ mod tests {
                 "-C app release publish -t box/main --yes",
                 "-C app installation create web --yes",
                 "-C app config pull --example",
-                "-C app deploy --with-edits --yes",
+                "-C app deploy --publish --with-edits --yes",
             ] {
                 let args: Vec<&str> = line.split(' ').collect();
                 let output = bench.vsd(&args).output().unwrap();

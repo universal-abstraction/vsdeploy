@@ -8,6 +8,7 @@
 )]
 use super::{
     at,
+    code::Code,
     config::{files_follow, say_carried, say_refreshed},
     settings,
 };
@@ -23,7 +24,6 @@ use crate::{
     scope::{Chosen, Field, Origin, Scope, Unwritten},
 };
 use std::{collections::BTreeSet, path::PathBuf};
-use vsdeploy_backends::manifest_definitions;
 use vsdeploy_domain::{
     IdPrefix, LogicalName, ReleaseId, ReleaseRef, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
@@ -31,7 +31,7 @@ use vsdeploy_domain::{
 };
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
-    InstallationDetail, InstallationSummary, LogLines, OperationView, PlanView,
+    InstallationDetail, LogLines, PlanView,
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
@@ -40,7 +40,6 @@ use vsdeploy_workspace::{
     deploy::{self, CopyOf, DeployView, Deployable, NextRevision, PromoteOptions, Standing, Then},
     operations,
     references::{self, BoundInstallation, BoundPlan, BoundRelease},
-    releases,
     target::InstallationOn,
 };
 
@@ -51,13 +50,16 @@ use vsdeploy_workspace::{
     reason = "each is an option of its own on the command line"
 )]
 pub(crate) struct Content {
-    /// Take this Revision as it is, by number, ID or ID prefix
+    /// Take this Revision again, by number, ID or ID prefix
     #[arg(long, value_name = "REVISION")]
     revision: Option<Written<RevisionRef>>,
-    /// Take this Release, by number, ID or ID prefix [default: the installed
-    /// one; where nothing is installed yet the newest]
+    /// Take this Release, by number, ID or ID prefix [default: the code in the
+    /// directory]
     #[arg(long, value_name = "RELEASE", conflicts_with = "revision")]
     release: Option<Written<ReleaseRef>>,
+    /// Take the code in the directory; needed where nobody is asked
+    #[arg(long, conflicts_with_all = ["revision", "release"])]
+    publish: bool,
     #[command(flatten)]
     values: Values,
     /// Take ports and networks from this file. A value somebody changed on
@@ -322,8 +324,12 @@ async fn agreed_on(
         let earlier = root.is_some_and(|root| {
             deploy::of_earlier_commit(plan, |new, old| project::came_before(root, new, old))
         });
-        let table =
-            render::plan::table((command, on), plan, (&now.down, earlier), output::canvas());
+        let known = render::plan::Known {
+            down: Some(&now.down),
+            earlier,
+            code: asking.code.as_deref(),
+        };
+        let table = render::plan::table((command, on), plan, known, output::canvas());
         ui.progress.plan(&table);
     }
     asking.ask_after(declined).await?;
@@ -354,35 +360,6 @@ pub(super) async fn consent(
     agreed_on(asking, ui, (command, on), (plan, now), &declined).await
 }
 
-/// A deploy without a named Release runs the code that is installed. When the
-/// code in the directory is another one, say so and go on: it may be work in
-/// progress, or a publish that was forgotten.
-async fn unpublished_code_hint(
-    stage: &mut Stage<'_>,
-    installation: &InstallationSummary,
-) -> Result<()> {
-    let (Some(work), Some(active)) = (&stage.site.work, &installation.active) else {
-        return Ok(());
-    };
-    let root = work.copy.root().to_path_buf();
-    let release = releases::show(&mut stage.link, active.release)
-        .await?
-        .summary;
-    match project::directory_digest(root.clone(), manifest_definitions()).await {
-        Ok(Some(directory)) if releases::differs_from(&release, directory) == Some(true) => {
-            eprintln!(
-                "vsd: the code in {} is not the code of {}, which this deploys; `vsd release \
-                 publish` publishes it, `vsd deploy --release N` deploys a Release that has it",
-                root.display(),
-                render::operations::release_name(active.release_sequence, &active.release_version)
-            );
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("vsd: cannot tell whether the code here is published: {error}"),
-    }
-    Ok(())
-}
-
 /// Outside the Project's directory nothing tells whether there are edits a
 /// deploy would take along.
 fn unseen_edits_hint(stage: &Stage<'_>, allow_unpushed: bool) {
@@ -395,7 +372,7 @@ fn unseen_edits_hint(stage: &Stage<'_>, allow_unpushed: bool) {
 }
 
 /// How `deploy` and `prepare` go on with a new version.
-struct Going {
+pub(super) struct Going {
     command: &'static str,
     then: Then,
     options: PromoteOptions,
@@ -403,7 +380,7 @@ struct Going {
 }
 
 impl Going {
-    fn action<'a>(
+    pub(super) fn action<'a>(
         &self,
         installation: &'a BoundInstallation,
         named: Option<&Chosen<BoundRelease>>,
@@ -438,23 +415,41 @@ fn nothing_unsent(on: InstallationOn, files: Option<&Carried>) -> Result<()> {
     }
 }
 
-/// The config files edited here that go into a version with `release`; `None`
-/// for none.
+impl Going {
+    /// What a person is asked before anything is made. A deploy asks after
+    /// Prepare and Check, so without a terminal its chain must not start; its
+    /// table says what is easy to regret, so an answer allows that too.
+    async fn before(&mut self, asking: &Asking) -> Result<()> {
+        match self.then {
+            Then::Deploy => {
+                asking.possible()?;
+                self.options.allow_downgrade |= asking.asks();
+                self.options.allow_rolled_back |= asking.asks();
+                Ok(())
+            }
+            Then::Prepare { .. } | Then::DeployChange | Then::PrepareChange | Then::Keep => {
+                Ok(asking.ask().await?)
+            }
+        }
+    }
+}
+
+/// The config files edited here that go into a version with this `code`;
+/// `None` for none.
 async fn edits(
     stage: &mut Stage<'_>,
     installation: &BoundInstallation,
-    release: Option<ReleaseId>,
+    code: &Code,
 ) -> Result<Option<Carried>> {
     let Some(copy) = stage.copy_here(installation)? else {
         return Ok(None);
     };
     let files = config::refresh(&mut stage.link, &copy).await?;
     say_refreshed(installation, &files.standing);
-    let release = release.or(files.over.release);
-    let Some(release) = release.filter(|_| !files.standing.edits().is_empty()) else {
+    if files.standing.edits().is_empty() {
         return Ok(None);
-    };
-    let carried = config::carry(&mut stage.link, &copy, &files, release).await?;
+    }
+    let carried = config::carry(&copy, &files, &code.declared(stage).await?)?;
     say_carried(&carried);
     Ok(Some(carried).filter(|carried| !carried.edited.is_empty()))
 }
@@ -484,41 +479,42 @@ async fn input(
 }
 
 /// Make a new version over the installed one, and go on with it.
-async fn next_version(stage: &mut Stage<'_>, content: Content, going: Going) -> Result<DeployView> {
+async fn next_version(
+    stage: &mut Stage<'_>,
+    content: Content,
+    mut going: Going,
+) -> Result<DeployView> {
     let chosen = stage
         .place
         .release(content.release.as_ref(), Unwritten::Default);
     let (installation, named) = stage.release(chosen).await?;
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
-    let release = named.as_ref().map(|release| release.value.id);
-    let release = deploy::release_of(&mut stage.link, installation.id, release).await?;
     let action = going.action(&installation, named.as_ref());
     eprintln!("{}", stage.acting(&action));
+    let named = named.as_ref().map(|release| &release.value);
+    let of = (&going, content.publish);
+    let code = Code::of(stage, of, &installation, named, &detail).await?;
+    let installed = detail.summary.active.as_ref().map(|active| active.release);
     let files = if content.allow_unpushed {
         None
     } else {
-        edits(stage, &installation, release).await?
+        edits(stage, &installation, &code).await?
     };
-    let asking = stage.asking_about(&action, files.is_some());
+    let unnamed = named.is_none() && !content.publish && code.release() != installed;
+    let mut asking = stage.asking_about(&action, unnamed || files.is_some());
+    asking.code = code.described();
     if !content.with_edits && !asking.asks() {
         nothing_unsent(stage.on(&installation), files.as_ref())?;
     }
-    let input = input(stage, (&content, &going), (&installation, release), &detail).await?;
-    if named.is_none() {
-        unpublished_code_hint(stage, &detail.summary).await?;
-    }
-    match going.then {
-        // The question comes after Prepare and Check: without a terminal the
-        // chain must not start.
-        Then::Deploy => asking.possible()?,
-        Then::Prepare { .. } | Then::DeployChange | Then::PrepareChange | Then::Keep => {
-            asking.ask().await?;
-        }
-    }
+    going.before(&asking).await?;
     let recorded = stage.context(Some(&installation));
     stage.link.record(recorded);
+    let (release, published) = code.published(stage, going.then).await?;
+    let of = (&installation, Some(release));
+    let input = input(stage, (&content, &going), of, &detail).await?;
     let next = NextRevision {
-        release,
+        published,
+        release: Some(release).filter(|release| Some(*release) != deploy::base_release(&detail)),
         files,
         settings: input.clone(),
         then: going.then,
@@ -577,11 +573,12 @@ async fn named_revision(
     Ok((installation, Deployable::named(revision), origin))
 }
 
-/// `deploy --revision`: that one as it is.
+/// `deploy --revision`: a copy of that one, or itself when it is installed or
+/// waits as the prepared version.
 async fn deploy_revision(
     on: &OnInstallation,
     written: &Written<RevisionRef>,
-    (options, yes): (PromoteOptions, bool),
+    (mut options, yes): (PromoteOptions, bool),
     ui: &Ui,
 ) -> Result<()> {
     let scope = Scope::installation(on).object(at(Some(written)), Field::Revision);
@@ -604,21 +601,28 @@ async fn deploy_revision(
     let asking = stage.asking(&action);
     asking.possible()?;
     let context = stage.context(Some(&installation));
-    stage
-        .link
-        .record(with_revision(context, revision.id, &revision.label));
+    let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
     let on = stage.on(&installation);
     let ui = stage.ui;
-    let consent = async |plan: &PlanView, now: &Standing| {
-        consent(&asking, ui, &on, Making::Nothing, (plan, now)).await
+    let view = if deploy::stands(&detail, revision.id) {
+        let context = with_revision(context, revision.id, &revision.label);
+        stage.link.record(context);
+        let consent = async |plan: &PlanView, now: &Standing| {
+            consent(&asking, ui, &on, Making::Nothing, (plan, now)).await
+        };
+        deploy::deploy(&mut stage.link, &deployable, options, consent).await?
+    } else {
+        options.allow_downgrade |= asking.asks();
+        options.allow_rolled_back |= asking.asks();
+        stage.link.record(context);
+        let source = CopyOf::seen(&installation, revision)?;
+        let consent = async |plan: &PlanView, now: &Standing| {
+            consent(&asking, ui, &on, Making::Next, (plan, now)).await
+        };
+        deploy::again(&mut stage.link, installation.id, source, options, consent).await?
     };
-    let link = &mut stage.link;
-    let view = deploy::deploy(link, &deployable, options, consent).await?;
     ui.progress.outcome();
     files_follow(&mut stage, &installation).await;
-    if let Some(promote) = view.steps.last() {
-        continue_hint(&promote.operation, &stage);
-    }
     stage.finish(view).await
 }
 
@@ -789,7 +793,12 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     let command = ("promote", Weight::Runs, args.agreed.yes);
     let action = on_plan(command, &installation, (&plan, origin));
     eprintln!("{}", stage.acting(&action));
-    let asking = stage.asking(&action);
+    // The Plan that waits may be another one than a person thinks of.
+    let asking = stage.asking_about(&action, args.plan.is_none());
+    if args.plan.is_none() && !asking.asks() {
+        let on = Box::new(stage.on(&installation));
+        return Err(WorkspaceError::PlanNotNamed(on).into());
+    }
     asking.possible()?;
     let view = deploy::plan(&mut stage.link, installation.id, plan.id).await?;
     deploy::no_downgrade(&view, args.allow_downgrade)?;
@@ -811,22 +820,7 @@ pub(crate) async fn promote(args: PromoteArgs, ui: &Ui) -> Result<()> {
     if wait && operations::succeeded(&answer.operation) {
         files_follow(&mut stage, &installation).await;
     }
-    continue_hint(&answer.operation, &stage);
     stage.sent(answer, wait).await
-}
-
-/// On a terminal's text forms, how to continue after an earlier Revision
-/// was deployed by name (stderr, so the result on stdout stays one
-/// document).
-fn continue_hint(view: &OperationView, stage: &Stage<'_>) {
-    let format = stage.format();
-    if !matches!(format, Format::Text | Format::Wide) {
-        return;
-    }
-    let style = output::presentation().style(format == Format::Wide);
-    if let Some(hint) = render::operations::continuation(view, stage.link.target(), &style) {
-        eprintln!("{hint}");
-    }
 }
 
 /// The commands that run or stop what is already deployed.

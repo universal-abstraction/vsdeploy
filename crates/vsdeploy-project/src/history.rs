@@ -1,9 +1,18 @@
 //! What the Git repository of a Project says about the order of its commits.
-use crate::capture::git::git_in;
-use std::{ffi::OsStr, path::Path};
+use crate::{
+    Bundle, Checks,
+    capture::{SourceOptions, capture, git::git_in},
+};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 use vsdeploy_domain::{
+    RelativePath,
     release::GitCommit,
     settings::{Commit, LastDelivered},
+    source::InventoryEntry,
 };
 
 /// Whether the repository of `root` says that `earlier` came before `later`.
@@ -16,6 +25,70 @@ pub fn came_before(root: &Path, earlier: &GitCommit, later: &GitCommit) -> bool 
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+}
+
+/// What the repository says of the code in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    /// `None` when no branch is checked out.
+    pub branch: Option<String>,
+    pub commit: GitCommit,
+    /// The files of the code that this commit does not have as they are
+    /// here, or has and they are not here.
+    pub uncommitted: usize,
+}
+
+/// Which commit the sources in `bundle`, captured from the directory `root`,
+/// are of. `None` without a repository or a commit.
+pub async fn checkout(root: PathBuf, bundle: &Bundle, checks: Checks) -> Option<Checkout> {
+    let generated = bundle.inventory.generated();
+    let here: BTreeMap<RelativePath, InventoryEntry> = bundle
+        .inventory
+        .files()
+        .iter()
+        .filter(|(path, _)| !generated.contains(*path))
+        .map(|(path, entry)| (path.clone(), *entry))
+        .collect();
+    let read = tokio::task::spawn_blocking(move || checkout_sync(&root, &here, checks));
+    read.await.ok().flatten()
+}
+
+fn checkout_sync(
+    root: &Path,
+    here: &BTreeMap<RelativePath, InventoryEntry>,
+    checks: Checks,
+) -> Option<Checkout> {
+    let git = |args: &[&str]| {
+        let mut command = git_in(root);
+        let output = command.args(args).stderr(std::process::Stdio::null());
+        let output = output.output().ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        output.status.success().then(|| text.trim().to_owned())
+    };
+    let commit = GitCommit::new(&git(&["rev-parse", "--verify", "HEAD^{commit}"])?).ok()?;
+    let options = SourceOptions {
+        revision: Some(commit.to_string()),
+    };
+    // A commit that has no Project here, or one that could not be published,
+    // has none of these files as code.
+    let there = capture(root, &options, checks).map(|capture| capture.files);
+    let there: BTreeMap<RelativePath, InventoryEntry> = there
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, file)| (path, InventoryEntry::of(file.mode, &file.bytes)))
+        .collect();
+    let differs =
+        |(path, entry): &(&RelativePath, &InventoryEntry)| there.get(*path) != Some(*entry);
+    let changed = here.iter().filter(differs).count();
+    let gone = there
+        .keys()
+        .filter(|path| !here.contains_key(*path))
+        .count();
+    Some(Checkout {
+        branch: git(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        commit,
+        uncommitted: changed + gone,
+    })
 }
 
 /// The commit a file is delivered from, with what the repository says about

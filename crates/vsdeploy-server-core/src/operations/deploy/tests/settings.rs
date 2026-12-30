@@ -536,7 +536,19 @@ fn code_a_rollback_left_is_not_deployed_by_the_way() {
         allow_rolled_back: true,
     };
     let revision = made(&deploying.run(allowed, None));
-    prepared(&deploying.prepare(id, revision, none()));
+    // Allowed once is not forgotten: it still went back until it runs.
+    refusal(&deploying.prepare(id, revision, none()));
+    let prepare = |allow_rolled_back| Prepare {
+        installation: id,
+        revision,
+        strategy: Strategy::replace(none()),
+        allow_rolled_back,
+    };
+    let plan = prepared(&deploying.run(prepare(true), None));
+    let checked: CheckOutcome = output(&deploying.check(id, plan));
+    assert!(checked.passed);
+    let _: Promoted = output(&deploying.promote(id, plan, none()));
+    prepared(&deploying.run(prepare(false), None));
 }
 
 /// A push for the code that was left names the Release that is deployed: most

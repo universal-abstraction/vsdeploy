@@ -100,7 +100,9 @@ about each problem ([install](install.md#5-create-a-store)).
 | `deploy/project.toml is not among the selected sources` | `[sources].include` must select `deploy/**` (the manifest and `deploy/.project-id` go with every Release) |
 | `these files are for Release 6, whose code this Installation went back from; Release 5 is deployed` | you named a Release a rollback left: `--release 5` sends your files with the code that runs ([after a rollback](update-and-rollback.md#roll-back)) |
 | `the local files of web on box/main have edits the server does not have` | `config pull` without a terminal: apply them, or `--discard-local`, which keeps them beside the others |
-| `stopped`: `web on box/main is stopped, and this change would start it` | `--no-deploy` only prepares the change; `vsd deploy` starts the application with it |
+| `stopped`: `web on box/main is stopped, and this change would start it` | `--no-deploy` only prepares the change; `vsd start` first, then the change |
+| `code_not_named`: `nobody is asked whether the code in this directory goes to …` | add `--publish` to take the code here, or `--release N` ([without a question](deploying.md#without-a-question)). Outside the Project's directory only `--release N` works |
+| `plan_not_named`: `nobody is asked whether the prepared version of … is the right one` | `vsd promote --plan ID` with the Plan you checked; `vsd prepare -q` prints it |
 
 ## Deploying
 

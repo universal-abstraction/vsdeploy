@@ -96,8 +96,13 @@ impl Again {
         if !self.options.iter().any(|own| own == name) {
             return None;
         }
+        let agreed = if option.ends_with(" --yes") {
+            ""
+        } else {
+            self.agreed
+        };
         let more = Self {
-            rest: format!("{}{} {option}", self.rest, self.agreed),
+            rest: format!("{}{agreed} {option}", self.rest),
             ..self.clone()
         };
         Some(match on.project {

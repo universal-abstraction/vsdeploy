@@ -564,6 +564,8 @@ pub struct InstallationDetail {
     /// The Revision a rollback goes back to; only looked for while the
     /// Installation needs attention.
     pub fallback: Option<RevisionNumber>,
+    /// A rollback left code that does not return by itself.
+    pub went_back: bool,
     pub created_by: OperationId,
     pub updated_by: OperationId,
 }

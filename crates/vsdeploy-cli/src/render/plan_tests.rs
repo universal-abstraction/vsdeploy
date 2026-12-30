@@ -99,6 +99,7 @@ fn first_plan() -> PlanView {
         restart: BTreeSet::new(),
         created: Vec::new(),
         displaced: None,
+        rolled_back: false,
         created_at: Timestamp::from_unix_millis(0),
     }
 }
@@ -142,7 +143,7 @@ fn drawn_on(command: &str, plan: &PlanView, canvas: Canvas) -> String {
         project: None,
         name: "web".parse().unwrap(),
     };
-    table((command, &on), plan, (&BTreeSet::new(), false), canvas)
+    table((command, &on), plan, Known::default(), canvas)
 }
 
 fn deploy(plan: &PlanView) -> String {
@@ -277,6 +278,35 @@ fn a_rollback_to_the_same_code_names_the_code_before_it() {
     assert!(shown.contains(line), "{shown}");
 }
 
+/// The code of the directory is named beside what runs, and a table without
+/// another Release has no such row.
+#[test]
+fn the_code_of_the_directory_is_named() {
+    let on = InstallationOn {
+        target: "box/main".parse().unwrap(),
+        project: None,
+        name: "web".parse().unwrap(),
+    };
+    let known = Known {
+        down: None,
+        earlier: false,
+        code: Some("main 3f2a1bc4, 2 files not committed"),
+    };
+    let mut plan = next_plan();
+    let shown = |plan: &PlanView| table(("Deploy", &on), plan, known, WIDE);
+    assert!(!shown(&plan).contains("3f2a1bc4"));
+    plan.release = fixed_id::<ReleaseId>(99);
+    let row = shown(&plan);
+    let row = row.lines().find(|line| line.contains("Code")).unwrap();
+    assert!(
+        row.contains("main 3f2a1bc4, 2 files not committed"),
+        "{row}"
+    );
+    plan.rolled_back = true;
+    let line = "! A rollback went back from this code";
+    assert!(shown(&plan).contains(line));
+}
+
 /// Every way to see that a Release is older, and none for a rollback, which
 /// says so in its title.
 #[test]
@@ -287,7 +317,11 @@ fn older_code_over_newer_is_said() {
             project: None,
             name: "web".parse().unwrap(),
         };
-        table(("Deploy", &on), plan, (&BTreeSet::new(), earlier), WIDE)
+        let known = Known {
+            earlier,
+            ..Known::default()
+        };
+        table(("Deploy", &on), plan, known, WIDE)
     };
     let mut plan = next_plan();
     assert!(!shown(&plan, false).contains("Older code"));
@@ -339,7 +373,12 @@ fn a_service_that_is_down_is_not_said_to_keep_running() {
         project: None,
         name: "web".parse().unwrap(),
     };
-    let shown = table(("Deploy", &on), &plan, (&names(&["app"]), false), WIDE);
+    let down = names(&["app"]);
+    let known = Known {
+        down: Some(&down),
+        ..Known::default()
+    };
+    let shown = table(("Deploy", &on), &plan, known, WIDE);
     assert!(
         shown.ends_with("\n\n  Not running now, and this starts it: app\n  Keeps running: db"),
         "{shown}"

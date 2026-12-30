@@ -25,7 +25,7 @@ Revision are in [concepts](concepts.md).
 | `mem_limit`, `deploy.resources` | `limits = { memory = "256m" }`, required |
 | `networks:` | nothing for services of one application; [shared networks](configuration.md#shared-networks) between applications |
 | `init: true` | `services.NAME.container = { RunInit = "true" }` in the [backend section](projects.md#podman-options-the-backend-section) |
-| `docker compose up -d --build` | `vsd release publish`, then `vsd deploy --release @` ([update](update-and-rollback.md)) |
+| `docker compose up -d --build` | `vsd deploy` ([update](update-and-rollback.md)) |
 | `docker compose ps`, `logs -f`, `down` | `vsd status`, `vsd logs --follow`, `vsd stop` |
 | `docker compose exec db psql …`, `exec -T` | `vsd exec db psql …`; without a terminal it needs no option ([a shell](operations.md#a-shell-or-a-one-off-command)) |
 | `docker compose run --rm app …` | `vsd run app …`, which has no input and waits for no other service |

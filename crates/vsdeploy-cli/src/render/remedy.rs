@@ -88,7 +88,10 @@ fn wait_for(operation: OperationId, store: &str) -> Lines {
 
 fn settle(revision: RevisionNumber, on: &str) -> Lines {
     two(
-        format!("vsd deploy{on}, which starts it"),
+        format!(
+            "vsd deploy --revision {}{on}, which starts it",
+            revision.get()
+        ),
         format!("vsd revision rm {}{on}, which drops it", revision.get()),
     )
 }

@@ -94,7 +94,8 @@ server with the deploy.
 vsd deploy
 ```
 
-`deploy` makes **Revision #1**, the Release with your files and ports, then runs three
+`deploy` finds that Release 1 has the code in this directory. It makes **Revision #1**, the
+Release with your files and ports, then runs three
 operations and stops at the first that fails:
 
 1. **Prepare** renders the unit files for it, creates
@@ -107,11 +108,12 @@ operations and stops at the first that fails:
 3. **Promote** stops the running version (none yet), starts the new one and
    waits until every service is ready: here, until its health check passes.
 
-Because the Installation came from the context, `deploy` asks before the
+`deploy` takes the code in the directory, so it asks before the
 Promote, when the Plan is known and nothing runs differently yet:
 
 ```text
 deploy of box/main/my-app/web (context)
+Takes the code here: Release 1 (1.0.0), not in Git
 Takes the files edited here: settings.json
   ✓ config apply  Revision #1                 0.2s
   ✓ prepare       starts app                  1.4s
@@ -121,6 +123,7 @@ Takes the files edited here: settings.json
 Deploy of box/main/my-app/web: first start, Revision #1
   STARTS WITH
   Release        1 (1.0.0)
+  Code           not in Git
   Port app.http  127.0.0.1:8080
   Files          settings.json
 
@@ -130,8 +133,8 @@ Deploy of box/main/my-app/web: first start, Revision #1
 Continue? [y/N]
 ```
 
-After a "no" your file is still here and the server has nothing of it. `vsd deploy -t box/main
--i web` names everything and asks only because of the edited file; `--with-edits --yes`
+After a "no" your file is still here and the server has nothing of it. A deploy of the code in the
+directory asks also when you name everything; `--publish --with-edits --yes`
 answers in advance, which a script needs ([confirmation](operations.md#confirmation)).
 
 Each step prints one line on stderr as it finishes, the Check also a line

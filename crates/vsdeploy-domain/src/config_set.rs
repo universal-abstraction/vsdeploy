@@ -1,5 +1,5 @@
 //! The configuration set: the whole configuration of one Revision as it
-//! crosses the client–server boundary (`config push` uploads one, `config
+//! crosses the client–server boundary (`config apply` uploads one, `config
 //! pull` and the Release's examples download one). It is a typed value
 //! encoded with postcard, the codec of the session protocol (D17); there is no
 //! container format with paths or modes, because every file is a declared

@@ -304,10 +304,11 @@ mod tests {
         );
         assert_eq!(stderr, "settings.json starts from its example\n");
         bench.deploys(true);
-        let (stdout, stderr) = bench.ok(&["prepare", "--with-edits", "--yes"]);
+        let (stdout, stderr) = bench.ok(&["prepare", "--publish", "--with-edits", "--yes"]);
         assert!(
             stderr.starts_with(
                 "prepare of box/main/example-service/web (context)\n\
+                 Takes the code here: Release 1 (1.0.0), not in Git\n\
                  Takes the files edited here: settings.json\n"
             ),
             "{stderr}"
@@ -328,7 +329,7 @@ mod tests {
     fn a_working_copy_goes_from_scaffold_to_an_update_by_its_context() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let (stdout, stderr) = bench.ok(&["release", "publish"]);
         assert!(
             stdout.starts_with("Release 2 (1.0.0) published"),
@@ -372,13 +373,13 @@ mod tests {
         assert!(stdout.contains("revision      Revision #1\n"), "{stdout}");
         bench.deploys(false);
         a_rollback_starts_with_a_copy(&bench);
-        code_that_is_not_published_is_named(&bench);
+        a_deploy_publishes_what_no_release_has(&bench);
         // With a variable set, the context alone does not say where a bare
         // command would act.
         let variables = [("VSD_TARGET", "box/main")];
         let (_, stderr) = bench.ok_with(&["release", "publish"], &variables);
         assert!(
-            stderr.ends_with("Next: vsd deploy --release 3 -t box/main -i web\n"),
+            stderr.ends_with("Next: vsd deploy --release 4 -t box/main -i web\n"),
             "{stderr}"
         );
     }
@@ -443,7 +444,7 @@ mod tests {
         let lost = losing_ssh(&bench);
         let before = accepted_prepares(&bench);
         let _held = support::hold_workers(&home);
-        let deploy = ["-C", "app", "deploy", "--yes", "-o", "json"];
+        let deploy = ["-C", "app", "deploy", "--publish", "--yes", "-o", "json"];
         let output = std::thread::scope(|scope| {
             let deploy = scope.spawn(|| bench.run(&deploy, &[]));
             // The Prepare is held at the server, and the deploy knows that it
@@ -480,26 +481,34 @@ mod tests {
         );
     }
 
-    /// D30: a deploy says when the directory has other code than the
-    /// Release it deploys, and goes on; what a publish leaves out does not
-    /// count.
-    fn code_that_is_not_published_is_named(bench: &Bench) {
-        let warning = "is not the code of Release 2 (1.0.0), which this deploys";
-        let deploy = ["deploy", "--yes"];
+    /// D68: `--publish` publishes the code of the directory when no Release
+    /// has it, and what a publish leaves out does not count. A Release that
+    /// was made for a deploy which failed is there for the next one.
+    fn a_deploy_publishes_what_no_release_has(bench: &Bench) {
+        let deploy = ["deploy", "--publish", "--yes"];
         std::fs::write(bench.app().join(".vsd/note"), "private").unwrap();
         let stderr = bench.refused(&deploy);
-        assert!(!stderr.contains(warning), "{stderr}");
+        assert!(
+            stderr.contains("Takes the code here: Release 1 (1.0.0), not in Git\n")
+                || stderr.contains("Takes the code here: Release 2 (1.0.0), not in Git\n"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("release publish"), "{stderr}");
         let manifest = bench.app().join("deploy/project.toml");
         let before = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(&manifest, format!("{before}\n# changed\n")).unwrap();
         let stderr = bench.refused(&deploy);
-        assert!(stderr.contains(warning), "{stderr}");
+        let said = "Takes the code here: a new Release, not in Git\n";
+        assert!(stderr.contains(said), "{stderr}");
+        let step = "✓ release publish  Release 3 (1.0.0) ";
+        assert!(stderr.contains(step), "{stderr}");
         assert!(
             stderr.contains("Error [operation_failed]: nothing changed on web: "),
             "{stderr}"
         );
-        let stderr = bench.refused(&[&deploy[..2], &["--revision", "1"]].concat());
-        assert!(!stderr.contains(warning), "{stderr}");
+        let stderr = bench.refused(&deploy);
+        let said = "Takes the code here: Release 3 (1.0.0), not in Git\n";
+        assert!(stderr.contains(said), "{stderr}");
         std::fs::write(&manifest, before).unwrap();
     }
 
@@ -537,7 +546,7 @@ mod tests {
     fn commands_ask_by_where_their_values_came_from() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         bench.ok(&["revision", "copy", "1"]);
         // What runs cannot be removed: the copy takes its place.
         bench.ok(&["deploy", "--revision", "2", "--yes"]);
@@ -595,9 +604,13 @@ mod tests {
         // Revision 1 was removed above; Revision 2 is the newest.
         let revisions = bench.revisions();
         let (before, _) = bench.ok(&["operation", "list"]);
-        for chain in [&["deploy"][..], &["rollback", "2"]] {
+        for (chain, code) in [
+            (&["deploy"][..], "code_not_named"),
+            (&["deploy", "--publish"], "not_confirmed"),
+            (&["rollback", "2"], "not_confirmed"),
+        ] {
             let stderr = bench.refused(chain);
-            assert!(stderr.contains("Error [not_confirmed]:"), "{stderr}");
+            assert!(stderr.contains(&format!("Error [{code}]:")), "{stderr}");
             assert!(!stderr.contains('✓') && !stderr.contains('✗'), "{stderr}");
         }
         assert_eq!(bench.revisions(), revisions, "no copy was made");
@@ -694,8 +707,10 @@ mod tests {
         std::fs::write(bench.app().join("deploy/project.toml"), "not a manifest").unwrap();
         bench.ok(&["installation", "list"]);
         bench.ok_with(&["config", "edit"], &[("EDITOR", "true")]);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--release", "1", "--yes"]);
         bench.ok(&["revision", "list"]);
+        let stderr = bench.refused(&["deploy", "--publish", "--yes"]);
+        assert!(stderr.contains("project.toml"), "{stderr}");
         let stderr = bench.refused(&["release", "publish"]);
         assert!(stderr.contains("project.toml"), "{stderr}");
     }
@@ -877,7 +892,7 @@ mod tests {
     /// chain whose Check passes promotes.
     fn checks_that_pass(bench: &Bench, home: &Path) {
         support::deploy_with(home, support::CheckMode::Pass);
-        bench.ok(&["prepare"]);
+        bench.ok(&["prepare", "--publish"]);
         let (code, stdout, stderr) = outcome(bench, &["check"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         assert!(stdout.starts_with("Check of Plan "), "{stdout}");
@@ -906,7 +921,7 @@ mod tests {
             stdout.ends_with(" passed · no checks declared\n"),
             "{stdout}"
         );
-        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--publish", "--yes"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         assert!(
             stderr.contains("  ✓ check    no checks declared · passed\n"),
@@ -914,7 +929,7 @@ mod tests {
         );
 
         support::deploy_with(home, support::CheckMode::Pass);
-        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--publish", "--yes"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         assert!(
             stderr.contains("  ✓ check    2 checks passed  "),
@@ -948,7 +963,7 @@ mod tests {
             .skip(1)
             .filter_map(|row| row.split_whitespace().nth(1))
             .collect();
-        assert_eq!(&kinds[..3], ["check", "prepare", "revision"], "{list}");
+        assert_eq!(&kinds[..2], ["check", "prepare"], "{list}");
     }
 
     /// The second of two checks fails: `deploy` and `rollback` end at Check
@@ -956,6 +971,8 @@ mod tests {
     /// failed Check of the deploy.
     fn a_failed_check_ends_the_chain(bench: &Bench) -> String {
         bench.ok(&["revision", "copy", "1", "--yes"]);
+        // One that waits is deployed as it is, not as a copy.
+        bench.ok(&["prepare", "--revision", "2"]);
         let deploy = ["deploy", "--revision", "2", "--yes"];
         let (code, stdout, stderr) = outcome(bench, &deploy);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
@@ -1007,7 +1024,7 @@ mod tests {
         );
         let (stdout, _) = bench.ok(&["revision", "list", "-q"]);
         assert_eq!(stdout.lines().count(), 1, "{stdout}");
-        bench.ok(&["prepare"]);
+        bench.ok(&["prepare", "--publish"]);
     }
 
     /// Read again, the failed Check says so in text and wide; a plain read
@@ -1140,7 +1157,7 @@ mod tests {
     fn a_declined_rollback_leaves_no_copy() {
         let bench = scaffolded();
         first_revision(&bench);
-        let (_, shown) = bench.ok(&["deploy", "--yes"]);
+        let (_, shown) = bench.ok(&["deploy", "--publish", "--yes"]);
         assert!(
             shown.contains("\nDeploy of box/main/example-service/web: first start, Revision #1\n"),
             "the table is shown without a question too: {shown}"
@@ -1153,15 +1170,16 @@ mod tests {
             assert!(shown.contains(block), "{next}: {shown}");
         }
         assert!(shown.ends_with("s\n\n"), "before the result: {shown}");
-        let (_, shown) = bench.ok(&["deploy", "--yes", "-o", "json"]);
+        let (_, shown) = bench.ok(&["deploy", "--publish", "--yes", "-o", "json"]);
         assert!(!shown.contains("Deploy of web"), "{shown}");
         bench.ok(&["revision", "copy", "1", "--yes"]);
         bench.ok(&["deploy", "--revision", "2", "--yes"]);
-        // #2 runs; the rollback to #1 makes #3 and is declined at Promote.
+        // #3, a copy of #2, runs; the rollback to #1 makes #4 and is declined
+        // at Promote.
         let (code, shown) = on_terminal(&bench, &["rollback", "1"], "n");
         assert_eq!(code, Some(1), "{shown}");
         let table =
-            shown.find("Rollback of box/main/example-service/web: Revision #2 → #3 (copy of #1)");
+            shown.find("Rollback of box/main/example-service/web: Revision #3 → #4 (copy of #1)");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(shown.contains("\n\nContinue? [y/N]"), "{shown}");
@@ -1170,7 +1188,7 @@ mod tests {
             "{shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);
-        assert!(!list.contains("\n#3 "), "the copy is gone: {list}");
+        assert!(!list.contains("\n#4 "), "the copy is gone: {list}");
         // Ctrl-C at the question reaches every process of the terminal, `ssh`
         // among them, and leaves as little.
         let ctrl_c = on_terminal_after(&bench, &["rollback", "1"], "Continue? [y/N]", "\x03");
@@ -1182,29 +1200,157 @@ mod tests {
             "{shown}"
         );
         let (list, _) = bench.ok(&["revision", "list"]);
-        assert!(!list.contains("\n#4 "), "the copy is gone: {list}");
-        bench.ok(&["prepare", "--revision", "2"]);
+        assert!(!list.contains("\n#5 "), "the copy is gone: {list}");
+        bench.ok(&["prepare", "--revision", "3"]);
         // A Promote on its own shows the same table before its question, and
         // declined it leaves everything as it was.
         let (code, shown) = on_terminal(&bench, &["promote"], "n");
         assert_eq!(code, Some(1), "{shown}");
-        let table = shown.find("Promote of box/main/example-service/web: Revision #2 again");
+        let table = shown.find("Promote of box/main/example-service/web: Revision #3 again");
         let question = shown.find("Continue? [y/N]");
         assert!(table.is_some() && table < question, "{shown}");
         assert!(shown.contains("nothing was changed"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
-        assert!(shown.contains("Revision #2"), "{shown}");
+        assert!(shown.contains("Revision #3"), "{shown}");
+    }
+
+    /// The Plan of the prepared version, by the document of `installation show`.
+    fn waiting_plan(bench: &Bench) -> String {
+        let (shown, _) = bench.ok(&["installation", "show", "-o", "json"]);
+        prepared_plan(&shown)
+    }
+
+    fn prepared_plan(shown: &str) -> String {
+        #[derive(serde::Deserialize)]
+        struct Shown {
+            result: Detail,
+        }
+        #[derive(serde::Deserialize)]
+        struct Detail {
+            summary: Summary,
+        }
+        #[derive(serde::Deserialize)]
+        struct Summary {
+            prepared: Prepared,
+        }
+        #[derive(serde::Deserialize)]
+        struct Prepared {
+            plan: String,
+        }
+        let shown: Shown = serde_json::from_str(shown).unwrap();
+        shown.result.summary.prepared.plan
     }
 
     /// The second version of the code runs, by the update path.
     fn second_version(bench: &Bench) {
         first_revision(bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let source = bench.app().join("app.py");
         let text = std::fs::read_to_string(&source).unwrap();
         std::fs::write(&source, format!("{text}# 2\n")).unwrap();
         bench.ok(&["release", "publish"]);
         bench.ok(&["deploy", "--release", "2", "--yes"]);
+    }
+
+    /// `git` in the Project, with nothing of this machine's settings.
+    fn git(bench: &Bench, args: &[&str]) {
+        let git = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(bench.app())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "{args:?}: {:?}", texts(&git));
+    }
+
+    /// Another version of the code in the directory.
+    fn edit_code(bench: &Bench, line: &str) {
+        let source = bench.app().join("app.py");
+        let text = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, format!("{text}{line}\n")).unwrap();
+    }
+
+    /// D68: a plain `deploy` takes the code of the directory, says which it is
+    /// and asks. A "no" leaves its Release, which the next deploy finds, also
+    /// once the same code is a commit.
+    #[test]
+    fn a_plain_deploy_takes_the_directory_and_asks() {
+        let bench = scaffolded();
+        first_revision(&bench);
+        bench.ok(&["deploy", "--publish", "--yes"]);
+        git(&bench, &["init", "-q", "-b", "main"]);
+        git(&bench, &["add", "-A"]);
+        git(&bench, &["commit", "-qm", "one"]);
+        edit_code(&bench, "# 2");
+        // A whole address does not say which code.
+        let whole = ["deploy", "-i", "box/main/example-service/web"];
+        let stderr = bench.refused(&whole);
+        assert!(stderr.contains("Error [code_not_named]: "), "{stderr}");
+        for way in ["deploy --publish --yes -i ", "deploy --release N --yes -i "] {
+            assert!(stderr.contains(way), "{stderr}");
+        }
+        let (code, shown) = on_terminal(&bench, &whole, "n");
+        assert_eq!(code, Some(1), "{shown}");
+        for part in [
+            "Takes the code here: a new Release, main ",
+            ", 1 file not committed\n",
+            "✓ release publish  Release 2 (1.0.0) ",
+            "Revision #1 → #2",
+            "  Code     a directory ",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert_eq!(bench.revisions(), ["#1"]);
+        let (code, shown) = on_terminal(&bench, &whole, "y");
+        assert_eq!(code, Some(0), "{shown}");
+        let said = "Takes the code here: Release 2 (1.0.0), main ";
+        assert!(shown.contains(said), "{shown}");
+        assert!(
+            shown.contains("web runs Revision #3 · Release 2 (1.0.0)"),
+            "{shown}"
+        );
+        // The installed code again: nothing new to ask about or to publish.
+        let (_, stderr) = bench.ok(&["deploy", "--publish", "--yes"]);
+        assert!(!stderr.contains("release publish"), "{stderr}");
+        assert_eq!(bench.revisions(), ["#3", "#1"]);
+        git(&bench, &["commit", "-qam", "two"]);
+        let release = ["release", "publish", "--git-ref", "HEAD"];
+        bench.ok(&release);
+        bench.ok(&["deploy", "--release", "3", "--yes"]);
+        let (_, stderr) = bench.ok(&["deploy", "--publish", "--yes"]);
+        assert!(
+            stderr.contains("Takes the code here: Release 3 (1.0.0), main "),
+            "the Release of a commit has the directory's code: {stderr}"
+        );
+    }
+
+    /// D68: a rollback went back from the code that is still in the directory.
+    /// A person reads it in the table; a script has to say it means it.
+    #[test]
+    fn code_a_rollback_left_does_not_return_unseen() {
+        let bench = scaffolded();
+        second_version(&bench);
+        bench.ok(&["rollback", "--yes"]);
+        let before = bench.revisions();
+        let deploy = ["deploy", "--publish", "--yes"];
+        let stderr = bench.refused(&deploy);
+        assert!(stderr.contains("--allow-rolled-back"), "{stderr}");
+        assert_eq!(bench.revisions(), before);
+        let (code, shown) = on_terminal(&bench, &["deploy"], "n");
+        assert_eq!(code, Some(1), "{shown}");
+        let warning = "! A rollback went back from this code";
+        assert!(shown.contains(warning), "{shown}");
+        // A "no" does not forget the rollback.
+        let stderr = bench.refused(&deploy);
+        assert!(stderr.contains("--allow-rolled-back"), "{stderr}");
+        let (code, shown) = on_terminal(&bench, &["deploy"], "y");
+        assert_eq!(code, Some(0), "{shown}");
+        // Going there on purpose ends it.
+        bench.ok(&["rollback", "1", "--yes"]);
+        bench.ok(&[&deploy[..], &["--allow-rolled-back"]].concat());
     }
 
     /// Replace the text of the one config, as an editor does.
@@ -1266,7 +1412,7 @@ mod tests {
     fn an_edit_of_a_file_a_rollback_changed_is_named_as_a_conflict() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         write_settings(&bench, "{\"token\": \"second\"}\n");
         bench.ok(&["config", "apply", "--yes"]);
         write_settings(&bench, "{\"token\": \"mine\"}\n");
@@ -1326,7 +1472,7 @@ mod tests {
             stderr.contains("nothing is deployed to web yet; `vsd deploy "),
             "{stderr}"
         );
-        bench.ok(&["deploy", "--with-edits", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--with-edits", "--yes"]);
         let (stdout, _) = bench.ok(&["config", "apply"]);
         assert_eq!(
             stdout,
@@ -1363,7 +1509,11 @@ mod tests {
         assert!(stderr.contains("Nothing runs differently yet. Next: vsd check "));
         assert!(stderr.contains(", then vsd promote "), "{stderr}");
         bench.ok(&["check"]);
-        bench.ok(&["promote", "--yes"]);
+        // The Plan that waits may be another one than the script thinks of.
+        let stderr = bench.refused(&["promote", "--yes"]);
+        assert!(stderr.starts_with("promote of "), "{stderr}");
+        assert!(stderr.contains("Error [plan_not_named]: "), "{stderr}");
+        bench.ok(&["promote", "--plan", &waiting_plan(&bench), "--yes"]);
         let (stdout, _) = bench.ok(&["status"]);
         has_rows(&stdout, &["  local files  no edits"]);
     }
@@ -1387,12 +1537,12 @@ mod tests {
                 assert!(stderr.contains(way), "{stderr}");
             }
         }
-        let alone = ["deploy", "--port", "app.http=4001", "--yes"];
+        let alone = ["deploy", "--publish", "--port", "app.http=4001", "--yes"];
         let (_, stderr) = bench.ok(&[&alone[..], &["--allow-unpushed"]].concat());
         assert!(!stderr.contains("settings.json"), "{stderr}");
         assert_eq!(settings_here(&bench), "{\"token\": \"new\"}\n");
         // Files and ports go in one Revision.
-        let alone = ["deploy", "--port", "app.http=4002", "--yes"];
+        let alone = ["deploy", "--publish", "--port", "app.http=4002", "--yes"];
         let (_, stderr) = bench.ok(&[&alone[..], &["--with-edits"]].concat());
         assert!(stderr.contains("Port app.http"), "{stderr}");
         assert!(stderr.contains("settings.json"), "{stderr}");
@@ -1404,7 +1554,7 @@ mod tests {
     fn a_file_changed_at_both_ends_stops_until_a_person_looked() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         // Another person's working copy, with its own files.
         let mine = bench.app().join(".vsd/config/box/main");
         let kept = bench.root().join("kept");
@@ -1437,7 +1587,7 @@ mod tests {
             stdout.contains("settings.json, edited here and changed on the server since"),
             "{stdout}"
         );
-        let deploy = ["deploy", "--with-edits", "--yes"];
+        let deploy = ["deploy", "--publish", "--with-edits", "--yes"];
         for command in [&["config", "apply", "--yes"][..], &deploy] {
             let stderr = bench.refused(command);
             assert!(stderr.contains("Error [changed_on_server]: "), "{stderr}");
@@ -1481,7 +1631,7 @@ mod tests {
     fn a_stopped_installation_is_not_started_by_a_change() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         bench.ok(&["stop", "--yes"]);
         let set = ["installation", "set", "--port", "app.http=4001", "--yes"];
         let stderr = bench.refused(&set);
@@ -1512,7 +1662,7 @@ mod tests {
     /// The examples as the files of the first version, which is prepared.
     fn configs(bench: &Bench) {
         bench.ok(&["config", "pull", "--example"]);
-        bench.ok(&["prepare", "--with-edits", "--yes"]);
+        bench.ok(&["prepare", "--publish", "--with-edits", "--yes"]);
     }
 
     /// The installation config from its creation on: the file of the Project
@@ -1540,7 +1690,7 @@ mod tests {
             assert!(stderr.contains(part), "{stderr}");
         }
         configs(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("port app.http: 127.0.0.1:3456"), "{shown}");
 
@@ -1552,7 +1702,7 @@ mod tests {
         ] {
             assert!(stderr.contains(part), "{part:?} in {stderr}");
         }
-        let (_, stderr) = bench.ok(&["deploy", "--yes"]);
+        let (_, stderr) = bench.ok(&["deploy", "--publish", "--yes"]);
         assert!(
             stderr.contains("the server has other values") && stderr.contains("(port app.http)"),
             "{stderr}"
@@ -1591,7 +1741,7 @@ mod tests {
                 .contains("Nothing is deployed yet: `vsd deploy -i box/main/example-service/web`"),
             "{stderr}"
         );
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let (stdout, _) = edit("true", &[]);
         assert_eq!(stdout, "Nothing changed\n");
         let (stdout, stderr) = edit("sed -i /http/d \"$1\"", &[]);
@@ -1648,7 +1798,7 @@ mod tests {
         write(3456);
         bench.ok(&["installation", "create", "web"]);
         configs(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         bench.ok(&["release", "publish"]);
         write(3457);
         let path = file.to_str().unwrap();
@@ -1705,7 +1855,7 @@ mod tests {
         // The config went with the Revision; only this directory has it now.
         let unpushed = "settings.json was edited here";
         let release = ["deploy", "--release", "1", "--yes"];
-        for deploy in [&["deploy", "--yes"][..], &release] {
+        for deploy in [&["deploy", "--publish", "--yes"][..], &release] {
             let stderr = bench.refused(deploy);
             assert!(stderr.contains(unpushed), "{stderr}");
         }
@@ -1715,12 +1865,12 @@ mod tests {
         let (code, shown) = on_terminal(&bench, &send, "n");
         assert_eq!(code, Some(1), "{shown}");
         assert!(shown.contains("first start, Revision #2"), "{shown}");
-        let (_, shown) = bench.ok(&["deploy", "--yes", "--allow-unpushed"]);
+        let (_, shown) = bench.ok(&["deploy", "--publish", "--yes", "--allow-unpushed"]);
         assert!(shown.contains("first start, Revision #3"), "{shown}");
         let (shown, _) = bench.ok(&["installation", "show"]);
         assert!(shown.contains("port app.http: 127.0.0.1:3457"), "{shown}");
         // It was made without the config here, which is still an edit.
-        let stderr = bench.refused(&["deploy", "--yes"]);
+        let stderr = bench.refused(&["deploy", "--publish", "--yes"]);
         assert!(stderr.contains(unpushed), "{stderr}");
         bench.ok(&["config", "apply", "--yes"]);
     }
@@ -1751,7 +1901,7 @@ mod tests {
                 "--yes",
             ]);
             bench.ok(&["config", "pull", "--example"]);
-            bench.ok(&["deploy", "--with-edits", "--yes"]);
+            bench.ok(&["deploy", "--publish", "--with-edits", "--yes"]);
         };
         create("web", "app.http=3456", "edge=proxy");
         create("staging", "app.http=3457", "edge=false");
@@ -1829,10 +1979,10 @@ mod tests {
         bench.ok(&["project", "check"]);
         bench.ok(&["installation", "create", "web", "--yes"]);
         configs(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         write("htpp = 3457");
         let path = file.to_str().unwrap();
-        let stderr = bench.refused(&["deploy", "--settings", path, "--yes"]);
+        let stderr = bench.refused(&["deploy", "--publish", "--settings", path, "--yes"]);
         assert!(stderr.contains(mistake), "{stderr}");
         let (list, _) = bench.ok(&["revision", "list"]);
         assert!(!list.contains("#2"), "{list}");
@@ -1847,7 +1997,7 @@ mod tests {
         let create = ["installation", "create", "web", "--port", "app.http=3456"];
         bench.ok(&[&create[..], &["--network", "edge=proxy"]].concat());
         configs(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let answers = "3457\nproxy\nshop-staging";
         let create = ["installation", "create", "staging"];
         let (code, shown) = on_terminal(&bench, &create, answers);
@@ -1965,7 +2115,7 @@ mod tests {
     fn an_edit_that_is_applied_no_longer_differs() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         let editor = bench.root().join("bin/append");
         std::fs::write(&editor, "#!/bin/sh\necho EDITED=$$ >> \"$1\"\n").unwrap();
         std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2065,7 +2215,7 @@ mod tests {
 
     /// Pass, pass, pass: a line per check, no output unless `--verbose`.
     fn three_pass(bench: &Bench, terminal: bool, keep: &dyn Fn(&str, &str)) {
-        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--publish", "--yes"]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         keep(
             "passed-plain.txt",
@@ -2093,13 +2243,13 @@ mod tests {
             !stderr.contains("14 keys"),
             "passed output only with --verbose"
         );
-        let (_, _, verbose) = outcome(bench, &["deploy", "--yes", "--verbose"]);
+        let (_, _, verbose) = outcome(bench, &["deploy", "--publish", "--yes", "--verbose"]);
         assert!(
             verbose.contains("  output of config:\n    config: 14 keys, schema 3\n"),
             "{verbose}"
         );
         if terminal {
-            let (_, screen) = on_terminal(bench, &["deploy", "--yes"], "");
+            let (_, screen) = on_terminal(bench, &["deploy", "--publish", "--yes"], "");
             keep("passed-terminal.typescript", &screen);
         }
     }
@@ -2107,7 +2257,7 @@ mod tests {
     /// Pass, fail: the third does not run; the output follows the error.
     fn one_fails(bench: &Bench, terminal: bool, keep: &dyn Fn(&str, &str)) {
         bench.ok(&["revision", "copy", "1", "--yes"]);
-        let (code, stdout, stderr) = outcome(bench, &["deploy", "--yes"]);
+        let (code, stdout, stderr) = outcome(bench, &["deploy", "--publish", "--yes"]);
         assert_eq!(code, Some(3), "{stdout}\n{stderr}");
         keep(
             "failed-plain.txt",
@@ -2133,7 +2283,7 @@ mod tests {
             "a standalone check lists its checks in the error: {stderr}"
         );
         if terminal {
-            let (_, screen) = on_terminal(bench, &["deploy", "--yes"], "");
+            let (_, screen) = on_terminal(bench, &["deploy", "--publish", "--yes"], "");
             keep("failed-terminal.typescript", &screen);
             let failed = newest_operation(bench);
             let (stdout, _) = bench.ok(&["operation", "show", &failed]);
@@ -2198,7 +2348,7 @@ mod tests {
         );
         assert!(stdout.contains("local files"), "{stdout}");
         assert!(stdout.contains("  no edits\n"), "{stdout}");
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         bench.ok(&["release", "publish"]);
         write_settings(&bench, "{\"changed\": true}");
         let (stdout, _) = bench.ok(&["status"]);
@@ -2222,7 +2372,7 @@ mod tests {
     fn an_edit_goes_along_with_no_change_of_somebody_else() {
         let bench = scaffolded();
         first_revision(&bench);
-        bench.ok(&["deploy", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--yes"]);
         write_settings(&bench, "{\"changed\": true}");
         let set = ["installation", "set", "--port", "app.http=4001", "--yes"];
         let (_, stderr) = bench.ok(&set);
@@ -2334,7 +2484,7 @@ mod tests {
         bench.ok(&["release", "publish"]);
         bench.ok(&["installation", "create", "web"]);
         bench.ok(&["config", "pull", "--example"]);
-        bench.ok(&["deploy", "--with-edits", "--yes"]);
+        bench.ok(&["deploy", "--publish", "--with-edits", "--yes"]);
     }
 
     /// Outside a Project directory: exit code, standard output and error.
@@ -2643,9 +2793,7 @@ lab  ssh lab.invalid · vsd-server {version}
         );
         let (_, stderr) = done(&["rollback", "1", "-i", web, "--yes"]);
         assert!(stderr.contains("Revision #2 → #3 (copy of #1)"), "{stderr}");
-        for step in ["prepare", "check", "promote"] {
-            done(&[step, "-i", web, "--yes"]);
-        }
+        a_script_names_the_version(&bench, web);
         let file = bench.root().join("web.toml").display().to_string();
         let port = ["--port", "app.http=4001", "--yes"];
         done(&[&["installation", "set", web][..], &port].concat());
@@ -2654,7 +2802,16 @@ lab  ssh lab.invalid · vsd-server {version}
         assert!(text.contains("4001"), "{text}");
         // A file does not undo what was decided on the server, and the way out works here.
         std::fs::write(&file, text.replace("4001", "4002")).unwrap();
-        let args = ["deploy", "-i", web, "--settings", &file, "--yes"];
+        let args = [
+            "deploy",
+            "-i",
+            web,
+            "--release",
+            "1",
+            "--settings",
+            &file,
+            "--yes",
+        ];
         let (code, _, stderr) = outside(&bench, &args);
         assert_eq!(code, Some(1), "{stderr}");
         let export = format!("vsd installation export {web} --file FILE");
@@ -2665,6 +2822,47 @@ lab  ssh lab.invalid · vsd-server {version}
         a_project_is_forgotten(&bench, web);
         // The Project's own directory was neither read nor changed.
         assert!(bench.ok(&["context"]).0.contains("web"));
+    }
+
+    /// D68: outside of the directory there is no code to take, and a Promote
+    /// that asks nobody names its Plan.
+    fn a_script_names_the_version(bench: &Bench, web: &str) {
+        let done = |args: &[&str]| {
+            let (code, stdout, stderr) = outside(bench, args);
+            assert_eq!(code, Some(0), "{args:?}: {stderr}");
+            (stdout, stderr)
+        };
+        let (code, _, stderr) = outside(bench, &["prepare", "-i", web, "--yes"]);
+        assert_eq!(code, Some(1), "{stderr}");
+        let expected = format!("vsd prepare --yes --release N -i {web}");
+        assert!(stderr.contains("Error [code_not_named]"), "{stderr}");
+        assert!(stderr.contains(&expected), "{stderr}");
+        // Nor in the directory of another Project.
+        let scaffold = ["project", "scaffold", "other", "--template", "single"];
+        done(&[&scaffold[..], &["--backend", "podman-quadlet"]].concat());
+        let manifest = bench.root().join("other/deploy/project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("name = \"example-service\"", "name = \"other\"");
+        assert!(text.contains("name = \"other\""), "{text}");
+        std::fs::write(&manifest, text).unwrap();
+        let there = ["-C", "other", "deploy", "-i", web, "--publish", "--yes"];
+        let (code, _, stderr) = outside(bench, &there);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(stderr.contains("Error [code_not_named]"), "{stderr}");
+        done(&["prepare", "-i", web, "--release", "1", "--yes"]);
+        done(&["check", "-i", web, "--yes"]);
+        let (code, _, stderr) = outside(bench, &["promote", "-i", web, "--yes"]);
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(stderr.contains("Error [plan_not_named]"), "{stderr}");
+        let (shown, _) = done(&["installation", "show", web, "-o", "json"]);
+        done(&[
+            "promote",
+            "-i",
+            web,
+            "--plan",
+            &prepared_plan(&shown),
+            "--yes",
+        ]);
     }
 
     /// What the commands saw is offered to TAB, until the Installation is gone.
