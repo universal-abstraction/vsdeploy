@@ -339,6 +339,7 @@ async fn cancel(mut located: Located, yes: bool, ui: &Ui) -> Result<()> {
         target,
         root: None,
         code: None,
+        unedited: std::collections::BTreeSet::new(),
     };
     eprintln!("{}", asking.what);
     asking.ask().await?;

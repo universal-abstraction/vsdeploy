@@ -165,6 +165,30 @@ fn releases(on: &InstallationOn) -> String {
     }
 }
 
+/// A value to write, then the same command.
+fn example_value(
+    on: &InstallationOn,
+    files: &[(ConfigName, usize)],
+) -> Vec<(&'static str, String)> {
+    let file = files.first().map_or("CONFIG", |(file, _)| file.as_str());
+    let typed = &crate::output::presentation().typed;
+    // `config edit --apply` has no such option, and the edit is saved.
+    let meant = typed
+        .allowing("--allow-changeme", on)
+        .unwrap_or_else(|| format!("vsd config apply {} --allow-changeme", scope(on)));
+    vec![
+        (
+            "try",
+            format!(
+                "vsd config edit {} {}, then this command again",
+                shell(file),
+                scope(on)
+            ),
+        ),
+        ("or", format!("{meant}, if the word is meant")),
+    ]
+}
+
 /// The two ways to say which code a command takes that asks nobody.
 fn unnamed_code(on: &InstallationOn) -> Vec<(&'static str, String)> {
     let typed = &crate::output::presentation().typed;
@@ -240,6 +264,7 @@ fn after(
             vec![("try", UNKNOWN_STORE.to_owned())]
         }
         WorkspaceError::Unsent { copy, .. } => unsent(copy),
+        WorkspaceError::ExampleValue { on, files } => example_value(on, files),
         WorkspaceError::CodeNotNamed(on) => unnamed_code(on),
         WorkspaceError::NoCodeHere(on) => no_code(on),
         WorkspaceError::PlanNotNamed(on) => unnamed_plan(on),
@@ -585,6 +610,20 @@ mod tests {
             project: None,
             name: "web".parse().unwrap(),
         }
+    }
+
+    /// The name of a config may have a space, and `config edit --apply` has no
+    /// option that takes the word.
+    #[test]
+    fn an_example_value_is_answered_with_commands_that_run() {
+        let files = [("app settings.json".parse().unwrap(), 1)];
+        let lines = example_value(&on(), &files);
+        let expected = [
+            "vsd config edit 'app settings.json' -t box/main -i web, then this command again",
+            "vsd config apply -t box/main -i web --allow-changeme, if the word is meant",
+        ];
+        let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(lines, expected);
     }
 
     /// The operation that keeps an Installation busy may be of another

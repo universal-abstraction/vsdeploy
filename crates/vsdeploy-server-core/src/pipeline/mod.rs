@@ -92,7 +92,11 @@ pub enum Missing {
     Operation(OperationId),
     Release(ReleaseId),
     Installation(InstallationId),
-    InstallationName(InstallationName),
+    InstallationName {
+        name: InstallationName,
+        /// The ones the Project has, or some of them.
+        others: Vec<InstallationName>,
+    },
     Revision(RevisionId),
     Network(NetworkId),
     NetworkName(NetworkName),
@@ -130,7 +134,14 @@ impl std::fmt::Display for Missing {
             Self::Operation(id) => write!(f, "operation {id} not found"),
             Self::Release(id) => write!(f, "Release {id} not found"),
             Self::Installation(id) => write!(f, "Installation {id} not found"),
-            Self::InstallationName(name) => write!(f, "Installation {name} not found"),
+            Self::InstallationName { name, others } => {
+                write!(f, "Installation {name} not found")?;
+                if others.is_empty() {
+                    return Ok(());
+                }
+                let others: Vec<&str> = others.iter().map(InstallationName::as_str).collect();
+                write!(f, "; the Project has {}", others.join(", "))
+            }
             Self::Revision(id) => write!(f, "Revision {id} not found"),
             Self::Network(id) => write!(f, "network {id} not found"),
             Self::NetworkName(name) => write!(f, "the Store has no network {name}"),
@@ -179,7 +190,10 @@ impl Missing {
     /// How to get it, where one step does.
     fn remedy(&self) -> Option<Remedy> {
         match self {
-            Self::InstallationName(name) => Some(Remedy::CreateInstallation(name.clone())),
+            // Beside others it is a mistyped name rather than a new one.
+            Self::InstallationName { name, others } => others
+                .is_empty()
+                .then(|| Remedy::CreateInstallation(name.clone())),
             Self::NetworkName(name) => Some(Remedy::CreateNetwork(name.clone())),
             Self::NewestRelease => Some(Remedy::PublishRelease),
             Self::NewestRevision(_) => Some(Remedy::PushConfig),

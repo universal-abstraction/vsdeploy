@@ -103,13 +103,51 @@ pub async fn refresh(link: &mut Link, copy: &LocalCopy) -> Result<Files> {
 
 /// The configs the code of a new version declares.
 #[derive(Clone, Debug, Default)]
-pub struct Declared(pub BTreeSet<ConfigName>);
+pub struct Declared {
+    pub configs: BTreeSet<ConfigName>,
+    /// Those it does not start without.
+    pub required: BTreeSet<ConfigName>,
+    pub examples: BTreeMap<ConfigName, Vec<u8>>,
+}
 impl Declared {
     /// Those of a Release.
     pub async fn by(link: &mut Link, release: ReleaseId) -> Result<Self> {
         let (detail, _) = link.ask(ReleaseShow { release }).await?;
-        Ok(Self(detail.configs.keys().cloned().collect()))
+        let required = detail.configs.iter().filter(|(_, config)| config.required);
+        Ok(Self {
+            required: required.map(|(name, _)| name.clone()).collect(),
+            configs: detail.configs.keys().cloned().collect(),
+            examples: examples(link, release).await?,
+        })
     }
+}
+
+/// Start the files the code needs and neither the server nor this copy has,
+/// from their examples; the answer names them. They are edits then like any
+/// other.
+pub fn start_missing(
+    copy: &LocalCopy,
+    files: &mut Files,
+    declared: &Declared,
+) -> Result<Vec<ConfigName>> {
+    let here = copy.read()?;
+    let installed = &files.over.installed;
+    let mut started = Vec::new();
+    for name in &declared.required {
+        if here.contains_key(name) || installed.files.contains_key(name) {
+            continue;
+        }
+        // One that `[prepare]` makes has no example yet: the server names it.
+        let Some(example) = declared.examples.get(name) else {
+            continue;
+        };
+        if copy.start(name, example, installed)? {
+            let edit = (name.clone(), Some(example.clone()));
+            files.standing.edited.extend([edit]);
+            started.push(name.clone());
+        }
+    }
+    Ok(started)
 }
 
 /// Edits on their way into a new version, with the files nobody edited.
@@ -121,25 +159,46 @@ pub struct Carried {
     pub(crate) base: Option<RevisionNumber>,
     pub(crate) set: ConfigSet,
     pub edited: Vec<ConfigName>,
+    /// Those of them that are new and still what their example says.
+    pub unedited: BTreeSet<ConfigName>,
     /// Files here that its code does not declare: they stay here.
     pub left: Vec<ConfigName>,
 }
 
 impl Carried {
     /// The lines of the edited files where a person still has to write a
-    /// value: what an example says in its place. A comment may speak of it.
+    /// value.
     pub fn placeholders(&self) -> Vec<(ConfigName, usize)> {
         let files = self.set.files().iter();
-        let edited = files.filter(|(name, _)| self.edited.contains(name));
-        edited
-            .filter_map(|(name, bytes)| {
-                let line = bytes
-                    .split(|byte| *byte == b'\n')
-                    .position(has_placeholder)?;
-                Some((name.clone(), line + 1))
-            })
-            .collect()
+        placeholders(files.filter(|(name, _)| self.edited.contains(name)))
     }
+}
+
+impl Files {
+    /// [`Carried::placeholders`] of the installed files that `declared` has
+    /// and nobody edited here: it runs with them, so they are no error.
+    pub fn installed_placeholders(&self, declared: &Declared) -> Vec<(ConfigName, usize)> {
+        let edits = self.standing.edits();
+        let files = self.over.installed.files.iter();
+        placeholders(
+            files.filter(|(name, _)| declared.configs.contains(*name) && !edits.contains(name)),
+        )
+    }
+}
+
+/// The first line of each file that has what an example says in the place of a
+/// value. A comment may speak of it.
+fn placeholders<'f>(
+    files: impl Iterator<Item = (&'f ConfigName, &'f Vec<u8>)>,
+) -> Vec<(ConfigName, usize)> {
+    files
+        .filter_map(|(name, bytes)| {
+            let line = bytes
+                .split(|byte| *byte == b'\n')
+                .position(has_placeholder)?;
+            Some((name.clone(), line + 1))
+        })
+        .collect()
 }
 
 fn has_placeholder(line: &[u8]) -> bool {
@@ -154,7 +213,7 @@ fn has_placeholder(line: &[u8]) -> bool {
 /// has the other's change.
 pub fn carry(copy: &LocalCopy, files: &Files, configs: &Declared) -> Result<Carried> {
     copy.no_conflicts(&files.standing)?;
-    let declared = |name: &ConfigName| configs.0.contains(name);
+    let declared = |name: &ConfigName| configs.configs.contains(name);
     let mut set = files.over.installed.files.clone();
     let (mut edited, mut left) = (Vec::new(), Vec::new());
     for (name, bytes) in &files.standing.edited {
@@ -172,7 +231,13 @@ pub fn carry(copy: &LocalCopy, files: &Files, configs: &Declared) -> Result<Carr
         }
     }
     set.retain(|name, _| declared(name));
+    let installed = &files.over.installed.files;
+    let unedited = edited.iter().filter(|name| {
+        let example = configs.examples.get(*name);
+        !installed.contains_key(*name) && example.is_some() && example == set.get(*name)
+    });
     Ok(Carried {
+        unedited: unedited.cloned().collect(),
         release: files.over.release,
         base: files.over.installed.number,
         set: ConfigSet::new(set).map_err(input)?,

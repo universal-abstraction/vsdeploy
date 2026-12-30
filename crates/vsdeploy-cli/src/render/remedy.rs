@@ -218,7 +218,8 @@ fn add_config(config: &ConfigName, on: &str) -> Lines {
             "vsd config edit {config}{on}, which starts it from its example, then this command again"
         ),
         format!(
-            "vsd config pull {config}{on} --example --release N first, when only that Release has it"
+            "in CI, which has no such file: vsd deploy --release N{on} once from the directory that \
+             has it, with N from `vsd release list`"
         ),
     )
 }

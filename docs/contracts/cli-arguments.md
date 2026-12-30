@@ -193,6 +193,12 @@ Project, take `-t`, `VSD_TARGET` or the only Store the Remote profiles list.
   (`plan_not_named`). An answer to the question of `deploy` also means `--allow-downgrade` and
   `--allow-rolled-back`, because the table before it warns
   ([decision 68](../decisions.md#d68-deploy-takes-the-code-in-the-directory)).
+- `deploy`, `prepare` and `config apply` refuse a new or edited config file with the word `CHANGEME`
+  outside of a comment (`example_value`); `--allow-changeme` takes it.
+- `deploy` and `prepare` make the first Installation of a Project on a Store, with its Release and its config
+  files, when a person is asked and the Project has none there
+  ([decision 70](../decisions.md#d70-the-first-deploy-makes-what-it-needs)). No other command makes an object it
+  was not told to.
 - `prepare --drop` makes nothing: it removes the version that is prepared, and takes none of the other options
   but the scope, `--no-wait` and `--yes`.
 - `config push`, `config init` and `revision copy` are gone. They are refused with exit code 2 and the commands that do

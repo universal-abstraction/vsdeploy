@@ -271,7 +271,7 @@ mod tests {
         let declared = Declared::by(link, release).await?;
         let carried = config::carry(copy, &files, &declared)?;
         Ok(NextRevision {
-            published: None,
+            before: Vec::new(),
             release: Some(release),
             files: Some(carried),
             settings: settings(None),
@@ -614,7 +614,7 @@ mod tests {
     /// A change without files, of `release` or the installed one.
     fn next(release: Option<ReleaseId>, port: &str, then: Then) -> NextRevision {
         NextRevision {
-            published: None,
+            before: Vec::new(),
             release,
             files: None,
             settings: settings(Some(port)),

@@ -175,6 +175,8 @@ pub(crate) struct Asking {
     pub(crate) root: Option<std::path::PathBuf>,
     /// The code of the directory when the command takes it: "main 4a91092b".
     pub(crate) code: Option<String>,
+    /// The new config files that are still what their example says.
+    pub(crate) unedited: std::collections::BTreeSet<vsdeploy_domain::ConfigName>,
 }
 
 /// What a refusal leaves when the question comes before anything is done.

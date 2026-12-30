@@ -19,14 +19,14 @@ const DIRECTORY: &str = "directory";
 pub(crate) struct Again {
     /// "vsd rollback", with `-C DIR` if it was given.
     command: String,
-    /// " 4 --restart db"
-    rest: String,
+    /// "4", "--restart db"
+    rest: Vec<String>,
     /// " db psql -U app": the words of a command to run, which take
     /// everything behind them, with the arguments before them.
     tail: String,
     /// The command takes the address of an Installation as its argument.
     argument: bool,
-    /// ` --yes`, if it was given.
+    /// `--yes `, if it was given.
     agreed: &'static str,
     /// The long options the command takes.
     options: Vec<String>,
@@ -58,9 +58,9 @@ impl Again {
         let flags = command
             .get_arguments()
             .filter(|arg| !arg.is_positional() && !arg.get_action().takes_values());
-        let line = |args: Vec<&Arg>| {
+        let words = |args: Vec<&Arg>| -> Vec<String> {
             let words = args.into_iter().flat_map(|arg| words(arg, matches));
-            words.fold(String::new(), |line, word| format!("{line} {word}"))
+            words.collect()
         };
         let options = options.chain(flags.filter(written));
         let (rest, tail) = if command.get_positionals().any(Arg::is_trailing_var_arg_set) {
@@ -70,8 +70,8 @@ impl Again {
         };
         Self {
             command: path,
-            rest: line(rest),
-            tail: line(tail),
+            rest: words(rest),
+            tail: line(&words(tail)),
             argument: command
                 .get_positionals()
                 .any(|arg| WHERE.contains(&arg.get_id().as_str())),
@@ -80,7 +80,7 @@ impl Again {
                 .filter_map(|arg| arg.get_long().map(str::to_owned))
                 .collect(),
             agreed: if matches.try_get_one::<bool>(AGREED).ok().flatten() == Some(&true) {
-                " --yes"
+                "--yes "
             } else {
                 ""
             },
@@ -102,25 +102,19 @@ impl Again {
             self.agreed
         };
         // One way to name the code takes the place of the other.
-        let rest = if name == "release" {
-            self.rest.replacen(" --publish", "", 1)
-        } else {
-            self.rest.clone()
-        };
-        let more = Self {
-            rest: format!("{rest}{agreed} {option}"),
-            ..self.clone()
-        };
+        let mut more = self.clone();
+        if name == "release" {
+            more.rest.retain(|word| word != "--publish");
+        }
+        more.rest.push(format!("{agreed}{option}"));
+        let rest = line(&more.rest);
         Some(match on.project {
             Some(_) => more.on(on, true),
             // Only the Project's own directory knows its name.
             None if more.argument => {
-                format!("{} {}{} -t {}", more.command, on.name, more.rest, on.target)
+                format!("{} {}{rest} -t {}", more.command, on.name, on.target)
             }
-            None => format!(
-                "{}{} -t {} -i {}",
-                more.command, more.rest, on.target, on.name
-            ),
+            None => format!("{}{rest} -t {} -i {}", more.command, on.target, on.name),
         })
     }
 
@@ -133,13 +127,19 @@ impl Again {
             argument,
             ..
         } = self;
-        let address = shell(address);
+        let (address, rest) = (shell(address), line(rest));
         match (installation, argument) {
             (true, true) => format!("{command} {address}{rest}"),
             (true, false) => format!("{command}{rest} -i {address}{tail}"),
             (false, _) => format!("{command}{rest} -p {address}{tail}"),
         }
     }
+}
+
+/// Each word behind a space.
+fn line(words: &[String]) -> String {
+    let start = String::new();
+    words.iter().fold(start, |line, word| line + " " + word)
 }
 
 /// An argument as often as it was written, each time with its value.
@@ -212,6 +212,21 @@ mod tests {
         assert_eq!(
             publish.allowing("--release N", &on).unwrap(),
             "vsd deploy --yes --release N -i box/main/shop/web"
+        );
+        // A file's name is no option.
+        let file = "a --publish.toml";
+        let line = [
+            "vsd",
+            "deploy",
+            "--settings",
+            file,
+            "--publish",
+            "-i",
+            "web",
+        ];
+        assert_eq!(
+            Again::typed(&line).allowing("--release N", &on).unwrap(),
+            "vsd deploy --settings 'a --publish.toml' --release N -i box/main/shop/web"
         );
         let shown = Again::typed(&["vsd", "operation", "show", "5970"]);
         assert_eq!(shown.allowing("--restart db", &on), None);

@@ -254,6 +254,21 @@ pub(super) struct Changing {
     pub(super) files: Option<Carried>,
 }
 
+/// The installed Release with the values of `input` and the files of `how`.
+fn next_of(how: &Changing, input: SettingsInput, then: Then) -> NextRevision {
+    NextRevision {
+        before: Vec::new(),
+        release: None,
+        files: how.files.clone(),
+        settings: input,
+        then,
+        options: PromoteOptions {
+            restart: named(how.restart.clone()),
+            ..PromoteOptions::default()
+        },
+    }
+}
+
 /// Change the values: a new Revision, deployed as [`Then::after_change`]
 /// says.
 pub(super) async fn change(
@@ -272,7 +287,10 @@ pub(super) async fn change(
         yes: how.yes,
     };
     eprintln!("{}", stage.acting(&action));
-    let asking = stage.asking_about(&action, how.files.is_some());
+    let mut asking = stage.asking_about(&action, how.files.is_some());
+    if let Some(files) = &how.files {
+        asking.unedited.clone_from(&files.unedited);
+    }
     let on = stage.on(installation);
     let then = Then::after_change(&on, &detail.summary, (how.no_deploy, asking.asks()))?;
     if then != Then::Keep {
@@ -293,17 +311,7 @@ pub(super) async fn change(
     let consent = async |plan: &PlanView, now: &Standing| {
         consent(&asking, ui, &on, Making::Change, (plan, now)).await
     };
-    let next = NextRevision {
-        published: None,
-        release: None,
-        files: how.files.clone(),
-        settings: input,
-        then,
-        options: PromoteOptions {
-            restart: named(how.restart.clone()),
-            ..PromoteOptions::default()
-        },
-    };
+    let next = next_of(how, input, then);
     let link = &mut stage.link;
     let of = (installation, copy.as_ref());
     let view = deploy::configure(link, of, next, consent).await?;

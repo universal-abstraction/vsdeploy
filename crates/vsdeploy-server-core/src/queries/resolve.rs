@@ -274,13 +274,30 @@ pub(super) fn installation(
             unique("Installation", prefix, found, Reference::Installation)?
         }
         InstallationSelector::Name(name) => {
-            return installations::by_name(db, project, name)?
-                .ok_or_else(|| PipelineError::NotFound(Missing::InstallationName(name.clone())));
+            return match installations::by_name(db, project, name)? {
+                Some(installation) => Ok(installation),
+                None => Err(PipelineError::NotFound(unnamed(db, project, name)?)),
+            };
         }
     };
     let installation = load(db, id)?;
     check_project(Some(project), Some(installation.project_id()))?;
     Ok(installation)
+}
+
+/// How many of the Project's Installations an error names.
+const OTHERS: u16 = 10;
+
+fn unnamed(
+    db: &Connection,
+    project: ProjectId,
+    name: &vsdeploy_domain::InstallationName,
+) -> Result<Missing, PipelineError> {
+    let others = installations::page(db, project, None, OTHERS)?;
+    Ok(Missing::InstallationName {
+        name: name.clone(),
+        others: others.iter().map(|other| other.name().clone()).collect(),
+    })
 }
 
 pub(super) fn load(db: &Connection, id: InstallationId) -> Result<Installation, PipelineError> {

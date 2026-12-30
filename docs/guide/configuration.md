@@ -49,8 +49,10 @@ They act on the context's Installation; `-i NAME` names another one.
 - `config pull` never replaces an edit without a question. What the file was is kept beside the
   others, in `.vsd/config/box/main/web.before/`. In a script, `--discard-local` says yes.
 - A file the Release does not declare stays here, and the command says so. A required config that
-  is missing refuses the new Revision, and so does a network that nobody has answered yet;
-  `--network` on `deploy` answers it.
+  is missing starts from its example when a person is asked, and refuses the new Revision
+  otherwise. An example that `[prepare]` makes is not in the directory: `vsd release publish`, then
+  `vsd config pull --example --release @` brings it. A network that nobody has
+  answered yet refuses the new Revision as well; `--network` on `deploy` answers it.
 - An optional config you delete here is an edit as well: the next Revision does not have it.
 
 ## The installation config
@@ -245,8 +247,8 @@ What it does not do: encrypt files at rest, share them between colleagues, or
 rotate them. Server backups made with `vsd-server store backup` contain the
 configuration, so keep backup files as private as the secrets.
 
-An edited file that still has the `CHANGEME` of an example is named with the line, and sent as
-it is.
+A new or edited file that still has the `CHANGEME` of an example is refused, with the line, unless the
+command has `--allow-changeme`; after `config edit --apply` that is `vsd config apply --allow-changeme` ([more](deploying.md#config-files-from-examples-and-changeme)).
 
 Use a file mounted as a config (`configs = { "db-password" = "/config/db-password" }`)
 rather than environment variables when the program can read a file:

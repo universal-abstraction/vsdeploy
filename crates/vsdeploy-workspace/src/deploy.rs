@@ -21,7 +21,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 pub use vsdeploy_domain::operation::Chain;
 use vsdeploy_domain::{
-    InstallationId, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber, RuleError,
+    InstallationId, InstallationName, LogicalName, PlanId, ReleaseId, RevisionId, RevisionNumber,
+    RuleError,
     installation::RunIntent,
     logs::{LogCursor, LogFilter},
     operation::{
@@ -460,12 +461,44 @@ pub async fn publish(
     ))
 }
 
+/// Make the Installation a chain deploys to, after its `steps`, and go on with
+/// [`configure`]; the answer is the Installation with every step. It stays
+/// when the chain ends before that.
+pub async fn install(
+    link: &mut Link,
+    then: Then,
+    mut steps: Vec<OperationAnswer>,
+    (name, settings): (InstallationName, SettingsInput),
+) -> Result<(InstallationId, Vec<OperationAnswer>)> {
+    let chain = then.chain();
+    // A publish began it.
+    if steps.is_empty() {
+        link.begin_chain(chain);
+    }
+    let made = match installations::create(link, name, settings, true).await {
+        Ok(answer) => into_outcome(link.target(), answer),
+        Err(error) => Err(error),
+    };
+    let error = match made {
+        Ok(answer) => {
+            if let Some(installation) = answer.installation_made() {
+                steps.push(answer);
+                return Ok((installation, steps));
+            }
+            WorkspaceError::Transport("the server made no Installation".into())
+        }
+        Err(error) => error,
+    };
+    link.end_chain();
+    Err(stopped(chain, link.target(), steps, false, (error, None)))
+}
+
 /// A new Revision over the installed one: another Release, edited files,
 /// other settings, or any of them together.
 #[derive(Clone, Debug)]
 pub struct NextRevision {
-    /// The step that published `release` just now.
-    pub published: Option<OperationAnswer>,
+    /// The steps the chain made already: [`publish`], [`install`].
+    pub before: Vec<OperationAnswer>,
     /// The one that runs afterwards, also when it is installed already;
     /// `None`: the one of the installed Revision.
     pub release: Option<ReleaseId>,
@@ -572,10 +605,10 @@ pub async fn configure(
     };
     let mut view = DeployView {
         installation: installation.id,
-        steps: Vec::from_iter(next.published.take()),
+        steps: std::mem::take(&mut next.before),
         withdrawn: false,
     };
-    // A publish began it.
+    // Its first step began it.
     if view.steps.is_empty() {
         link.begin_chain(chain);
     }
