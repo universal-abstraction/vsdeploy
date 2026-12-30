@@ -236,6 +236,7 @@ fn binding(address: &str, port: u16) -> Result<HostBinding, StoreError> {
 pub(crate) struct OthersBinding {
     pub(crate) by: InstallationName,
     pub(crate) project: ProjectName,
+    pub(crate) id: ProjectId,
     pub(crate) binding: HostBinding,
     /// Of its active Plan, not only of the prepared one.
     pub(crate) installed: bool,
@@ -249,27 +250,29 @@ pub(crate) fn bindings_of_others(
     installation: InstallationId,
 ) -> Result<Vec<OthersBinding>, StoreError> {
     let mut statement = db.prepare_cached(
-        "SELECT i.name, p.name, pp.address, pp.host_port, \
+        "SELECT i.name, p.name, p.id, pp.address, pp.host_port, \
          MAX(pp.plan_id IS i.active_plan) AS installed FROM installations i \
          JOIN projects p ON p.id = i.project_id \
          JOIN plan_ports pp ON pp.plan_id IN (i.active_plan, i.prepared_plan) \
          WHERE i.id <> ?1 \
-         GROUP BY i.id, pp.address, pp.host_port ORDER BY 5 DESC, 2, 1, 4, 3",
+         GROUP BY i.id, pp.address, pp.host_port ORDER BY 6 DESC, 2, 1, 5, 4",
     )?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
-            row.get::<_, u16>(3)?,
-            row.get::<_, bool>(4)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, u16>(4)?,
+            row.get::<_, bool>(5)?,
         ))
     })?;
     rows.map(|row| {
-        let (name, project, address, port, installed) = row?;
+        let (name, project, id, address, port, installed) = row?;
         Ok(OthersBinding {
             by: encoding::parse(RECORD, &name)?,
             project: encoding::parse(RECORD, &project)?,
+            id: encoding::parse(RECORD, &id)?,
             binding: binding(&address, port)?,
             installed,
         })

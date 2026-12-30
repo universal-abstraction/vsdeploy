@@ -106,6 +106,8 @@ fn a_prepared_version_says_its_age_and_its_check() {
         prepared_at: Timestamp::from_unix_millis(2 * MINUTE),
         checked: Some(true),
         unswitched: true,
+        restart: std::collections::BTreeSet::new(),
+        baseline: None,
     });
     let wanted = "
   prepared      Release 6 (1.1.0) · Revision #4, prepared 3 minutes ago, its check passed
@@ -119,6 +121,14 @@ fn a_prepared_version_says_its_age_and_its_check() {
     assert!(text.contains("3 minutes ago, its check failed\n"), "{text}");
     let check = "vsd check -i box/main/shop/staging, then vsd promote -i box/main/shop/staging";
     assert!(text.contains(check), "{text}");
+    // A Promote names what the Prepare was allowed, and older code.
+    let detail = &mut status.server.as_mut().unwrap().installation;
+    let waits = detail.waiting.as_mut().unwrap();
+    waits.restart = ["db".parse().unwrap()].into();
+    waits.baseline = Some(ReleaseSequence::new(7));
+    let text = shown(&status);
+    let promote = "vsd promote -i box/main/shop/staging --allow-downgrade --restart db\n";
+    assert!(text.contains(promote), "{text}");
 }
 
 #[test]

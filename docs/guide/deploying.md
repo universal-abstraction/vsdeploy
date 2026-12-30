@@ -96,7 +96,8 @@ Error [check_failed]: web runs as before: check "files" failed (exited with 2)
 ```
 
 If the cause was outside of the version, `check` and `promote` run exactly what was refused, with no new build. If it
-is in the code or in a file, fix it and deploy again. When you say no at the question, nothing stays.
+is in the code or in a file, fix it and deploy again. When you say no to the command that made the
+version, nothing of it stays. A no to `vsd promote` leaves the prepared version where it is.
 
 `vsd status` says since when a version waits and whether its check passed, so a colleague can finish what you
 prepared. The next version that is prepared takes its place, and that command names it first:

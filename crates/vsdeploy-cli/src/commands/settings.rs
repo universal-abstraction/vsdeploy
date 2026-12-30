@@ -276,7 +276,7 @@ pub(super) async fn change(
     let on = stage.on(installation);
     let then = Then::after_change(&on, &detail.summary, (how.no_deploy, asking.asks()))?;
     if then != Then::Keep {
-        say_displaced(detail);
+        say_displaced(detail, None);
     }
     match then {
         // The question comes with the table of the Plan.

@@ -3,11 +3,11 @@
 use super::advice::scope;
 use crate::address::shell;
 use vsdeploy_domain::{
-    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, ProjectName,
-    ReleaseSequence, Remedy, RevisionNumber, settings::HostBinding,
+    ConfigName, InstallationName, LogicalName, NetworkName, OperationId, ReleaseSequence, Remedy,
+    RevisionNumber, settings::HostBinding,
 };
 use vsdeploy_protocol::OperationView;
-use vsdeploy_workspace::target::{InstallationOn, Target};
+use vsdeploy_workspace::target::{InstallationOn, Target, project_part};
 
 /// Where the commands act: " -i box/main/app/web", or each part as far as
 /// the error knows it.
@@ -97,7 +97,7 @@ fn settle(revision: RevisionNumber, on: &str) -> Lines {
 }
 
 /// The port is kept by a version of another Installation that does not run.
-fn drop_prepared(project: &ProjectName, installation: &InstallationName, store: &str) -> Lines {
+fn drop_prepared(project: &str, installation: &InstallationName, store: &str) -> Lines {
     let of = shell(format!("{project}/{installation}"));
     two(
         "another host port: --port SERVICE.PORT=HOST",
@@ -141,8 +141,9 @@ pub(super) fn lines(remedy: &Remedy, place: &Place) -> Lines {
         } => move_port((service, port), *host),
         Remedy::DropPrepared {
             project,
+            id,
             installation,
-        } => drop_prepared(project, installation, store),
+        } => drop_prepared(&project_part(project, *id), installation, store),
         Remedy::ChooseAlias => one(
             "--alias SERVICE.NETWORK=NAME, for another name (in a settings file: \
              `NETWORK = [\"NAME\"]` under [aliases.SERVICE])",
@@ -255,6 +256,7 @@ fn answer(networks: &[LogicalName]) -> Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsdeploy_domain::ProjectId;
 
     /// A command says where it acts as far as the error knows it.
     #[test]
@@ -292,11 +294,23 @@ mod tests {
         );
         let kept = Remedy::DropPrepared {
             project: "app".parse().unwrap(),
+            id: ProjectId::generate(),
             installation: "staging".parse().unwrap(),
         };
         assert_eq!(
             lines(&kept, &web)[1].1,
             "vsd prepare --drop -i app/staging -t box/main, which drops that version"
+        );
+        // A name with a `/` is no part of an address.
+        let id = ProjectId::generate();
+        let kept = Remedy::DropPrepared {
+            project: "team/app".parse().unwrap(),
+            id,
+            installation: "staging".parse().unwrap(),
+        };
+        assert_eq!(
+            lines(&kept, &web)[1].1,
+            format!("vsd prepare --drop -i {id}/staging -t box/main, which drops that version")
         );
         let names = ["edge", "mon"].map(|name| name.parse().unwrap());
         let answers = lines(&Remedy::AnswerNetworks(names.into()), &web);

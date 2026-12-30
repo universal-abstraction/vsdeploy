@@ -327,6 +327,12 @@ impl Installation {
         waits.filter(|waits| *waits != next && self.unswitched(*waits))
     }
     /// Whether nobody switched to this Revision of the Installation.
+    /// Whether this Revision is prepared and nobody ever switched to it.
+    pub fn waits(&self, revision: RevisionId) -> bool {
+        let prepared = self.prepared.map(|prepared| prepared.revision());
+        prepared == Some(revision) && self.unswitched(revision)
+    }
+
     pub fn unswitched(&self, revision: RevisionId) -> bool {
         self.settings.unswitched(revision)
     }

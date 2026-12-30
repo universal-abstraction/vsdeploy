@@ -25,13 +25,13 @@ use crate::{
 };
 use std::{collections::BTreeSet, path::PathBuf};
 use vsdeploy_domain::{
-    IdPrefix, LogicalName, ReleaseId, ReleaseRef, RevisionRef,
+    IdPrefix, LogicalName, ReleaseId, ReleaseRef, RevisionId, RevisionRef,
     logs::{LogFilter, LogPattern, LogSources, LogStream, LogTime},
     settings::SettingsInput,
 };
 use vsdeploy_project as project;
 use vsdeploy_protocol::{
-    InstallationDetail, LogLines, PlanView,
+    InstallationDetail, LogLines, PlanView, WaitingView,
     selector::{Lookup, PlanLookup, RevisionLabel, RevisionLookup},
 };
 use vsdeploy_workspace::{
@@ -496,9 +496,11 @@ async fn networks(
 }
 
 /// A version nobody switched to goes when another one is prepared: said
-/// before anything is made, for it may be another person's.
-pub(super) fn say_displaced(detail: &InstallationDetail) {
-    if let Some(waits) = detail.waiting.as_ref().filter(|waits| waits.unswitched) {
+/// before anything is made, for it may be another person's. `next` is the
+/// Revision the command names; prepared again, it displaces nothing.
+pub(super) fn say_displaced(detail: &InstallationDetail, next: Option<RevisionId>) {
+    let goes = |waits: &&WaitingView| waits.unswitched && Some(waits.revision) != next;
+    if let Some(waits) = detail.waiting.as_ref().filter(goes) {
         eprintln!(
             "This replaces the prepared version: {}",
             render::status::prepared(waits, &output::presentation().style(false))
@@ -519,7 +521,7 @@ async fn next_version(
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
     let action = going.action(&installation, named.as_ref());
     eprintln!("{}", stage.acting(&action));
-    say_displaced(&detail);
+    say_displaced(&detail, None);
     let named = named.as_ref().map(|release| &release.value);
     let of = (&going, content.publish);
     let code = Code::of(stage, of, &installation, named, &detail).await?;
@@ -640,6 +642,7 @@ async fn deploy_revision(
     let ui = stage.ui;
     options.allow_downgrade |= asking.asks();
     options.allow_rolled_back |= asking.asks();
+    say_displaced(&detail, Some(revision.id));
     let view = if deploy::stands(&detail, revision.id) {
         let context = with_revision(context, revision.id, &revision.label);
         stage.link.record(context);
@@ -648,7 +651,6 @@ async fn deploy_revision(
         };
         deploy::deploy(&mut stage.link, &deployable, options, consent).await?
     } else {
-        say_displaced(&detail);
         stage.link.record(context);
         let source = CopyOf::seen(&installation, revision)?;
         let consent = async |plan: &PlanView, now: &Standing| {
@@ -684,7 +686,10 @@ pub(crate) async fn rollback(args: RollbackArgs, ui: &Ui) -> Result<()> {
     // terminal the chain must not start.
     let asking = stage.asking(&action);
     asking.possible()?;
-    say_displaced(&vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?);
+    say_displaced(
+        &vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?,
+        None,
+    );
     // The Revision named is the source: the copy becomes the context's.
     let context = stage.context(Some(&installation));
     stage.link.record(context);
@@ -762,7 +767,7 @@ async fn drop_prepared(args: PrepareArgs, ui: &Ui) -> Result<()> {
     stage.begin(&action, context).await?;
     let wait = !args.waiting.no_wait;
     let link = &mut stage.link;
-    let answer = pruning::revision_remove(link, installation.id, revision.0, wait).await?;
+    let answer = pruning::drop_prepared(link, installation.id, revision.0, wait).await?;
     stage.sent(answer, wait).await
 }
 
@@ -788,6 +793,7 @@ async fn prepare_revision(args: PrepareArgs, ui: &Ui) -> Result<()> {
     let context = stage.context(Some(&installation));
     let detail = vsdeploy_workspace::settings::of(&mut stage.link, installation.id).await?;
     let (wait, restart) = (!args.waiting.no_wait, named(args.restart));
+    say_displaced(&detail, Some(revision.id));
     if deploy::stands(&detail, revision.id) {
         let context = with_revision(context, revision.id, &revision.label);
         stage.begin(&action, context).await?;
@@ -796,7 +802,6 @@ async fn prepare_revision(args: PrepareArgs, ui: &Ui) -> Result<()> {
         let answer = deploy::prepare(link, &deployable, choices, wait).await?;
         return stage.sent(answer, wait).await;
     }
-    say_displaced(&detail);
     let source = CopyOf::seen(&installation, revision)?;
     // The Revision named is the source: the copy becomes the context's.
     stage.begin(&action, context).await?;

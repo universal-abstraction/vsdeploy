@@ -3,7 +3,11 @@
 //! server, whether a chain's Promote was started, and the commands that find
 //! out and go on.
 use super::advice::scope;
-use vsdeploy_domain::operation::{OperationKind, OperationState};
+use std::collections::BTreeSet;
+use vsdeploy_domain::{
+    LogicalName,
+    operation::{OperationKind, OperationState},
+};
 use vsdeploy_protocol::{OperationDetail, OperationView, PlanView};
 use vsdeploy_workspace::{
     deploy::Chain,
@@ -90,18 +94,17 @@ impl Unfinished<'_> {
                 plan.plan
             )
         };
-        vec![
-            (
-                "left",
-                format!(
-                    "Revision {} stays prepared, and nothing runs differently; the next deploy \
-                     replaces it",
-                    plan.revision_number
-                ),
-            ),
-            ("go on", go_on),
-            ("drop it", drops(&on)),
-        ]
+        let left = format!(
+            "Revision {} stays prepared, and nothing runs differently; the next deploy replaces it",
+            plan.revision_number
+        );
+        let mut lines = vec![("left", left), ("go on", go_on)];
+        // The installed version prepared again is nothing to drop.
+        let replaces = plan.replaces.as_ref();
+        if replaces.is_none_or(|old| old.revision_number != plan.revision_number) {
+            lines.push(("drop it", drops(&on)));
+        }
+        lines
     }
 
     /// What the finished steps of a chain leave when nothing else was sent.
@@ -121,7 +124,7 @@ impl Unfinished<'_> {
                 plan.revision_number.get(),
                 scope(&on),
                 downgrade(made),
-                restarts(plan)
+                restarts(&plan.restart)
             ),
             Some((plan, _)) => format!(
                 "{NOT_RUN}; the Plan of Revision {} is prepared but not checked: run this \
@@ -309,12 +312,12 @@ fn promote(plan: &PlanView, on: &InstallationOn, made: Option<Made>) -> String {
         scope(on),
         plan.plan,
         downgrade(made),
-        restarts(plan)
+        restarts(&plan.restart)
     )
 }
 
-pub(super) fn restarts(plan: &PlanView) -> String {
-    plan.restart.iter().fold(String::new(), |words, service| {
+pub(super) fn restarts(services: &BTreeSet<LogicalName>) -> String {
+    services.iter().fold(String::new(), |words, service| {
         format!("{words} --restart {service}")
     })
 }

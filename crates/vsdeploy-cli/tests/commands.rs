@@ -1749,6 +1749,13 @@ mod tests {
         // The number stays given.
         let (stdout, _) = bench.ok(&["prepare", "--revision", "1"]);
         assert!(stdout.contains("Revision #6"), "{stdout}");
+        // The installed one is prepared itself, and takes the place too.
+        let (stdout, stderr) = bench.ok(&["prepare", "--revision", "2"]);
+        assert!(stdout.contains("Revision #2"), "{stdout}");
+        assert!(
+            stderr.contains("This replaces the prepared version: "),
+            "{stderr}"
+        );
         let (code, _, stderr) = outcome(&bench, &["prepare", "--drop", "--publish"]);
         assert_eq!(code, Some(2), "{stderr}");
     }

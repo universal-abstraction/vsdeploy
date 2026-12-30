@@ -61,6 +61,20 @@ pub struct RevisionRemove {
     /// Also when it is prepared; its Plan goes with it.
     #[serde(default)]
     pub prepared: bool,
+    /// Only while it is the prepared version and nobody switched to it.
+    #[serde(default)]
+    pub unswitched: bool,
+}
+impl RevisionRemove {
+    /// Remove it unless it is active or prepared.
+    pub fn of(installation: InstallationId, revision: RevisionId) -> Self {
+        Self {
+            installation,
+            revision,
+            prepared: false,
+            unswitched: false,
+        }
+    }
 }
 impl Command for RevisionRemove {
     type Phase = NoPhase;
@@ -437,12 +451,9 @@ mod tests {
                 newest: crate::value::RevisionNumber::FIRST,
             }
             .into(),
-            OperationKind::RevisionRemove => RevisionRemove {
-                installation,
-                revision: RevisionId::generate(),
-                prepared: false,
+            OperationKind::RevisionRemove => {
+                RevisionRemove::of(installation, RevisionId::generate()).into()
             }
-            .into(),
             OperationKind::Prepare => Prepare {
                 installation,
                 revision: RevisionId::generate(),

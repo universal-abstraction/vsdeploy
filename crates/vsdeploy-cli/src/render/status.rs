@@ -10,6 +10,7 @@ use super::{
     state::{State, keeps_failing},
     symptoms::check_words,
     table::time,
+    unfinished,
 };
 use crate::{commands::status::Status, error::Result};
 use vsdeploy_domain::{
@@ -192,13 +193,13 @@ fn ways(server: &ServerSide, state: &State, on: Option<&InstallationOn>) -> Rows
         rows.push(row("go back", format!("vsd rollback {on}")));
     }
     if let Some(waits) = &server.installation.waiting {
+        let older = waits.baseline.map_or("", |_| " --allow-downgrade");
+        let restarts = unfinished::restarts(&waits.restart);
+        let promote = format!("vsd promote {on}{older}{restarts}");
         if waits.checked == Some(true) {
-            rows.push(row("switch to it", format!("vsd promote {on}")));
+            rows.push(row("switch to it", promote));
         } else {
-            rows.push(row(
-                "check it",
-                format!("vsd check {on}, then vsd promote {on}"),
-            ));
+            rows.push(row("check it", format!("vsd check {on}, then {promote}")));
         }
         if waits.unswitched {
             rows.push(row("drop it", format!("vsd prepare --drop {on}")));

@@ -157,6 +157,11 @@ pub(super) fn remove_revision(
     let mut removed = None;
     steps.intend(|tx| {
         let mut current = load(tx, id)?;
+        if command.unswitched && !current.waits(command.revision) {
+            return Err(StepError::Refused(
+                "it is no longer the prepared version nobody switched to".to_owned(),
+            ));
+        }
         let forgotten = (command.revision, command.prepared);
         removed = Some(forget_revision(tx, project, &mut current, forgotten, by)?);
         Ok(())

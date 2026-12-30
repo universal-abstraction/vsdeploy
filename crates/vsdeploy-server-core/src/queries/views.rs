@@ -9,7 +9,7 @@ use crate::{
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use vsdeploy_domain::{
-    ConfigName, LogicalName, NetworkName, ReleaseId, RevisionId, RevisionNumber,
+    ConfigName, LogicalName, NetworkName, ReleaseId, ReleaseSequence, RevisionId, RevisionNumber,
     attachment::{self, NetworkChange},
     check::Check,
     installation::{Attention, Installation, Selection},
@@ -229,6 +229,12 @@ pub(super) fn revision_summary(revision: &Revision) -> RevisionSummary {
     }
 }
 
+/// The baseline of the Installation, if `release` is older.
+fn newer_baseline(installation: &Installation, release: &Release) -> Option<ReleaseSequence> {
+    let baseline = installation.baseline();
+    baseline.filter(|baseline| *baseline > release.sequence())
+}
+
 /// The prepared version, unless it is the installed one.
 pub(super) fn waiting(
     db: &Connection,
@@ -261,6 +267,8 @@ pub(super) fn waiting(
         prepared_at: plan.created_at(),
         checked: checked.map(Check::passed),
         unswitched: installation.unswitched(id),
+        restart: plan.strategy().restart().clone(),
+        baseline: newer_baseline(installation, &release),
     }))
 }
 
@@ -388,31 +396,41 @@ pub(super) fn prepared_against(
     Ok(Some((before, revision, release)))
 }
 
-/// Whether nothing says that `plan` is installed and did not become ready.
-fn came_up(installation: &Installation, plan: &Plan) -> bool {
+/// Whether nothing says that `plan` is installed and did not become ready. A
+/// Stop takes the attention away and brings nothing up.
+fn came_up(
+    db: &Connection,
+    installation: &Installation,
+    plan: &Plan,
+) -> Result<bool, PipelineError> {
     let installed = installation.active().map(|active| active.plan()) == Some(plan.id());
+    if !installed {
+        return Ok(true);
+    }
     let attention = installation.attention();
-    !installed || !attention.is_some_and(Attention::not_ready)
+    Ok(!attention.is_some_and(Attention::not_ready)
+        && operations::has_run(db, installation.id(), plan.revision_id())?)
 }
 
 fn replaced(
+    db: &Connection,
     before: &PlanOf<'_>,
     configs: &ConfigDifferences,
     installation: &Installation,
-) -> ReplacedPlan {
-    ReplacedPlan {
+) -> Result<ReplacedPlan, PipelineError> {
+    Ok(ReplacedPlan {
         revision_number: before.revision.number(),
         release: before.release.id(),
         release_sequence: before.release.sequence(),
         release_version: before.release.definition().version().clone(),
         source: before.release.source().clone(),
         run_intent: installation.run_intent(),
-        came_up: came_up(installation, before.plan),
+        came_up: came_up(db, installation, before.plan)?,
         published: before.plan.published().to_vec(),
         networks: before.plan.networks().to_vec(),
         configs: before.revision.config().keys().cloned().collect(),
         changed_configs: configs.changed.clone(),
-    }
+    })
 }
 
 /// What the manifest of a Release says a service runs besides its image, by
@@ -609,15 +627,15 @@ pub(super) fn plan_view(
         release_sequence: release.sequence(),
         release_version: release.definition().version().clone(),
         source: release.source().clone(),
-        baseline: installation
-            .baseline()
-            .filter(|it| *it > release.sequence()),
+        baseline: newer_baseline(&installation, &release),
         rolled_back: installation.went_back_from(&release),
         other_code: ran_with_other_code(db, &installation, &after, before.as_ref())?,
         configs: revision.config().keys().cloned().collect(),
         volumes: revision.bindings().keys().cloned().collect(),
         prepared_against: plan.prepared_against(),
-        replaces: compared.map(|(before, configs)| replaced(before, configs, &installation)),
+        replaces: compared
+            .map(|(before, configs)| replaced(db, before, configs, &installation))
+            .transpose()?,
         effects: plan.effects().clone(),
         reasons,
         manifest_changes: before

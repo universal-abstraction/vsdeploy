@@ -52,6 +52,7 @@ fn port_taken(
             let plans::OthersBinding {
                 by,
                 project,
+                id,
                 binding,
                 installed,
             } = other;
@@ -66,6 +67,7 @@ fn port_taken(
                     binding,
                     by,
                     project,
+                    id,
                 }
             }
         }))

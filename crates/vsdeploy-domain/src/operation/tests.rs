@@ -84,12 +84,7 @@ fn deploy_commands(installation: InstallationId) -> Vec<OperationRequest> {
             newest: crate::value::RevisionNumber::FIRST,
         }
         .into(),
-        RevisionRemove {
-            installation,
-            revision,
-            prepared: false,
-        }
-        .into(),
+        RevisionRemove::of(installation, revision).into(),
         Prepare {
             installation,
             revision,

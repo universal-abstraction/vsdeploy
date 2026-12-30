@@ -45,6 +45,7 @@ fn added() -> [(&'static str, &'static str, serde_json::Value); 12] {
         ("/RevisionCreate", "input", no_change()),
         ("/Succeeded/result/Prepared", "displaced", json!(null)),
         ("/RevisionRemove", "prepared", json!(false)),
+        ("/RevisionRemove", "unswitched", json!(false)),
         ("/Prepare", "allow_rolled_back", json!(false)),
         ("/Failed", "remedy", json!(null)),
         ("/Failed", "symptoms", json!([])),

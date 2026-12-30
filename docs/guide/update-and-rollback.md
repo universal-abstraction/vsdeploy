@@ -166,8 +166,9 @@ A file you had edited is kept instead, and the command says so:
 Edited here and not installed: app.env; `vsd config apply -i box/main/my-app/web` sends that, `vsd config pull -i box/main/my-app/web` takes the installed files
 ```
 
-`vsd prepare --revision 4` makes the copy and prepares it without running it; `vsd promote` shows the
-table and asks.
+`vsd prepare --revision 4` makes the copy and prepares it without running it. Then `vsd check` tries it, and
+`vsd promote` shows the table and asks. For a Release that is older than the installed one it is
+`vsd promote --allow-downgrade`; `vsd status` prints the command that fits.
 
 ### Roll back the code and keep the configuration
 

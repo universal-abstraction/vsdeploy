@@ -329,13 +329,29 @@ pub(crate) fn troubles(
     }
     Ok(troubles)
 }
+/// Whether a Promote that ended in `phase` had switched versions.
+fn after_the_switch(phase: vsdeploy_domain::operation::Phase) -> bool {
+    use vsdeploy_domain::operation::{Phase, PromotePhase};
+    match phase {
+        Phase::Promote(phase) => phase != PromotePhase::StoppingApplication,
+        // All of its own phases are done.
+        Phase::Recording => true,
+        Phase::Publish(_)
+        | Phase::Prepare(_)
+        | Phase::Check(_)
+        | Phase::Control(_)
+        | Phase::Removal(_)
+        | Phase::Run(_) => false,
+    }
+}
+
 /// The Revisions a Promote switched to and did not bring up: it failed or was
 /// interrupted once it had stopped what ran before.
 pub(crate) fn switched(
     db: &Connection,
     installation: vsdeploy_domain::InstallationId,
 ) -> Result<std::collections::BTreeSet<vsdeploy_domain::RevisionId>, StoreError> {
-    use vsdeploy_domain::operation::{OperationRequest, Phase, PromotePhase};
+    use vsdeploy_domain::operation::OperationRequest;
     let mut statement = db.prepare_cached(&switched_query())?;
     let rows = statement.query_map([installation.to_string()], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -351,11 +367,7 @@ pub(crate) fn switched(
             | OperationState::Running { .. }
             | OperationState::Succeeded { .. } => None,
         };
-        let after = matches!(
-            phase,
-            Some(Phase::Promote(phase)) if phase != PromotePhase::StoppingApplication
-        );
-        if after
+        if phase.is_some_and(after_the_switch)
             && let OperationRequest::Promote(promote) = encoding::from_json(RECORD, &request)?
             && let Some(plan) = super::plans::get(db, promote.plan)?
         {

@@ -588,6 +588,11 @@ pub struct WaitingView {
     pub checked: Option<bool>,
     /// Nobody switched to it: it goes when another version is prepared.
     pub unswitched: bool,
+    /// The services its Prepare was allowed to restart; its Promote names them
+    /// again.
+    pub restart: BTreeSet<LogicalName>,
+    /// The newer Release that a Promote of this one goes back from.
+    pub baseline: Option<ReleaseSequence>,
 }
 
 /// The settings of an Installation as a person changes them: those of its

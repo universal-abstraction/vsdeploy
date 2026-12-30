@@ -1422,11 +1422,7 @@ fn the_history_names_versions_that_were_removed() {
     let id = deploying.installation("main");
     let first = deploying.push(id, release, None);
     deploying.push(id, release, Some("8081"));
-    let remove = RevisionRemove {
-        installation: id,
-        revision: first,
-        prepared: false,
-    };
+    let remove = RevisionRemove::of(id, first);
     let _ = deploying.run(remove, None);
     let page = deploying.history(id, 10, None);
     assert_eq!(abouts(&page), [(1, None), (2, None), (1, None)]);
@@ -1445,11 +1441,7 @@ fn the_history_names_the_revisions_of_removed_plans() {
     let second = deploying.push(id, release, Some("8081"));
     deploying.deploy(id, second);
     let before = abouts(&deploying.history(id, 10, None));
-    let remove = RevisionRemove {
-        installation: id,
-        revision: first,
-        prepared: false,
-    };
+    let remove = RevisionRemove::of(id, first);
     let _ = deploying.run(remove, None);
     let after = abouts(&deploying.history(id, 11, None));
     assert_eq!(after[0], (1, None), "the removal");
@@ -1590,16 +1582,8 @@ fn a_revision_that_neither_runs_nor_is_prepared_goes_with_its_plans_checks_and_f
     let mut deploying = Deploying::new();
     let release = deploying.publish();
     let id = deploying.installation("main");
-    let remove = |deploying: &mut Deploying, revision| {
-        deploying.run(
-            RevisionRemove {
-                installation: id,
-                revision,
-                prepared: false,
-            },
-            None,
-        )
-    };
+    let remove =
+        |deploying: &mut Deploying, revision| deploying.run(RevisionRemove::of(id, revision), None);
     let first = deploying.push(id, release, None);
     deploying.deploy(id, first);
     assert!(refusal(&remove(&mut deploying, first)).contains("is active"));
@@ -1637,12 +1621,7 @@ fn a_revision_that_neither_runs_nor_is_prepared_goes_with_its_plans_checks_and_f
     assert_eq!(deploying.get(id).active().unwrap().revision(), second);
     let again = crate::testing::refused(
         &mut deploying.fixture.store,
-        RevisionRemove {
-            installation: id,
-            revision: first,
-            prepared: false,
-        }
-        .into(),
+        RevisionRemove::of(id, first).into(),
         None,
     );
     assert_eq!(
@@ -1865,11 +1844,7 @@ fn the_effects_of_a_deploy_stay_when_what_it_was_compared_with_is_removed() {
     assert_eq!(before[0], before[1], "a Promote does what its Plan said");
     assert_eq!(before[0][&name("app")].action, Action::Replace);
     assert_eq!(before[0][&name("db")].action, Action::Keep);
-    let removal = RevisionRemove {
-        installation: id,
-        revision: first,
-        prepared: false,
-    };
+    let removal = RevisionRemove::of(id, first);
     let removed = deploying.run(removal, None);
     assert!(
         matches!(removed, OperationState::Succeeded { .. }),

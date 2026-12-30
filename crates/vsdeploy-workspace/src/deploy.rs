@@ -962,6 +962,7 @@ impl DeployView {
             installation: self.installation,
             revision,
             prepared: true,
+            unswitched: false,
         };
         // An interrupt that ended the chain does not end its cleanup.
         let interrupt = link.interrupt.clone();
